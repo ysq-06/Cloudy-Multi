@@ -1,0 +1,411 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"netease-music-mygo/internal/netease"
+)
+
+// Automation lets tools on this computer operate Cloudy as the listener
+// would: Claude Code or Codex, through the cloudy-dev MCP server. They read
+// what the app shows and does (automationState, ui_inspect), and act
+// through its commands or its controls, with input the windows take as
+// they take the mouse's and the keyboard's, out of sight too. It listens
+// on a socket only the listener's account can reach (automation_server.go),
+// always: there is no setting for it.
+
+const automationProtocol = 2
+
+func init() {
+	// Input sent here moves no cursor on the screen, yet Now Playing calms
+	// while the screen's cursor stands still (np_calm.go): the pointer is
+	// where automation left it, until the real cursor moves.
+	screen := npCursor
+	npCursor = func() mygo.Point {
+		real := screen()
+		automationCursor.Lock()
+		defer automationCursor.Unlock()
+		if real != automationCursor.real {
+			automationCursor.real, automationCursor.set = real, false
+		}
+		if automationCursor.set {
+			return automationCursor.at
+		}
+		return real
+	}
+}
+
+// automationCursor is where automation input last left the pointer, on the
+// screen, and where the screen's cursor was then.
+var automationCursor struct {
+	sync.Mutex
+	at, real mygo.Point
+	set      bool
+}
+
+// movedPointer records where input to w left the pointer.
+func movedPointer(w *mygo.Window, p *mygo.AutomationPoint) {
+	if p == nil {
+		return
+	}
+	var cb mygo.Rectangle
+	mygo.RunOnMain(func() { cb = w.ContentBounds() })
+	automationCursor.Lock()
+	automationCursor.at = mygo.Point{X: cb.X + int(math.Round(p.X)), Y: cb.Y + int(math.Round(p.Y))}
+	automationCursor.set = true
+	automationCursor.Unlock()
+}
+
+type automationRequest struct {
+	Action     string               `json:"action"`
+	Window     string               `json:"window,omitempty"`
+	UI         mygo.AutomationInput `json:"ui,omitzero"`
+	Page       string               `json:"page,omitempty"`
+	ID         int64                `json:"id,omitempty"`
+	Query      string               `json:"query,omitempty"`
+	Paths      []string             `json:"paths,omitempty"`
+	PositionMS *int64               `json:"position_ms,omitempty"`
+	Volume     *float64             `json:"volume,omitempty"`
+	Enabled    *bool                `json:"enabled,omitempty"`
+	Index      *int                 `json:"index,omitempty"`
+	Width      int                  `json:"width,omitempty"`
+	Height     int                  `json:"height,omitempty"`
+}
+
+type automationResponse struct {
+	Error    string                 `json:"error,omitempty"`
+	Protocol int                    `json:"protocol,omitempty"`
+	App      *automationApp         `json:"app,omitempty"`
+	State    *automationState       `json:"state,omitempty"`
+	UI       *mygo.AutomationResult `json:"ui,omitempty"`
+	PNG      []byte                 `json:"png,omitempty"`
+}
+
+// automationApp tells the MCP server which Cloudy it reached.
+type automationApp struct {
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	PID      int    `json:"pid"`
+	Exe      string `json:"exe"`
+	Isolated bool   `json:"isolated"`
+}
+
+type automationTrack struct {
+	ID       int64  `json:"id,string"`
+	Name     string `json:"name"`
+	Artist   string `json:"artist,omitempty"`
+	Duration int64  `json:"duration_ms"`
+	Local    bool   `json:"local"`
+}
+
+type automationWindow struct {
+	Name      string `json:"name"`
+	Title     string `json:"title"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Visible   bool   `json:"visible"`
+	Minimized bool   `json:"minimized"`
+}
+
+type automationState struct {
+	Page       string `json:"page"`
+	PageID     int64  `json:"page_id,omitempty"`
+	Search     string `json:"search,omitempty"`
+	NowPlaying bool   `json:"now_playing"`
+	// NowPlayingCalm is Now Playing faded to its calm view after the
+	// pointer stood still: the first press only wakes it (np_calm.go).
+	NowPlayingCalm bool               `json:"now_playing_calm,omitempty"`
+	Settings       bool               `json:"settings"`
+	QueueOpen      bool               `json:"queue_open"`
+	SignedIn       bool               `json:"signed_in"`
+	User           string             `json:"user,omitempty"`
+	UserID         int64              `json:"user_id,omitempty"`
+	Playing        bool               `json:"playing"`
+	Loading        bool               `json:"loading"`
+	Ready          bool               `json:"ready"`
+	PositionMS     int64              `json:"position_ms"`
+	DurationMS     int64              `json:"duration_ms"`
+	Volume         float64            `json:"volume"`
+	Track          *automationTrack   `json:"track,omitempty"`
+	Queue          []automationTrack  `json:"queue"`
+	QueueCount     int                `json:"queue_count"`
+	PlaybackError  string             `json:"playback_error,omitempty"`
+	Windows        []automationWindow `json:"windows"`
+}
+
+var automationPages = [...]string{
+	pageHome: "home", pageDaily: "daily", pageCharts: "charts", pagePlaylist: "playlist",
+	pageSearch: "search", pageFM: "fm", pageArtist: "artist", pageAlbum: "album", pageUser: "user",
+	pagePodcast: "podcast", pagePodcasts: "podcasts", pageDownloads: "downloads", pageRecent: "recent",
+	pageCloud: "cloud", pageStyle: "style", pageLocal: "local", pageWeek: "week", pageHistoryDaily: "history_daily",
+}
+
+// automate answers a request of the MCP server. It runs off the main
+// thread: input waits between its presses and releases for frames to draw.
+func (a *app) automate(req automationRequest) (resp automationResponse, err error) {
+	var tracks []netease.Track
+	if req.Action == "play_files" {
+		if len(req.Paths) == 0 || len(req.Paths) > 32 {
+			return resp, errors.New("provide 1 to 32 absolute paths to local audio files")
+		}
+		for _, path := range req.Paths {
+			if !filepath.IsAbs(path) {
+				return resp, errors.New("audio paths must be absolute")
+			}
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+				return resp, fmt.Errorf("audio file unavailable: %s", filepath.Base(path))
+			}
+		}
+		var skipped int
+		tracks, skipped = droppedTracks(req.Paths, "")
+		if skipped != 0 || len(tracks) != len(req.Paths) {
+			return resp, errors.New("one or more paths are not supported audio files")
+		}
+	}
+	var capture, uiWin *mygo.Window
+	err = errors.New("Cloudy event loop has stopped")
+	mygo.RunOnMain(func() {
+		switch req.Action {
+		case "hello":
+			resp.Protocol = automationProtocol
+			exe, _ := os.Executable()
+			resp.App = &automationApp{Name: mygo.App.Name(), Version: mygo.App.Version(), PID: os.Getpid(), Exe: exe, Isolated: isolatedProfile}
+			err = nil
+		case "state":
+			err = nil
+		case "quit":
+			if !isolatedProfile {
+				err = errors.New("only an isolated profile quits through automation")
+				return
+			}
+			err = nil
+		case "capture":
+			// Drawn off the main thread (below), out of sight too.
+			capture, err = a.automationWindow(req.Window)
+			return
+		case "play_files":
+			a.playList(tracks, false)
+			err = nil
+		case "ui":
+			// The input itself goes off the main thread (below): it waits
+			// between presses, moves and releases for frames to draw.
+			uiWin, err = a.automationWindow(req.Window)
+			return
+		default:
+			err = a.automationAction(req)
+		}
+		if err == nil {
+			state := a.automationState()
+			resp.State = &state
+		}
+	})
+	if uiWin != nil && err == nil {
+		var result mygo.AutomationResult
+		result, err = uiWin.Automate(req.UI)
+		resp.UI = &result
+		if err == nil {
+			movedPointer(uiWin, result.Pointer)
+		}
+		if err == nil && req.UI.Action != "inspect" {
+			mygo.RunOnMain(func() {
+				state := a.automationState()
+				resp.State = &state
+			})
+		}
+	}
+	if capture != nil && err == nil {
+		resp.PNG, err = capture.AutomationCapture()
+	}
+	return
+}
+
+func (a *app) automationWindow(name string) (*mygo.Window, error) {
+	var w *mygo.Window
+	switch name {
+	case "", "main":
+		w = a.win
+	case "mini":
+		w = a.miniWin
+	case "lyrics":
+		w = a.deskWin
+	default:
+		return nil, fmt.Errorf("unknown window %q", name)
+	}
+	if w == nil || w.IsDestroyed() {
+		return nil, fmt.Errorf("window %q is not open", name)
+	}
+	return w, nil
+}
+
+func (a *app) automationAction(req automationRequest) error {
+	switch req.Action {
+	case "navigate":
+		r, err := automationRoute(req.Page, req.ID, req.Query)
+		if err != nil {
+			return err
+		}
+		a.settingsView.open = false
+		if r.page == pageSearch {
+			a.search(r.query)
+		} else {
+			a.open(r)
+		}
+	case "back":
+		a.back()
+	case "forward":
+		a.goForward()
+	case "open_settings":
+		a.openSettings()
+	case "close_settings":
+		a.settingsView.open = false
+	case "open_now_playing", "open_queue":
+		if a.pl.Current() == nil {
+			return errors.New("load a track before opening Now Playing")
+		}
+		a.settingsView.open = false
+		a.nowPlaying = true
+		if req.Action == "open_queue" {
+			a.npPane = paneQueue
+		}
+	case "close_now_playing":
+		a.nowPlaying = false
+	case "open_mini":
+		if a.miniWin == nil || !a.miniWin.IsVisible() {
+			a.showMini()
+		}
+	case "close_mini":
+		if a.miniWin != nil {
+			a.closeMini()
+		}
+	case "set_desktop_lyrics":
+		if req.Enabled == nil {
+			return errors.New("set_desktop_lyrics requires enabled")
+		}
+		if a.settings.DeskLyrics != *req.Enabled {
+			a.toggleDeskLyrics()
+		}
+	case "pause", "resume":
+		if a.pl.Current() == nil {
+			return errors.New("there is no current track")
+		}
+		if a.pl.Playing() != (req.Action == "resume") {
+			a.pl.TogglePlay()
+		}
+	case "next":
+		a.pl.Next()
+	case "previous":
+		a.pl.Prev()
+	case "play_queue_item":
+		if req.Index == nil || *req.Index < 0 || *req.Index >= len(a.pl.Queue()) {
+			return errors.New("queue index is outside the current queue")
+		}
+		a.pl.Jump(*req.Index)
+	case "seek":
+		if req.PositionMS == nil || *req.PositionMS < 0 || *req.PositionMS > a.pl.Duration().Milliseconds() || !a.pl.Ready() {
+			return errors.New("seek requires a ready track and a position_ms inside it")
+		}
+		a.pl.Seek(time.Duration(*req.PositionMS) * time.Millisecond)
+	case "set_volume":
+		if req.Volume == nil || math.IsNaN(*req.Volume) || *req.Volume < 0 || *req.Volume > 1 {
+			return errors.New("volume must be from 0 through 1")
+		}
+		a.nudgeVolume(*req.Volume - a.volume)
+	case "show", "hide", "minimize", "restore", "resize":
+		w, err := a.automationWindow(req.Window)
+		if err != nil {
+			return err
+		}
+		switch req.Action {
+		case "show", "restore":
+			w.Restore()
+			w.Show()
+			w.Focus()
+		case "hide":
+			w.Hide()
+		case "minimize":
+			w.Minimize()
+		case "resize":
+			if req.Width < 1 || req.Width > 3840 || req.Height < 1 || req.Height > 2160 {
+				return errors.New("resize requires width 1–3840 and height 1–2160 in DIPs")
+			}
+			w.SetContentSize(req.Width, req.Height)
+		}
+	default:
+		return fmt.Errorf("unknown application action %q", req.Action)
+	}
+	a.syncThumbs()
+	a.redraw()
+	return nil
+}
+
+func automationRoute(page string, id int64, query string) (route, error) {
+	for i, name := range automationPages {
+		if name != page {
+			continue
+		}
+		r := route{page: pageKind(i)}
+		switch r.page {
+		case pagePlaylist, pageAlbum, pageArtist, pageUser, pagePodcast:
+			if id <= 0 {
+				return route{}, errors.New("this page requires a positive ID")
+			}
+			r.id = id
+		case pageSearch:
+			if query = strings.TrimSpace(query); query == "" || len(query) > 512 {
+				return route{}, errors.New("search requires a query up to 512 UTF-8 bytes")
+			}
+			r.query = query
+		}
+		return r, nil
+	}
+	return route{}, fmt.Errorf("unknown Cloudy page %q", page)
+}
+
+func (a *app) automationState() automationState {
+	page := "unknown"
+	if a.route.page >= 0 && int(a.route.page) < len(automationPages) {
+		page = automationPages[a.route.page]
+	}
+	queue := a.pl.Queue()
+	out := automationState{
+		Page: page, PageID: a.route.id, Search: a.route.query, NowPlaying: a.nowPlaying,
+		NowPlayingCalm: a.nowPlaying && a.more.npCalm.calm,
+		Settings:       a.settingsView.open, QueueOpen: a.nowPlaying && a.npPane == paneQueue, SignedIn: a.profile != nil,
+		Playing: a.pl.Playing(), Loading: a.pl.Loading(), Ready: a.pl.Ready(),
+		PositionMS: a.pl.Position().Milliseconds(), DurationMS: a.pl.Duration().Milliseconds(),
+		Volume: a.volume, PlaybackError: a.pl.Err(), QueueCount: len(queue), Queue: make([]automationTrack, 0, min(len(queue), 100)),
+	}
+	if a.profile != nil {
+		out.User, out.UserID = a.profile.Nickname, a.profile.UserID
+	}
+	describe := func(tr netease.Track) automationTrack {
+		var artists []string
+		for _, artist := range tr.Artists {
+			artists = append(artists, artist.Name)
+		}
+		return automationTrack{ID: tr.ID, Name: tr.Name, Artist: strings.Join(artists, " / "), Duration: tr.Duration, Local: tr.LocalPath != ""}
+	}
+	if track := a.pl.Current(); track != nil {
+		current := describe(*track)
+		out.Track = &current
+	}
+	for _, track := range queue[:min(len(queue), 100)] {
+		out.Queue = append(out.Queue, describe(track))
+	}
+	for _, name := range []string{"main", "mini", "lyrics"} {
+		if w, err := a.automationWindow(name); err == nil {
+			x, y := w.AutomationSize()
+			out.Windows = append(out.Windows, automationWindow{Name: name, Title: w.Title(), Width: x, Height: y, Visible: w.IsVisible(), Minimized: w.IsMinimized()})
+		}
+	}
+	return out
+}

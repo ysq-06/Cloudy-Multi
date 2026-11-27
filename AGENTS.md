@@ -24,6 +24,18 @@ The app's state is read and changed on the main thread only, so it has no locks.
 
 MyGo is our fork, github.com/nya-owo/mygo, pinned by the `replace` in `go.mod`; the Windows taskbar thumbnail, tray, Windows 10 frame and update mirrors live there. Upstream egoist/mygo has moved far ahead: take single fixes from it by cherry-pick, don't merge it.
 
+## AI control and the cloudy-dev MCP
+
+Cloudy can be operated by Claude Code and Codex through the `cloudy-dev` MCP server: `internal/app/automation.go` (requests, app commands, state) and `automation_server.go` (the socket `%TEMP%\cloudy-automation.sock`, isolated profiles), the framework's `Window.Automate` / `AutomationCapture`, and the server itself in `mcp/` (its own Go module). AI control has no setting: it is always on, as the owner asked. Don't add one.
+
+**Update the MCP with every change to the app.** When a change adds, removes or reshapes a page, a window, a pane, a player feature or anything else a person would operate or check, update the MCP in the same change:
+
+- `automation.go`: `automationPages` for a new page, `automationAction` for a new command, `automationState` for state worth reading back.
+- `mcp/`: the matching parameters and descriptions in `runtime.go` (`appAction`), `runtime_tools.go` and the instructions in `server.go`, and `mcp/README.md`.
+- When the request or response shape changes, bump `automationProtocol` on both sides.
+- Extend `mcp/verify-live.mjs` for what you added and run it (it uses an isolated, signed-out Cloudy).
+- Rebuild and reinstall the server: in `mcp/`, with `GOWORK=off`, `go build -trimpath -o "$env:LOCALAPPDATA\cloudy-dev-mcp\cloudy-dev-mcp.exe" .`. When the work moves to another worktree, point `-root` and `-gowork` of the registrations (Claude Code's user scope, `~/.codex/config.toml`) at it.
+
 ## Tests
 
 Only write a test for behaviour that can actually break. If the code under test could change without the test noticing, or the test would fail on a harmless rewording, don't write it.

@@ -1,0 +1,62 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func serve(ctx context.Context, cfg settings) error {
+	live := newLiveRuntime(cfg)
+	defer func() {
+		_ = live.lock(context.Background())
+		defer live.unlock()
+		live.close()
+	}()
+	server := mcp.NewServer(&mcp.Implementation{Name: "cloudy-dev", Version: version}, &mcp.ServerOptions{
+		Instructions: "These tools operate the listener's own Cloudy, signed in to their NetEase account, through the socket every Cloudy listens on: app_state reads it, app_action runs its commands, ui_inspect / ui_input / ui_capture read and drive its windows as a hand would, also while they are hidden in the tray or minimized (nothing moves the real mouse). They connect by themselves; app_session(start) launches Cloudy when it is not running (background: true keeps it in the tray), and profile isolated runs a signed-out copy built from the worktree, for tests that must not touch the account. Act on the account (likes, playlists, comments, messages) only as the user asked. Now Playing calms after the pointer stands still 3 s (app_state.now_playing_calm): move the pointer, wait for controls to settle, then press. Trust ui_inspect bounds over a capture. workspace_info, run_checks and capture_scene still cover the configured source checkout and fixture tests. For app_action(navigate), pages include home, daily, charts, playlist, search, fm, artist, album, user, podcast, podcasts, downloads, recent, cloud, style, local, week, and history_daily.",
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "workspace_info", Description: "Report the configured Cloudy Git worktree, branch, commit, dirty state, Go version and the effective MyGo module or local checkout.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, workspace, error) {
+		info, err := cfg.workspaceInfo(ctx)
+		return nil, info, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "run_checks", Description: "Run a Cloudy regression preset: lyrics (LRC/YRC parsing), now_playing (Now Playing and player bar frame budgets). Returns individual test outcomes and a JSON log path.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		Preset string `json:"preset" jsonschema:"lyrics or now_playing"`
+	}) (*mcp.CallToolResult, checkReport, error) {
+		report, err := cfg.run(ctx, checks, in.Preset, false)
+		return &mcp.CallToolResult{IsError: report.Status != "passed"}, report, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "capture_scene", Description: "Render a Cloudy fixture scene to PNG using existing UI tests. Scenes: downloads, settings. Returns all image paths and optionally one preview.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		Scene   string `json:"scene" jsonschema:"downloads or settings"`
+		Preview bool   `json:"preview,omitempty" jsonschema:"Include the first PNG as an inline preview"`
+	}) (*mcp.CallToolResult, checkReport, error) {
+		report, err := cfg.run(ctx, scenes, in.Scene, true)
+		if err != nil {
+			return nil, report, err
+		}
+		result := &mcp.CallToolResult{IsError: report.Status != "passed"}
+		if in.Preview && report.Status == "passed" {
+			summary, err := json.Marshal(report)
+			if err != nil {
+				return nil, report, err
+			}
+			result.Content = []mcp.Content{&mcp.TextContent{Text: string(summary)}}
+			data, err := preview(report.Frames[0])
+			if err != nil {
+				result.Content = append(result.Content, &mcp.TextContent{Text: err.Error()})
+			} else {
+				result.Content = append(result.Content, &mcp.ImageContent{MIMEType: "image/png", Data: data})
+			}
+		}
+		return result, report, nil
+	})
+	addRuntimeTools(server, live)
+	return server.Run(ctx, &mcp.StdioTransport{})
+}

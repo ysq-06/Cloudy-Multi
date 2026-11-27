@@ -49,6 +49,10 @@ type route struct {
 type app struct {
 	savingCover bool // a cover fetch or save dialog is already in progress
 
+	// automation is the socket tools on this computer operate the app
+	// through, always (automation_server.go).
+	automation *automationServer
+
 	win   *mygo.Window
 	notch *notch
 	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows
@@ -398,6 +402,9 @@ func (a *app) showMain() {
 
 // Run runs the app until it quits.
 func Run() error {
+	if err := prepareIsolatedProfile(); err != nil {
+		return err
+	}
 	a := &app{
 		playlists:  map[int64]*netease.Playlist{},
 		loadingPl:  map[int64]bool{},
@@ -419,14 +426,29 @@ func Run() error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
-	mygo.App.OnSecondInstance(func([]string, string) { a.showMain() })
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		// Started out of sight (the MCP server, in the background): the
+		// window stays where it is.
+		if !hasArg(args, "--hidden") {
+			a.showMain()
+		}
+	})
 	a.listenForOpenedFiles()
-	moveOldData()
-	copyFormerData()
+	if !isolatedProfile {
+		moveOldData()
+		copyFormerData()
+	}
 	mygo.App.SetLanguages(appLanguage)
-	a.useUpdater()
+	if !isolatedProfile {
+		a.useUpdater()
+	}
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
+		if isolatedProfile {
+			a.settings.GlobalKeys = false
+			a.settings.UpdateChecks = false
+			a.settings.Volume = 0.08
+		}
 		a.sideFold()
 		netease.StartDiagLog(mygo.App.Version())
 		ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
@@ -497,7 +519,14 @@ func Run() error {
 			Hidden: a.startsHidden(),
 		})
 		a.setMenu()
-		a.boot()
+		if isolatedProfile {
+			// Signed out, whoever is signed in to the listener's Cloudy.
+			a.signedIn(nil)
+			quitWithParent()
+		} else {
+			a.boot()
+		}
+		a.syncAutomation()
 		a.applyGlobalKeys()
 		a.watchAltTab()
 		// The notch player is macOS's, over its menu bar: elsewhere it would
@@ -582,6 +611,7 @@ func Run() error {
 		}
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		a.stopAutomation()
 		a.closePrivateMessages()
 		a.quitting = true
 		keep()

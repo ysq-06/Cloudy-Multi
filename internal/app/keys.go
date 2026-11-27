@@ -47,7 +47,7 @@ func (a *app) applyGlobalKeys() {
 	}
 	a.keys.held, a.keys.taken = nil, 0
 	a.keys.bound = map[string]string{}
-	if !a.settings.GlobalKeys {
+	if isolatedProfile || !a.settings.GlobalKeys {
 		return
 	}
 	for _, k := range shortcutActions {

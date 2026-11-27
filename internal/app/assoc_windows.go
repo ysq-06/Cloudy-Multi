@@ -34,6 +34,9 @@ const canRegisterOpenWith = true
 // for a copy unpacked by hand. Choosing it as the default stays the
 // listener's, in the system's settings.
 func registerOpenWith() error {
+	if isolatedProfile {
+		return errors.New("测试配置不注册文件关联")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -69,6 +72,9 @@ func registerOpenWith() error {
 // MP3 or FLAC files: listed by itself, by its installer, or by Windows as
 // one chosen with 「选择其他应用」.
 func openWithRegistered() bool {
+	if isolatedProfile {
+		return false
+	}
 	exists := func(path string) bool {
 		k, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE)
 		if err != nil {
@@ -102,6 +108,9 @@ func openWithRegistered() bool {
 // extension's list, and Windows' note of the app. Being the default stays
 // the system's to change: Windows lets no app change that.
 func unregisterOpenWith() error {
+	if isolatedProfile {
+		return errors.New("测试配置不注册文件关联")
+	}
 	var first error
 	keep := func(err error) {
 		if err != nil && !errors.Is(err, registry.ErrNotExist) && first == nil {
