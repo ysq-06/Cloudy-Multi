@@ -70,7 +70,11 @@ try {
   const session = await tool("app_session", { action: "start", profile: "isolated" });
   assert.ok(session.connected && session.app.isolated && session.app.pid);
   console.log("Isolated Cloudy process:", session.app.pid, session.app.version, session.directory);
-  assert.equal((await state()).signed_in, false);
+  const first = await state();
+  assert.equal(first.signed_in, false);
+  // Silent and out of sight unless asked: hidden in the tray, muted.
+  assert.ok(first.windows.some(w => w.name === "main" && !w.visible), "isolated Cloudy should start hidden");
+  assert.equal(first.volume, 0);
   const bad = await call("tools/call", { name: "ui_input", arguments: { action: "click", point: { x: -5, y: 0 } } });
   assert.ok(bad.isError);
   const gear = r => r.nodes.find(n => n.label === "设置" && n.role === "button" && !n.offscreen);
@@ -141,6 +145,7 @@ try {
   await until(state, s => s.position_ms > 24000 && s.position_ms < 34000, "drag did not seek on the live progress bar");
   await app("set_volume", { volume: 0.04 });
   assert.equal((await state()).volume, 0.04);
+  await app("set_volume", { volume: 0 });
   await app("open_queue");
   assert.equal((await state()).queue_open, true);
   const nextSong = r => r.nodes.find(n => n.role === "button" && n.label === playing.queue[1].name && !n.offscreen);

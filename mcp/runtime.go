@@ -36,6 +36,7 @@ type appAction struct {
 	PositionMS *int64   `json:"position_ms,omitempty" jsonschema:"Target time for seek, in milliseconds"`
 	Volume     *float64 `json:"volume,omitempty" jsonschema:"Volume for set_volume, from 0 to 1"`
 	Enabled    *bool    `json:"enabled,omitempty" jsonschema:"Show or hide the desktop lyrics for set_desktop_lyrics"`
+	Focus      bool     `json:"focus,omitempty" jsonschema:"For show and restore: also bring the window to the front and take the keyboard. Off by default: the window shows without disturbing what the user works in"`
 	Index      *int     `json:"index,omitempty" jsonschema:"Zero-based position in app_state.queue for play_queue_item"`
 	Width      int      `json:"width,omitempty" jsonschema:"Content width for resize, in DIPs"`
 	Height     int      `json:"height,omitempty" jsonschema:"Content height for resize, in DIPs"`
@@ -90,7 +91,9 @@ type sessionInput struct {
 	Action     string `json:"action" jsonschema:"start (connect, launching Cloudy if needed), status, or stop"`
 	Profile    string `json:"profile,omitempty" jsonschema:"mine (default): your own Cloudy, signed in to your account; isolated: a fresh signed-out profile built from the worktree"`
 	Source     string `json:"source,omitempty" jsonschema:"When start must launch your Cloudy: installed (default) or worktree (build the configured worktree and run it on your data)"`
-	Background bool   `json:"background,omitempty" jsonschema:"Launch hidden in the tray, if start must launch Cloudy; tools work while it is hidden or minimized either way"`
+	Background bool   `json:"background,omitempty" jsonschema:"Launch hidden in the tray, if start must launch your Cloudy; tools work while it is hidden or minimized either way"`
+	Visible    bool   `json:"visible,omitempty" jsonschema:"Isolated profile: show its window; by default it starts hidden in the tray (its tray icon shows)"`
+	Audible    bool   `json:"audible,omitempty" jsonschema:"Isolated profile: play sound (volume 8%); by default it is muted (volume 0)"`
 }
 
 // appConn is a connection to a Cloudy's socket.
@@ -262,7 +265,7 @@ func (r *liveRuntime) session(ctx context.Context, in sessionInput) (map[string]
 	case "isolated":
 		r.testing = true
 		r.close()
-		if err := r.startIsolated(ctx); err != nil {
+		if err := r.startIsolated(ctx, in); err != nil {
 			return nil, err
 		}
 	default:
@@ -329,7 +332,7 @@ func (r *liveRuntime) startMine(ctx context.Context, in sessionInput) error {
 
 // startIsolated builds the worktree and runs it on a profile of its own,
 // signed out, beside the listener's Cloudy; it quits with this server.
-func (r *liveRuntime) startIsolated(ctx context.Context) error {
+func (r *liveRuntime) startIsolated(ctx context.Context, in sessionInput) error {
 	exe, err := r.cfg.buildCloudy(ctx)
 	if err != nil {
 		return err
@@ -351,10 +354,19 @@ func (r *liveRuntime) startIsolated(ctx context.Context) error {
 		return err
 	}
 	defer logFile.Close()
-	cmd := exec.Command(exe)
+	// Out of sight and silent unless asked: it runs beside what the user
+	// works in and listens to. Its tray icon shows.
+	var args []string
+	if !in.Visible {
+		args = append(args, "--hidden")
+	}
+	cmd := exec.Command(exe, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CLOUDY_MCP_PROFILE="+filepath.Join(dir, "profile"), "CLOUDY_MCP_SESSION="+id,
 		"CLOUDY_AUTOMATION_SOCKET="+socket, "CLOUDY_RESOURCES="+filepath.Join(r.cfg.root, "resources"))
+	if in.Audible {
+		cmd.Env = append(cmd.Env, "CLOUDY_MCP_AUDIBLE=1")
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err

@@ -66,6 +66,15 @@ func prepareIsolatedProfile() error {
 	return nil
 }
 
+// isolatedVolume is an isolated profile's: silent unless the MCP server
+// asked for sound, as tests run beside the listener's music.
+func isolatedVolume() float64 {
+	if os.Getenv("CLOUDY_MCP_AUDIBLE") == "1" {
+		return 0.08
+	}
+	return 0
+}
+
 // automationSocket is where Cloudy listens for the MCP server.
 func automationSocket() (string, error) {
 	if p := os.Getenv("CLOUDY_AUTOMATION_SOCKET"); p != "" {

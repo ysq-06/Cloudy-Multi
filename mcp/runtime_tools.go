@@ -15,7 +15,7 @@ import (
 
 func addRuntimeTools(server *mcp.Server, r *liveRuntime) {
 	type object = map[string]any
-	mcp.AddTool(server, &mcp.Tool{Name: "app_session", Description: "Connect to Cloudy. start connects to your own Cloudy, signed in to your account, launching it if it is not running (installed, or built from the worktree; hidden in the tray with background), or with profile isolated runs a fresh signed-out copy built from the worktree. Other tools connect to your Cloudy by themselves when no session was started. stop disconnects (and quits an isolated copy); status reports the connection."},
+	mcp.AddTool(server, &mcp.Tool{Name: "app_session", Description: "Connect to Cloudy. start connects to your own Cloudy, signed in to your account, launching it if it is not running (installed, or built from the worktree; hidden in the tray with background), or with profile isolated runs a fresh signed-out copy built from the worktree, hidden in the tray and muted unless visible or audible is set. Other tools connect to your Cloudy by themselves when no session was started. stop disconnects (and quits an isolated copy); status reports the connection."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in sessionInput) (*mcp.CallToolResult, object, error) {
 			report, err := r.session(ctx, in)
 			return nil, report, err
@@ -24,7 +24,7 @@ func addRuntimeTools(server *mcp.Server, r *liveRuntime) {
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, object, error) {
 			return runtimeState(ctx, r, runtimeCommand("state"))
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "app_action", Description: "Operate the connected Cloudy. Actions: navigate, back, forward, open_settings, close_settings, open_now_playing, close_now_playing, open_queue, open_mini, close_mini, set_desktop_lyrics, play_sample, play_files, play_queue_item, pause, resume, next, previous, seek, set_volume, show, hide, minimize, restore, resize. Returns live app state. After playing or seeking, poll app_state for the asynchronous result."},
+	mcp.AddTool(server, &mcp.Tool{Name: "app_action", Description: "Operate the connected Cloudy. Side effects outside the window: play_sample, play_files, play_queue_item, resume, next and previous make sound (and on your own Cloudy change its queue and listening history); open_mini and set_desktop_lyrics(enabled true) put windows on the desktop; show and restore show a window without focus unless focus is true. Actions: navigate, back, forward, open_settings, close_settings, open_now_playing, close_now_playing, open_queue, open_mini, close_mini, set_desktop_lyrics, play_sample, play_files, play_queue_item, pause, resume, next, previous, seek, set_volume, show, hide, minimize, restore, resize. Returns live app state. After playing or seeking, poll app_state for the asynchronous result."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in appAction) (*mcp.CallToolResult, object, error) {
 			switch in.Action {
 			case "", "hello", "state", "shutdown", "ui", "capture":
@@ -81,7 +81,7 @@ func addRuntimeTools(server *mcp.Server, r *liveRuntime) {
 			}
 			return nil, out, nil
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "ui_input", Description: "Send pointer, keyboard, text, or accessibility actions to a Cloudy window, as the mouse and keyboard would, without moving yours; it works while the window is hidden or minimized. Use ui_inspect to get element IDs and points."},
+	mcp.AddTool(server, &mcp.Tool{Name: "ui_input", Description: "Send pointer, keyboard, text, or accessibility actions to a Cloudy window, as the mouse and keyboard would, without moving yours; it works while the window is hidden or minimized. Controls do what they do for a person: play buttons make sound, 复制 menu items write the clipboard, 打开文件夹 opens Explorer, and on your own Cloudy likes, playlists, comments and messages change the account. Use ui_inspect to get element IDs and points."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in uiInput) (*mcp.CallToolResult, object, error) {
 			if in.Action == "inspect" {
 				return nil, nil, errors.New("use ui_inspect")

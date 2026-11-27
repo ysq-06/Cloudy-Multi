@@ -447,7 +447,7 @@ func Run() error {
 		if isolatedProfile {
 			a.settings.GlobalKeys = false
 			a.settings.UpdateChecks = false
-			a.settings.Volume = 0.08
+			a.settings.Volume = isolatedVolume()
 		}
 		a.sideFold()
 		netease.StartDiagLog(mygo.App.Version())

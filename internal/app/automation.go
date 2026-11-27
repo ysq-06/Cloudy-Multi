@@ -76,6 +76,9 @@ type automationRequest struct {
 	PositionMS *int64               `json:"position_ms,omitempty"`
 	Volume     *float64             `json:"volume,omitempty"`
 	Enabled    *bool                `json:"enabled,omitempty"`
+	// Focus brings a window shown or restored to the front, with the
+	// keyboard; without it, it shows behind what the listener works in.
+	Focus bool `json:"focus,omitempty"`
 	Index      *int                 `json:"index,omitempty"`
 	Width      int                  `json:"width,omitempty"`
 	Height     int                  `json:"height,omitempty"`
@@ -326,9 +329,15 @@ func (a *app) automationAction(req automationRequest) error {
 		}
 		switch req.Action {
 		case "show", "restore":
-			w.Restore()
-			w.Show()
-			w.Focus()
+			if req.Focus {
+				w.Restore()
+				w.Show()
+				w.Focus()
+			} else {
+				// Restored from the tray or the taskbar without taking the
+				// listener's keyboard or coming to the front.
+				w.ShowInactive()
+			}
 		case "hide":
 			w.Hide()
 		case "minimize":
