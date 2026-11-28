@@ -74,7 +74,7 @@ func (a *app) lyricDownloadDialog(c *ui.Context) {
 						if s.format == formats[1] {
 							i = 1
 						}
-						if a.segmented(c.Key("format"), &i, formats...) {
+						if a.segmentedNamed(c.Key("format"), "歌词文件格式", &i, formats...) {
 							s.format = formats[i]
 						}
 					})

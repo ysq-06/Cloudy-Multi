@@ -193,7 +193,7 @@ func TestLyricDownloadMenuOptions(t *testing.T) {
 				}
 			}
 			if tc.format == "srt" {
-				if err := chooseItem(tt, "歌词文件格式", "SRT"); err != nil {
+				if err := tt.Click("SRT"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -289,7 +289,7 @@ func TestLyricDownloadConditionalOptions(t *testing.T) {
 	song := netease.Track{ID: 7, Name: "song"}
 	a.openLyricDownload(song)
 	tt := ui.NewTester(func(c *ui.Context) { a.pal = paletteFor(c.Theme()); a.motion = motionOff; a.lyricDownloadDialog(c) }, 480, 560)
-	if err := chooseItem(tt, "歌词文件格式", "SRT"); err != nil {
+	if err := tt.Click("SRT"); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -473,7 +473,7 @@ func TestLyricDownloadDuringResize(t *testing.T) {
 		tt.Advance(60 * time.Millisecond)
 	}
 	tt.Advance(time.Second)
-	if err := chooseItem(tt, "歌词文件格式", "SRT"); err != nil {
+	if err := tt.Click("SRT"); err != nil {
 		t.Fatal(err)
 	}
 	old := chooseLyricFolder

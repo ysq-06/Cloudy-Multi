@@ -418,7 +418,7 @@ func (a *app) segmentedControl(c *ui.Context, selected *int, labels []string, ac
 	for i, l := range labels {
 		segs[i] = segment{label: l}
 	}
-	return a.segmentedOf(c, selected, segs, active, pick)
+	return a.segmentedOf(c, "", selected, segs, active, pick)
 }
 
 // segmentedIcons is a segmented control of icons, named by labels.
@@ -427,10 +427,20 @@ func (a *app) segmentedIcons(c *ui.Context, selected *int, icons []*ui.SVG, labe
 	for i, l := range labels {
 		segs[i] = segment{label: l, icon: icons[i]}
 	}
-	return a.segmentedOf(c, selected, segs, true, pick)
+	return a.segmentedOf(c, "", selected, segs, true, pick)
 }
 
-func (a *app) segmentedOf(c *ui.Context, selected *int, segs []segment, active bool, pick func(int)) bool {
+// segmentedNamed is a segmented control of words named as a whole, as
+// assistive technology reads it: 歌词文件格式 for LRC / SRT.
+func (a *app) segmentedNamed(c *ui.Context, name string, selected *int, labels ...string) bool {
+	segs := make([]segment, len(labels))
+	for i, l := range labels {
+		segs[i] = segment{label: l}
+	}
+	return a.segmentedOf(c, name, selected, segs, true, nil)
+}
+
+func (a *app) segmentedOf(c *ui.Context, name string, selected *int, segs []segment, active bool, pick func(int)) bool {
 	t := c.Theme()
 	const height, inset = segHeight, segInset
 	width := float32(0)
@@ -445,6 +455,9 @@ func (a *app) segmentedOf(c *ui.Context, selected *int, segs []segment, active b
 	track, capsule, press := segmentColors(t.Dark)
 	before := *selected
 	parts := ui.SegmentedBase(c, selected, len(segs))
+	if name != "" {
+		parts.Track.Label(name)
+	}
 	if pick != nil {
 		parts.Track.OnChange(func() { pick(*selected) })
 	}
