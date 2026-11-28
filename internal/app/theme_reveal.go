@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -62,9 +63,9 @@ func (a *app) revealFrame(c *ui.Context) {
 	case !r.applied.IsZero() && r.start.IsZero():
 		if c.Theme().Dark != r.dark {
 			r.start = now
-		} else if now.Sub(r.applied) > 400*time.Millisecond {
-			// The theme stayed as it was (跟随系统 on a system of the same
-			// theme): nothing to reveal.
+		} else if now.Sub(r.applied) > 150*time.Millisecond {
+			// The theme stayed as it was, though the source said otherwise:
+			// nothing to reveal.
 			a.reveal, r.old = nil, nil
 			return
 		}
@@ -91,6 +92,12 @@ func (r *themeReveal) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap
 		r.a.post(func() {
 			r.applied = time.Now()
 			r.apply()
+			// The theme changes as its source is set: one that stayed as it
+			// was (深色 and 跟随系统 on a dark desktop) reveals nothing, and
+			// the window as it was must not hold the window still.
+			if mygo.Theme.IsDark() == r.dark && r.a.reveal == r {
+				r.a.reveal, r.old = nil, nil
+			}
 		})
 		return
 	case r.start.IsZero():

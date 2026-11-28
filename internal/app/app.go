@@ -244,18 +244,18 @@ type app struct {
 	underTop, underBottom bool
 	barScrub              scrubState
 	npScrub               scrubState
-	glowColor             ui.Color   // the color of Now Playing's glow, from the cover's
-	menu                  paneMenu   // the menu open, if one is (ui_pane.go)
-	npPill                ui.Rect    // where the tab chosen is, in the row of tabs
-	barBox                ui.Rect    // where the player bar is, which Now Playing grows from
-	barSpot, npSpot       flightSpot // what stays as it grows, in the bar and in the view
-	npK                   float32    // how far Now Playing has opened, from 0 to 1
-	npCoverScale          float32    // how its cover stands, which the flight lands at
-	motion                int        // how much the app moves, in this frame
-	mk                    motionKit  // what the motion of the app keeps from frame to frame (motion_kit.go)
+	glowColor             ui.Color     // the color of Now Playing's glow, from the cover's
+	menu                  paneMenu     // the menu open, if one is (ui_pane.go)
+	npPill                ui.Rect      // where the tab chosen is, in the row of tabs
+	barBox                ui.Rect      // where the player bar is, which Now Playing grows from
+	barSpot, npSpot       flightSpot   // what stays as it grows, in the bar and in the view
+	npK                   float32      // how far Now Playing has opened, from 0 to 1
+	npCoverScale          float32      // how its cover stands, which the flight lands at
+	motion                int          // how much the app moves, in this frame
+	mk                    motionKit    // what the motion of the app keeps from frame to frame (motion_kit.go)
 	reveal                *themeReveal // light turning dark or back, revealed from the control (theme_reveal.go)
-	dialogScaling         bool       // the dialog being built grows in (scalingBody)
-	dialogFlying          bool       // the dialog being built flies out of what opened it, dialogFlyK of the way
+	dialogScaling         bool         // the dialog being built grows in (scalingBody)
+	dialogFlying          bool         // the dialog being built flies out of what opened it, dialogFlyK of the way
 	dialogFlyK            float32
 	playFlies             func(ui.Element)   // what hides the play button being built as it flies
 	pageDir               int                // the way the page last changed: 1 in, -1 back, 0 across
