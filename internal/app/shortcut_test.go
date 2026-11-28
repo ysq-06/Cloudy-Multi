@@ -27,6 +27,11 @@ func TestShortcutFromEvent(t *testing.T) {
 		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyP, Mods: ui.Shift}, "", false},
 		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyP}, "", false},
 		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyUnknown, Mods: ui.Ctrl}, "", false},
+		// The keypad's keys are their own (#93).
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.Key1, Mods: ui.Ctrl | ui.Alt}, "Ctrl+Alt+1", true},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.Key1, Keypad: true, Mods: ui.Ctrl | ui.Alt}, "Ctrl+Alt+Num1", true},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEqual, Keypad: true, Mods: ui.Ctrl}, "Ctrl+NumAdd", true},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeySlash, Keypad: true, Mods: ui.Alt}, "Alt+NumDiv", true},
 	}
 	for _, c := range cases {
 		got, ok := shortcutFromEvent(c.ev)
@@ -119,7 +124,7 @@ func TestShortcutEditorFromSettings(t *testing.T) {
 	a.openSettingsAt(settingsSystem)
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
-	if err := tt.Click("自定义"); err != nil {
+	if err := tt.Click("自定义…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -243,5 +248,20 @@ func TestShortcutTurnedOff(t *testing.T) {
 	a.setShortcutOff(act, false)
 	if key := a.keys.bound[act.id]; key != act.keys[0] {
 		t.Fatalf("on again, %s has %q, not its default", act.id, key)
+	}
+}
+
+// The keypad's keys show as 小键盘 and what they type, a cap each.
+func TestKeyLabelKeypad(t *testing.T) {
+	for acc, want := range map[string]string{
+		"Ctrl+Alt+Num1": "Ctrl+Alt+小键盘1",
+		"Ctrl+NumAdd":   "Ctrl+小键盘＋",
+		"Alt+NumDec":    "Alt+小键盘.",
+		"Ctrl+Alt+1":    "Ctrl+Alt+1",
+		"Ctrl+Left":     "Ctrl+←",
+	} {
+		if got := keyLabel(acc); got != want {
+			t.Errorf("keyLabel(%q) = %q, want %q", acc, got, want)
+		}
 	}
 }

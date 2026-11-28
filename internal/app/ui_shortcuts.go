@@ -272,8 +272,19 @@ var shortcutKeyNames = map[ui.Key]string{
 	ui.KeyF9: "F9", ui.KeyF10: "F10", ui.KeyF11: "F11", ui.KeyF12: "F12",
 }
 
+// keypadKeyNames name the keypad's keys as accelerators do: the system
+// tells them from the keys they type the same as (#93).
+var keypadKeyNames = map[ui.Key]string{
+	ui.Key0: "Num0", ui.Key1: "Num1", ui.Key2: "Num2", ui.Key3: "Num3", ui.Key4: "Num4",
+	ui.Key5: "Num5", ui.Key6: "Num6", ui.Key7: "Num7", ui.Key8: "Num8", ui.Key9: "Num9",
+	ui.KeyEqual: "NumAdd", ui.KeyMinus: "NumSub", ui.KeyPeriod: "NumDec", ui.KeySlash: "NumDiv",
+}
+
 func shortcutFromEvent(ev ui.InputEvent) (string, bool) {
 	name := shortcutKeyNames[ev.Key]
+	if n := keypadKeyNames[ev.Key]; ev.Keypad && n != "" {
+		name = n
+	}
 	if name == "" {
 		return "", false
 	}
@@ -301,11 +312,24 @@ func shortcutFromEvent(ev ui.InputEvent) (string, bool) {
 	return strings.Join(mods, "+") + "+" + name, true
 }
 
+// keypadLabels show the keypad's keys that are not digits.
+// The plus is the full-width one: keycaps splits a combination at "+".
+var keypadLabels = map[string]string{"NumAdd": "＋", "NumSub": "-", "NumMult": "*", "NumDiv": "/", "NumDec": "."}
+
 // keyLabel shows a combination as the settings and menus write keys: the
-// arrows as arrows, the rest as they are named.
+// arrows as arrows, the keypad's keys as 小键盘 and what they type, the
+// rest as they are named.
 func keyLabel(acc string) string {
 	parts := strings.Split(acc, "+")
 	for i, p := range parts {
+		if l := keypadLabels[p]; l != "" {
+			parts[i] = "小键盘" + l
+			continue
+		}
+		if len(p) == 4 && strings.HasPrefix(p, "Num") && p[3] >= '0' && p[3] <= '9' {
+			parts[i] = "小键盘" + p[3:]
+			continue
+		}
 		switch p {
 		case "Left":
 			parts[i] = "←"

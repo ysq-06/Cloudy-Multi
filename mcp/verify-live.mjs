@@ -70,6 +70,13 @@ try {
   const session = await tool("app_session", { action: "start", profile: "isolated" });
   assert.ok(session.connected && session.app.isolated && session.app.pid);
   console.log("Isolated Cloudy process:", session.app.pid, session.app.version, session.directory);
+  // The commands and pages come from Cloudy, so a newer one needs no new server.
+  const names = session.app.actions.map(x => x.name);
+  assert.ok(names.includes("next") && names.includes("open_song_recognition"), "hello did not list the commands: " + names);
+  assert.ok(session.app.actions.every(x => x.about), "a command came without a description");
+  assert.ok(session.app.pages.includes("home") && session.app.pages.includes("week"), "hello did not list the pages");
+  await assert.rejects(app("no_such_command"), /this Cloudy has: .*navigate/, "an unknown command was not refused with the list");
+  console.log("Commands and pages from Cloudy:", names.length, session.app.pages.length);
   const first = await state();
   assert.equal(first.signed_in, false);
   // Silent and out of sight unless asked: hidden in the tray, muted.
@@ -108,7 +115,19 @@ try {
     return visible.some(n => beforeScroll.has(n.id) && Math.abs(beforeScroll.get(n.id)-n.bounds[1]) > 25) ||
       [...beforeScroll.keys()].some(id => !visible.some(n => n.id === id));
   }, "scrolling did not move Settings content");
-  console.log("Settings scroll verified");
+  // A finger dragged down the page scrolls it back up, as on a
+  // touchscreen (the wheel left it at the end), and presses nothing on
+  // the way.
+  const beforeSwipe = await readNodes();
+  const swiped = new Map(visibleInside(beforeSwipe.nodes).map(n => [n.id, n.bounds[1]]));
+  await input("swipe", { path: [0.35, 0.45, 0.55, 0.65, 0.75].map(r => ({ x: x+w*0.55, y: y+h*r })) });
+  await until(readNodes, r => {
+    const visible = visibleInside(r.nodes);
+    return visible.some(n => swiped.has(n.id) && n.bounds[1]-swiped.get(n.id) > 25) ||
+      [...swiped.keys()].some(id => !visible.some(n => n.id === id));
+  }, "a finger swipe did not scroll Settings content");
+  assert.equal((await state()).settings, true, "the swipe left Settings");
+  console.log("Settings scroll and finger swipe verified");
 
   await app("navigate", { page: "downloads" });
   assert.equal((await state()).page, "downloads");
@@ -143,6 +162,10 @@ try {
   const [barX, barY, barW, barH] = progress(nowPlaying).bounds;
   await input("drag", { path: [0.23, 0.35, 0.5, 0.65].map(r => ({ x: barX+barW*r, y: barY+barH/2 })) });
   await until(state, s => s.position_ms > 24000 && s.position_ms < 34000, "drag did not seek on the live progress bar");
+  // A finger on the bar drags it as the mouse does, rather than scrolling.
+  await awake();
+  await input("swipe", { path: [0.6, 0.45, 0.3, 0.15].map(r => ({ x: barX+barW*r, y: barY+barH/2 })) });
+  await until(state, s => s.position_ms > 2000 && s.position_ms < 13000, "a finger swipe did not seek on the live progress bar");
   await app("set_volume", { volume: 0.04 });
   assert.equal((await state()).volume, 0.04);
   await app("set_volume", { volume: 0 });
@@ -155,7 +178,19 @@ try {
   await until(() => readNodes("复制文件路径"), menuItem, "queue right click did not open the context menu");
   await input("key", { key: "Escape" });
   await until(() => readNodes("复制文件路径"), r => !menuItem(r), "Escape did not close the context menu");
-  console.log("Live playback, pause, direct seek, pointer drag, volume and queue right-click verified");
+  // A finger held on the row opens the same menu, as press and hold
+  // right-clicks on a touchscreen.
+  // A right click within 300 ms of a menu closing only closes it (1.3.12),
+  // and a calm Now Playing (the finger lifted is the pointer gone) folds
+  // the queue away: wake it first.
+  await wait(400);
+  await awake();
+  const held = await until(() => readNodes(playing.queue[1].name), nextSong, "second song was not visible");
+  await input("long_press", { element: nextSong(held).id });
+  await until(() => readNodes("复制文件路径"), menuItem, "a long press on a queue row did not open the context menu");
+  await input("key", { key: "Escape" });
+  await until(() => readNodes("复制文件路径"), r => !menuItem(r), "Escape did not close the long-pressed menu");
+  console.log("Live playback, pause, direct seek, pointer and finger drag, volume, queue right-click and long press verified");
 
   const screenshot = await call("tools/call", { name: "ui_capture", arguments: { preview: true } });
   assert.ok(!screenshot.isError, screenshot.content?.[0]?.text);
@@ -179,6 +214,40 @@ try {
   await app("set_desktop_lyrics", { enabled: false });
   await until(state, s => !inWindow("lyrics")(s), "desktop lyrics window did not close");
   await app("close_now_playing");
+  // Out of sight, Now Playing folds away only as frames are drawn, one a
+  // read: until it is gone, its buttons lie over the top bar's (its full
+  // screen button over the settings button the background checks press).
+  await until(() => readNodes("全屏"), r => !r.nodes.some(n => n.label?.startsWith("全屏")), "Now Playing did not fold away");
+  // 听歌识曲 (Windows): its dialog opens and closes; recording is never started here.
+  if (process.platform === "win32") {
+    await app("open_song_recognition");
+    assert.equal((await state()).song_recognition, true);
+    await until(() => readNodes("开始识曲"), r => r.nodes.some(n => n.label === "开始识曲" && !n.offscreen), "song recognition dialog did not show its start button");
+    await app("close_song_recognition");
+    await until(state, s => !s.song_recognition, "song recognition dialog did not close");
+    console.log("Song recognition dialog verified");
+  }
+  // An album's 下载, and a batch's 下载 asking first how many of the songs
+  // are on the disk (#86); cancelling the dialog keeps the choice. Nothing
+  // is downloaded here.
+  {
+    const byLabel = (r, label) => r.nodes.find(n => n.label === label && !n.offscreen);
+    const barButton = (r, label) => r.nodes.find(n => n.label === label && n.parent === -1 && !n.offscreen);
+    await app("navigate", { page: "album", id: 74265645 });
+    const head = await until(() => readNodes("批量操作"), r => byLabel(r, "批量操作"), "album page did not show 批量操作", 20000);
+    assert.ok((await readNodes("下载")).nodes.some(n => n.role === "button" && ["下载", "下载中", "已下载"].includes(n.label) && n.parent !== -1), "album page has no 下载 button");
+    await input("click", { element: byLabel(head, "批量操作").id });
+    const all = await until(() => readNodes("全选"), r => barButton(r, "全选"), "batch bar did not show 全选");
+    await input("click", { element: barButton(all, "全选").id });
+    const bar = await until(() => readNodes("下载"), r => barButton(r, "下载"), "batch bar did not show 下载");
+    await input("click", { element: barButton(bar, "下载").id });
+    const dialog = await until(() => readNodes(""), r => byLabel(r, "下载选中的歌曲") && byLabel(r, "未下载"), "batch download did not ask first");
+    // Signed out, no song may download: then it only says so (知道了).
+    await input("click", { element: (byLabel(dialog, "取消") ?? byLabel(dialog, "知道了")).id });
+    await until(() => readNodes(""), r => barButton(r, "取消全选") && !byLabel(r, "下载选中的歌曲"), "cancelling the download dialog dropped the choice");
+    await input("click", { element: barButton(await readNodes("取消"), "取消").id });
+    console.log("Album download and batch download dialog verified");
+  }
   await app("open_mini");
   await until(state, s => inWindow("mini")(s) && inWindow("main", false)(s), "mini window did not replace the main window");
   const mini = await tool("ui_inspect", { window: "mini", limit: 80 });

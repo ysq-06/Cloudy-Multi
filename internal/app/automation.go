@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/recognition"
 )
 
 // Automation lets tools on this computer operate Cloudy as the listener
@@ -23,7 +25,33 @@ import (
 // on a socket only the listener's account can reach (automation_server.go),
 // always: there is no setting for it.
 
-const automationProtocol = 2
+const automationProtocol = 4
+
+// automationDriving counts the AI control requests being carried out:
+// what they do happens in the window as it is, out of sight too, and
+// brings no window to the front nor takes the keyboard (showMain), as a
+// person's same press would (opening Settings shows the main window).
+// The show and restore actions are how the AI brings one back.
+var automationDriving atomic.Int32
+
+// automationLast is when the last AI control request ended, in Unix
+// nanoseconds: what it set going finishes after it (a window posted to
+// show, an animation), still the AI's.
+var automationLast atomic.Int64
+
+// automationEnd ends a request automationDriving counted.
+func automationEnd() {
+	automationLast.Store(time.Now().UnixNano())
+	automationDriving.Add(-1)
+}
+
+// automationQuiet reports whether what the app does now is the AI's, a
+// request being carried out or one just ended: windows show behind what
+// the listener works in, taking no keyboard, and the main window and
+// the Mini window swap with no animation over the desktop.
+func automationQuiet() bool {
+	return automationDriving.Load() > 0 || time.Since(time.Unix(0, automationLast.Load())) < 2*time.Second
+}
 
 func init() {
 	// Input sent here moves no cursor on the screen, yet Now Playing calms
@@ -78,10 +106,13 @@ type automationRequest struct {
 	Enabled    *bool                `json:"enabled,omitempty"`
 	// Focus brings a window shown or restored to the front, with the
 	// keyboard; without it, it shows behind what the listener works in.
-	Focus bool `json:"focus,omitempty"`
-	Index      *int                 `json:"index,omitempty"`
-	Width      int                  `json:"width,omitempty"`
-	Height     int                  `json:"height,omitempty"`
+	Focus  bool `json:"focus,omitempty"`
+	Index  *int `json:"index,omitempty"`
+	Width  int  `json:"width,omitempty"`
+	Height int  `json:"height,omitempty"`
+	// Args holds what a command added after these fields takes, as its
+	// entry in automationActions says: the MCP server passes it on as is.
+	Args map[string]any `json:"args,omitempty"`
 }
 
 type automationResponse struct {
@@ -100,6 +131,10 @@ type automationApp struct {
 	PID      int    `json:"pid"`
 	Exe      string `json:"exe"`
 	Isolated bool   `json:"isolated"`
+	// Actions and Pages are the commands and pages this Cloudy offers, so
+	// that a server built before them can still offer them.
+	Actions []automationActionInfo `json:"actions"`
+	Pages   []string               `json:"pages"`
 }
 
 type automationTrack struct {
@@ -126,23 +161,27 @@ type automationState struct {
 	NowPlaying bool   `json:"now_playing"`
 	// NowPlayingCalm is Now Playing faded to its calm view after the
 	// pointer stood still: the first press only wakes it (np_calm.go).
-	NowPlayingCalm bool               `json:"now_playing_calm,omitempty"`
-	Settings       bool               `json:"settings"`
-	QueueOpen      bool               `json:"queue_open"`
-	SignedIn       bool               `json:"signed_in"`
-	User           string             `json:"user,omitempty"`
-	UserID         int64              `json:"user_id,omitempty"`
-	Playing        bool               `json:"playing"`
-	Loading        bool               `json:"loading"`
-	Ready          bool               `json:"ready"`
-	PositionMS     int64              `json:"position_ms"`
-	DurationMS     int64              `json:"duration_ms"`
-	Volume         float64            `json:"volume"`
-	Track          *automationTrack   `json:"track,omitempty"`
-	Queue          []automationTrack  `json:"queue"`
-	QueueCount     int                `json:"queue_count"`
-	PlaybackError  string             `json:"playback_error,omitempty"`
-	Windows        []automationWindow `json:"windows"`
+	NowPlayingCalm bool `json:"now_playing_calm,omitempty"`
+	Settings       bool `json:"settings"`
+	QueueOpen      bool `json:"queue_open"`
+	// SongRecognition is the 听歌识曲 dialog (Windows), Recognizing whether
+	// it is capturing or matching now.
+	SongRecognition bool               `json:"song_recognition"`
+	Recognizing     bool               `json:"recognizing,omitempty"`
+	SignedIn        bool               `json:"signed_in"`
+	User            string             `json:"user,omitempty"`
+	UserID          int64              `json:"user_id,omitempty"`
+	Playing         bool               `json:"playing"`
+	Loading         bool               `json:"loading"`
+	Ready           bool               `json:"ready"`
+	PositionMS      int64              `json:"position_ms"`
+	DurationMS      int64              `json:"duration_ms"`
+	Volume          float64            `json:"volume"`
+	Track           *automationTrack   `json:"track,omitempty"`
+	Queue           []automationTrack  `json:"queue"`
+	QueueCount      int                `json:"queue_count"`
+	PlaybackError   string             `json:"playback_error,omitempty"`
+	Windows         []automationWindow `json:"windows"`
 }
 
 var automationPages = [...]string{
@@ -181,7 +220,8 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 		case "hello":
 			resp.Protocol = automationProtocol
 			exe, _ := os.Executable()
-			resp.App = &automationApp{Name: mygo.App.Name(), Version: mygo.App.Version(), PID: os.Getpid(), Exe: exe, Isolated: isolatedProfile}
+			resp.App = &automationApp{Name: mygo.App.Name(), Version: mygo.App.Version(), PID: os.Getpid(), Exe: exe, Isolated: isolatedProfile,
+				Actions: automationActions, Pages: automationPageNames()}
 			err = nil
 		case "state":
 			err = nil
@@ -204,7 +244,9 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 			uiWin, err = a.automationWindow(req.Window)
 			return
 		default:
+			automationDriving.Add(1)
 			err = a.automationAction(req)
+			automationEnd()
 		}
 		if err == nil {
 			state := a.automationState()
@@ -213,7 +255,9 @@ func (a *app) automate(req automationRequest) (resp automationResponse, err erro
 	})
 	if uiWin != nil && err == nil {
 		var result mygo.AutomationResult
+		automationDriving.Add(1)
 		result, err = uiWin.Automate(req.UI)
+		automationEnd()
 		resp.UI = &result
 		if err == nil {
 			movedPointer(uiWin, result.Pointer)
@@ -279,6 +323,14 @@ func (a *app) automationAction(req automationRequest) error {
 		if req.Action == "open_queue" {
 			a.npPane = paneQueue
 		}
+	case "open_song_recognition":
+		if !recognition.Available {
+			return errors.New("song recognition is only on Windows")
+		}
+		a.settingsView.open = false
+		a.songRecognition.open = true
+	case "close_song_recognition":
+		a.closeSongRecognition()
 	case "close_now_playing":
 		a.nowPlaying = false
 	case "open_mini":
@@ -349,7 +401,7 @@ func (a *app) automationAction(req automationRequest) error {
 			w.SetContentSize(req.Width, req.Height)
 		}
 	default:
-		return fmt.Errorf("unknown application action %q", req.Action)
+		return fmt.Errorf("unknown application action %q; this Cloudy has: %s", req.Action, automationActionNames())
 	}
 	a.syncThumbs()
 	a.redraw()
@@ -389,6 +441,7 @@ func (a *app) automationState() automationState {
 		Page: page, PageID: a.route.id, Search: a.route.query, NowPlaying: a.nowPlaying,
 		NowPlayingCalm: a.nowPlaying && a.more.npCalm.calm,
 		Settings:       a.settingsView.open, QueueOpen: a.nowPlaying && a.npPane == paneQueue, SignedIn: a.profile != nil,
+		SongRecognition: a.songRecognition.open, Recognizing: a.songRecognition.cancel != nil,
 		Playing: a.pl.Playing(), Loading: a.pl.Loading(), Ready: a.pl.Ready(),
 		PositionMS: a.pl.Position().Milliseconds(), DurationMS: a.pl.Duration().Milliseconds(),
 		Volume: a.volume, PlaybackError: a.pl.Err(), QueueCount: len(queue), Queue: make([]automationTrack, 0, min(len(queue), 100)),

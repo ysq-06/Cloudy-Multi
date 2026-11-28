@@ -21,6 +21,9 @@ type Tags struct {
 	// ID is the NetEase song the file is, so that it is known again
 	// without the index.
 	ID int64
+	// Track and Disc are where the song sits in its album: its number,
+	// and the disc's; 0 where unknown, and then not written.
+	Track, Disc int
 }
 
 // WriteTags writes tags into the MP3 or FLAC file at path, in place of
@@ -155,6 +158,12 @@ func tagMP3(src []byte, t Tags) []byte {
 	text("TIT2", t.Title)
 	text("TPE1", t.Artist)
 	text("TALB", t.Album)
+	if t.Track > 0 {
+		text("TRCK", strconv.Itoa(t.Track))
+	}
+	if t.Disc > 0 {
+		text("TPOS", strconv.Itoa(t.Disc))
+	}
 	if t.ID > 0 {
 		// Latin-1, the description, the value.
 		frame(&frames, "TXXX", []byte("\x00NETEASE_ID\x00"+strconv.FormatInt(t.ID, 10)))
@@ -254,6 +263,12 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 	add("TITLE", t.Title)
 	add("ARTIST", t.Artist)
 	add("ALBUM", t.Album)
+	if t.Track > 0 {
+		add("TRACKNUMBER", strconv.Itoa(t.Track))
+	}
+	if t.Disc > 0 {
+		add("DISCNUMBER", strconv.Itoa(t.Disc))
+	}
 	add("LYRICS", t.Lyrics)
 	if t.ID > 0 {
 		add("NETEASE_ID", strconv.FormatInt(t.ID, 10))

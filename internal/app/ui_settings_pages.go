@@ -255,7 +255,7 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 			if s.LyricPerspective {
 				i = 1
 			}
-			if a.segmented(c.Key("lyric-layout"), &i, "滚动", "透视") {
+			if k.pick("lyric-layout", "歌词排版", &i, "滚动", "透视") {
 				s.LyricPerspective = i == 1
 				a.changed()
 			}
@@ -527,7 +527,7 @@ func (a *app) materialGroup(k *settingsKit) {
 						i = 2
 					}
 				}
-				if a.segmented(c.Key(key), &i, "默认", "液态玻璃", "毛玻璃") {
+				if k.pick(key, label, &i, "默认", "液态玻璃", "毛玻璃") {
 					if i == 0 {
 						leaveGlobal()
 					}
@@ -611,6 +611,9 @@ func (a *app) materialGroup(k *settingsKit) {
 		} else {
 			drawer(c, "material-parts", open, parts)
 		}
+		k.row("封面上的顶部遮罩", "在有封面的页面顶部铺一层淡淡的底色，让右上角的最小化、关闭按钮看得更清楚", func() {
+			k.toggle("top-veil", "封面上的顶部遮罩", &s.TopVeil, false, nil)
+		})
 		k.row("省电模式", "一键关闭玻璃、封面旋转、微光和动态背景；再关一次恢复原样", func() {
 			on := s.PowerSaver
 			if settingSwitch(c.Key("power-saver"), &on).Label("省电模式").Changed() {
@@ -634,7 +637,7 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 					i = k
 				}
 			}
-			if a.segmented(c.Key("motion"), &i, "完整", "精简", "关闭") {
+			if k.pick("motion", "界面动画", &i, "完整", "精简", "关闭") {
 				s.Motion = modes[i]
 				a.changed()
 			}

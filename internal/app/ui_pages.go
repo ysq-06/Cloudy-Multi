@@ -545,6 +545,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				}
 				ui.RichText(c, spans...).FontSize(14).SingleLine()
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					if tr.Explicit() {
+						explicitBadge(c, p.muted, p.bg, 13)
+					}
 					if !tr.Playable() {
 						ui.Text(c, "VIP").FontSize(9).FontWeight(800).TextColor(p.accent).Padding(0, 4).Radius(3).Border(1, p.accent.Alpha(0.6))
 					}
@@ -609,6 +612,12 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				})
 			}
 		}
+	}
+	// Come back to, the list shows where it was left, once its rows are
+	// there again (nav_keep.go).
+	if r := a.keepRow; r > 0 && r < rows {
+		a.trackList.ScrollTo(r, ui.Start)
+		a.keepRow = 0
 	}
 	// The header stays as the rows under it switch between the songs and
 	// the grid, those coming sliding in from the side of their button.

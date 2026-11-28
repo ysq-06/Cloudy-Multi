@@ -294,6 +294,11 @@ func readID3v2(b []byte, s *Song) {
 			}
 		case "TXXX":
 			readTXXX(body, s)
+		case "COMM", "COM":
+			// NetEase's own app's details of the song, in a comment.
+			if s.NeteaseID == 0 && len(body) > 4 {
+				s.NeteaseID = neteaseKeyID(id3Text(append([]byte{body[0]}, body[4:]...)))
+			}
 		case "APIC":
 			readAPIC(body, s)
 		case "PIC":
@@ -647,6 +652,12 @@ func readVorbisComment(b []byte, s *Song) {
 			s.Artist = first(s.Artist, value)
 		case "NETEASE_ID":
 			s.NeteaseID, _ = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		case "DESCRIPTION", "COMMENT":
+			// NetEase's own app's details of the song (#84). Cloudy's
+			// NETEASE_ID, wherever it comes, wins.
+			if id := neteaseKeyID(value); id > 0 && s.NeteaseID == 0 {
+				s.NeteaseID = id
+			}
 		case "TRACKNUMBER":
 			if s.Track == 0 {
 				s.Track = number(value)

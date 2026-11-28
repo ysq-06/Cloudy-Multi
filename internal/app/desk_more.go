@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -309,6 +310,12 @@ func (a *app) deskMoreView(c *ui.Context) {
 					a.deskToggle(c, "words", "逐字高亮", "唱到哪个字亮到哪个字", &s.DeskWords, false, lamp)
 					rule()
 					a.deskToggle(c, "hide", "停止播放时隐藏", "继续播放时自动出现", &s.DeskHideStopped, false, lamp)
+					if runtime.GOOS == "windows" {
+						// The same switch as the settings' 全屏时也显示: off, a
+						// game or a video full screen hides them (fullscreenInFront).
+						rule()
+						a.deskToggle(c, "over-fullscreen", "全屏时也显示", "关闭时，全屏游戏或视频会自动隐藏歌词", &s.DeskOverFullscreen, false, lamp)
+					}
 				})
 				a.deskGroup(c, "样式", func(func()) { a.deskStylePicks(c, lamp) })
 				a.deskGroup(c, "配色", func(func()) { a.deskSwatches(c, lamp) })

@@ -24,17 +24,40 @@ The app's state is read and changed on the main thread only, so it has no locks.
 
 MyGo is our fork, github.com/nya-owo/mygo, pinned by the `replace` in `go.mod`; the Windows taskbar thumbnail, tray, Windows 10 frame and update mirrors live there. Upstream egoist/mygo has moved far ahead: take single fixes from it by cherry-pick, don't merge it.
 
+## The interface
+
+Read `docs/ui.md` before changing how anything looks or moves: colors, panes and glass, corners, type, controls and motion, each marked as a rule (decided or tested) or as practice. In short:
+
+- Build from the helpers (`a.pal` / `paneInk`, `a.pane` / `a.dialogPane`, `iconButton`, `pillButton`, `primaryButton`, `segmentedControl`, `menuAction`, `a.say`) and the motion tokens (`motionHover`, `motionPress`, `motionPane`, `growOpen`, ...), not from raw colors, sizes or durations. A new look for something that has one needs the owner's yes.
+- Corners 8/14/20/26 (`TestCornersKeepToFour`); hovers take `motionHover` (`TestHoversTakeTheSet`).
+- Honor motion off / lite / full. Panes grow out of what opened them (`growFrom`, `pressedFrom`) and go back into it; content fades in over its skeleton (`loadedIn`); no page Exit.
+- Check it on screen in both themes, over Now Playing (`onDark`) and with glass off. "卡顿" means it trembles, jumps or pauses, not dropped frames: record motion and look frame by frame.
+
+## Settings rows
+
+The settings follow one design (decided 2026-11-28; mockup "Cloudy 设置页重设计方案"). Keep new settings to it rather than adding another look:
+
+- **A row is its name and one control**, 48 px high (`plainRow`). Nothing grey under the name: what a setting does is its `desc`, shown as the pointer rests on the name and while searching. Only a caution (`warn`) shows under it. How things stand ("已用 76 MB", "已加入") is the row's value, at its end (`stateRow`). Something that needs saying for a whole group goes in one `k.foot` line under its card. No ⓘ: a `tip` joins the name's tooltip.
+- **Three controls, no other kind on a row:**
+  - a switch, `k.toggle`;
+  - a value and its ⌄, no capsule round it: `k.choose` (a choice), `k.pick` (by index, where a segmented control would have been), `k.menu` (a value with actions, as a folder's path with 在资源管理器中打开 / 更改位置…);
+  - an action, its words with no capsule: `k.button` in the accent; `danger` greys it, red under the pointer; one that takes something away for good is `k.confirm`, which asks again. Adding to a list is a row of its own, `k.addRow` (+ and words in the accent).
+- A second control means a sub-row (`k.sub`), shown when it applies: 音效 is a switch, its 调节… a sub-row under it.
+- Sliders (`settingSlider`) and the colour dots of 背景色 stay: they are values that a menu can't hold.
+- Paths are a `k.menu` value of their last two names (`shortPath`); the whole path is in the row's tooltip.
+- Exceptions are the rich cards (`k.block`: account, about, support, feedback, backdrop and glass previews), which have their own layout.
+- Corners are 8, 14, 20 or 26 (`TestCornersKeepToFour`).
+
 ## AI control and the cloudy-dev MCP
 
-Cloudy can be operated by Claude Code and Codex through the `cloudy-dev` MCP server: `internal/app/automation.go` (requests, app commands, state) and `automation_server.go` (the socket `%TEMP%\cloudy-automation.sock`, isolated profiles), the framework's `Window.Automate` / `AutomationCapture`, and the server itself in `mcp/` (its own Go module). AI control has no setting: it is always on, as the owner asked. Don't add one.
+Cloudy can be operated by Claude Code and Codex through the `cloudy-dev` MCP server: `internal/app/automation.go` (requests, app commands, state), `automation_actions.go` (the commands offered) and `automation_server.go` (the socket `%TEMP%\cloudy-automation.sock`, isolated profiles), the framework's `Window.Automate` / `AutomationCapture`, and the server itself in `mcp/` (its own Go module). AI control has no setting: it is always on, as the owner asked. Don't add one.
 
-**Update the MCP with every change to the app.** When a change adds, removes or reshapes a page, a window, a pane, a player feature or anything else a person would operate or check, update the MCP in the same change:
+**Keep the MCP in step with the app, which mostly takes nothing.** `ui_inspect`, `ui_input` and `ui_capture` reach every page, button and dialog by its label, so most changes need no MCP work at all. Only:
 
-- `automation.go`: `automationPages` for a new page, `automationAction` for a new command, `automationState` for state worth reading back.
-- `mcp/`: the matching parameters and descriptions in `runtime.go` (`appAction`), `runtime_tools.go` and the instructions in `server.go`, and `mcp/README.md`.
-- When the request or response shape changes, bump `automationProtocol` on both sides.
-- Extend `mcp/verify-live.mjs` for what you added and run it (it uses an isolated, signed-out Cloudy).
-- Rebuild and reinstall the server: in `mcp/`, with `GOWORK=off`, `go build -trimpath -o "$env:LOCALAPPDATA\cloudy-dev-mcp\cloudy-dev-mcp.exe" .`. When the work moves to another worktree, point `-root` and `-gowork` of the registrations (Claude Code's user scope, `~/.codex/config.toml`) at it.
+- A command for what the interface does poorly or not at all (playback while the window is hidden, say): handle it in `automationAction` and list it in `automationActions` (`automation_actions.go`) with what it takes and what it does outside the window (sound, windows on the desktop, recording, the account). What it takes beyond the existing fields comes in `args`. A new page goes in `automationPages`, state worth reading back in `automationState`. The server learns commands and pages from hello: no server change, no rebuild. `TestAutomationActionsListed` keeps the list and the switch together.
+- Extend `mcp/verify-live.mjs` for a new command, page, window or dialog, and run it (it uses an isolated, signed-out Cloudy).
+- Bump `automationProtocol` on both sides only for a change an older server or app would misread: a field renamed, removed or changing meaning. Adding never bumps it.
+- Change `mcp/` only for the server's own tools and behaviour; then `node mcp/install.mjs` builds, installs and runs verify-live in one go. When the work moves to another worktree, point `-root` and `-gowork` of the registrations (Claude Code's user scope, `~/.codex/config.toml`) at it.
 
 ## Tests
 

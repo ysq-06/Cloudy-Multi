@@ -85,6 +85,21 @@ type AlbumProfile struct {
 	Songs   []Track `json:"-"`
 }
 
+// Explicit reports whether the album is explicit: as NetEase marks it, or
+// as a song of it is, where the album itself carries no mark, as older ones
+// don't (8 Mile: 0, fourteen of its sixteen songs marked).
+func (al *AlbumProfile) Explicit() bool {
+	if al.Album.Explicit() {
+		return true
+	}
+	for i := range al.Songs {
+		if al.Songs[i].Explicit() {
+			return true
+		}
+	}
+	return false
+}
+
 // ArtistNames joins the album's artists' names, as its credits read.
 func (al *AlbumProfile) ArtistNames() string {
 	return (&Track{Artists: al.Artists}).ArtistNames()

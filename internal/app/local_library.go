@@ -85,6 +85,7 @@ func (a *app) setLibrary(items []download.Item) {
 		tracks = append(tracks, tr)
 	}
 	a.lib.tracks = tracks
+	a.noteLocalFiles()
 }
 
 // scanLibraryLater reads the folders away from the window.
@@ -162,7 +163,7 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Size == info.Size() && it.At.Equal(info.ModTime()) {
+		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Size == info.Size() && it.At.Equal(info.ModTime()) {
 			it.Path = path
 			out = append(out, it)
 			continue
@@ -171,7 +172,7 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: info.Size(), At: info.ModTime(), Numbered: true})
+		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: info.Size(), At: info.ModTime(), Numbered: true, Keyed: true})
 	}
 	if progress != nil {
 		progress(len(paths), len(paths))

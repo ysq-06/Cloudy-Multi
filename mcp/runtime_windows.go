@@ -25,3 +25,16 @@ func startDetached(cmd *exec.Cmd) (*exec.Cmd, error) {
 	again.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess}
 	return again, again.Start()
 }
+
+// createNoWindow is CREATE_NO_WINDOW: a console program started with it
+// gets a console of its own that never shows.
+const createNoWindow = 0x08000000
+
+// quiet keeps a console program this server runs (go, git, tasklist) out
+// of sight: started from a server with no console, as Claude Code's and
+// Codex's are, each would open a console window of its own, which comes to
+// the front, takes the keyboard and goes as the program ends.
+func quiet(cmd *exec.Cmd) *exec.Cmd {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow, HideWindow: true}
+	return cmd
+}

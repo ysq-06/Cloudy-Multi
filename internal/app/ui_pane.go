@@ -524,16 +524,31 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 	}
 	ink := a.inkOn(false)
 	sel := ui.SelectBase(c, selected)
-	bg := ink.hover
-	if sel.Trigger.Hovered() {
-		bg = ink.press
+	if a.selectPlain {
+		// In the settings, a value and its ⌄, with no capsule round it:
+		// the rows there have three controls, not a capsule of each kind.
+		bg := ui.Transparent
+		if sel.Trigger.Hovered() {
+			bg = ink.hover
+		}
+		sel.Trigger.MinWidth(0).MaxWidth(320).Height(32).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(label).Tooltip(*selected).
+			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
+			font(ui.Text(c, *selected).FontSize(14).SingleLine().Shrink(1).MinWidth(0).TextColor(ink.muted), *selected)
+			needsTag(c, *selected)
+			ui.Icon(c, iconDown).Size(12, 12).Shrink(0).TextColor(ink.faint)
+		})
+	} else {
+		bg := ink.hover
+		if sel.Trigger.Hovered() {
+			bg = ink.press
+		}
+		sel.Trigger.MinWidth(112).MaxWidth(220).Height(32).PaddingX(14).Gap(8).Radius(999).Border(0.5, ink.line).AlignItems(ui.Center).FocusRing(false).Label(label).
+			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
+			font(ui.Text(c, *selected).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(ink.text), *selected)
+			needsTag(c, *selected)
+			ui.Icon(c, iconUpDown).Size(13, 13).Shrink(0).TextColor(ink.faint)
+		})
 	}
-	sel.Trigger.MinWidth(112).MaxWidth(220).Height(32).PaddingX(14).Gap(8).Radius(999).Border(0.5, ink.line).AlignItems(ui.Center).FocusRing(false).Label(label).
-		Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
-		font(ui.Text(c, *selected).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(ink.text), *selected)
-		needsTag(c, *selected)
-		ui.Icon(c, iconUpDown).Size(13, 13).Shrink(0).TextColor(ink.faint)
-	})
 	// The list grows out of the button, and goes back into it: the select
 	// builds it no more once it closes, so it goes as rows built where it
 	// was (growGhost).

@@ -227,7 +227,11 @@ func (a *app) supportWallDialog(c *ui.Context) {
 		ink := a.inkOn(false)
 		seated := a.supportWall().seated()
 		seats, next := supportSeats(seated)
-		panel.Width(940).TextColor(ink.text).Label("感谢墙")
+		// No wider than the window leaves: 940 across, it was cut off at
+		// both sides in the smallest window, 880 wide (#98). The hall's
+		// seats share what is left; the names keep three to a row.
+		winW, _ := c.Size()
+		panel.Width(min(940, winW-48)).TextColor(ink.text).Label("感谢墙")
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
 			ui.Row(c).Padding(30, 20, 20, 34).Gap(22).AlignItems(ui.Center).Children(func() {

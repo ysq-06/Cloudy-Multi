@@ -81,7 +81,7 @@ func (cfg settings) run(ctx context.Context, presets map[string]testPreset, name
 	runCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	pattern := "^(" + strings.Join(preset.tests, "|") + ")$"
-	cmd := exec.CommandContext(runCtx, cfg.goBinary, "test", "-mod=readonly", "-json", "-count=1", "-timeout=2m", "-run", pattern, preset.pkg)
+	cmd := quiet(exec.CommandContext(runCtx, cfg.goBinary, "test", "-mod=readonly", "-json", "-count=1", "-timeout=2m", "-run", pattern, preset.pkg))
 	cmd.Dir, cmd.Env = cfg.root, env
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	start := time.Now()

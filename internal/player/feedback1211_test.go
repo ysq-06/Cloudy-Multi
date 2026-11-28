@@ -28,8 +28,8 @@ func TestDownloadedSongPlaysFromItsFile(t *testing.T) {
 		return nil, errors.New("offline")
 	}
 	file := path
-	p := &Player{LocalFile: func(id int64) string {
-		if id == 42 {
+	p := &Player{LocalFile: func(t netease.Track) string {
+		if t.ID == 42 {
 			return file
 		}
 		return ""

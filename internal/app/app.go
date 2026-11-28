@@ -2,6 +2,7 @@ package app
 
 import (
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -185,6 +186,8 @@ type app struct {
 	suggestions  suggestState          // what the search field's query may be after
 	suggestShown suggestShown          // what the search field's popup showed last, as it goes
 
+	songRecognition recognitionView
+
 	nowPlaying  bool
 	npFull      bool       // Now Playing taking the whole screen
 	fullHintAt  time.Time  // when the bubble telling of F11 first showed in this run
@@ -253,42 +256,47 @@ type app struct {
 	dialogScaling         bool       // the dialog being built grows in (scalingBody)
 	dialogFlying          bool       // the dialog being built flies out of what opened it, dialogFlyK of the way
 	dialogFlyK            float32
-	playFlies             func(ui.Element) // what hides the play button being built as it flies
-	pageDir               int              // the way the page last changed: 1 in, -1 back, 0 across
-	feedback              feedbackState    // the message being written, in the settings
-	roam                  *roamer          // what deals the songs of styles
-	deskWin, miniWin      *mygo.Window     // the windows that float, once opened
-	splashed              bool             // the record has come in, as the app started
-	splashAt              time.Time        // when it started to
-	miniScrub             scrubState       // the progress of the mini window
-	morph                 floatMorph       // the player on its way to or from it
-	deskBtn               ui.Rect          // the player bar's button of the desktop lyrics, while it shows
-	deskFly               deskFlight       // the desktop lyrics on their way out of it or back
-	deskLineAt            ui.Rect          // where the desktop lyrics laid out their line last
-	deskStood             []deskStood      // where the standing lyrics laid out each character last
-	deskSlider            deskSlideState   // how far the desktop lyrics' long line has slid (desk_scroll.go)
-	desk                  deskState        // the desktop lyrics' unlock button, and what they keep out of the way of
-	sleep                 sleepState       // the timer that pauses the music
-	keys                  shortcutState    // the global keys and the menu keys
-	spin                  discState        // how far the bar's cover has turned
-	npPointer             bool             // the pointer is over Now Playing
-	headAt                ui.Rect          // where the cover of the page's header is
-	cameFrom              cardOrigin       // the card this page was opened from
-	restoreY              float32          // how far to scroll the page coming back
-	plView                plView           // how the playlist open is searched and sorted
-	headGone              float32          // how far the page's header has scrolled away
-	rowsRoute             route            // the page whose list last came in
-	rowsAt                time.Time        // when it started to
-	rowsPending           bool             // waiting for trackList's first layout
-	rowsWaited            time.Time        // since when
-	rowsStart, rowsCount  int              // the first song and count in the entrance batch
-	sideColor             ui.Color         // what the sidebar shows, as it eases
-	flight                coverFlight      // a cover on its way to the page it opens
-	heldRoute             route            // the page opened from a card
-	heldURL               string           // and the cover the card gave it
-	playSpot              ui.Rect          // where the play button last built is
-	backdropCache         backdropCache    // the backdrop of Now Playing, as last painted
-	pageGlass             pageGlass        // the cover the cover backgrounds show, as it changes
+	playFlies             func(ui.Element)   // what hides the play button being built as it flies
+	pageDir               int                // the way the page last changed: 1 in, -1 back, 0 across
+	feedback              feedbackState      // the message being written, in the settings
+	roam                  *roamer            // what deals the songs of styles
+	deskWin, miniWin      *mygo.Window       // the windows that float, once opened
+	splashed              bool               // the record has come in, as the app started
+	splashAt              time.Time          // when it started to
+	miniScrub             scrubState         // the progress of the mini window
+	morph                 floatMorph         // the player on its way to or from it
+	deskBtn               ui.Rect            // the player bar's button of the desktop lyrics, while it shows
+	deskFly               deskFlight         // the desktop lyrics on their way out of it or back
+	deskLineAt            ui.Rect            // where the desktop lyrics laid out their line last
+	deskStood             []deskStood        // where the standing lyrics laid out each character last
+	deskSlider            deskSlideState     // how far the desktop lyrics' long line has slid (desk_scroll.go)
+	desk                  deskState          // the desktop lyrics' unlock button, and what they keep out of the way of
+	sleep                 sleepState         // the timer that pauses the music
+	keys                  shortcutState      // the global keys and the menu keys
+	spin                  discState          // how far the bar's cover has turned
+	npPointer             bool               // the pointer is over Now Playing
+	headAt                ui.Rect            // where the cover of the page's header is
+	cameFrom              cardOrigin         // the card this page was opened from
+	restoreY              float32            // how far to scroll the page coming back
+	keeps                 []pageKeep         // how the pages back and forward were left (nav_keep.go)
+	keepRow               int                // the row of trackList to show at the top, coming back, or 0
+	dlLayout              downloadLayoutView // the settings' rows of how downloads are laid out
+	selectPlain           bool               // paneSelect is a value and its ⌄, as the settings' rows have it
+	localFiles            atomic.Value       // the listener's files the player plays songs from (local_match.go)
+	plView                plView             // how the playlist open is searched and sorted
+	headGone              float32            // how far the page's header has scrolled away
+	rowsRoute             route              // the page whose list last came in
+	rowsAt                time.Time          // when it started to
+	rowsPending           bool               // waiting for trackList's first layout
+	rowsWaited            time.Time          // since when
+	rowsStart, rowsCount  int                // the first song and count in the entrance batch
+	sideColor             ui.Color           // what the sidebar shows, as it eases
+	flight                coverFlight        // a cover on its way to the page it opens
+	heldRoute             route              // the page opened from a card
+	heldURL               string             // and the cover the card gave it
+	playSpot              ui.Rect            // where the play button last built is
+	backdropCache         backdropCache      // the backdrop of Now Playing, as last painted
+	pageGlass             pageGlass          // the cover the cover backgrounds show, as it changes
 	windowMaterial        mygo.Vibrancy
 	npArt                 *artwork     // the cover whose colors Now Playing shows
 	npCoverState          coverState   // the cover of Now Playing, as it is tilted and flicked
@@ -389,6 +397,10 @@ func (a *app) redraw() {
 var shotHook func(a *app)
 
 func (a *app) showMain() {
+	if automationQuiet() {
+		// The AI's press, which leaves the window where it is.
+		return
+	}
 	if a.win != nil {
 		if a.win.IsMinimized() {
 			a.win.Restore()
@@ -476,7 +488,7 @@ func Run() error {
 		a.pl.Cache = newSongCache(a.settings.CacheFolder, a.settings.CacheMB)
 		a.pl.Loud = openLoudness()
 		go player.DropStreamSpools()
-		a.pl.LocalFile = a.downloadedFile
+		a.pl.LocalFile = a.localFileFor
 		a.noteDownloadsAtStart()
 		a.pl.Listened = func(t netease.Track, played time.Duration, ended bool) {
 			a.listened(t, played, ended)
@@ -564,6 +576,7 @@ func Run() error {
 		a.listenForDrops()
 		a.watchQuiet()
 		a.loadLibraryLater()
+		a.scanDownloadsSoon()
 		a.applyTray()
 		a.applyDeskLyrics()
 		mygo.Screen.OnDisplaysChanged(func() { a.post(a.refitFloats) })
@@ -612,6 +625,7 @@ func Run() error {
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.stopAutomation()
+		a.closeSongRecognition()
 		a.closePrivateMessages()
 		a.quitting = true
 		keep()
@@ -621,6 +635,7 @@ func Run() error {
 	// at every start (a viewer, 1.3.2).
 	mygo.App.OnQuit(func() {
 		if !a.quitting {
+			a.closeSongRecognition()
 			a.closePrivateMessages()
 			a.quitting = true
 			keep()

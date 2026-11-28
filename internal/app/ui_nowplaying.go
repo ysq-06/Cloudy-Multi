@@ -380,7 +380,15 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 					if a.npTitleFlying() {
 						title.Opacity(0)
 					}
-					a.artistLinks(c, tr, white.Alpha(0.6), white, true).FontSize(15).SingleLine()
+					if !tr.Explicit() {
+						a.artistLinks(c, tr, white.Alpha(0.6), white, true).FontSize(15).SingleLine()
+						return
+					}
+					// Its E before the singers (#87), not by the title, which flies.
+					ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+						explicitBadge(c, white.Alpha(0.6), ui.RGB(28, 28, 32), 14)
+						a.artistLinks(c, tr, white.Alpha(0.6), white, true).FontSize(15).SingleLine().Shrink(1).MinWidth(0)
+					})
 				}
 				actions := func(size float32) {
 					a.likeCountButton(c.Key("like"), tr, size, white.Alpha(0.7))
@@ -458,7 +466,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 							// An episode's speed, where a song shows its quality.
 							a.speedButton(c)
 						} else {
-							qualityBadge(c, pl.Stream())
+							a.qualityBadge(c)
 						}
 						ui.Spacer(c)
 						status := "-" + clock(pl.Duration()-pl.Position())
@@ -739,20 +747,44 @@ func (a *app) radioChip(c *ui.Context, name string) {
 	}
 }
 
-// qualityBadge marks a lossless stream, as it plays.
-func qualityBadge(c *ui.Context, st *netease.Stream) {
-	if st == nil || !netease.Lossless(st.Level) {
+// qualityTier is the quality a stream plays at, as the badge under the
+// progress names it, and the badge's color: "" for one under lossless, or a
+// lossless one not yet decoded far enough to tell. NetEase serves a better
+// file than its level says: asked for Hi-Res, it answered "lossless" for
+// every song of a listener's cache, a third of them 24-bit or 96 kHz, where
+// its own lossless goes to 48 kHz/16-bit at most; and a FLAC of the
+// listener's own is "lossless" by its name. So the file decides too: past
+// 48 kHz or 16 bits, Hi-Res. 超清母带 only NetEase can say (1.4.1-test.11).
+func qualityTier(st *netease.Stream, rate, bits int) (string, ui.Color) {
+	if st == nil {
+		return "", ui.Color{}
+	}
+	switch {
+	case st.Level == "jymaster":
+		return "超清母带", ui.Hex("#d8b4ff")
+	case st.Level == "hires" || bits == 1:
+		return "Hi-Res", ui.Hex("#ffb86b")
+	case !netease.Lossless(st.Level) || rate <= 0:
+		return "", ui.Color{}
+	case bits >= 24 || rate > 48000:
+		return "Hi-Res", ui.Hex("#ffb86b")
+	}
+	return "无损", ui.Hex("#f5d58a")
+}
+
+// qualityBadge marks a lossless stream, Hi-Res or 超清母带, as it plays. It
+// is as tall as the row of times it sits in: taller, its top was cut off
+// as the row folded open again after Now Playing calmed (1.4.1-test.10).
+func (a *app) qualityBadge(c *ui.Context) {
+	rate, bits := a.pl.SourceFormat()
+	label, ink := qualityTier(a.pl.Stream(), rate, bits)
+	if label == "" {
 		return
 	}
-	label := "无损"
-	switch st.Level {
-	case "hires":
-		label = "Hi-Res"
-	case "jymaster":
-		label = "超清母带"
-	}
-	ui.Text(c, label).FontSize(9.5).FontWeight(800).LetterSpacing(0.6).TextColor(ui.Hex("#f5d58a")).
-		Padding(1, 6).Radius(4).Border(1, ui.Hex("#f5d58a").Alpha(0.55))
+	ui.Box(c.Key("quality-badge")).Height(16).Padding(0, 6).Radius(4).Center().Border(1, ink.Alpha(0.55)).
+		Label("音质：" + label).Children(func() {
+		ui.Text(c, label).FontSize(9.5).FontWeight(800).LetterSpacing(0.6).TextColor(ink).SingleLine()
+	})
 }
 
 // stageBar is the slim bar along the foot of the stage: what plays, where

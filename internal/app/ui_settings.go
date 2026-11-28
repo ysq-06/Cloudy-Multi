@@ -455,9 +455,13 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	c, ink := k.c, k.ink
 	line := ink.line.Alpha(0.75)
-	said := r.desc != "" && (r.warn || r.keep || k.searching)
+	// Under its name only a caution, or anything while searching, where it
+	// may be what was found. How things stand is its value, at its end
+	// (keep); what it is, said as the pointer rests on its name.
+	said := r.desc != "" && (r.warn || k.searching)
+	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
-	row.Padding(6, 14, 6, 16).Gap(16).AlignItems(ui.Center).MinHeight(46).
+	row.Padding(4, 12, 4, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			rowLit(p, b, r.opens)
 			if !first {
@@ -472,17 +476,18 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 						label.TextColor(ink.muted)
 					}
 					// Said as the pointer rests on its name, not anywhere on
-					// the row.
-					if r.desc != "" && !said {
-						label.Tooltip(r.desc)
+					// the row; its ⓘ's words too, which has no ⓘ any more.
+					tip := r.tip
+					if r.desc != "" && !said && !state {
+						tip = strings.TrimSpace(r.desc + "\n" + r.tip)
+					}
+					if tip != "" {
+						label.Tooltip(tip)
 					}
 					if r.badge != "" {
 						ui.Box(c).Height(20).PaddingX(8).Radius(999).Center().Shrink(0).Background(ink.hover).Children(func() {
 							ui.Text(c, r.badge).FontSize(11).FontWeight(600).TextColor(ink.muted)
 						})
-					}
-					if r.tip != "" {
-						infoTip(c, r.tip, ink)
 					}
 				})
 				if said {
@@ -493,7 +498,12 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 					ui.Text(c, r.desc).FontSize(12).TextColor(color).LineHeight(1.4)
 				}
 			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(control)
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				if state {
+					ui.Text(c, r.desc).FontSize(14).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.desc)
+				}
+				control()
+			})
 		})
 }
 
@@ -517,14 +527,129 @@ func (k *settingsKit) block(words string, fn func()) {
 	fn()
 }
 
-// button is a button of the settings: a capsule as the app's others are,
-// red when it deletes what it names.
+// button is an action of the settings: its words, with no capsule round
+// them, in the accent; grey, red under the pointer, for one that takes
+// something away (danger). A row has one control: a switch, a value with
+// its ⌄ (choose, menu) or this.
 func (k *settingsKit) button(key any, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
-	b := settingButton(k.c.Key(key), k.ink, label, icon, disabled, danger)
+	b := settingAction(k.c.Key(key), k.ink, k.a.pal.accent, label, icon, disabled, danger)
 	if b.Clicked() {
 		k.a.pressedFrom(b, 14) // what it opens flies out of it
 	}
 	return b
+}
+
+// settingAction is an action of the settings' rows (settingsKit.button).
+func settingAction(c *ui.Context, ink paneInk, accent ui.Color, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
+	b := ui.ButtonBase(c).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
+		FocusRing(false).Label(label).Disabled(disabled)
+	hot := b.Hovered() && !disabled
+	bg, fg := ui.Transparent, accent
+	if danger {
+		fg = ink.muted
+		if hot {
+			fg = dangerColor
+		}
+	}
+	if hot {
+		bg = ink.hover
+	}
+	b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(b.AnimateColor("fg", fg, motionHover))
+	if disabled {
+		b.Opacity(0.4)
+	}
+	b.Children(func() {
+		if icon == iconPlus {
+			ui.Icon(c, icon).Size(13, 13)
+		}
+		ui.Text(c, label).FontSize(14).FontWeight(500).SingleLine()
+	})
+	return b
+}
+
+// pick is choose by index, for what a segmented control was in the
+// settings' rows: a value and its ⌄ like the others. It reports a change.
+func (k *settingsKit) pick(key, label string, i *int, labels ...string) bool {
+	changed := false
+	k.choose(key, label, labels[*i], labels, func(j int) {
+		if j != *i {
+			*i, changed = j, true
+		}
+	})
+	return changed
+}
+
+// menu is a value with what can be done with it, as a folder's path: its
+// ⌄ opens the actions, run with the one chosen.
+func (k *settingsKit) menu(key, label, value string, actions []string, run func(i int)) {
+	shown := value
+	k.a.selectPlain = true
+	changed := k.a.paneSelect(k.c.Key(key), label, &shown, actions)
+	k.a.selectPlain = false
+	if !changed {
+		return
+	}
+	for i, act := range actions {
+		if act == shown {
+			run(i)
+		}
+	}
+}
+
+// confirm is an action that takes something away for good, as 清除: asked
+// once, it asks again, red, for a few seconds, and does it only then.
+func (k *settingsKit) confirm(key, label string, disabled bool, run func()) {
+	v := &k.a.settingsView
+	asking := v.confirming == key && time.Since(v.confirmAt) < 4*time.Second
+	words, ink := label, k.ink
+	if asking {
+		words = "确认" + label
+		ink.muted = dangerColor
+	}
+	b := settingAction(k.c.Key(key), ink, k.a.pal.accent, words, nil, disabled, true)
+	if !b.Clicked() {
+		return
+	}
+	if asking {
+		v.confirming = ""
+		run()
+		return
+	}
+	v.confirming, v.confirmAt = key, time.Now()
+	a := k.a
+	time.AfterFunc(4*time.Second, func() { a.post(a.redraw) })
+}
+
+// addRow is a row that adds to the list over it, all of it a button: a +
+// and its words in the accent, at the start of the line.
+func (k *settingsKit) addRow(key, label string, run func()) {
+	if !k.match(label) {
+		return
+	}
+	if k.probe {
+		k.hits++
+		return
+	}
+	c, ink, accent := k.c, k.ink, k.a.pal.accent
+	first := k.rows == 0
+	k.rows++
+	line := ink.line.Alpha(0.75)
+	b := ui.ButtonBase(c.Key(key)).Padding(4, 12, 4, 16).Gap(8).MinHeight(48).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
+	hot := b.Hovered()
+	b.Draw(func(p *ui.Painter, r ui.Rect) {
+		if hot {
+			p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 2, W: r.W - 8, H: r.H - 4}, ink.hover, 8)
+		}
+		if !first {
+			p.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 16, H: 1}, line, 0)
+		}
+	}).TextColor(accent).Children(func() {
+		ui.Icon(c, iconPlus).Size(14, 14).Shrink(0)
+		ui.Text(c, label).FontSize(14).FontWeight(500)
+	})
+	if b.Clicked() {
+		run()
+	}
 }
 
 func settingButton(c *ui.Context, ink paneInk, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
@@ -558,7 +683,10 @@ func settingButton(c *ui.Context, ink paneInk, label string, icon *ui.SVG, disab
 // choose is a select of a setting among labels, calling pick with the one
 // chosen.
 func (k *settingsKit) choose(key, label, chosen string, labels []string, pick func(i int)) {
-	if k.a.paneSelect(k.c.Key(key), label, &chosen, labels) {
+	k.a.selectPlain = true
+	changed := k.a.paneSelect(k.c.Key(key), label, &chosen, labels)
+	k.a.selectPlain = false
+	if changed {
 		for i, l := range labels {
 			if l == chosen {
 				pick(i)
@@ -790,12 +918,14 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 			desc = "当前：" + a.presetLabel()
 		}
 		k.stateRow("音效", desc, func() {
+			if settingSwitch(c.Key("effects-on"), &s.Effects.On).Label("开启音效").Changed() {
+				a.effectsChanged()
+			}
+		})
+		k.sub("均衡器与预设", "", true, func() {
 			if b := k.button("effects-open", "调节…", nil, false, false); b.Clicked() {
 				a.growFrom("effects", b, 14)
 				a.openEffects()
-			}
-			if settingSwitch(c.Key("effects-on"), &s.Effects.On).Label("开启音效").Changed() {
-				a.effectsChanged()
 			}
 		})
 		a.outputRow(c, k.row)
@@ -847,7 +977,7 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 					i = k
 				}
 			}
-			if a.segmented(c.Key("appearance"), &i, "跟随系统", "浅色", "深色") {
+			if k.pick("appearance", "外观", &i, "跟随系统", "浅色", "深色") {
 				s.Appearance = modes[i]
 				a.changed()
 			}
@@ -923,7 +1053,7 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 }
 
 func (a *app) settingsStoragePage(k *settingsKit) {
-	c, ink, s := k.c, k.ink, &a.settings
+	s := &a.settings
 	k.group("下载", func() {
 		k.row("下载音质", "可以和播放音质不同；无损、Hi-Res 与超清母带占用的空间大得多", func() {
 			labels := make([]string, len(downloadLevels))
@@ -940,47 +1070,33 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			})
 		})
 		folder := a.downloadFolder()
-		k.block("下载文件夹 路径 位置 "+folder, func() {
-			first := k.rows == 1
-			line := ink.line
-			ui.Row(c).Padding(11, 20).Gap(20).AlignItems(ui.Center).MinHeight(62).
-				Draw(func(p *ui.Painter, b ui.Rect) {
-					if !first {
-						p.Fill(ui.Rect{X: b.X + 20, Y: b.Y, W: b.W - 40, H: 1}, line, 0)
-					}
-				}).
-				Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "下载文件夹").FontSize(14).FontWeight(500)
-							infoTip(c, "歌曲会写入歌名、歌手、封面和歌词", ink)
-						})
-						ui.Text(c, folder).FontSize(12).Font("Cascadia Mono, Consolas, monospace").TextColor(ink.muted).SingleLine()
-					})
-					if k.button("download-browse", "更改…", nil, false, false).Clicked() {
-						a.pickDownloadFolder()
-					}
-					if k.button("download-open", "打开", iconExternal, false, false).Clicked() {
-						a.openDownloadFolder()
-					}
-				})
-		})
-	})
-	k.group("本地音乐", func() {
-		for _, dir := range s.LocalFolders {
-			k.stateRow(filepath.Base(dir), dir, func() {
-				if k.button("local-open-"+dir, "打开", iconExternal, false, false).Clicked() {
-					mygo.Shell.OpenPath(dir)
-				}
-				if k.button("local-remove-"+dir, "移除", nil, false, true).Clicked() {
-					a.removeLibraryFolder(dir)
+		k.row("存放位置", "下载文件夹："+folder+"\n歌曲会写入歌名、歌手、封面和歌词", func() {
+			k.menu("download-folder", "下载文件夹", shortPath(folder), []string{"在资源管理器中打开", "更改位置…"}, func(i int) {
+				if i == 0 {
+					a.openDownloadFolder()
+				} else {
+					a.pickDownloadFolder()
 				}
 			})
+		})
+		a.downloadLayoutRows(k)
+	})
+	k.foot(a.downloadLayoutFoot())
+	k.group("本地音乐", func() {
+		for _, dir := range s.LocalFolders {
+			k.row(filepath.Base(dir), dir, func() {
+				k.menu("local-"+dir, filepath.Base(dir), shortPath(dir), []string{"在资源管理器中打开", "从本地音乐移除"}, func(i int) {
+					if i == 0 {
+						mygo.Shell.OpenPath(dir)
+					} else {
+						a.removeLibraryFolder(dir)
+					}
+				})
+			})
 		}
-		k.row("添加文件夹", "读取文件夹和子文件夹里支持的音频，显示在「本地音乐」，文件夹有变化时自动更新", func() {
-			if k.button("local-add", "添加…", iconPlus, false, false).Clicked() {
-				a.pickLibraryFolder()
-			}
+		k.addRow("local-add", "添加文件夹", a.pickLibraryFolder)
+		k.row("优先播放本地同名歌曲", "在线歌曲和本地音乐、下载文件夹里的文件歌名、歌手相同且时长相差 2 秒以内时，直接播放本地文件。网易云客户端下载的文件不用打开也能认出", func() {
+			k.toggle("prefer-local", "优先播放本地同名歌曲", &s.PreferLocal, false, a.noteLocalFiles)
 		})
 		if canRegisterOpenWith {
 			if a.openWithOn == nil {
@@ -988,33 +1104,40 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 				a.openWithOn = &on
 			}
 			k.row("用 Cloudy 打开音乐文件", "加入 MP3、FLAC 的「打开方式」；要设为默认播放器，请在系统的默认应用设置里选择 Cloudy", func() {
+				value, first := "未加入", "加入打开方式"
 				if *a.openWithOn {
-					if k.button("open-with-remove", "从打开方式移除", nil, false, false).Clicked() {
+					value, first = "已加入", "从打开方式移除"
+				}
+				k.menu("open-with", "用 Cloudy 打开音乐文件", value, []string{first, "系统默认应用设置"}, func(i int) {
+					switch {
+					case i == 1:
+						mygo.Shell.OpenExternal("ms-settings:defaultapps")
+						return
+					case *a.openWithOn:
 						if err := unregisterOpenWith(); err != nil {
 							a.toast = "移除失败：" + err.Error()
 						} else {
 							a.toast = "已移除；如果 Cloudy 是默认播放器，请在系统的默认应用设置里换一个"
 						}
-						on := openWithRegistered()
-						a.openWithOn = &on
-					}
-				} else if k.button("open-with", "添加到打开方式", nil, false, false).Clicked() {
-					if err := registerOpenWith(); err != nil {
-						a.toast = "添加失败：" + err.Error()
-					} else {
-						a.toast = "已添加：在音乐文件上右键「打开方式」就能选择 Cloudy"
+					default:
+						if err := registerOpenWith(); err != nil {
+							a.toast = "添加失败：" + err.Error()
+						} else {
+							a.toast = "已添加：在音乐文件上右键「打开方式」就能选择 Cloudy"
+						}
 					}
 					on := openWithRegistered()
 					a.openWithOn = &on
-				}
-				if k.button("default-apps", "默认应用设置", iconExternal, false, false).Clicked() {
-					mygo.Shell.OpenExternal("ms-settings:defaultapps")
-				}
+				})
 			})
 		}
 	})
 	k.group("缓存", func() {
-		k.stateRow("歌曲缓存", "听过的歌保存在本机，再听不用等也不耗流量；"+a.cacheUsage(), func() {
+		k.cacheMeter("song-cache", "歌曲", a.cacheUsed, s.CacheMB, k.a.pal.accent, a.clearCache)
+		if a.art.disk != nil {
+			k.cacheMeter("other-cache", "图片", a.otherUsed, s.OtherCacheMB, k.ink.muted, a.clearOtherCache)
+		}
+		k.row("歌曲缓存上限", "听过的歌保存在本机，再听不用等也不耗流量；满了先删最久没听的", func() {
 			labels := make([]string, len(cacheLimits))
 			chosen := cacheLimits[2].label
 			for i, l := range cacheLimits {
@@ -1023,14 +1146,14 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 					chosen = l.label
 				}
 			}
-			k.choose("cache", "歌曲缓存", chosen, labels, func(i int) {
+			k.choose("cache", "歌曲缓存上限", chosen, labels, func(i int) {
 				s.CacheMB = cacheLimits[i].mb
 				a.changed()
 				a.applyCacheLimit()
 			})
 		})
 		if a.art.disk != nil {
-			k.stateRow("其他缓存", "专辑封面、头像等图片保存在本机，翻页和下次启动时不用重新下载；"+usage(a.otherUsed), func() {
+			k.row("图片缓存上限", "专辑封面、头像等图片保存在本机，翻页和下次启动时不用重新下载", func() {
 				labels := make([]string, len(otherCacheLimits))
 				chosen := otherCacheLimits[2].label
 				for i, l := range otherCacheLimits {
@@ -1039,7 +1162,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 						chosen = l.label
 					}
 				}
-				k.choose("other-cache", "其他缓存", chosen, labels, func(i int) {
+				k.choose("other-cache", "图片缓存上限", chosen, labels, func(i int) {
 					s.OtherCacheMB = otherCacheLimits[i].mb
 					a.changed()
 					a.applyOtherCacheLimit()
@@ -1047,44 +1170,105 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			})
 		}
 		where := songCacheDir(s.CacheFolder)
-		k.block("缓存位置 缓存文件夹 路径 "+where, func() {
-			line := ink.line
-			ui.Row(c).Padding(11, 20).Gap(20).AlignItems(ui.Center).MinHeight(62).
-				Draw(func(p *ui.Painter, b ui.Rect) {
-					p.Fill(ui.Rect{X: b.X + 20, Y: b.Y, W: b.W - 40, H: 1}, line, 0)
-				}).
-				Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "缓存位置").FontSize(14).FontWeight(500)
-							infoTip(c, "系统盘空间不够时，可以把缓存放到别的磁盘；歌曲缓存和其他缓存一起移过去，原来的缓存会被清除", ink)
-						})
-						ui.Text(c, where).FontSize(12).Font("Cascadia Mono, Consolas, monospace").TextColor(ink.muted).SingleLine()
-					})
-					if s.CacheFolder != "" && k.button("cache-default", "恢复默认", nil, false, false).Clicked() {
-						a.setCacheFolder("")
-					}
-					if k.button("cache-browse", "更改…", nil, false, false).Clicked() {
-						a.pickCacheFolder()
-					}
-					if k.button("cache-open", "打开", iconExternal, false, false).Clicked() {
-						a.openCacheFolder()
-					}
-				})
-		})
-		k.row("清除歌曲缓存", "删除保存在本机的全部缓存歌曲，下载的歌曲不受影响", func() {
-			if k.button("clear-cache", "清除", nil, a.cacheUsed <= 0, true).Clicked() {
-				a.clearCache()
+		k.row("存放位置", "缓存文件夹："+where, func() {
+			actions := []string{"在资源管理器中打开", "更改位置…"}
+			if s.CacheFolder != "" {
+				actions = append(actions, "恢复默认位置")
 			}
-		})
-		if a.art.disk != nil {
-			k.row("清除其他缓存", "删除保存在本机的封面和头像图片，用到时会重新下载", func() {
-				if k.button("clear-other-cache", "清除", nil, a.otherUsed <= 0, true).Clicked() {
-					a.clearOtherCache()
+			k.menu("cache-folder", "缓存文件夹", shortPath(where), actions, func(i int) {
+				switch i {
+				case 0:
+					a.openCacheFolder()
+				case 1:
+					a.pickCacheFolder()
+				case 2:
+					a.setCacheFolder("")
 				}
 			})
-		}
+		})
 	})
+	k.foot("缓存满了先删最久没听的歌，下载的歌不算在里面。换存放位置时，原来的缓存会被清除。")
+}
+
+// shortPath is a folder as a row's value says it: its last two names, the
+// whole of it in the row's tooltip and its menu.
+func shortPath(dir string) string {
+	var parts []string
+	for _, p := range strings.FieldsFunc(filepath.Clean(dir), func(r rune) bool { return r == '\\' || r == '/' }) {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if n := len(parts); n > 2 {
+		parts = parts[n-2:]
+	}
+	return strings.Join(parts, " › ")
+}
+
+// cacheMeter is a cache's row: how much of its room it takes, lit as the
+// segments of a level meter, what that comes to, and 清除, which asks again.
+func (k *settingsKit) cacheMeter(key, label string, used int64, limitMB int, lit ui.Color, clear func()) {
+	if !k.match(label+"缓存", "已用", "清除") {
+		return
+	}
+	if k.probe {
+		k.hits++
+		return
+	}
+	c, ink := k.c, k.ink
+	first := k.rows == 0
+	k.rows++
+	line := ink.line.Alpha(0.75)
+	words := cacheAmount(used) + " / " + cacheAmount(int64(limitMB)<<20)
+	switch {
+	case used < 0:
+		words = "正在计算…"
+	case limitMB == 0:
+		words = cacheAmount(used) + "，已关闭"
+	}
+	ui.Row(c.Key(key)).Padding(4, 12, 4, 16).Gap(16).MinHeight(52).AlignItems(ui.Center).
+		Draw(func(p *ui.Painter, b ui.Rect) {
+			if !first {
+				p.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 16, H: 1}, line, 0)
+			}
+		}).
+		Children(func() {
+			ui.Text(c, label).FontSize(14).Width(44).Shrink(0)
+			ui.Box(c.Key("meter")).Grow(1).Shrink(1).MinWidth(96).Height(14).Label(label + "缓存 " + words).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					const n, gap = 48, 2
+					w := (r.W - gap*(n-1)) / n
+					on := 0
+					if used > 0 && limitMB > 0 {
+						on = int(math.Ceil(float64(used) / float64(int64(limitMB)<<20) * n))
+						on = max(1, min(on, n))
+					}
+					for i := range n {
+						col := ink.press
+						if i < on {
+							col = lit
+						}
+						p.Fill(ui.Rect{X: r.X + float32(i)*(w+gap), Y: r.Y, W: w, H: r.H}, col, w/2)
+					}
+				})
+			// As wide in each row, for the meters to be as long.
+			ui.Row(c).Width(128).Shrink(0).Justify(ui.End).Children(func() {
+				ui.Text(c, words).FontSize(13).FontFeatures("tnum").TextColor(ink.muted).SingleLine()
+			})
+			k.confirm(key+"-clear", "清除", used <= 0, clear)
+		})
+}
+
+// cacheAmount says n bytes as the cache rows do: 76 MB, 1.2 GB, 2 GB.
+func cacheAmount(n int64) string {
+	if n >= 1<<30 {
+		if g := float64(n) / (1 << 30); g == math.Trunc(g) {
+			return fmt.Sprintf("%d GB", int(g))
+		} else {
+			return fmt.Sprintf("%.1f GB", g)
+		}
+	}
+	return fmt.Sprintf("%d MB", max(n, 0)>>20)
 }
 
 func (a *app) settingsSystemPage(k *settingsKit) {
@@ -1097,11 +1281,13 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 			keys = fmt.Sprintf("有 %d 组被其他软件占用", a.keys.taken)
 		}
 		k.stateRow("全局快捷键", keys, func() {
-			if b := k.button("shortcut-custom", "自定义", nil, false, false); b.Clicked() {
+			k.toggle("global-keys", "全局快捷键", &s.GlobalKeys, false, a.applyGlobalKeys)
+		})
+		k.sub("自定义快捷键", "", s.GlobalKeys, func() {
+			if b := k.button("shortcut-custom", "自定义…", nil, false, false); b.Clicked() {
 				a.growFrom("shortcut-editor", b, 14)
 				a.openShortcutEditor()
 			}
-			k.toggle("global-keys", "全局快捷键", &s.GlobalKeys, false, a.applyGlobalKeys)
 		})
 	})
 	k.group("启动", func() {

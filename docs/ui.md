@@ -1,0 +1,191 @@
+# Cloudy's interface
+
+How Cloudy looks and moves, for anyone adding to it. Each rule says how firm
+it is:
+
+- **Rule**: decided by the owner or kept by a test. Follow it; change it only
+  when the owner asks.
+- **Practice**: what the code does now. Follow it rather than adding a new
+  look; tightening it into a rule is the owner's call (see "Not decided yet").
+
+The settings' rows have their own rules in `AGENTS.md` ("Settings rows").
+
+## Before you start
+
+- **Rule**: build from the helpers below, not from raw colors, sizes and
+  animations. A new look for something that already has one (a second kind of
+  button, another pane material, a hover of its own) needs the owner's yes.
+- **Rule**: check a visual or motion change on screen, not only in the code.
+  When the owner says something 卡顿, they mean it trembles, jumps from one
+  look to another or pauses before it settles, not that frames drop: record it
+  and look frame by frame (see "Checking it").
+
+## Color
+
+- **Rule**: take colors from `a.pal` (`paletteFor`, `ui_kit.go`): `bg`,
+  `sidebar`, `text`, `muted`, `faint`, `hairline`, `hover`, `press`, `accent`,
+  `onAccent`, `cardShade`. On a pane, take them from its `paneInk`
+  (`a.inkOn(onDark)`: `text`, `muted`, `faint`, `hover`, `press`, `line`).
+- **Rule**: what deletes is `dangerColor` (#e5484d), whatever the accent.
+- The accent is the listener's: their chosen color (`chosenAccent`, which also
+  tints the window and the sidebar a little), or the cover's
+  (`AccentCover`). Nothing else may set a fixed accent color. The settings'
+  switches take the cover color a little greyer.
+- `onDark` means a surface that is dark whatever the theme: Now Playing, the
+  desktop lyrics, the mini window. Every pane, menu and control drawn there
+  takes `onDark` and white ink.
+- Practice: text is `text` for what matters, `muted` for what supports it,
+  `faint` for what is barely there (placeholders, the cover's note icon).
+  Hover and press are the palette's veils, not a darker shade of the fill.
+
+## Surfaces and glass
+
+- **Rule**: everything that floats over the app (menus, popovers, dialogs,
+  toasts, the settings) gets its look from `a.pane` (menus, popovers,
+  toasts), `a.dialogPane` (dialogs and the settings, radius 26) or
+  `a.paneGrowing` (a pane on its way to its size), in `ui_pane.go`. They all
+  end in `paneSurfaceAt`, which picks liquid glass, frosted glass or plain by
+  the listener's choice for that scene (`sceneMenu`, `sceneDialog`,
+  `sceneBar`) and goes solid when Windows asks for less transparency
+  (`settings.opaque`). Don't glaze a pane by hand.
+- **Rule**: a pane's shadow is `Shadow(0, 18, 44, -12, black 0.45)`, which the
+  helpers add.
+- Cards on the settings' pane take `a.cardColors()`. Whether the page
+  itself is glass is the listener's choice (`settings.mainGlass()`): draw
+  page cards so they read on glass and on plain.
+- **Rule**: a growing pane's material is the one of its final size all the
+  way (`basis`), never one that changes with the size: the plugin glass blurs
+  by size and below 100 DIPs turns to a lighter button material, which shows
+  as shimmer and a white flash.
+
+## Corners
+
+- **Rule** (`TestCornersKeepToFour`): 8 for small things, 14 for cards, rows
+  and covers, 20 for panes and page cards, 26 for the largest (dialogs, the
+  settings). Shapes are not corners: 999 (circles, capsules), and 3, 4, 13,
+  17, 36 for the few badges and half-height capsules that need them. Don't
+  add to that list.
+
+## Type
+
+- **Practice**: use the helpers that exist for a title:
+  - a page's title: `a.heading` (30, 700) or, in a header with a cover,
+    30 / 800 / letter spacing -0.6;
+  - a section: `a.section` (19, 700, -0.3), or `a.sectionLarge` (24) where
+    the page turns on it;
+  - a dialog: `dialogHeader` (20, 700, with a 12.5 line under it);
+  - a settings group: 12.5, 600, `muted`.
+- **Practice**: body text is 13 to 14, secondary 12 to 12.5, small print 11 to
+  11.5, badges 10.5. Pick one of the sizes already in use (10.5, 11, 11.5,
+  12, 12.5, 13, 13.5, 14, 15, 16); don't add a new one.
+- **Practice**: weights are 400 (body), 600 (what is chosen, labels on
+  buttons), 700 (titles), 800 (a page's largest title). 500 and 650 exist but
+  aren't for new work.
+- Words in the interface are Simplified Chinese. An action that opens
+  something to finish it ends in "…" (调节…, 更改位置…).
+
+## Space and size
+
+- **Practice**: a page's sides are `pagePad` (40). Gaps are 4, 6, 8, 10, 12 or
+  14 (with 2 for text stacked tight, 28 between groups). Inside a control,
+  padding is 10 to 18 across.
+- **Rule** (settings): a settings row is 48 high.
+- **Practice**: a song row is 54 high, radius 14. A capsule button is 32 (in
+  dialogs) or 36 (on pages) high.
+- **Practice**: an icon button's hit area is its icon plus 16 (`roundButton`).
+  Icons are 16 in most places, 14 inside capsules, 18 to 20 for the player's
+  main buttons.
+
+## Controls
+
+- **Practice**, one each, reuse them:
+  - an icon on its own: `iconButton` / `roundButton` (a soft circle under the
+    pointer, 0.88 when pressed);
+  - play and pause: `playButton` (the icons trade places on a spring);
+  - a capsule with words on a page: `pillButton`;
+  - a dialog's buttons: `dialogFooter` with `primaryButton` (accent),
+    `dangerButton` (red) or plain `ui.Button`;
+  - a choice among a few on a page or in a pane: `a.segmented` /
+    `segmentedControl` (the capsule turns to a liquid lens as it slides). In
+    the settings it is `k.pick` instead.
+  - a menu: `menuAction` rows through `a.menuBelow` / `a.openMenu`; a song's
+    menu is `songMenuLabeled`.
+  - a state change to tell the listener: `a.say(what, msg)`, a toast that
+    replaces the last one about the same thing.
+  - what a control does: its tooltip, not a grey line under it.
+  - a list loaded a page at a time ends in `a.pageFoot`; an empty or failed
+    page in `a.empty` / `a.centered`.
+
+## Motion
+
+The tokens are at the top of `ui_expand.go` and `motion_kit.go`. Use them.
+
+| Token | What for |
+| --- | --- |
+| `motionHover` 150 ms | a hover's colors (`TestHoversTakeTheSet`) |
+| `motionPress` (Snappy) | a press and its release |
+| `motionFast` spring 200 ms | what follows the pointer |
+| `motionPane` 280 ms | what comes over the app |
+| `motionPage` 340 ms | what changes the view |
+| `motionLeave` 120 ms | what goes as what replaces it comes |
+| `motionLand` spring 300 ms | content arriving where its skeleton was |
+| `motionSwap` spring 260 ms | one thing taking another's place (a settings category) |
+| `motionFade` spring 240 ms | what only fades, when motion is lite |
+| `growOpen` / `growQuick` / `growClose` | a pane growing out of what opened it, a pane a hover opens, and going back |
+| `lensSlide` spring 340 ms | a liquid lens sliding |
+
+- **Rule**: honor the three levels. `motionOff` (the listener's choice or the
+  system's reduce motion): nothing moves. `motionLite`: fades only
+  (`enterPose` turns a pose into a fade). `motionFull`: everything. Power
+  saving and `settings.opaque` turn liquid effects off.
+- **Rule**: a pane grows out of what opened it and goes back into it. Note
+  the source with `a.growFrom(key, el, radius)`, or `a.pressedFrom` for a
+  menu row or a chip that opens a dialog. Something opened by a shortcut
+  grows from a little of itself.
+- **Rule**: a press sinks what was pressed and springs back:
+  `a.pressPose(el, scale)`. Round buttons 0.88, capsules 0.96, cards 0.97,
+  rows 0.99.
+- **Rule**: content replacing a skeleton fades in over it, a beat (40 ms)
+  apart from title to buttons: `a.loadedIn(el, order)`. Grid cards come in
+  one after another: `a.cardIn`.
+- **Rule**: start a motion with `a.enterAfterPaint`, so a view slow to build
+  doesn't lose its motion in its first frame. Move by pose (paint), never by
+  layout, where you can.
+- **Rule**: place a growing pane by layout (Absolute Left/Top), not by
+  `Translate`: a clip under a transform is drawn on the CPU, where glass turns
+  opaque white.
+- **Rule**: an effect that settles (a lens falling back, a wobble) is tied to
+  the distance left, so it ends with the movement rather than after it.
+- **Rule**: no page Exit. The owner rejected a page switch with one (stiff);
+  `pageMotion` stays as it is.
+- Liquid (the hover drops on the player bar's buttons, menus flowing out of
+  a button): one material and one drop per button at any time; a menu's
+  content is cut out by the growing shape, never placed whole and faded in;
+  it leaves and returns through the button's edge facing it, with a neck.
+  The whole story, the wrong turns and the parameters are in the owner's
+  `液体UI经验.md`; read it before extending liquid to anything else.
+
+## Checking it
+
+- Look at both themes, a narrow window (about 1100 wide) and a wide one, Now
+  Playing (`onDark`), glass off and Windows transparency off, and motion off
+  and lite.
+- Stills: the `NM_FRAMES` tests save PNGs (for example
+  `NM_FRAMES=<dir> go test ./internal/app -run 'TestSettings(Category|Search)Frames'`).
+- Motion: record the window at a high frame rate and look at it frame by
+  frame for wobble, a sudden change of look, a pause at the end and
+  overshoot. The debug scenes in `debug_shots.go` / `debug_zmotion.go`
+  (`NM_SCENE`) slow animations down and drive them. A pixel's color
+  (`GetPixel`) settles whether two materials match.
+- Through the `cloudy-dev` MCP: `ui_capture` for a window, `ui_inspect` for
+  bounds (trust its bounds over a capture).
+
+## Not decided yet
+
+These are open; ask the owner before tightening them into rules:
+
+- A smaller type scale: ten body sizes are in use (10.5 to 16).
+- A spacing scale: gaps of 1, 3, 5 and 7 appear beside the common ones.
+- Scattered durations: 600 ms (14 places), 100 ms (9), 700 ms and others
+  outside the tokens.
+- Seven font weights are in use (300 to 800).

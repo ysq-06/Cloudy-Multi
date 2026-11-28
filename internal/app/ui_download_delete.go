@@ -69,6 +69,7 @@ func (a *app) deleteDownload() {
 		a.redraw()
 		return
 	}
+	a.dropEmptyDownloadDirs(d.path)
 	keep := a.dl.items[:0]
 	for _, it := range a.dl.items {
 		if it.Track.ID != d.track.ID && downloadPathKey(it.Path) != downloadPathKey(d.path) {
@@ -103,6 +104,7 @@ func (a *app) deleteDownloadItems(items []download.Item) {
 			failed++
 			continue
 		}
+		a.dropEmptyDownloadDirs(it.Path)
 		removed[downloadPathKey(it.Path)] = true
 	}
 	keep := a.dl.items[:0]

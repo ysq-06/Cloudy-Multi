@@ -78,6 +78,10 @@ func DiagLogPath() string {
 	return diag.path
 }
 
+// DiagNote adds a line of the app's own to the log, if it is open: what
+// the player saw of a stream, say (#79).
+func DiagNote(format string, args ...any) { diagf(format, args...) }
+
 // diagf adds a line to the log, if it is open.
 func diagf(format string, args ...any) {
 	diag.mu.Lock()

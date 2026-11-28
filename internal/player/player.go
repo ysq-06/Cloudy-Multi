@@ -41,10 +41,11 @@ type Player struct {
 	Cache *Cache
 	// Loud keeps how loud tracks were measured to be, if set.
 	Loud *Loudness
-	// Downloaded, if set, returns the file a song was downloaded to, or "":
-	// a downloaded song plays from it wherever it was started from, not
-	// from the network. It is called off the window's goroutine.
-	LocalFile func(id int64) string
+	// LocalFile, if set, returns the listener's file of a song, or "": a
+	// song downloaded, or a file found to be it, plays from it wherever it
+	// was started from, not from the network. It is called off the
+	// window's goroutine.
+	LocalFile func(t netease.Track) string
 	// Changed, if set, hears that what plays, where it is or whether it
 	// plays changed.
 	Changed func()
@@ -139,7 +140,9 @@ type Player struct {
 func New(post func(func())) *Player {
 	p := &Player{post: post, at: -1, volume: 0.8, gain: 1}
 	// Music, mixed far enough ahead to play on while macOS keeps the app
-	// waiting, as it does while its appearance changes.
+	// waiting, as it does while its appearance changes: 250 ms there and on
+	// Linux, 100 ms on Windows, whose mixing thread MMCSS schedules first,
+	// so that volume, pause and seek are heard sooner (#38).
 	audio.SetLatency(audio.LatencyPlayback)
 	// The media keys, and the controls of Control Center.
 	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
@@ -275,6 +278,10 @@ func (p *Player) ended() {
 
 // PlayQueue replaces the queue with tracks and plays the one at start.
 func (p *Player) PlayQueue(tracks []netease.Track, start int) {
+	p.playQueue(tracks, start, 0)
+}
+
+func (p *Player) playQueue(tracks []netease.Track, start int, from time.Duration) {
 	if len(tracks) == 0 {
 		return
 	}
@@ -287,10 +294,9 @@ func (p *Player) PlayQueue(tracks []netease.Track, start int) {
 	}
 	if p.shuffle {
 		p.shuffleOrder(start)
-		p.load(0)
-		return
+		start = 0
 	}
-	p.load(start)
+	p.loadSkipping(start, 0, true, from, 1)
 }
 
 // AddToQueue adds tracks to the end of the queue without changing what
@@ -627,9 +633,16 @@ func (p *Player) TogglePlay() {
 		p.sync()
 		return
 	}
+	p.resume(true)
+}
+
+// resume can restart an ended track for the play button. An explicit seek
+// followed by play must keep the requested position, even near the end.
+func (p *Player) resume(restartAtEnd bool) {
+	out := p.out
 	p.playing = true
 	if !p.seeking && !out.Playing() {
-		if d := out.Duration(); d > 0 && out.Position() >= d-time.Second {
+		if d := out.Duration(); restartAtEnd && d > 0 && out.Position() >= d-time.Second {
 			out.Seek(0)
 		}
 		out.Play()
@@ -1159,7 +1172,7 @@ func (p *Player) openContext(ctx context.Context, t netease.Track, level string)
 	if p.LocalFile != nil && t.ID > 0 && t.ProgramID == 0 {
 		// Downloaded: from its file, whatever page it was started from. A
 		// file that fails to open plays from the network instead.
-		if path := p.LocalFile(t.ID); path != "" {
+		if path := p.LocalFile(t); path != "" {
 			if st, s, err := openLocal(path, t.Duration); err == nil {
 				return st, s, nil
 			}

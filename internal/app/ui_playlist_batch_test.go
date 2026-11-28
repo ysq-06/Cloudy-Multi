@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,7 +123,7 @@ func TestPlaylistBatchInlineDownload(t *testing.T) {
 	a.playlists[42] = pl
 	a.route = route{page: pagePlaylist, id: 42}
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
@@ -143,6 +144,14 @@ func TestPlaylistBatchInlineDownload(t *testing.T) {
 	if err := tt.Click("下载"); err != nil {
 		t.Fatal(err)
 	}
+	settle(tt)
+	// 下载 asks first (#86): the choice stays until it is confirmed.
+	if !a.dl.confirm.open || !a.batch.on {
+		t.Fatalf("confirm %v, batch %v", a.dl.confirm.open, a.batch.on)
+	}
+	if err := tt.Click("下载 1 首"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if a.batch.on {
 		t.Fatal("batch stayed on after download")
@@ -151,6 +160,40 @@ func TestPlaylistBatchInlineDownload(t *testing.T) {
 		t.Fatalf("job %+v", a.dl.queue.running)
 	}
 	a.cancelDownload()
+}
+
+// The batch's download dialog counts the chosen songs already on the disk
+// and leaves them out; cancelling it keeps the choice (#86).
+func TestBatchDownloadConfirmSkipsDownloaded(t *testing.T) {
+	a := testDownloadApp(t)
+	have := filepath.Join(t.TempDir(), "二.mp3")
+	if err := os.WriteFile(have, []byte("ID3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.dl.items = []download.Item{{Track: netease.Track{ID: 2, Name: "二"}, Path: have}}
+	gone := filepath.Join(t.TempDir(), "四.mp3") // deleted by hand: not downloaded any more
+	a.dl.items = append(a.dl.items, download.Item{Track: netease.Track{ID: 4, Name: "四"}, Path: gone})
+	a.dl.queue.add(netease.Track{ID: 3, Name: "三"})
+	a.batch = batchSelection{on: true, selected: map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true}}
+	tracks := []netease.Track{
+		{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}, {ID: 4, Name: "四"},
+		{ID: 5, Name: "五", Privilege: &netease.Privilege{St: -200}},
+	}
+	a.confirmBatchDownload(a.chosenOf(tracks))
+	d := a.dl.confirm
+	if !d.open || d.chosen != 5 || d.have != 1 || d.pending != 1 || d.locked != 1 {
+		t.Fatalf("confirm %+v", d)
+	}
+	if len(d.fresh) != 2 || d.fresh[0].ID != 1 || d.fresh[1].ID != 4 {
+		t.Fatalf("fresh %+v", d.fresh)
+	}
+	if got := downloadConfirmNote(&d); !strings.Contains(got, "1 首已在下载队列") || !strings.Contains(got, "1 首暂时没有下载权限") {
+		t.Fatalf("note %q", got)
+	}
+	a.dl.confirm.open = false
+	if !a.batch.on || len(a.chosenOf(tracks)) != 5 {
+		t.Fatal("cancelling the dialog dropped the choice")
+	}
 }
 
 // A batch like sends one request per unliked song and fills their hearts:
@@ -252,7 +295,7 @@ func TestPlaylistBatchUnlike(t *testing.T) {
 func TestPlaylistBatchDownloads(t *testing.T) {
 	a := testDownloadApp(t)
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
@@ -310,5 +353,38 @@ func TestPlaylistBatchFrames(t *testing.T) {
 			}
 			f.Close()
 		}
+	}
+}
+
+// A song downloaded again after its file was deleted by hand takes the
+// place of its old record, and is listed once (#86).
+func TestRedownloadReplacesRecord(t *testing.T) {
+	a := testDownloadApp(t)
+	dir := t.TempDir()
+	kept := filepath.Join(dir, "八.mp3")
+	if err := os.WriteFile(kept, []byte("ID3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(dir, "七 (旧).mp3")
+	a.dl.items = []download.Item{
+		{Track: netease.Track{ID: 7, Name: "七"}, Path: gone},
+		{Track: netease.Track{ID: 8, Name: "八"}, Path: kept},
+	}
+	again := filepath.Join(dir, "七.mp3")
+	if err := os.WriteFile(again, []byte("ID3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.finishDownload(download.Item{Track: netease.Track{ID: 7, Name: "七"}, Path: again}, nil)
+	n := 0
+	for _, it := range a.dl.items {
+		if it.Track.ID == 7 {
+			n++
+			if it.Path != again {
+				t.Errorf("kept the record of the deleted file %s", it.Path)
+			}
+		}
+	}
+	if n != 1 || len(a.dl.items) != 2 {
+		t.Fatalf("items %+v", a.dl.items)
 	}
 }

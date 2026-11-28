@@ -51,7 +51,7 @@ func (cfg settings) workspaceInfo(ctx context.Context) (workspace, error) {
 	if err != nil {
 		return w, err
 	}
-	cmd := exec.CommandContext(ctx, cfg.goBinary, "env", "-json", "GOVERSION", "GOWORK")
+	cmd := quiet(exec.CommandContext(ctx, cfg.goBinary, "env", "-json", "GOVERSION", "GOWORK"))
 	cmd.Dir, cmd.Env = cfg.root, env
 	b, err := output(cmd)
 	if err != nil {
@@ -62,7 +62,7 @@ func (cfg settings) workspaceInfo(ctx context.Context) (workspace, error) {
 		return w, fmt.Errorf("read go env: %w", err)
 	}
 	w.GoVersion, w.GoWork = goInfo.GOVERSION, goInfo.GOWORK
-	cmd = exec.CommandContext(ctx, cfg.goBinary, "list", "-mod=readonly", "-m", "-json", cloudyModule, mygoModule)
+	cmd = quiet(exec.CommandContext(ctx, cfg.goBinary, "list", "-mod=readonly", "-m", "-json", cloudyModule, mygoModule))
 	cmd.Dir, cmd.Env = cfg.root, env
 	b, err = output(cmd)
 	if err != nil {
@@ -104,7 +104,7 @@ func (cfg settings) workspaceInfo(ctx context.Context) (workspace, error) {
 func (cfg settings) gitState(ctx context.Context, dir string) (gitState, error) {
 	w := gitState{}
 	git := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, cfg.gitBinary, append([]string{"-c", "core.fsmonitor=false", "--no-optional-locks"}, args...)...)
+		cmd := quiet(exec.CommandContext(ctx, cfg.gitBinary, append([]string{"-c", "core.fsmonitor=false", "--no-optional-locks"}, args...)...))
 		cmd.Dir = dir
 		cmd.Env = systemEnv()
 		b, err := output(cmd)

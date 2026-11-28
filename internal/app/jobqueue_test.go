@@ -58,7 +58,7 @@ func queueDownloadApp(t *testing.T) *app {
 	a := testDownloadApp(t)
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}

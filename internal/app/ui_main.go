@@ -129,6 +129,8 @@ func (a *app) view(c *ui.Context) {
 	a.stylePickerDialog(c)
 	a.deletePlaylistDialog(c)
 	a.downloadDeleteDialog(c)
+	a.downloadConfirmDialog(c)
+	a.cloudDeleteDialog(c)
 	a.settingsPanel(c)
 	a.privateMessagesPanel(c)
 	a.globalGlassDialog(c)
@@ -143,6 +145,7 @@ func (a *app) view(c *ui.Context) {
 	a.fontPickerDialog(c)
 	a.effectsDialog(c)
 	a.lyricDownloadDialog(c)
+	a.songRecognitionDialog(c)
 	a.menuOverlay(c)
 	a.downloadQueueDialog(c)
 	a.uploadQueueDialog(c)
@@ -332,6 +335,8 @@ func (a *app) open(r route) {
 	}
 	a.pushHistory(a.route)
 	a.forward = nil
+	a.keepPage()
+	a.keepRow = 0
 	a.show(r)
 }
 
@@ -427,10 +432,14 @@ func (a *app) back() {
 		return
 	}
 	a.forward = append(a.forward, a.route)
+	// Kept while the page gone back to is still in the history, which the
+	// keeps of pages no longer to be gone to are dropped by.
+	a.keepPage()
 	r := a.history[len(a.history)-1]
 	a.history = a.history[:len(a.history)-1]
 	a.flyBack(r)
 	a.show(r)
+	a.restorePage(r)
 	a.pageDir = -1
 }
 
@@ -441,10 +450,12 @@ func (a *app) goForward() {
 		return
 	}
 	a.pushHistory(a.route)
+	a.keepPage()
 	r := a.forward[len(a.forward)-1]
 	a.forward = a.forward[:len(a.forward)-1]
 	a.nowPlaying = false
 	a.show(r)
+	a.restorePage(r)
 	a.pageDir = 1
 }
 
@@ -615,6 +626,26 @@ func edgeShown(el ui.Element, under bool) float32 {
 	return el.AnimateTo("shown", target, ui.Animation{Duration: 180 * time.Millisecond})
 }
 
+// topVeilIdle is how much of the edge over the top shows at rest with
+// TopVeil, over a page with a cover behind the strip (PR #40, mengzi0771).
+const topVeilIdle = 0.5
+
+// topShade returns how much of the scroll edge over el shows: all of it once
+// content is under the bar; at rest, with TopVeil, a veil of it over a page
+// whose cover's colors are behind the strip, where the window's own buttons
+// would read against them otherwise (#35); none over a page of the plain
+// color. Without TopVeil it is edgeShown.
+func (a *app) topShade(el ui.Element) float32 {
+	target := float32(0)
+	switch {
+	case a.underTop:
+		target = 1
+	case a.settings.TopVeil && a.pageArt() != "":
+		target = topVeilIdle
+	}
+	return el.AnimateTo("shown", target, ui.Animation{Duration: 180 * time.Millisecond})
+}
+
 // pageTop is the strip over the top of a page, what scrolls under it frosted
 // as macOS 26's hard scroll edge does, or, beside a bar of glass that floats,
 // fading away from it, as the soft one does, with no line across the window:
@@ -622,19 +653,20 @@ func edgeShown(el ui.Element, under bool) float32 {
 // back to.
 func (a *app) pageTop(c *ui.Context, foreground float32) {
 	top, _ := a.insets(c)
-	if a.settings.mainGlass() {
+	if a.settings.mainGlass() && !a.settings.TopVeil {
 		// The fade lays the page's plain color over what scrolls under the
-		// top, which over the cover's colors shows as a pale band: none.
+		// top, which over the cover's colors shows as a pale band: none,
+		// unless the listener asked for the veil (TopVeil, PR #40).
 		ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
-	} else if a.settings.barFloats() {
+	} else if a.settings.mainGlass() || a.settings.barFloats() {
 		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 24).PassThrough()
 		edge.Material(glass.ScrollEdge{Background: a.pal.bg})
-		edge.Opacity(edgeShown(edge, a.underTop))
+		edge.Opacity(a.topShade(edge))
 		ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
 	} else {
 		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow().
 			Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg})
-		edge.Opacity(edgeShown(edge, a.underTop))
+		edge.Opacity(a.topShade(edge))
 	}
 	// The settings, left of the window's own buttons, where apps keep them;
 	// the mini window beside them, at any width (PR #11, kept in 1.3.2).

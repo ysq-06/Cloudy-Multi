@@ -52,6 +52,10 @@ type settings struct {
 	GlobalGlass  bool `json:"globalGlass,omitempty"`
 	SidebarGlass bool `json:"sidebarGlass"`
 	MainGlass    bool `json:"mainGlass"`
+	// TopVeil keeps a veil of the scroll edge over the top of a page with a
+	// cover at rest, for the window's own buttons to read over the cover's
+	// colors (#35, PR #40 by mengzi0771). Off, the top shows the cover clear.
+	TopVeil bool `json:"topVeil,omitempty"`
 	// NpLight gives the line sung, the progress bar and the volume a faint
 	// glow in Now Playing (ui_light.go). As for LiquidGlass, off is kept too.
 	NpLight bool `json:"npLight"`
@@ -299,6 +303,17 @@ type settings struct {
 	LyricRoman bool `json:"lyricRoman,omitempty"`
 	// DownloadQuality is the level songs download at; empty for Quality.
 	DownloadQuality string `json:"downloadQuality,omitempty"`
+	// DownloadDirs and DownloadName lay downloads out in DownloadFolder:
+	// the folders a song goes in, and its file's name, templates of
+	// download.Layout (#83). Empty, in the folder itself, as
+	// "{artist} - {title}".
+	DownloadDirs string `json:"downloadDirs,omitempty"`
+	DownloadName string `json:"downloadName,omitempty"`
+	// PreferLocal plays a NetEase song from a file of the local music
+	// folders or the download folder of the same title and artist, as long
+	// within 2 s, rather than from the network (#84). Off by default: a
+	// file of the same name may be another take.
+	PreferLocal bool `json:"preferLocal,omitempty"`
 	// StartHidden opens the app to the tray, its window hidden, when it
 	// starts as the listener logs in.
 	StartHidden bool `json:"startHidden,omitempty"`

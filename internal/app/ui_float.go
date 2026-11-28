@@ -1008,7 +1008,7 @@ func (a *app) barOnScreen() (bar, cover ui.Rect) {
 // and reports whether it could: otherwise it is there at once.
 func (a *app) startMorph(x, y int, toMini bool) bool {
 	bar, cover := a.barOnScreen()
-	if a.motion != motionFull || a.tray == nil || a.morph.win != nil || bar.W == 0 {
+	if a.motion != motionFull || a.tray == nil || a.morph.win != nil || bar.W == 0 || automationQuiet() {
 		return false
 	}
 	mw, mh := a.miniSize()
@@ -1191,7 +1191,12 @@ func (a *app) placeMini() {
 	w, h := a.miniSize()
 	a.miniWin.SetOpacity(0)
 	a.miniWin.SetBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
-	a.miniWin.Show()
+	if automationQuiet() {
+		// The AI's switch: behind what the listener works in.
+		a.miniWin.ShowInactive()
+	} else {
+		a.miniWin.Show()
+	}
 	a.applyMiniLayer()
 	if a.morph.win == nil {
 		a.miniWin.SetOpacity(1)
@@ -1252,6 +1257,15 @@ func (a *app) closeMini() {
 		a.win.SetOpacity(0)
 	} else if a.miniWin != nil {
 		a.dropFloat(&a.miniWin)
+	}
+	if automationQuiet() && a.win != nil {
+		// The main window takes the Mini window's place again, behind
+		// what the listener works in: the AI's close takes no keyboard.
+		if a.win.IsMinimized() {
+			a.win.Restore()
+		}
+		a.win.ShowInactive()
+		return
 	}
 	a.showMain()
 }

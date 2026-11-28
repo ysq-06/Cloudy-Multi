@@ -36,6 +36,10 @@ type Item struct {
 	// Track (No, Cd), which indexes before 1.2.13 lack: such a file is
 	// read once more.
 	Numbered bool `json:"numbered,omitempty"`
+	// Keyed says the file was read for the song NetEase's own app wrote
+	// into its comment ("163 key"), which indexes before 1.4.1 did not:
+	// such a file is read once more (#84).
+	Keyed bool `json:"keyed,omitempty"`
 }
 
 // Store is where the index of the saved songs is kept.
@@ -108,6 +112,10 @@ var (
 // Fetch downloads tr at level into dir, and returns what was saved. A file
 // that is not the audio it claims to be is thrown away rather than kept.
 func Fetch(ctx context.Context, tr netease.Track, level, dir string, progress Progress) (Item, error) {
+	return fetch(ctx, tr, level, dir, Layout{}, progress)
+}
+
+func fetch(ctx context.Context, tr netease.Track, level, dir string, l Layout, progress Progress) (Item, error) {
 	if tr.LocalPath != "" {
 		return Item{}, fmt.Errorf("这首歌已经是本地文件")
 	}
@@ -129,10 +137,17 @@ func Fetch(ctx context.Context, tr netease.Track, level, dir string, progress Pr
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" {
 		return Item{}, fmt.Errorf("下载地址不可用")
 	}
+	// Laid out as the listener chose, in folders of its artist or album
+	// perhaps (#83); as always, without a choice.
+	rel := FileName(tr, ext)
+	if l != (Layout{}) {
+		rel = l.RelPath(tr, ext)
+	}
+	dir = filepath.Join(dir, filepath.Dir(rel))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Item{}, err
 	}
-	path, err := uniquePath(dir, FileName(tr, ext), ext)
+	path, err := uniquePath(dir, filepath.Base(rel), ext)
 	if err != nil {
 		return Item{}, err
 	}

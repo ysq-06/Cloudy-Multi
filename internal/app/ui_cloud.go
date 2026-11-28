@@ -16,6 +16,8 @@ type cloudState struct {
 	err     string
 	gen     int  // the account the drive is loading for (accountGen)
 	stale   bool // read again once the reading under way is done
+	// deletion asks before songs leave the drive (#75).
+	deletion cloudDelete
 }
 
 // fetchCloud reads the drive; tests replace it.

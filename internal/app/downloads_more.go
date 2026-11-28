@@ -43,7 +43,7 @@ func (a *app) downloadLevel() string {
 // off the main thread; what it cannot fetch it leaves out. Tests replace it.
 var tagDownload = func(item download.Item) bool {
 	tr := item.Track
-	tags := download.Tags{Title: tr.Name, Artist: tr.ArtistNames(), Album: tr.Album.Name, ID: tr.ID}
+	tags := download.Tags{Title: tr.Name, Artist: tr.ArtistNames(), Album: tr.Album.Name, ID: tr.ID, Track: int(tr.No), Disc: int(tr.Cd)}
 	if pic := tr.Album.PicURL; pic != "" && strings.HasPrefix(pic, "http") {
 		if b, err := netease.Fetch(netease.Sized(pic, 800)); err == nil {
 			tags.Cover = b
@@ -171,7 +171,7 @@ func (a *app) fixDownloads() {
 						d.Track, d.Tagged, d.Matched = it.Track, it.Tagged, it.Matched
 					}
 				}
-				a.dl.rev++
+				a.noteDownloads() // the player plays it from the file at once
 				a.saveDownloads()
 			})
 		}
@@ -251,4 +251,16 @@ func songKeys(ids []int64) []string {
 // song: its lyrics.
 func removeDownloadFiles(path string) {
 	os.Remove(download.LyricsPath(path))
+}
+
+// dropEmptyDownloadDirs takes away the folders a deleted song left empty,
+// up to the download folder: laid out in folders of its artist or album
+// (#83), they would stay behind. A folder with anything in it stays.
+func (a *app) dropEmptyDownloadDirs(path string) {
+	root := a.downloadFolder()
+	for dir := filepath.Dir(path); pathWithin(root, dir) && downloadPathKey(dir) != downloadPathKey(root); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
+			return
+		}
+	}
 }

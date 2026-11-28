@@ -65,7 +65,12 @@ func (a *app) albumHeader(c *ui.Context, al *netease.AlbumProfile) {
 		info := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8)
 		a.loadedIn(info, 0)
 		info.Children(func() {
-			ui.Text(c, "专辑").FontSize(12).FontWeight(600).TextColor(p.accent)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "专辑").FontSize(12).FontWeight(600).TextColor(p.accent)
+				if al.Explicit() {
+					explicitBadge(c, p.muted, p.bg, 15)
+				}
+			})
 			ui.Text(c, al.Name).FontSize(30).FontWeight(800).LetterSpacing(-0.6).MaxLines(2).LineHeight(1.2)
 			ui.RichText(c).FontSize(13).TextColor(p.muted).Children(func() {
 				for i, ar := range al.Artists {
@@ -92,6 +97,19 @@ func (a *app) albumHeader(c *ui.Context, al *netease.AlbumProfile) {
 				}
 				if pillButton(c.Key("save"), icon, label, p.hover.Over(p.bg), color).Clicked() {
 					a.toggleAlbum(*al)
+				}
+				// The whole album at once (#86). It says 已下载 once every
+				// song it may download is on the disk, and still downloads
+				// again one deleted by hand since.
+				label, icon, color = "下载", iconDownload, p.text
+				switch a.albumDownloadState(al) {
+				case albumDownloaded:
+					label, icon, color = "已下载", iconCheck, p.muted
+				case albumDownloading:
+					label = "下载中"
+				}
+				if pillButton(c.Key("download"), icon, label, p.hover.Over(p.bg), color).Clicked() {
+					a.downloadAlbum(al)
 				}
 			})
 		})
@@ -135,11 +153,70 @@ func (a *app) albumCard(c *ui.Context, al *netease.AlbumProfile) ui.Element {
 		if al.PublishTime > 0 {
 			meta = append(meta, time.UnixMilli(al.PublishTime).Format("2006"))
 		}
-		ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(p.muted).SingleLine().Margin(-6, 0, 0, 0)
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Margin(-6, 0, 0, 0).Children(func() {
+			if al.Explicit() {
+				explicitBadge(c, p.muted, p.bg, 12)
+			}
+			ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+		})
 	})
 	if card.Clicked() {
 		a.flyFrom(c, al.PicURL, artAt, 14)
 		a.open(route{page: pageAlbum, id: al.ID})
 	}
 	return card
+}
+
+// How far an album's songs are downloaded, for its 下载 button.
+const (
+	albumNotDownloaded = iota
+	albumDownloading   // the rest wait in the download queue
+	albumDownloaded    // every song that may download is on the disk
+)
+
+// albumDownloadState says how far the album's songs are downloaded, by the
+// index the player keeps (no disk read each frame).
+func (a *app) albumDownloadState(al *netease.AlbumProfile) int {
+	files, _ := a.dl.files.Load().(map[int64]string)
+	may, have, pending := 0, 0, 0
+	for i := range al.Songs {
+		tr := &al.Songs[i]
+		if tr.ProgramID != 0 || !tr.Playable() {
+			continue
+		}
+		may++
+		switch {
+		case files[tr.ID] != "":
+			have++
+		case a.downloadPending(tr.ID):
+			pending++
+		}
+	}
+	switch {
+	case may == 0 || have+pending < may:
+		return albumNotDownloaded
+	case pending > 0:
+		return albumDownloading
+	}
+	return albumDownloaded
+}
+
+// downloadAlbum queues the album's songs not downloaded yet. The album's
+// own cover and name go with songs the album's answer left without them,
+// for their tags.
+func (a *app) downloadAlbum(al *netease.AlbumProfile) {
+	tracks := make([]netease.Track, len(al.Songs))
+	copy(tracks, al.Songs)
+	for i := range tracks {
+		if tracks[i].Album.PicURL == "" {
+			tracks[i].Album.PicURL = al.PicURL
+		}
+		if tracks[i].Album.Name == "" {
+			tracks[i].Album.Name = al.Name
+		}
+		if tracks[i].Album.ID == 0 {
+			tracks[i].Album.ID = al.ID
+		}
+	}
+	a.downloadAll(tracks)
 }

@@ -37,7 +37,17 @@ type Album struct {
 	ID     int64  `json:"id"`
 	Name   string `json:"name"`
 	PicURL string `json:"picUrl"`
+	// Mark is NetEase's flags of the album; markExplicit among them. The
+	// lists of an artist's albums carry it, an album's own page often 0.
+	Mark int64 `json:"mark,omitempty"`
 }
+
+// markExplicit is the flag of mark NetEase sets on a song, or an album, of
+// explicit content: the clean version of the same album has it not (#87).
+const markExplicit = 1 << 20
+
+// Explicit reports whether NetEase marks the album explicit.
+func (al *Album) Explicit() bool { return al.Mark&markExplicit != 0 }
 
 type Track struct {
 	ID       int64    `json:"id"`
@@ -46,6 +56,9 @@ type Track struct {
 	Album    Album    `json:"al"`
 	Duration int64    `json:"dt"` // milliseconds
 	Fee      int      `json:"fee"`
+	// Mark is NetEase's flags of the song, a 64-bit number; markExplicit
+	// among them.
+	Mark int64 `json:"mark,omitempty"`
 	// No and Cd are where the track sits in its album: its number, and
 	// the disc's; 0 where unknown.
 	No    Num      `json:"no,omitempty"`
@@ -88,6 +101,9 @@ func withPrivileges(tracks []Track, privileges []Privilege) {
 		}
 	}
 }
+
+// Explicit reports whether NetEase marks the song explicit (#87).
+func (t *Track) Explicit() bool { return t.Mark&markExplicit != 0 }
 
 // ArtistNames joins the track's artists as the credits read.
 func (t *Track) ArtistNames() string {

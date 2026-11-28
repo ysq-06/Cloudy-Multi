@@ -523,30 +523,52 @@ func tempoOf(lows []float32, per float64) (float32, bool) {
 	return float32(per * 60 / (float64(best) + off)), true
 }
 
+// anTightH is how tall the composition is without the line being sung
+// under its cards (anLyricY on).
+const anTightH = anCardY + anCardH + 16
+
 // analysisScale is how large the composition is set in a view w×h with
-// top taken: as large as fits, a little larger than its own size at most.
-func analysisScale(w, h, top float32) float32 {
-	return max(0.4, min(1.1, (w-72)/anW, (h-top-24)/anH))
+// top taken: as large as fits, a little larger than its own size at most;
+// and how tall it is. Short of room, under anTight, it leaves the line
+// being sung out (the lyrics' view has it) and grows into the room that
+// leaves (#98: the smallest window, 880×580, set it at 0.43).
+func analysisScale(w, h, top float32) (s, tall float32) {
+	fit := func(tall float32) float32 { return max(0.4, min(1.1, (w-72)/anW, (h-top-24)/tall)) }
+	if s = fit(anH); s >= anTight {
+		return s, anH
+	}
+	return fit(anTightH), anTightH
 }
+
+// anTight is the scale under which the composition leaves the lyrics out.
+const anTight = 0.62
+
+// anFloor is how small, as a share of its own size, type and buttons go at
+// scale s, set larger than the rest so as to be read and pressed: 0.85 of
+// it in a window of some size, less in the smallest, as what they stand in
+// has shrunk with s. At 0.85 still, the readings' names and the meters'
+// ran into each other at 0.43 (#98).
+func anFloor(s float32) float32 { return min(0.85, 1.4*s) }
 
 // analysisPane fills Now Playing with the analysis of tr playing; calm,
 // its buttons fade.
 func (a *app) analysisPane(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
 	pl := a.pl
 	top := topBar(c) + npTabsHeight + 16
-	s := analysisScale(w, h, top)
+	s, tall := analysisScale(w, h, top)
+	fl := anFloor(s)
 	// Set by the height, it takes the width the window has to spare.
 	W := max(anW, min(anWMost, (w-96)/s))
 	textW, _, _ := anCols(W)
 	x0 := (w - W*s) / 2
-	y0 := top + max(0, (h-top-anH*s)/2)
+	y0 := top + max(0, (h-top-tall*s)/2)
 	st := &a.an
 	bmp := bitmap(art)
 	S := func(v float32) float32 { return v * s }
 	// The progress's row: the buttons, the time, the bar, the time.
 	const ctlW = 150
 	barX := float32(anTextX + ctlW + 58)
-	ui.Box(c.Key("an")).Absolute().Left(x0).Top(y0).Width(S(W)).Height(S(anH)).Children(func() {
+	ui.Box(c.Key("an")).Absolute().Left(x0).Top(y0).Width(S(W)).Height(S(tall)).Children(func() {
 		// The top card, the record half out of its sleeve over it, the cover.
 		info := ui.Box(c.Key("an-info")).Absolute().Left(0).Top(S(anInfoY)).Width(S(W)).Height(S(anInfoH))
 		glazed := a.anSurface(info, s, S(anInfoH))
@@ -558,7 +580,7 @@ func (a *app) analysisPane(c *ui.Context, tr *netease.Track, art *artwork, accen
 			// The times either side of the progress, and the little
 			// spectrum under it.
 			ty := r.Y + S(262) - S(9)
-			t := ui.Span{Text: clock(pl.Position()), Size: max(11, S(13)), Weight: 500, Color: white.Alpha(0.6), Features: "tnum"}
+			t := ui.Span{Text: clock(pl.Position()), Size: max(13*fl, S(13)), Weight: 500, Color: white.Alpha(0.6), Features: "tnum"}
 			p.RichText(r.X+S(anTextX+ctlW), ty, S(80), t)
 			t.Text = clock(pl.Duration())
 			tw, _ := p.MeasureText(S(80), t)
@@ -619,7 +641,7 @@ func (a *app) analysisPane(c *ui.Context, tr *netease.Track, art *artwork, accen
 							p.Fill(ui.Rect{X: r.X + float32(i)*bw*2, Y: r.Y + r.H*(1-hh), W: bw, H: r.H * hh}, accent, 0)
 						}
 					})
-					ui.Text(c, "正在播放").FontSize(max(11, S(13))).FontWeight(700).LetterSpacing(S(2)).TextColor(white.Alpha(0.6))
+					ui.Text(c, "正在播放").FontSize(max(13*fl, S(13))).FontWeight(700).LetterSpacing(S(2)).TextColor(white.Alpha(0.6))
 					// Where it plays from, at the row's right: its format, level,
 					// rate and bits, its bit rate, and how loud it is as a whole.
 					// Painted, for what comes as it loads to show without
@@ -637,7 +659,9 @@ func (a *app) analysisPane(c *ui.Context, tr *netease.Track, art *artwork, accen
 		})
 		// The buttons: the song before, play, the next. Calm, they fade, as
 		// Now Playing's controls do; the progress stays.
-		icon := max(16, S(25))
+		// No wider than the room left of the time: larger, the buttons ran
+		// over it (#98).
+		icon := min(max(25*fl, S(25)), S(ctlW)/3.6)
 		npFade(ui.Row(c.Key("an-transport")), npCalmFade(calm)).Absolute().Left(S(anTextX - 8)).Top(S(anInfoY+262) - icon).Height(2 * icon).
 			Gap(S(2)).AlignItems(ui.Center).Children(func() {
 			if iconButton(c.Key("an-prev"), iconPrev, icon*0.85, white.Alpha(0.85), "上一首").Clicked() {
@@ -670,7 +694,10 @@ func (a *app) analysisPane(c *ui.Context, tr *netease.Track, art *artwork, accen
 			}
 		})
 		card.Children(func() { anHints(c, s, W) })
-		// The line being sung.
+		// The line being sung, where there is room for it.
+		if tall < anH {
+			return
+		}
 		ui.Box(c.Key("an-lyrics")).Absolute().Left(0).Top(S(anLyricY)).Width(S(W)).Height(S(anH - anLyricY)).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
 			a.anLyrics(p, r, s, tr)
 		})
@@ -835,7 +862,7 @@ func (a *app) anDraw(p *ui.Painter, r ui.Rect, s, W float32, accent ui.Color, no
 	_, anRC, anLW := anCols(W)
 	S := func(x float32) float32 { return x * s }
 	// Small type keeps a size it can be read at, however small the rest.
-	small := func(size float32) float32 { return max(size*0.85, S(size)) }
+	small := func(size float32) float32 { return max(size*anFloor(s), S(size)) }
 	label := func(x, y float32, t string) {
 		p.RichText(r.X+S(x), r.Y+S(y), S(400), ui.Span{Text: t, Size: small(12.5), Weight: 700, LetterSpacing: S(1.5), Color: white.Alpha(0.6)})
 	}
@@ -1322,12 +1349,15 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 	if kind != "" {
 		chips = append(chips, kind)
 	}
-	if l := anLevels[st.Level]; l != "" {
+	rate, bits := pl.SourceFormat()
+	// What the badge under the progress says, where it says anything.
+	if l, _ := qualityTier(st, rate, bits); l != "" {
+		chips = append(chips, l)
+	} else if l := anLevels[st.Level]; l != "" && (!netease.Lossless(st.Level) || st.Path == "") {
 		chips = append(chips, l)
 	} else if st.Path != "" {
 		chips = append(chips, "本地文件")
 	}
-	rate, bits := pl.SourceFormat()
 	switch {
 	case bits == 1 && rate > 0:
 		chips = append(chips, fmt.Sprintf("DSD%d", int(math.Round(float64(rate)/44100))))
@@ -1369,7 +1399,7 @@ func (a *app) anSource(p *ui.Painter, r ui.Rect, s float32) {
 	total := -gap
 	th := float32(0)
 	for _, t := range chips {
-		sp := ui.Span{Text: t, Size: max(10.5, 12.5*s), Weight: 600, Color: white.Alpha(0.78), Features: "tnum"}
+		sp := ui.Span{Text: t, Size: max(12.5*anFloor(s), 12.5*s), Weight: 600, Color: white.Alpha(0.78), Features: "tnum"}
 		tw, h := p.MeasureText(r.W, sp)
 		if total+gap+tw+16*s > r.W {
 			break

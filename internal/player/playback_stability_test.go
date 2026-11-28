@@ -387,3 +387,80 @@ func TestDownloadRebufferWaitsAfterStarvation(t *testing.T) {
 	}
 	dl.Close()
 }
+
+// A connection that keeps trickling bytes, too few for the song, never lets
+// the idle timer go off: the song stuttered until the listener dragged it
+// (#79). The stream running dry again and again cuts it, and the rest comes
+// on a connection of its own, from where the first got.
+func TestDownloadReconnectsSlowConnection(t *testing.T) {
+	b, err := os.ReadFile("testdata/seek.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := decodeAll(t, b)
+	cut := len(b) / 3
+	var requests, ranges atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		rng := r.Header.Get("Range")
+		if rng == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+			w.WriteHeader(http.StatusOK)
+			w.Write(b[:cut])
+			w.(http.Flusher).Flush()
+			// Then a byte now and then, as a throttled CDN node sends.
+			for i := cut; i < len(b); i++ {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(40 * time.Millisecond):
+				}
+				w.Write(b[i : i+1])
+				w.(http.Flusher).Flush()
+			}
+			return
+		}
+		ranges.Add(1)
+		fromStr, _, _ := strings.Cut(strings.TrimPrefix(rng, "bytes="), "-")
+		from, _ := strconv.Atoi(fromStr)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(b)-1, len(b)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(b)-from))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(b[from:])
+	}))
+	defer srv.Close()
+
+	c := NewCache(t.TempDir(), 1<<30)
+	st := &netease.Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: "mp3"}
+	dl := c.download(12, st)
+	s, err := openStream(dl, int64(len(ref)/2)*1000/44100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	done := make(chan []float32, 1)
+	go func() {
+		var got []float32
+		buf := make([]float32, 4096)
+		for {
+			n, err := s.Read(buf)
+			got = append(got, buf[:n]...)
+			if err != nil {
+				done <- got
+				return
+			}
+		}
+	}()
+	var got []float32
+	select {
+	case got = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("the slow connection was never cut: %d requests", requests.Load())
+	}
+	if ranges.Load() == 0 {
+		t.Fatal("no Range request for the rest")
+	}
+	if len(got) != len(ref) || maxDiff(got, ref) != 0 {
+		t.Fatalf("decoded %d of %d samples, diff=%v", len(got), len(ref), maxDiff(got, ref))
+	}
+}

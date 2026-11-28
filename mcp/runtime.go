@@ -24,22 +24,23 @@ import (
 // listener's own Cloudy, signed in, at %TEMP%\cloudy-automation.sock, or
 // one this server started.
 
-const automationProtocol = 2
+const automationProtocol = 4
 
 type appAction struct {
-	Action     string   `json:"action" jsonschema:"Cloudy application action"`
-	Window     string   `json:"window,omitempty" jsonschema:"main (default), mini, or lyrics"`
-	Page       string   `json:"page,omitempty" jsonschema:"Page for navigate; see the server instructions"`
-	ID         int64    `json:"id,omitempty" jsonschema:"Entity ID for playlist, album, artist, user, or podcast"`
-	Query      string   `json:"query,omitempty" jsonschema:"Search text when navigating to search"`
-	Paths      []string `json:"paths,omitempty" jsonschema:"Absolute paths for play_files"`
-	PositionMS *int64   `json:"position_ms,omitempty" jsonschema:"Target time for seek, in milliseconds"`
-	Volume     *float64 `json:"volume,omitempty" jsonschema:"Volume for set_volume, from 0 to 1"`
-	Enabled    *bool    `json:"enabled,omitempty" jsonschema:"Show or hide the desktop lyrics for set_desktop_lyrics"`
-	Focus      bool     `json:"focus,omitempty" jsonschema:"For show and restore: also bring the window to the front and take the keyboard. Off by default: the window shows without disturbing what the user works in"`
-	Index      *int     `json:"index,omitempty" jsonschema:"Zero-based position in app_state.queue for play_queue_item"`
-	Width      int      `json:"width,omitempty" jsonschema:"Content width for resize, in DIPs"`
-	Height     int      `json:"height,omitempty" jsonschema:"Content height for resize, in DIPs"`
+	Action     string         `json:"action" jsonschema:"A command of the connected Cloudy: app_session(status) lists them as app.actions, with what each takes and does; also play_sample"`
+	Window     string         `json:"window,omitempty" jsonschema:"main (default), mini, or lyrics"`
+	Page       string         `json:"page,omitempty" jsonschema:"Page for navigate: one of app.pages in app_session(status)"`
+	ID         int64          `json:"id,omitempty" jsonschema:"Entity ID for playlist, album, artist, user, or podcast"`
+	Query      string         `json:"query,omitempty" jsonschema:"Search text when navigating to search"`
+	Paths      []string       `json:"paths,omitempty" jsonschema:"Absolute paths for play_files"`
+	PositionMS *int64         `json:"position_ms,omitempty" jsonschema:"Target time for seek, in milliseconds"`
+	Volume     *float64       `json:"volume,omitempty" jsonschema:"Volume for set_volume, from 0 to 1"`
+	Enabled    *bool          `json:"enabled,omitempty" jsonschema:"Show or hide the desktop lyrics for set_desktop_lyrics"`
+	Focus      bool           `json:"focus,omitempty" jsonschema:"For show and restore: also bring the window to the front and take the keyboard. Off by default: the window shows without disturbing what the user works in"`
+	Index      *int           `json:"index,omitempty" jsonschema:"Zero-based position in app_state.queue for play_queue_item"`
+	Width      int            `json:"width,omitempty" jsonschema:"Content width for resize, in DIPs"`
+	Height     int            `json:"height,omitempty" jsonschema:"Content height for resize, in DIPs"`
+	Args       map[string]any `json:"args,omitempty" jsonschema:"What a command takes beyond the fields above, as its app.actions entry says; passed to Cloudy as is"`
 }
 
 type runtimeRequest struct {
@@ -57,11 +58,11 @@ type uiPoint struct {
 }
 
 type uiInput struct {
-	Action  string    `json:"action" jsonschema:"click, double_click, right_click, move, drag, scroll, key, type, or an action returned by ui_inspect"`
+	Action  string    `json:"action" jsonschema:"click, double_click, right_click, move, drag, scroll, key, type; tap, long_press or swipe for a finger on a touchscreen; or an action returned by ui_inspect"`
 	Window  string    `json:"window,omitempty" jsonschema:"main (default), mini, or lyrics"`
 	Element string    `json:"element,omitempty" jsonschema:"Element ID from ui_inspect (a string); alternatively specify a point"`
 	Point   *uiPoint  `json:"point,omitempty" jsonschema:"Coordinates in window content DIPs"`
-	Path    []uiPoint `json:"path,omitempty" jsonschema:"Points for drag, starting with pointer down and ending with pointer up"`
+	Path    []uiPoint `json:"path,omitempty" jsonschema:"Points for drag or swipe, starting with pointer or finger down and ending with it lifted"`
 	DX      float64   `json:"dx,omitempty" jsonschema:"Scroll distance in DIPs; positive is right"`
 	DY      float64   `json:"dy,omitempty" jsonschema:"Scroll distance in DIPs; positive is down"`
 	Key     string    `json:"key,omitempty" jsonschema:"Key name, for example Escape, Enter, Tab, F11, or a letter"`
@@ -75,6 +76,14 @@ type appInfo struct {
 	PID      int    `json:"pid"`
 	Exe      string `json:"exe"`
 	Isolated bool   `json:"isolated"`
+	// Actions and Pages come from the Cloudy reached: its commands, with
+	// what each takes and does, and the pages navigate opens. A command
+	// added to Cloudy works here without rebuilding this server.
+	Actions []struct {
+		Name  string `json:"name"`
+		About string `json:"about"`
+	} `json:"actions,omitempty"`
+	Pages []string `json:"pages,omitempty"`
 }
 
 type runtimeResponse struct {
@@ -414,7 +423,7 @@ func waitForSocket(ctx context.Context, socket string, p *launched) (*appConn, e
 
 // cloudyProcesses lists the Cloudy processes running, by image name.
 func cloudyProcesses() []string {
-	out, err := exec.Command("tasklist", "/fo", "csv", "/nh").Output()
+	out, err := quiet(exec.Command("tasklist", "/fo", "csv", "/nh")).Output()
 	if err != nil {
 		return nil
 	}
@@ -477,7 +486,7 @@ func (cfg settings) buildCloudy(ctx context.Context) (string, error) {
 		pkg, pkg, meta.Name, pkg, version, pkg, meta.Identifier)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cfg.goBinary, "build", "-trimpath", "-ldflags", ldflags, "-o", out, ".")
+	cmd := quiet(exec.CommandContext(ctx, cfg.goBinary, "build", "-trimpath", "-ldflags", ldflags, "-o", out, "."))
 	cmd.Dir, cmd.Env = cfg.root, env
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("building %s: %v\n%s", cfg.root, err, tail(string(output), 3000))
