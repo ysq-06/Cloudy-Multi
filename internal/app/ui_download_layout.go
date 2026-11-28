@@ -53,7 +53,7 @@ func (a *app) downloadLayoutRows(k *settingsKit) {
 			a.changed()
 		})
 	})
-	k.row("文件名", "新下载的歌曲怎样命名", func() {
+	k.row("文件名", a.downloadLayoutSays(), func() {
 		k.choose("download-name-layout", "文件名", chosen(name, download.NamePresets, downloadNameLabels, v.customName), downloadNameLabels, func(i int) {
 			v.customName = i == len(download.NamePresets)
 			if !v.customName {
@@ -78,20 +78,15 @@ func (a *app) downloadLayoutRows(k *settingsKit) {
 	k.sub("文件夹模板", "用 / 分出下一层文件夹", v.customFolder, func() {
 		field("download-folder-template", "文件夹模板", "{artist}/{album}", &s.DownloadDirs)
 	})
-	k.sub("文件名模板", "可用 {title} {artist} {album} {track} {disc}", v.customName, func() {
+	k.sub("文件名模板", "可用 {title} 歌名、{artist} 歌手、{album} 专辑、{track} 曲目号、{disc} 碟号", v.customName, func() {
 		field("download-name-template", "文件名模板", download.DefaultName, &s.DownloadName)
 	})
 }
 
-// downloadLayoutFoot is what the download group says under its card: where
-// a song goes as the layout stands, and, writing a template, what it may
-// hold.
-func (a *app) downloadLayoutFoot() string {
+// downloadLayoutSays is the file name row's description: where a song goes
+// as the layout stands.
+func (a *app) downloadLayoutSays() string {
 	sample := a.downloadLayout().RelPath(downloadLayoutSample, "flac")
 	sample = strings.ReplaceAll(sample, string(filepath.Separator), " / ")
-	say := "新下载的歌会存成 " + sample + "，已经下载的不会移动。"
-	if v := a.dlLayout; v.customFolder || v.customName {
-		say += "模板里可用 {title} 歌名、{artist} 歌手、{album} 专辑、{track} 曲目号、{disc} 碟号，用 / 分出下一层文件夹。"
-	}
-	return say
+	return "新下载的歌会存成 " + sample + "，已经下载的不会移动"
 }

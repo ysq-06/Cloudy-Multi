@@ -47,6 +47,7 @@ func (a *app) view(c *ui.Context) {
 	t.Font = a.fontFamily()
 	c.SetTheme(&t)
 	a.zoom(c)
+	a.revealFrame(c)
 
 	a.shortcuts(c)
 	a.syncThumbs()

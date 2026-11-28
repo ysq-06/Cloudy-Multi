@@ -122,7 +122,7 @@ func (a *app) podcastSpeedRow(c *ui.Context, row func(string, string, func())) {
 		for i, v := range podcastSpeeds {
 			labels[i] = speedLabel(v)
 		}
-		if a.paneSelect(c.Key("podcast-speed"), "播客播放速度", &chosen, labels) {
+		if a.valueSelect(c.Key("podcast-speed"), "播客播放速度", &chosen, labels) {
 			for _, v := range podcastSpeeds {
 				if speedLabel(v) == chosen {
 					a.setPodcastSpeed(v)

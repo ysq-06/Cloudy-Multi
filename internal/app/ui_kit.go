@@ -380,27 +380,71 @@ func drawBars(p *ui.Painter, r ui.Rect, st *barState, n int, color ui.Color, min
 // track, with nothing between them, the one chosen raised on a capsule
 // that slides to the next as it changes, its name in the text's own
 // color and weight where the others' are muted. It reports whether
-// the user chose another.
+// the user chose another. It is the app's one segmented control: the
+// settings, the pages' tabs, the effects and the support page all use
+// it (the albums' list/grid switch draws the same with its own glide).
 func (a *app) segmented(c *ui.Context, selected *int, labels ...string) bool {
 	return a.segmentedControl(c, selected, labels, true, nil)
+}
+
+// segment is one segment of a segmented control: its words, or an icon
+// with the words as its name and tooltip.
+type segment struct {
+	label string
+	icon  *ui.SVG
+}
+
+// The segmented control's measures: a track 30 tall, the capsule inset by
+// 3, both round at the ends (999); an icon's segment is 38 wide.
+const (
+	segHeight = 30
+	segInset  = 3
+	segIconW  = 38
+)
+
+// segmentColors are a segmented control's track, its capsule and a held
+// segment's shade, on dark or on light: the albums' switch has them too.
+func segmentColors(dark bool) (track, capsule, press ui.Color) {
+	if dark {
+		return white.Alpha(0.07), white.Alpha(0.17), white.Alpha(0.07)
+	}
+	return ui.RGBA(0, 0, 0, 0.055), white, ui.RGBA(0, 0, 0, 0.06)
 }
 
 // segmentedControl can hide its selection while another mode plays, and
 // handles a click on the already selected segment as well as a new one.
 func (a *app) segmentedControl(c *ui.Context, selected *int, labels []string, active bool, pick func(int)) bool {
+	segs := make([]segment, len(labels))
+	for i, l := range labels {
+		segs[i] = segment{label: l}
+	}
+	return a.segmentedOf(c, selected, segs, active, pick)
+}
+
+// segmentedIcons is a segmented control of icons, named by labels.
+func (a *app) segmentedIcons(c *ui.Context, selected *int, icons []*ui.SVG, labels []string, pick func(int)) bool {
+	segs := make([]segment, len(labels))
+	for i, l := range labels {
+		segs[i] = segment{label: l, icon: icons[i]}
+	}
+	return a.segmentedOf(c, selected, segs, true, pick)
+}
+
+func (a *app) segmentedOf(c *ui.Context, selected *int, segs []segment, active bool, pick func(int)) bool {
 	t := c.Theme()
-	const height, inset, radius = 30, 3, 15
+	const height, inset = segHeight, segInset
 	width := float32(0)
-	for _, l := range labels {
-		w, _ := c.MeasureText(0, ui.Span{Text: l, Size: 13})
+	for _, s := range segs {
+		if s.icon != nil {
+			width = max(width, segIconW)
+			continue
+		}
+		w, _ := c.MeasureText(0, ui.Span{Text: s.label, Size: 13})
 		width = max(width, w+30)
 	}
-	track, capsule, press := ui.RGBA(0, 0, 0, 0.055), ui.RGB(255, 255, 255), ui.RGBA(0, 0, 0, 0.06)
-	if t.Dark {
-		track, capsule, press = ui.RGBA(255, 255, 255, 0.07), ui.RGBA(255, 255, 255, 0.17), ui.RGBA(255, 255, 255, 0.07)
-	}
+	track, capsule, press := segmentColors(t.Dark)
 	before := *selected
-	parts := ui.SegmentedBase(c, selected, len(labels))
+	parts := ui.SegmentedBase(c, selected, len(segs))
 	if pick != nil {
 		parts.Track.OnChange(func() { pick(*selected) })
 	}
@@ -415,7 +459,7 @@ func (a *app) segmentedControl(c *ui.Context, selected *int, labels []string, ac
 		slide = lensSlide
 	}
 	at := parts.Track.AnimateTo("at", float32(*selected), slide)
-	n := len(labels)
+	n := len(segs)
 	hasSelection := active && *selected >= 0 && *selected < n
 	dark := t.Dark
 	// lift is how far the capsule has risen into a lens of liquid glass,
@@ -423,36 +467,51 @@ func (a *app) segmentedControl(c *ui.Context, selected *int, labels []string, ac
 	// lands.
 	var lift float32
 	held := false
-	parts.Track.Height(height).Padding(inset).Radius(radius).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
+	parts.Track.Height(height).Padding(inset).Radius(999).Background(track).Draw(func(p *ui.Painter, r ui.Rect) {
 		pill := ui.Rect{X: r.X + inset + at*width, Y: r.Y + inset, W: width, H: r.H - 2*inset}
 		if !hasSelection || lift >= 0.999 {
 			return
 		}
-		stay := 1 - lift
+		stay, round := 1-lift, pill.H/2
 		if dark {
-			p.Shadow(pill, radius-inset, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.28*stay))
+			p.Shadow(pill, round, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.28*stay))
 		} else {
-			p.Shadow(pill, radius-inset, 0, 0.5, 1, 0, ui.RGBA(0, 0, 0, 0.16*stay))
-			p.Shadow(pill, radius-inset, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.08*stay))
+			p.Shadow(pill, round, 0, 0.5, 1, 0, ui.RGBA(0, 0, 0, 0.16*stay))
+			p.Shadow(pill, round, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.08*stay))
 		}
-		p.Fill(pill, capsule.Alpha(stay), radius-inset)
+		p.Fill(pill, capsule.Alpha(stay), round)
 	}).Children(func() {
-		for i, l := range labels {
-			seg := parts.Segment(i).Width(width).Height(height - 2*inset).Center().Radius(radius - inset)
+		for i, s := range segs {
+			seg := parts.Segment(i).Width(width).Height(height - 2*inset).Center().Radius(999).Label(s.label)
+			if s.icon != nil {
+				seg.Tooltip(s.label)
+			}
 			if pick != nil {
 				seg.OnClick(func() { pick(i) })
 			}
 			on := hasSelection && i == *selected
-			if seg.Pressed() && !on {
-				seg.Background(press)
+			if i == *selected && *selected != before {
+				a.mk.segAt = seg.Bounds()
 			}
+			bg := ui.Transparent
+			if seg.Pressed() && !on {
+				bg = press
+			}
+			seg.Background(seg.AnimateColor("bg", bg, motionHover))
 			color, weight := t.Text.Alpha(0.62), 400
 			if on {
 				color, weight = t.Text, 600
 			} else if seg.Hovered() {
 				color = t.Text
 			}
-			seg.Children(func() { ui.Text(c, l).FontSize(13).FontWeight(weight).TextColor(color).SingleLine() })
+			color = seg.AnimateColor("ink", color, motionHover)
+			seg.Children(func() {
+				if s.icon != nil {
+					ui.Icon(c, s.icon).Size(15, 15).TextColor(color)
+					return
+				}
+				ui.Text(c, s.label).FontSize(13).FontWeight(weight).TextColor(color).SingleLine()
+			})
 			if on && seg.Pressed() {
 				held = true
 			}

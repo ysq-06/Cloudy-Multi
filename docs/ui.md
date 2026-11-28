@@ -105,9 +105,17 @@ The settings' rows have their own rules in `AGENTS.md` ("Settings rows").
   - a capsule with words on a page: `pillButton`;
   - a dialog's buttons: `dialogFooter` with `primaryButton` (accent),
     `dangerButton` (red) or plain `ui.Button`;
-  - a choice among a few on a page or in a pane: `a.segmented` /
-    `segmentedControl` (the capsule turns to a liquid lens as it slides). In
-    the settings it is `k.pick` instead.
+  - a choice among a few: `a.segmented` / `segmentedControl`, or
+    `segmentedIcons` for icons (the capsule turns to a liquid lens as it
+    slides). **Rule** (2026-11-28): there is one segmented control. Its
+    track is 30 tall, the capsule inset 3, both round at the ends (999),
+    colors from `segmentColors`, label colors on `motionHover`; the albums'
+    list/grid switch takes the same measures and colors. Two or three
+    short choices (four characters at most, no membership tag) are one,
+    in the settings too (`k.pick`, `k.pickIcons`), and in a dialog (歌词
+    下载's LRC / SRT); more are a value and its ⌄.
+  - a value and its ⌄ in a settings row: `k.choose` / `a.valueSelect`; its
+    ⌄ points up where the list opens upward (`selectOpensUp`).
   - a menu: `menuAction` rows through `a.menuBelow` / `a.openMenu`; a song's
     menu is `songMenuLabeled`.
   - a state change to tell the listener: `a.say(what, msg)`, a toast that
@@ -158,6 +166,16 @@ The tokens are at the top of `ui_expand.go` and `motion_kit.go`. Use them.
   the distance left, so it ends with the movement rather than after it.
 - **Rule**: no page Exit. The owner rejected a page switch with one (stiff);
   `pageMotion` stays as it is.
+- **Rule** (2026-11-28): light turning dark, or back, in 外观 is the one
+  theme change that moves: the new theme grows as a round out of the
+  segment chosen until it covers the window, 460 ms, quick at first
+  (`revealTheme`, `theme_reveal.go`, the root's effect, so dialogs and
+  menus change with the window). The old window and the new are mixed
+  pixel by pixel in one shader (`revealShader`): never draw the new over
+  the old, whose light would show through the window's material and
+  glass and jump as the reveal ends. 精简 crossfades in 180 ms, 关 switches.
+  Nothing else (the accent, the material) gets it: the owner wanted it
+  in one place.
 - Liquid (the hover drops on the player bar's buttons, menus flowing out of
   a button): one material and one drop per button at any time; a menu's
   content is cut out by the growing shape, never placed whole and faded in;

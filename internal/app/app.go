@@ -253,6 +253,7 @@ type app struct {
 	npCoverScale          float32    // how its cover stands, which the flight lands at
 	motion                int        // how much the app moves, in this frame
 	mk                    motionKit  // what the motion of the app keeps from frame to frame (motion_kit.go)
+	reveal                *themeReveal // light turning dark or back, revealed from the control (theme_reveal.go)
 	dialogScaling         bool       // the dialog being built grows in (scalingBody)
 	dialogFlying          bool       // the dialog being built flies out of what opened it, dialogFlyK of the way
 	dialogFlyK            float32

@@ -239,7 +239,7 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 			})
 		})
 	})
-	k.group("光效", func() {
+	k.group("效果", func() {
 		k.row("微光", "当前歌词、进度条与音量带一层柔光", func() {
 			effect("np-light", "播放页微光", &s.NpLight)
 		})
@@ -247,8 +247,10 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 		k.row("进度条烟雾", "进度条化作拖着烟雾的光点", func() {
 			effect("smoke", "进度条烟雾特效", &s.Smoke)
 		})
+		k.row("空闲时隐藏控件", "鼠标静止 3 秒后只留封面、歌名、进度和播放键", func() {
+			k.toggle("np-calm", "播放页空闲时隐藏控件", &s.NpCalm, false, nil)
+		})
 	})
-	k.foot("微光给当前歌词、进度条和音量加一层柔光；进度条烟雾让进度条拖着一个发光的光点。")
 	k.group("歌词", func() {
 		k.row("歌词排版", "滚动，或当前句居中、上下沿圆弧排开的透视", func() {
 			i := 0
@@ -282,13 +284,6 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 			})
 		})
 	})
-	k.foot("透视让当前句居中，上下的歌词沿圆弧排开。把鼠标移到播放页上，也能直接调字号。")
-	k.group("行为", func() {
-		k.row("空闲时隐藏控件", "鼠标静止 3 秒后只留封面、歌名、进度和播放键", func() {
-			k.toggle("np-calm", "播放页空闲时隐藏控件", &s.NpCalm, false, nil)
-		})
-	})
-	k.foot("鼠标静止 3 秒后，只留封面、歌名、进度和播放键。")
 }
 
 func (a *app) settingsLyricsPage(k *settingsKit) {
@@ -317,9 +312,6 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 			quiet := !s.HotAll
 			k.toggle("hot-quiet", "仅在间奏时显示热评", &quiet, false, func() { s.HotAll = !quiet })
 		})
-	})
-	k.foot("逐字高亮关闭后整行一起亮起。网易云只有逐行歌词时，可以从 AMLL 歌词库或酷狗找逐字歌词。热评模式把歌词换成这首歌的热门评论。")
-	k.group("律动歌词", func() {
 		k.row("高清动态文字", "提升流光、云阶歌词放大和旋转时的清晰度，可能略微增加资源占用", func() {
 			k.toggle("stage-hires", "高清动态文字", &s.StageHiRes, false, nil)
 		})
@@ -368,7 +360,6 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 			})
 		}
 	})
-	k.foot("桌面歌词浮在其他窗口之上；锁定后鼠标会穿过它，不挡住下面的内容。")
 }
 
 // The materials the window is made of, as presets of the five switches
@@ -621,7 +612,6 @@ func (a *app) materialGroup(k *settingsKit) {
 			}
 		})
 	})
-	k.foot("省电模式会一键关闭玻璃、封面旋转、微光和动态背景；再关一次恢复原样。")
 }
 
 func (a *app) settingsAppearancePage(k *settingsKit) {
@@ -653,7 +643,6 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 			k.toggle("bar-spin", "播放栏封面旋转", &s.BarSpin, false, a.leavePowerSaver)
 		})
 	})
-	k.foot("精简时界面动画只保留淡入淡出。封面旋转是播放栏里的封面像黑胶一样转动。")
 	k.group("文字", func() {
 		k.row("界面缩放", "也可以按 Ctrl 加 + 或 - 调整，Ctrl 加 0 恢复", func() {
 			labels, values := scaleChoices(80, 200)
@@ -677,19 +666,22 @@ func (a *app) settingsHomePage(k *settingsKit) {
 		k.rowOf(settingRow{label: "侧边栏大小", desc: "歌单、专辑的封面和文字大小",
 			tip: "拖动侧边栏右边缘可以调整宽度，双击边缘恢复"}, func() {
 			labels := make([]string, len(sidebarSizes))
-			for i, sz := range sidebarSizes {
-				labels[i] = sz.label
+			i := 0
+			for j, sz := range sidebarSizes {
+				labels[j] = sz.label
+				if sz.id == s.SidebarSize {
+					i = j
+				}
 			}
-			k.choose("sidebar-size", "侧边栏大小", a.sidebarSizeLabel(), labels, func(i int) {
+			if k.pick("sidebar-size", "侧边栏大小", &i, labels...) {
 				s.SidebarSize = sidebarSizes[i].id
 				a.changed()
-			})
+			}
 		})
 		k.row("列出全部歌单", "关闭时每组只列出前 8 个，其余在「我的主页」里", func() {
 			k.toggle("sidebar-all", "侧边栏列出全部歌单", &s.SidebarAll, false, nil)
 		})
 	})
-	k.foot("关闭「列出全部歌单」时每组只列前 8 个，其余在「我的主页」里。拖动侧边栏右边缘可以调整宽度。")
 }
 
 // opens is a row, label over desc, that opens what is under it, as the

@@ -134,36 +134,32 @@ func megabytes(n int64) string {
 
 // captionSettings are the settings' rows for captions.
 func (a *app) captionSettings(k *settingsKit) {
-	c, row := k.c, k.row
+	row := k.row
 	m := &a.captions.model
 	s := &a.settings
 	row("播客字幕", "播放节目时在本机转写语音，生成可滚动的字幕；转写时会多用一些电量", func() {
-		if ui.Switch(c.Key("captions"), &s.Captions).Label("播客字幕").Disabled(!a.modelReady()).Changed() {
-			a.changed()
-			a.syncCaptions()
-		}
+		k.toggle("captions", "播客字幕", &s.Captions, !a.modelReady(), a.syncCaptions)
 	})
 	var desc string
 	switch {
 	case m.downloading:
 		desc = fmt.Sprintf("正在下载 %s / %s", megabytes(m.done), megabytes(m.total))
 	case a.modelReady():
-		desc = "Qwen3-ASR，已下载，占用 " + megabytes(speech.ModelSize())
+		desc = "已下载，占用 " + megabytes(speech.ModelSize())
 	default:
-		desc = "Qwen3-ASR，约 " + megabytes(speech.ModelSize()) + "，下载后才能生成字幕"
+		desc = "未下载，约 " + megabytes(speech.ModelSize())
 	}
-	row("语音识别模型", desc, func() {
+	// What the model is and where its download stands: the row's value.
+	k.rowOf(settingRow{label: "语音识别模型", desc: desc, keep: true, tip: "Qwen3-ASR，下载后才能生成字幕"}, func() {
 		switch {
 		case m.downloading:
 			if k.button("model", "取消", nil, false, false).Clicked() {
 				a.cancelModelDownload()
 			}
 		case a.modelReady():
-			if k.button("model", "删除", nil, false, true).Clicked() {
-				a.deleteModel()
-			}
+			k.confirm("model", "删除", false, a.deleteModel)
 		default:
-			if k.button("model", "下载", iconDownload, false, false).Clicked() {
+			if k.button("model", "下载", nil, false, false).Clicked() {
 				a.startModelDownload()
 			}
 		}

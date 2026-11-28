@@ -69,7 +69,14 @@ func (a *app) lyricDownloadDialog(c *ui.Context) {
 				reveal("format-section", s.timestamps, 32, func() ui.Element {
 					return ui.Row(c.Key("format-row")).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "时间戳格式").FontSize(14)
-						a.paneSelect(c.Key("format"), "歌词文件格式", &s.format, []string{"LRC", "SRT"})
+						formats := []string{"LRC", "SRT"}
+						i := 0
+						if s.format == formats[1] {
+							i = 1
+						}
+						if a.segmented(c.Key("format"), &i, formats...) {
+							s.format = formats[i]
+						}
 					})
 				})
 				hint := "LRC 保留歌词时间轴，适合音乐播放器。"

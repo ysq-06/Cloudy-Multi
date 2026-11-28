@@ -39,6 +39,7 @@ type motionKit struct {
 	frame    uint64    // the views built so far, to tell a pane open again from one open all along
 	comments time.Time // when the comments last showed a skeleton, which what comes fades in over
 	fullAt   time.Time // when a segmented control last saw full motion (segmentedControl)
+	segAt    ui.Rect   // the segment chosen last, for what grows out of it (themeReveal)
 	lens     uint64    // the view that last built a lens (liquidLens)
 	pressed  growKeep  // the control clicked last that may open a dialog: a menu's row, a chip, a settings button
 	grows    map[string]*growKeep

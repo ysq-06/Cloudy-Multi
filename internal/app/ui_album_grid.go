@@ -90,9 +90,11 @@ var viewSlide = ui.Animation{Spring: ui.SpringOptions{Duration: 420 * time.Milli
 // controls of the settings do.
 func (a *app) albumViewSwitch(c *ui.Context) {
 	p := a.pal
-	const seg, segH, inset = 32, 26, 3
+	// The segmented control's measures and colors (segmentedOf).
+	const seg, segH, inset = segIconW, segHeight - 2*segInset, segInset
+	trackInk, capsule, _ := segmentColors(p.dark)
 	chosen := float32(b2f(a.settings.AlbumGrid))
-	track := ui.Row(c.Key("album-view")).Height(segH + 2*inset).Padding(inset).Radius(999).Background(p.hover).AlignItems(ui.Center)
+	track := ui.Row(c.Key("album-view")).Height(segH + 2*inset).Padding(inset).Radius(999).Background(trackInk).AlignItems(ui.Center)
 	// The capsule glides by the time since it was clicked, kept in the app:
 	// the header the switch is in is built anew as the list under it
 	// switches (all but the downloads' were), and an animation of the
@@ -104,7 +106,7 @@ func (a *app) albumViewSwitch(c *ui.Context) {
 		at = sw.from + (chosen-sw.from)*k
 		c.AnimationFrame()
 	}
-	capsule, shade := p.bg, p.cardShade
+	shade := p.cardShade
 	track.Draw(func(pt *ui.Painter, r ui.Rect) {
 		pill := ui.Rect{X: r.X + inset + at*seg, Y: r.Y + inset, W: seg, H: segH}
 		pt.Shadow(pill, segH/2, 0, 1, 3, 0, shade)
@@ -124,7 +126,7 @@ func (a *app) albumViewSwitch(c *ui.Context) {
 			if b.Hovered() && !on {
 				col = p.text
 			}
-			b.Children(func() { ui.Icon(c, opt.icon).Size(14, 14).TextColor(col) })
+			b.Children(func() { ui.Icon(c, opt.icon).Size(15, 15).TextColor(col) })
 			if b.Clicked() && !on {
 				sw.from, sw.at = at, c.Now()
 				a.switchView(opt.grid)

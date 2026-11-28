@@ -513,6 +513,14 @@ func menuLine(c *ui.Context, ink paneInk) {
 	ui.Box(c).Height(0.5).Margin(4, 10).Background(ink.line)
 }
 
+// valueSelect is paneSelect as the settings' rows have it: the value and
+// its ⌄, with no capsule round it.
+func (a *app) valueSelect(c *ui.Context, label string, selected *string, options []string, family ...func(option string) string) bool {
+	a.selectPlain = true
+	defer func() { a.selectPlain = false }()
+	return a.paneSelect(c, label, selected, options, family...)
+}
+
 // paneSelect is a select of options, its list a pane, reporting a change.
 // family, if given, is the font each option is shown in.
 func (a *app) paneSelect(c *ui.Context, label string, selected *string, options []string, family ...func(option string) string) bool {
@@ -524,7 +532,14 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 	}
 	ink := a.inkOn(false)
 	sel := ui.SelectBase(c, selected)
+	const rowH, rowGap, pad = 34, 1, 6
 	if a.selectPlain {
+		// Its ⌄ points where the list opens: up where there is no room
+		// for it below, as the popup is placed (ui's alongTarget).
+		turn := float32(0)
+		if selectOpensUp(c, sel.Trigger.Bounds(), len(options)*(rowH+rowGap)-rowGap+2*pad+6) {
+			turn = 180
+		}
 		// In the settings, a value and its ⌄, with no capsule round it:
 		// the rows there have three controls, not a capsule of each kind.
 		bg := ui.Transparent
@@ -535,7 +550,7 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 			Background(sel.Trigger.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).Children(func() {
 			font(ui.Text(c, *selected).FontSize(14).SingleLine().Shrink(1).MinWidth(0).TextColor(ink.muted), *selected)
 			needsTag(c, *selected)
-			ui.Icon(c, iconDown).Size(12, 12).Shrink(0).TextColor(ink.faint)
+			ui.Icon(c, iconDown).Size(12, 12).Shrink(0).TextColor(ink.faint).Rotate(sel.Trigger.AnimateTo("turn", turn, motionHover))
 		})
 	} else {
 		bg := ink.hover
@@ -556,7 +571,6 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 	open := sel.Open()
 	grown := a.growK(c, key, open, growOpen)
 	from := sel.Trigger.Bounds()
-	const rowH, rowGap, pad = 34, 1, 6
 	list := func(item func(o string) ui.Element, after func()) func(body ui.Element) {
 		return func(body ui.Element) {
 			body.Padding(pad).Gap(rowGap)
@@ -679,4 +693,15 @@ func (m *paneMenu) measure(page ui.Element) {
 	if b := page.LayoutBounds(); b.H > 0 {
 		m.natural = b.H + 12
 	}
+}
+
+// selectOpensUp reports whether a select's list, h tall under trigger,
+// opens above it: as package ui places a popup, where it overflows the
+// window less than below.
+func selectOpensUp(c *ui.Context, trigger ui.Rect, h int) bool {
+	_, win := c.Size()
+	const margin = 4
+	over := func(y float32) float32 { return max(0, margin-y) + max(0, y+float32(h)-(win-margin)) }
+	below, above := over(trigger.Y+trigger.H), over(trigger.Y-float32(h))
+	return below > 0 && above < below
 }

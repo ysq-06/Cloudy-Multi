@@ -186,7 +186,7 @@ func (a *app) sleepRow(c *ui.Context, row func(string, string, func())) {
 				chosen = s.label
 			}
 		}
-		if a.paneSelect(c.Key("sleep"), "定时关闭", &chosen, labels) {
+		if a.valueSelect(c.Key("sleep"), "定时关闭", &chosen, labels) {
 			for _, s := range sleepChoices {
 				if s.label == chosen {
 					a.setSleep(s.minutes)

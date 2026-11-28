@@ -30,23 +30,21 @@ const (
 
 // settingsCategories are the settings' destinations, in the order the
 // sidebar lists them, the account first, as a card of its own: gap sets
-// one apart from those above it, and blurb says under its name what it
-// holds.
+// one apart from those above it.
 var settingsCategories = [...]struct {
 	label string
 	gap   bool
 	icon  *ui.SVG
-	blurb string
 }{
-	{"账号", false, iconUser, "网易云账号和听歌记录。"},
-	{"播放", false, iconHeadset, "音质、声音和定时关闭。"},
-	{"播放页", false, iconSparkles, "背景、光效和歌词排版，改动会立刻出现在下面的预览里。"},
-	{"歌词", false, iconLyrics, "歌词显示什么，以及桌面歌词。"},
-	{"外观", true, iconSun, "主题、颜色和窗口材质。"},
-	{"首页与侧栏", false, iconHome, "首页台历和侧边栏。"},
-	{"下载与缓存", true, iconDownload, "下载、本地音乐和歌曲缓存。"},
-	{"快捷键与窗口", false, iconKeyboard, "快捷键、开机启动和窗口行为。"},
-	{"关于", true, iconInfo, "版本、更新和反馈。"},
+	{"账号", false, iconUser},
+	{"播放", false, iconHeadset},
+	{"播放页", false, iconSparkles},
+	{"歌词", false, iconLyrics},
+	{"外观", true, iconSun},
+	{"首页与侧栏", false, iconHome},
+	{"下载与缓存", true, iconDownload},
+	{"快捷键与窗口", false, iconKeyboard},
+	{"关于", true, iconInfo},
 }
 
 var (
@@ -360,16 +358,6 @@ func (k *settingsKit) card(rows func()) {
 	k.rows = n
 }
 
-// foot says under the card above it what its rows leave unsaid: a line
-// or two for all of them. Not while searching, where each row says its
-// own.
-func (k *settingsKit) foot(text string) {
-	if k.probe || k.searching || !k.plain {
-		return
-	}
-	ui.Text(k.c, text).FontSize(12).LineHeight(1.45).TextColor(k.ink.muted.Alpha(0.85)).Margin(8, 16, 0, 16)
-}
-
 // stateRow is a row whose desc says how things stand, not what it is.
 func (k *settingsKit) stateRow(label, desc string, control func()) {
 	k.rowOf(settingRow{label: label, desc: desc, keep: true}, control)
@@ -567,25 +555,24 @@ func settingAction(c *ui.Context, ink paneInk, accent ui.Color, label string, ic
 	return b
 }
 
-// pick is choose by index, for what a segmented control was in the
-// settings' rows: a value and its ⌄ like the others. It reports a change.
+// pick is a segmented control, for a choice of two or three short words
+// (four characters at most, no membership tag): the rest are a value and
+// its ⌄ (choose). It reports a change.
 func (k *settingsKit) pick(key, label string, i *int, labels ...string) bool {
-	changed := false
-	k.choose(key, label, labels[*i], labels, func(j int) {
-		if j != *i {
-			*i, changed = j, true
-		}
-	})
-	return changed
+	return k.a.segmentedControl(k.c.Key(key), i, labels, true, nil)
+}
+
+// pickIcons is pick of icons, named by labels, as 外观's sun, moon and
+// screen.
+func (k *settingsKit) pickIcons(key string, i *int, icons []*ui.SVG, labels ...string) bool {
+	return k.a.segmentedIcons(k.c.Key(key), i, icons, labels, nil)
 }
 
 // menu is a value with what can be done with it, as a folder's path: its
 // ⌄ opens the actions, run with the one chosen.
 func (k *settingsKit) menu(key, label, value string, actions []string, run func(i int)) {
 	shown := value
-	k.a.selectPlain = true
-	changed := k.a.paneSelect(k.c.Key(key), label, &shown, actions)
-	k.a.selectPlain = false
+	changed := k.a.valueSelect(k.c.Key(key), label, &shown, actions)
 	if !changed {
 		return
 	}
@@ -683,9 +670,7 @@ func settingButton(c *ui.Context, ink paneInk, label string, icon *ui.SVG, disab
 // choose is a select of a setting among labels, calling pick with the one
 // chosen.
 func (k *settingsKit) choose(key, label, chosen string, labels []string, pick func(i int)) {
-	k.a.selectPlain = true
-	changed := k.a.paneSelect(k.c.Key(key), label, &chosen, labels)
-	k.a.selectPlain = false
+	changed := k.a.valueSelect(k.c.Key(key), label, &chosen, labels)
 	if changed {
 		for i, l := range labels {
 			if l == chosen {
@@ -753,7 +738,6 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 				col.Children(func() {
 					ui.Text(c, cat.label).FontSize(26).FontWeight(700).Margin(0, 40, 0, 4)
-					ui.Text(c, cat.blurb).FontSize(13).TextColor(k.ink.muted).Margin(6, 40, 0, 4)
 					a.settingsPage(k, a.settingsView.tab)
 				})
 				return
@@ -792,12 +776,6 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 		a.settingsAccountPage(k)
 	case settingsPlayback:
 		a.settingsPlaybackPage(k)
-		k.group("播客", func() {
-			a.podcastSpeedRow(k.c, k.row)
-			if a.captionsShown() {
-				a.captionSettings(k)
-			}
-		})
 	case settingsNowPlaying:
 		a.settingsNowPlayingPage(k)
 	case settingsLyrics:
@@ -816,10 +794,12 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 }
 
 func (a *app) settingsAccountPage(k *settingsKit) {
-	c, ink, s := k.c, k.ink, &a.settings
+	c, ink := k.c, k.ink
+	// The account and what it is told of the plays: one card.
 	k.group("网易云账号", func() {
+		defer a.scrobbleRow(k)
 		if a.profile == nil {
-			k.stateRow("未登录", "登录后，每日推荐与歌单将根据你的口味生成", func() {
+			k.row("未登录", "登录后，每日推荐与歌单将根据你的口味生成", func() {
 				if ui.PrimaryButton(c.Key("login"), "扫码登录").Clicked() {
 					a.settingsView.open = false
 					a.openLogin()
@@ -850,27 +830,30 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 			})
 		})
 	})
-	k.group("听歌记录", func() {
-		if !scrobbleWorks {
-			// Shown, but not to be turned on, while NetEase counts none of
-			// the plays told it: off whatever 1.2.0 kept.
-			k.rowOf(settingRow{label: "计入网易云听歌记录", badge: "未开放", desc: "网易云目前不会计入第三方客户端发来的听歌记录，修好后再开放",
-				tip: "把听完或听满 30 秒的歌计入账号的听歌时长和排行"}, func() {
-				off := false
-				settingSwitch(c.Key("scrobble"), &off).Label("计入网易云听歌记录（未开放）").Disabled(true)
-			})
-			return
-		}
-		k.rowOf(settingRow{label: "计入网易云听歌记录", desc: "以网易云 Mac 客户端的身份上报，理论上有账号风险，社区暂无封号案例",
-			tip: "听完或听满 30 秒的歌会计入最近播放、听歌排行和累计听歌，网易云几分钟后才显示。这是网易云未公开的接口，以官方 Mac 客户端的身份发送：理论上存在账号风险，目前社区里还没有因此被封号的案例；网易云也可能随时不再计入。默认关闭", warn: true}, func() {
-			k.toggle("scrobble", "计入网易云听歌记录", &s.Scrobble, a.profile == nil, nil)
+}
+
+// scrobbleRow is whether the plays count on NetEase, under the account.
+func (a *app) scrobbleRow(k *settingsKit) {
+	c, s := k.c, &a.settings
+	if !scrobbleWorks {
+		// Shown, but not to be turned on, while NetEase counts none of
+		// the plays told it: off whatever 1.2.0 kept.
+		k.rowOf(settingRow{label: "计入网易云听歌记录", badge: "未开放", desc: "网易云目前不会计入第三方客户端发来的听歌记录，修好后再开放",
+			tip: "把听完或听满 30 秒的歌计入账号的听歌时长和排行"}, func() {
+			off := false
+			settingSwitch(c.Key("scrobble"), &off).Label("计入网易云听歌记录（未开放）").Disabled(true)
 		})
+		return
+	}
+	k.rowOf(settingRow{label: "计入网易云听歌记录", desc: "以网易云 Mac 客户端的身份上报，理论上有账号风险，社区暂无封号案例",
+		tip: "听完或听满 30 秒的歌会计入最近播放、听歌排行和累计听歌，网易云几分钟后才显示。这是网易云未公开的接口，以官方 Mac 客户端的身份发送：理论上存在账号风险，目前社区里还没有因此被封号的案例；网易云也可能随时不再计入。默认关闭", warn: true}, func() {
+		k.toggle("scrobble", "计入网易云听歌记录", &s.Scrobble, a.profile == nil, nil)
 	})
 }
 
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.c, &a.settings
-	k.group("音质", func() {
+	k.group("音质与声音", func() {
 		k.rowOf(settingRow{label: "播放音质", desc: "无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，切换后立即生效",
 			tip: "会员不够时，播放所能播放的最高音质"}, func() {
 			labels := make([]string, len(qualityLevels))
@@ -889,8 +872,6 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				a.setQuality(qualityLevels[i].level)
 			})
 		})
-	})
-	k.group("声音", func() {
 		k.row("音量均衡", "按网易云测得的响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
 		})
@@ -913,11 +894,12 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				})
 			})
 		}
-		desc := "均衡器与预设音效，对所有歌曲生效"
+		// On, the preset is the row's value; off, what it is, its tooltip.
+		effectsRow, desc := k.row, "均衡器与预设音效，对所有歌曲生效"
 		if s.Effects.On {
-			desc = "当前：" + a.presetLabel()
+			effectsRow, desc = k.stateRow, a.presetLabel()
 		}
-		k.stateRow("音效", desc, func() {
+		effectsRow("音效", desc, func() {
 			if settingSwitch(c.Key("effects-on"), &s.Effects.On).Label("开启音效").Changed() {
 				a.effectsChanged()
 			}
@@ -930,22 +912,26 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		})
 		a.outputRow(c, k.row)
 	})
-	k.foot("无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，换音质从下一首开始生效。音量均衡让每首歌听起来一样响；淡入淡出让前后两首衔接在一起。")
-	k.group("播放列表", func() {
-		k.row("单击歌曲时", "歌单、专辑、歌手等页面里单击一首歌；搜索结果里的歌总是加入", func() {
-			labels := []string{"替换为整个列表", "加入播放列表"}
-			chosen := labels[0]
-			if s.ClickAdds {
-				chosen = labels[1]
-			}
-			k.choose("click-adds", "单击歌曲时", chosen, labels, func(i int) {
+	k.group("播放方式", func() {
+		k.row("单击歌曲时", "替换列表：播放这首歌所在的整个列表；插播：这首歌插到正在播放的歌后面马上播放，原来的列表不变。搜索结果里的歌总是插播，页头的「播放全部」总是替换列表", func() {
+			i := int(b2f(s.ClickAdds))
+			if k.pick("click-adds", "单击歌曲时", &i, "替换列表", "插播") {
 				s.ClickAdds = i == 1
 				a.changed()
-			})
+			}
 		})
+		// How long is left is the row's value; set none, what it does is
+		// its description.
+		sleepRow := k.row
+		if a.sleep.minutes != 0 || !a.sleep.at.IsZero() {
+			sleepRow = k.stateRow
+		}
+		a.sleepRow(c, sleepRow)
+		a.podcastSpeedRow(c, k.row)
 	})
-	k.foot("加入播放列表：这首歌插到正在播放的歌后面马上播放，原来的列表不变；页头的「播放全部」仍会替换整个列表。")
-	k.group("定时", func() { a.sleepRow(c, k.stateRow) })
+	if a.captionsShown() {
+		k.group("播客字幕", func() { a.captionSettings(k) })
+	}
 }
 
 // scaleChoices are sizes of lyrics, from small to large, in tenths.
@@ -970,86 +956,113 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 	c, ink, s := k.c, k.ink, &a.settings
 	k.group("主题", func() {
 		k.row("外观", "浅色、深色，或跟着系统切换", func() {
-			modes := []string{"system", "light", "dark"}
+			modes := []string{"light", "dark", "system"}
 			i := 0
 			for k, m := range modes {
 				if m == s.Appearance {
 					i = k
 				}
 			}
-			if k.pick("appearance", "外观", &i, "跟随系统", "浅色", "深色") {
+			if k.pickIcons("appearance", &i, []*ui.SVG{iconSun, iconMoon, iconMonitor}, "浅色", "深色", "跟随系统") {
+				// The new theme grows out of the segment chosen: the choice
+				// is the setting's at once, the theme the window's once the
+				// window as it was is kept (applyAppearance, in changed).
 				s.Appearance = modes[i]
-				a.changed()
+				a.revealTheme(a.mk.segAt, a.changed)
 			}
 		})
-		k.row("背景色", "窗口和侧栏的底色，按钮与高亮跟着它", func() {
+		// One row for where the accent comes from: a color of ours, the
+		// desktop's, the cover's or one of the listener's own, a swatch
+		// each, the one chosen ringed.
+		k.row("主题色", "窗口和侧栏的底色、按钮与高亮都跟着它；也可以跟随 Windows 主题色、当前歌曲的封面，或自己调一个颜色", func() {
 			dark := c.Theme().Dark
 			base := paletteFor(c.Theme())
-			for _, ac := range accentColors {
-				dot := ui.ButtonBase(c.Key("accent-"+ac.id)).Size(24, 24).Radius(999).
-					FocusRing(false).Label("背景色：" + ac.label)
-				fill := base.accent
-				if ac.hex != "" {
-					fill = accentFor(ui.Hex(ac.hex), dark)
+			cover := s.AccentCover
+			ui.Row(c.Key("accents")).Gap(2).AlignItems(ui.Center).Children(func() {
+				for _, ac := range accentColors {
+					fill := base.accent
+					if ac.hex != "" {
+						fill = accentFor(ui.Hex(ac.hex), dark)
+					}
+					if a.accentSwatch(c.Key("accent-"+ac.id), ink, "主题色："+ac.label, !cover && s.Accent == ac.hex, func(b ui.Element) { b.Background(fill) }) {
+						s.Accent, s.AccentCover = ac.hex, false
+						a.changed()
+					}
 				}
-				dot.Background(fill)
-				if s.Accent == ac.hex {
-					dot.Border(2, ink.text)
-				} else {
-					dot.Border(0.5, ink.line)
+				ui.Box(c.Key("accent-rule")).Size(1, 16).Margin(0, 6).Background(ink.line)
+				if a.sysAccent != "" || s.Accent == accentSystem {
+					sys := base.accent
+					if a.sysAccent != "" {
+						sys = accentFor(ui.Hex(a.sysAccent), dark)
+					}
+					if a.accentSwatch(c.Key("accent-system"), ink, "跟随 Windows 主题色", !cover && s.Accent == accentSystem, func(b ui.Element) {
+						b.Background(sys).Center().Children(func() { ui.Icon(c, iconMonitor).Size(11, 11).TextColor(white) })
+					}) {
+						s.Accent, s.AccentCover = accentSystem, false
+						a.changed()
+					}
 				}
-				pose := ui.Pose{}
-				if dot.Hovered() {
-					pose.Scale = 1.15
+				art := ""
+				if tr := a.pl.Current(); tr != nil {
+					art = tr.Album.PicURL
 				}
-				dot.AnimatePose(pose, ui.Snappy)
-				if dot.Clicked() {
-					s.Accent, s.AccentCover = ac.hex, false
+				if a.accentSwatch(c.Key("accent-cover"), ink, "跟随当前歌曲的封面", cover, func(b ui.Element) {
+					if art == "" {
+						b.Background(ink.hover).Center().Children(func() { ui.Icon(c, iconDisc).Size(12, 12).TextColor(ink.muted) })
+						return
+					}
+					b.Children(func() { a.coverFill(c, art, 60, 11) })
+				}) {
+					s.AccentCover = !cover
 					a.changed()
 				}
-			}
-			own := s.Accent != "" && s.Accent != accentSystem
-			for _, ac := range accentColors {
-				if ac.hex == s.Accent {
-					own = false
+				own := s.Accent != "" && s.Accent != accentSystem
+				for _, ac := range accentColors {
+					if ac.hex == s.Accent {
+						own = false
+					}
 				}
-			}
-			wheel := ui.ButtonBase(c.Key("accent-custom")).Size(24, 24).Radius(999).
-				FocusRing(false).Label("自定义主题色")
-			wheel.Draw(func(pt *ui.Painter, r ui.Rect) {
-				colorWheel(pt, r)
-				if own {
-					pt.Stroke(r, ink.text, 999, 2)
-				} else {
-					pt.Stroke(r, ink.line, 999, 1)
+				var at ui.Rect
+				if a.accentSwatch(c.Key("accent-custom"), ink, "自定义主题色", !cover && own, func(b ui.Element) {
+					at = b.Bounds()
+					b.Draw(func(pt *ui.Painter, r ui.Rect) { colorWheel(pt, r) })
+				}) {
+					a.growFromRect("accent", at, at.H/2) // the picker flies out of the wheel
+					draft := base.accent
+					if hex := a.chosenAccent(); hex != "" {
+						draft = ui.Hex(hex)
+					}
+					a.settingsView.accentDraft = accentPick{open: true, color: draft}
+					a.redraw()
 				}
 			})
-			if wheel.Clicked() {
-				r := wheel.Bounds()
-				a.growFromRect("accent", r, r.H/2) // the picker flies out of the wheel
-				draft := base.accent
-				if hex := a.chosenAccent(); hex != "" {
-					draft = ui.Hex(hex)
-				}
-				a.settingsView.accentDraft = accentPick{open: true, color: draft}
-				a.redraw()
-			}
-		})
-		k.row("跟随系统主题色", "使用 Windows 个性化里的主题色，系统换色时跟着变", func() {
-			on := s.Accent == accentSystem
-			if settingSwitch(k.c.Key("accent-system"), &on).Label("跟随系统主题色").Disabled(a.sysAccent == "" && !on).Changed() {
-				s.Accent = ""
-				if on {
-					s.Accent, s.AccentCover = accentSystem, false
-				}
-				a.changed()
-			}
-		})
-		k.row("主题色跟随封面", "按钮和高亮使用当前歌曲封面的颜色", func() {
-			k.toggle("accent-cover", "主题色跟随封面", &s.AccentCover, false, nil)
 		})
 	})
-	k.foot("背景色决定窗口和侧栏的底色，按钮与高亮跟着它。跟随封面时，改用当前歌曲封面的颜色。")
+}
+
+// accentSwatch is a swatch of the accent row: a round of 22, filled by
+// fill, ringed 3 out while it is chosen and lifting a little under the
+// pointer. It reports a click.
+func (a *app) accentSwatch(c *ui.Context, ink paneInk, label string, on bool, fill func(dot ui.Element)) bool {
+	// The ring is the swatch's outline, 2 wide, leaving 2 between it and
+	// the round: both laid out in the swatch and moved by its pose, so
+	// they stay on one center at any scale.
+	const box, dot = 30, 22
+	b := ui.ButtonBase(c).Size(box, box).Radius(999).Center().FocusRing(false).Label(label).Tooltip(label)
+	ring := b.AnimateTo("ring", b2f(on), motionHover)
+	pose := ui.Pose{}
+	if b.Hovered() && !on {
+		pose.Scale = 1.08
+	}
+	b.AnimatePose(a.pressedLift(b, pose), motionHover)
+	b.Children(func() {
+		if ring > 0.01 {
+			ui.Box(c.Key("ring")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(999).Border(2, ink.text.Alpha(ring)).PassThrough()
+		}
+		d := ui.Box(c.Key("dot")).Size(dot, dot).Radius(999).Border(0.5, ink.line)
+		fill(d)
+	})
+	return b.Clicked()
 }
 
 func (a *app) settingsStoragePage(k *settingsKit) {
@@ -1081,7 +1094,6 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 		})
 		a.downloadLayoutRows(k)
 	})
-	k.foot(a.downloadLayoutFoot())
 	k.group("本地音乐", func() {
 		for _, dir := range s.LocalFolders {
 			k.row(filepath.Base(dir), dir, func() {
@@ -1137,7 +1149,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 		if a.art.disk != nil {
 			k.cacheMeter("other-cache", "图片", a.otherUsed, s.OtherCacheMB, k.ink.muted, a.clearOtherCache)
 		}
-		k.row("歌曲缓存上限", "听过的歌保存在本机，再听不用等也不耗流量；满了先删最久没听的", func() {
+		k.row("歌曲缓存上限", "听过的歌保存在本机，再听不用等也不耗流量；满了先删最久没听的，下载的歌不算在里面", func() {
 			labels := make([]string, len(cacheLimits))
 			chosen := cacheLimits[2].label
 			for i, l := range cacheLimits {
@@ -1170,7 +1182,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			})
 		}
 		where := songCacheDir(s.CacheFolder)
-		k.row("存放位置", "缓存文件夹："+where, func() {
+		k.row("存放位置", "缓存文件夹："+where+"；换位置时原来的缓存会被清除", func() {
 			actions := []string{"在资源管理器中打开", "更改位置…"}
 			if s.CacheFolder != "" {
 				actions = append(actions, "恢复默认位置")
@@ -1187,7 +1199,6 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			})
 		})
 	})
-	k.foot("缓存满了先删最久没听的歌，下载的歌不算在里面。换存放位置时，原来的缓存会被清除。")
 }
 
 // shortPath is a folder as a row's value says it: its last two names, the
@@ -1274,13 +1285,12 @@ func cacheAmount(n int64) string {
 func (a *app) settingsSystemPage(k *settingsKit) {
 	s := &a.settings
 	k.group("快捷键", func() {
-		keys := "在其他软件里也能用"
-		if !s.GlobalKeys {
-			keys = "已关闭"
-		} else if a.keys.taken > 0 {
-			keys = fmt.Sprintf("有 %d 组被其他软件占用", a.keys.taken)
+		// Some taken by other programs is how it stands: the row's value.
+		keysRow, keys := k.row, "在其他软件里也能用"
+		if s.GlobalKeys && a.keys.taken > 0 {
+			keysRow, keys = k.stateRow, fmt.Sprintf("有 %d 组被其他软件占用", a.keys.taken)
 		}
-		k.stateRow("全局快捷键", keys, func() {
+		keysRow("全局快捷键", keys, func() {
 			k.toggle("global-keys", "全局快捷键", &s.GlobalKeys, false, a.applyGlobalKeys)
 		})
 		k.sub("自定义快捷键", "", s.GlobalKeys, func() {
@@ -1302,42 +1312,14 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 			k.toggle("start-hidden", "开机启动时隐藏到托盘", &s.StartHidden, false, nil)
 		})
 	})
-	k.group("关闭窗口", func() {
-		choices := []string{"最小化到托盘", "退出 Cloudy"}
-		chosen := choices[0]
-		if s.CloseQuits {
-			chosen = choices[1]
-		}
-		k.row("点击关闭按钮时", "最小化到托盘时音乐继续播放，从托盘图标打开", func() {
-			k.choose("close-action", "点击关闭按钮时", chosen, choices, func(i int) {
+	k.group("窗口", func() {
+		k.row("点击关闭按钮时", "隐藏到托盘时音乐继续播放，从托盘图标打开", func() {
+			i := int(b2f(s.CloseQuits))
+			if k.pick("close-action", "点击关闭按钮时", &i, "隐藏到托盘", "退出") {
 				s.CloseQuits = i == 1
 				a.changed()
-			})
-		})
-	})
-	k.group("任务栏", func() {
-		k.row("播放进度", "在任务栏图标上显示当前歌曲播放到哪里，暂停时显示为黄色", func() {
-			k.toggle("taskbar-progress", "任务栏播放进度", &s.TaskbarProgress, false, a.syncProgress)
-		})
-	})
-	k.group("系统媒体", func() {
-		choices := []string{"标准", "高清", "原图"}
-		sizes := []int{600, 1080, -1}
-		chosen := choices[0]
-		for i, n := range sizes {
-			if s.MediaCover == n {
-				chosen = choices[i]
 			}
-		}
-		k.row("封面清晰度", "系统媒体控件和读取它的壁纸、小组件拿到的封面：标准 600 像素，高清 1080 像素；原图最清晰，但每首歌要多下载几 MB", func() {
-			k.choose("media-cover", "系统媒体封面清晰度", chosen, choices, func(i int) {
-				s.MediaCover = sizes[i]
-				a.changed()
-				a.useMediaCover(true)
-			})
 		})
-	})
-	k.group("小窗口", func() {
 		k.row("迷你窗口", "用一个置顶的小窗口代替主窗口；托盘菜单里也能打开", func() {
 			if k.button("mini", "打开", nil, false, false).Clicked() {
 				a.settingsView.open = false
@@ -1349,6 +1331,26 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 				a.resetFloatSpots()
 				a.say("reset-spots", "桌面歌词和迷你窗口已回到默认位置")
 			}
+		})
+	})
+	k.group("任务栏与系统媒体", func() {
+		k.row("任务栏播放进度", "在任务栏图标上显示当前歌曲播放到哪里，暂停时显示为黄色", func() {
+			k.toggle("taskbar-progress", "任务栏播放进度", &s.TaskbarProgress, false, a.syncProgress)
+		})
+		choices := []string{"标准", "高清", "原图"}
+		sizes := []int{600, 1080, -1}
+		chosen := choices[0]
+		for i, n := range sizes {
+			if s.MediaCover == n {
+				chosen = choices[i]
+			}
+		}
+		k.row("系统媒体封面", "系统媒体控件和读取它的壁纸、小组件拿到的封面：标准 600 像素，高清 1080 像素；原图最清晰，但每首歌要多下载几 MB", func() {
+			k.choose("media-cover", "系统媒体封面清晰度", chosen, choices, func(i int) {
+				s.MediaCover = sizes[i]
+				a.changed()
+				a.useMediaCover(true)
+			})
 		})
 	})
 }
@@ -1363,11 +1365,13 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 	})
 	if a.updates {
 		k.group("更新", func() {
-			desc := "每天检查一次是否有新版本"
+			// When it last looked is the row's value; what it does, its
+			// tooltip.
+			checks := settingRow{label: "提醒新版本", desc: "每天检查一次是否有新版本"}
 			if s.UpdateChecked > 0 {
-				desc += "；上次检查：" + commentTime(time.Unix(s.UpdateChecked, 0), time.Now())
+				checks = settingRow{label: "提醒新版本", desc: "上次检查：" + commentTime(time.Unix(s.UpdateChecked, 0), time.Now()), keep: true, tip: "每天检查一次是否有新版本"}
 			}
-			k.stateRow("提醒新版本", desc, func() {
+			k.rowOf(checks, func() {
 				k.toggle("update-checks", "提醒新版本", &s.UpdateChecks, false, nil)
 			})
 			// Installing in the background goes with the checks,
@@ -1391,7 +1395,7 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 					a.changed()
 				})
 			})
-			k.stateRow("当前版本 "+mygo.App.Version(), "新版本来自 GitHub 的 nya-owo/cloudy", func() {
+			k.row("当前版本 "+mygo.App.Version(),"新版本来自 GitHub 的 nya-owo/cloudy", func() {
 				if k.button("check-updates", "检查更新", nil, false, false).Clicked() {
 					a.checkForUpdates()
 				}

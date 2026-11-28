@@ -53,7 +53,7 @@ func (a *app) outputRow(c *ui.Context, row func(string, string, func())) {
 		desc = "所选设备现在不可用，暂时从系统默认设备播放"
 	}
 	row("输出设备", desc, func() {
-		if a.paneSelect(c.Key("output-device"), "输出设备", &chosen, labels) {
+		if a.valueSelect(c.Key("output-device"), "输出设备", &chosen, labels) {
 			a.settings.OutputDevice = ""
 			for i, o := range outs {
 				if labels[i+1] == chosen {
