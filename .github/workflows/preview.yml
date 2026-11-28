@@ -1,0 +1,64 @@
+# Started by hand, builds what main holds now for people who want to try it
+# before it is released: the Windows installers, as a prerelease, which never
+# becomes the latest that installed apps update from. Its version, such as
+# 1.4.2-preview.7 after 1.4.1, comes before 1.4.2, so whoever runs it updates
+# to the release by themselves.
+name: Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 要大家试什么（会写在发布页上）
+        required: true
+
+permissions:
+  contents: write # the prerelease
+
+concurrency:
+  group: preview
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # The commit's own checks, not only the last ones of main.
+      - name: Check that the tests passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --commit "$GITHUB_SHA" \
+            --json conclusion -q 'map(select(.conclusion == "success")) | length')
+          test "$result" -gt 0
+      - name: Set the version
+        run: |
+          version=$(jq -r .version mygo.json | awk -F. '{ print $1 "." $2 "." $3 + 1 }')-preview.$GITHUB_RUN_NUMBER
+          jq --arg v "$version" '.version = $v | del(.updates.deltas)' mygo.json > mygo.json.new
+          mv mygo.json.new mygo.json
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install NSIS, for the installers
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      # No update key: nothing updates to a preview.
+      - name: Build
+        run: go tool mygo build -platform "windows/amd64,windows/arm64"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          mkdir upload
+          for arch in amd64 arm64; do
+            from=$(find build -name "cloudy-setup-$VERSION-$arch.exe" | head -1)
+            test -n "$from"
+            cp "$from" "upload/Cloudy-$VERSION-$arch-windows-setup.exe"
+          done
+          printf '预览版，可能有问题；出了下一个正式版会自动更新过去。\n\n%s\n' "$NOTES" > notes.md
+          gh release create "preview-$VERSION" upload/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "$VERSION" --notes-file notes.md

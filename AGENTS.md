@@ -24,6 +24,29 @@ The app's state is read and changed on the main thread only, so it has no locks.
 
 MyGo is our fork, github.com/nya-owo/mygo, pinned by the `replace` in `go.mod`; the Windows taskbar thumbnail, tray, Windows 10 frame and update mirrors live there. Upstream egoist/mygo has moved far ahead: take single fixes from it by cherry-pick, don't merge it.
 
+## How changes land
+
+Decided 2026-11-28: issue → a small branch → a pull request → CI → the check its level asks for → merge. Nothing is pushed straight to main, not even a release's version commit or the thanks wall's supporters: main takes pull requests alone, whose `test` check passed (a ruleset on GitHub, with nobody exempt). An agent neither changes that nor works around it.
+
+- **One change, one branch, one pull request**, off `fork/main` in a worktree of its own. Unrelated work is another pull request. A big feature lands in steps that each work, not as one commit of ninety files. Name the issue (`Fixes #93`), so that merging closes it.
+- What is to be done lives in GitHub issues, labeled (`bug`, `enhancement`), not in local notes. Security problems and anything about the owner's account stay out of them.
+- A pull request says what changed, its level, and how it was checked. Review the diff yourself before asking for anyone's eyes, and fix what you find.
+- A change to the framework is pushed to its own branch of nya-owo/mygo and pinned in `go.mod` first: CI builds with neither `go.work` nor local paths.
+- **Who checks it** goes by its level. In doubt, or when it fits two, take the higher:
+
+  | Level | What | Before it merges |
+  |---|---|---|
+  | A | Logic, crashes, data, tests, CI, docs: what a test or the code itself proves | CI passes; a test reproduces the bug, where one can |
+  | B | Ordinary interface that follows `docs/ui.md` | A, and pictures of before and after (both themes, and over Now Playing or with glass off where it shows there), from the isolated profile of `cloudy-dev`; the owner looks at the pictures |
+  | C | Motion, glass and liquid, sound, new features, a new look, anything that acts on the account or deletes | B, and a test build that the owner tries. Several C changes go in one test build |
+
+- A may be merged without asking once CI passes. B and C wait for the owner's yes. Releases, replies to people and changes to the repository's settings always do.
+- Merge with a squash, so that a change reverts as one commit. Pull requests of others keep their commits and authorship.
+- Others' pull requests: let CI run (a first-time contributor's waits for approval) and leave a review on GitHub before merging. Never merge one whose CI hasn't run.
+- Commits are by `nya-owo <351638786+nya-owo@users.noreply.github.com>`, never a real address.
+- Between releases, a preview (`preview.yml`, started at the owner's yes) gives what main holds to people who want to try it, so that the owner isn't the only one who does.
+- Release once or twice a week with what has landed. Only a crash, lost data or a broken update goes out at once.
+
 ## The interface
 
 Read `docs/ui.md` before changing how anything looks or moves: colors, panes and glass, corners, type, controls and motion, each marked as a rule (decided or tested) or as practice. In short:
@@ -86,4 +109,4 @@ Only write a test for behaviour that can actually break. If the code under test 
 - Live tests that call NetEase skip unless `LIVE` is set.
 - Look at visuals instead of asserting on them. The `NM_FRAMES` tests save PNGs into that directory and skip when it isn't set. Check pixels only for coverage, such as whether a layer still covers the window.
 - Start each test with a one-sentence comment saying the behaviour it checks, in the style of the code.
-- Run `go test ./internal/...` before committing, and run a new UI test with `-count=5`. Fix or delete a flaky test; don't retry it.
+- Before committing, run `go vet ./internal/...` and the tests of what changed (`go test ./internal/app -run '...'`), and a new UI test with `-count=5`. The pull request runs them all. `go run ./scripts/testshard` runs all of internal/app here, in eight processes at once. Fix or delete a flaky test; don't retry it.

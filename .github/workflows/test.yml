@@ -1,5 +1,7 @@
 # Every push to main and every pull request is checked on Windows, where the
 # app runs: the code is gofmt'd, go vet finds nothing, and the tests pass.
+# internal/app, most of the suite's time, runs in shards side by side. main
+# asks for the "test" job alone, which is the result of all the others.
 name: Test
 
 on:
@@ -11,13 +13,20 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request ends the run of what it replaces. Each commit on
+# main keeps its own.
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  test:
+  check:
     runs-on: windows-latest
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 15
     steps:
       # Windows runners check out with CRLF line endings, which gofmt would
       # report in every file.
@@ -36,7 +45,37 @@ jobs:
             exit 1
           fi
       - name: go vet
-        run: go vet ./internal/...
-      # internal/app alone takes 12 to 27 minutes, past go test's 10.
-      - name: go test
-        run: go test -timeout 45m ./internal/...
+        run: go vet ./internal/... ./scripts/...
+      - name: go test, but for internal/app
+        run: go test $(go list ./internal/... ./scripts/... | grep -v '/internal/app$')
+
+  app:
+    name: app ${{ matrix.shard }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go test internal/app
+        run: go run ./scripts/testshard -n ${{ strategy.job-total }} -i ${{ matrix.shard }} -times
+
+  test:
+    needs: [check, app]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All of it passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do test "$result" = success; done

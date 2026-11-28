@@ -204,6 +204,7 @@ curl -fsSL https://github.com/nya-owo/cloudy/releases/latest/download/install.sh
 go tool mygo dev     # 开发模式运行
 go tool mygo build   # 打包到 build/
 go test -timeout 45m ./...  # 运行测试（internal/app 超过默认的 10 分钟）
+go run ./scripts/testshard       # 只跑 internal/app，分 8 个进程同时跑
 ```
 
 ## 贡献者

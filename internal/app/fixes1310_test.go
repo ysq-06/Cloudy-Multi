@@ -96,7 +96,9 @@ func TestRestoredQueueAsksAgainWhatPlays(t *testing.T) {
 // moving or clearing it leaves nothing else of the folder.
 func TestCoversKeptOnDisk(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "covers")
-	d := newArtDisk(dir, 100<<10)
+	// Not newArtDisk, which measures the pool aside: a trim of its own between
+	// the writes left the one below nothing to do.
+	d := &artDisk{dir: dir, limit: 100 << 10, size: -1}
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	var buf bytes.Buffer
 	png.Encode(&buf, img)
