@@ -3,10 +3,10 @@
 # 更新, whose Cloudy updates to it (internal/app/channel.go). Windows only.
 # Also started by hand.
 #
-# It is of the newest commit of main whose tests passed. Its version is the
-# next minor one, as 1.5.0-preview.7 after 1.4.2, so that a fix of the
-# release, 1.4.3, comes before it, and 1.5.0 after. It is a prerelease,
-# which is never the latest that the releases' listeners update from.
+# It is of the newest commit of main whose tests passed. Its version is of
+# the release it leads to, in NEXT_VERSION: 1.4.5-preview.7 before 1.4.5,
+# which leaves 1.4.3 and 1.4.4 for fixes of 1.4.2. It is a prerelease, which
+# is never the latest that the releases' listeners update from.
 #
 # Installed previews find it by the manifests of the prerelease tagged
 # "preview", whose address stays: they go up last, over the ones before.
@@ -14,7 +14,9 @@ name: Preview
 
 on:
   schedule:
-    - cron: "17 10 * * *" # 18:17 in Beijing
+    # Midnight in Beijing. GitHub starts it later, by some minutes to an
+    # hour or so, more at the hour itself.
+    - cron: "3 16 * * *"
   workflow_dispatch:
     inputs:
       notes:
@@ -75,7 +77,14 @@ jobs:
       - name: Set the version
         if: env.GO
         run: |
-          version=$(jq -r .version mygo.json | awk -F. '{ print $1 "." $2 + 1 ".0" }')-preview.$GITHUB_RUN_NUMBER
+          released=$(jq -r .version mygo.json)
+          next=$(tr -d '[:space:]' < NEXT_VERSION)
+          # A preview below the release would be offered to nobody.
+          if [ "$released" = "$next" ] || [ "$(printf '%s\n' "$released" "$next" | sort -V | tail -1)" != "$next" ]; then
+            echo "::error::NEXT_VERSION is $next, not above the release, $released: set it to the next one"
+            exit 1
+          fi
+          version=$next-preview.$GITHUB_RUN_NUMBER
           jq --arg v "$version" '.version = $v' mygo.json > mygo.json.new
           mv mygo.json.new mygo.json
           { printf '# 更新日志\n\n## %s\n\n' "$version"; cat "$RUNNER_TEMP/notes.md"; } > CHANGELOG.md

@@ -11,10 +11,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Cloudy comes out on two channels: releases (1.5.0), and previews of the
-// next one (1.5.0-preview.7), which preview.yml makes of main. The version
-// of a preview is the next minor one, so that a fix of the release before
-// (1.4.3) comes before it.
+// Cloudy comes out on two channels: releases (1.4.5), and previews of the
+// next one (1.4.5-preview.7), which preview.yml makes of main. The version
+// they lead to is in NEXT_VERSION, left far enough that a fix of the
+// release before (1.4.3) comes before it.
 
 // channelPreview is settings.UpdateChannel's value for the previews; empty
 // is the releases.
