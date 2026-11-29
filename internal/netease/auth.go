@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -266,11 +267,39 @@ func QRCheck(key string) (code int, msg, nickname, avatar string, err error) {
 	return r.Code, r.Message, r.Nickname, r.AvatarURL, err
 }
 
-// Logout ends the session with NetEase too.
+// Logout forgets the session at once, and ends it with NetEase too, which
+// the listener need not wait for: another may sign in meanwhile, or the app
+// quit.
 func Logout() {
 	diagf("sign out")
-	post("/api/logout", url.Values{}, &struct{}{})
+	session := httpClient.Jar.Cookies(siteURL)
 	ClearSession()
+	go endSession(session)
+}
+
+// endSession ends session with NetEase. What NetEase sets in its answer is
+// left: the jar may hold another listener's session by now.
+func endSession(session []*http.Cookie) {
+	req, err := http.NewRequest("POST", apiBase+"/api/logout", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("Referer", apiBase+"/")
+	for _, c := range session {
+		req.AddCookie(c)
+	}
+	start := time.Now()
+	res, err := (&http.Client{Timeout: httpClient.Timeout, Transport: httpClient.Transport}).Do(req)
+	if err != nil {
+		diagReply(req.Method, req.URL.Path, start, nil, nil, err)
+		return
+	}
+	defer res.Body.Close()
+	var status apiError
+	err = json.NewDecoder(res.Body).Decode(&status)
+	diagReply(req.Method, req.URL.Path, start, res, &status, err)
 }
 
 // UserPlaylists returns the playlists a listener made, the liked songs

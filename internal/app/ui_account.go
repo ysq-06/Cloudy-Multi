@@ -181,8 +181,9 @@ func (a *app) closeLoginSoon(gen int) {
 
 func (a *app) signOut() {
 	a.login.gen++
+	// First, so that what signedIn(nil) loads is nobody's.
+	netease.Logout()
 	a.signedIn(nil)
-	go netease.Logout()
 }
 
 // askSignOut asks before signing out: next to the listener's own page in the
