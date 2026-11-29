@@ -108,12 +108,6 @@ func (a *app) recommendedGrid(c *ui.Context) {
 	})
 }
 
-// gridCell is how wide a card is in a grid of cols on the page.
-func (a *app) gridCell(c *ui.Context, cols int) float32 {
-	w, _ := c.Size()
-	return (w - a.sideWidth(w) - 2*pagePad - float32(cols-1)*20) / float32(cols)
-}
-
 // The style page's measures, beside the daily card's.
 const (
 	styleFan      = 150 // its first cover, the others a little smaller

@@ -52,10 +52,6 @@ type barGlass struct {
 	frost float32
 }
 
-func (a *app) interfaceGlass(dark bool) barGlass {
-	return a.paneGlass(dark, 0, sceneMenu)
-}
-
 // paneGlass is the liquid glass of a pane of the scene, menus' or
 // dialogs', whose shorter side is basis if not 0. A dialog's words are
 // more and longer than a menu's: it is denser over what is busy, and blurs

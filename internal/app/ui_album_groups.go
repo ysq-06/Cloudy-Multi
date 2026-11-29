@@ -8,14 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// rowOfTrack is the row of trackList the song shown at i is at.
-func (a *app) rowOfTrack(i int) int {
-	if i >= 0 && i < len(a.trackRow) {
-		return a.trackRow[i]
-	}
-	return i + 1 // the list's first row is the header
-}
-
 // albumTitle heads an album's songs in a list sorted by album: its cover,
 // its name, which opens it when NetEase knows it, and what it holds.
 func (a *app) albumTitle(c *ui.Context, g albumGroup, first bool) {

@@ -282,7 +282,7 @@ func (a *app) trayPopupView(c *ui.Context) {
 		inset := func(e ui.Element) ui.Element {
 			return e.Absolute().Top(trayPopupMargin).Left(trayPopupMargin).Right(trayPopupMargin).Bottom(trayPopupMargin)
 		}
-		// Match paneMotion's enter curve and scale using Jump+AnimateTo: a brand-new
+		// Match the panes' enter curve and scale using Jump+AnimateTo: a brand-new
 		// flyout window has no prior-frame parent, so ElementTransition.Enter does
 		// not run on frame 1.
 		sheet := inset(ui.Box(c.Key("tray-sheet")))

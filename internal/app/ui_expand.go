@@ -273,18 +273,6 @@ func (a *app) pageMotion(page ui.Element) {
 	page.Transition(ui.ElementTransition{Animation: &motionPage, Enter: in})
 }
 
-// paneMotion grows a pane from its transform origin, what opened it.
-func (a *app) paneMotion(panel ui.Element) {
-	if a.motion == motionOff {
-		return
-	}
-	scale := float32(0.86)
-	if a.motion == motionLite {
-		scale = 1
-	}
-	panel.Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Scale: scale}, Exit: &ui.Motion{Scale: 0.97}})
-}
-
 // scalingBody holds what is in a dialog's panel. While the panel grows in,
 // it is painted once into a layer that the panel's scale only moves: the
 // clips of the scrolling, rounded and inset parts under a scale were drawn

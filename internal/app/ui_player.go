@@ -470,35 +470,6 @@ func (a *app) toggleMute() {
 	a.keepVolume()
 }
 
-// volumeSlider is a slim slider with the speaker before it, which mutes.
-func (a *app) volumeSlider(c *ui.Context, color, track ui.Color, width float32) {
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		a.muteButton(c, color)
-		s := ui.SliderBase(c.Key("volume"), &a.volume, 0, 1).Width(width).Height(16).FocusRing(false).Label("音量")
-		if s.Changed() {
-			a.pl.SetVolume(a.volume)
-			a.keepVolume()
-		}
-		hot := s.Hovered() || s.Pressed()
-		thick := float32(4)
-		if hot {
-			thick = 5
-		}
-		thick = s.AnimateTo("thick", thick, ui.Snappy)
-		v := float32(a.volume)
-		lamp := a.settings.NpLight
-		s.Draw(func(p *ui.Painter, r ui.Rect) {
-			y := r.Y + (r.H-thick)/2
-			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: thick}, track, thick/2)
-			filled := ui.Rect{X: r.X, Y: y, W: max(thick, r.W*v), H: thick}
-			if lamp {
-				drawBarGlow(p, filled, y+thick/2, a.glowColor, a.glowGain())
-			}
-			p.Fill(filled, color, thick/2)
-		})
-	})
-}
-
 // transport is the row of controls: the play mode, previous, play, next.
 func (a *app) transport(c *ui.Context, color, dim, on ui.Color, size float32) {
 	a.transportRow(c, color, dim, on, size, false)
