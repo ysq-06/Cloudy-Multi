@@ -91,6 +91,10 @@ jobs:
             "$pkgs/Cloudy-${version}-arm64-linux.deb" \
             "$out/linux-arm64/${slug}-${version}-linux-arm64.tar.gz" \
             "$out/linux-amd64/install.sh"
+          # The deltas the manifests list; none without an earlier version.
+          for delta in "$out"/linux-*/"${slug}-${version}"-*-from-*.delta; do
+            test ! -e "$delta" || gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$delta"
+          done
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             "$out/linux-amd64/update-linux-amd64.json" \
             "$out/linux-arm64/update-linux-arm64.json"

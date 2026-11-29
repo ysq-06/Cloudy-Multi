@@ -84,6 +84,10 @@ jobs:
             "$out/darwin-arm64/${slug}-${version}-darwin-arm64.tar.gz" \
             "$pkgs/Cloudy-${version}-amd64-macos.dmg" \
             "$out/darwin-amd64/${slug}-${version}-darwin-amd64.tar.gz"
+          # The deltas the manifests list; none without an earlier version.
+          for delta in "$out"/darwin-*/"${slug}-${version}"-*-from-*.delta; do
+            test ! -e "$delta" || gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$delta"
+          done
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             "$out/darwin-arm64/update-darwin-arm64.json" \
             "$out/darwin-amd64/update-darwin-amd64.json"
