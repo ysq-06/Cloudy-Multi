@@ -840,16 +840,24 @@ func dailyRenewed(loaded, now time.Time) bool {
 }
 
 func (a *app) loadPlaylist(id int64, thenPlay bool) {
-	if a.isLikedPlaylist(id) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !thenPlay {
-		return
-	}
-	if pl := a.playlists[id]; pl != nil {
-		if thenPlay {
-			a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
-		}
-		if thenPlay || time.Since(a.playlistAt[id]) < personalRefreshGap {
+	if thenPlay {
+		a.playlistPlay = &playlistPlay{id, a.requestPlay()}
+		if a.playlists[id] != nil {
+			a.playWanted(id)
 			return
 		}
+	}
+	a.askPlaylist(id)
+}
+
+// askPlaylist asks for playlist id, unless it is on its way or came a moment
+// ago.
+func (a *app) askPlaylist(id int64) {
+	if a.isLikedPlaylist(id) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !a.wantsPlaylist(id) {
+		return
+	}
+	if a.playlists[id] != nil && time.Since(a.playlistAt[id]) < personalRefreshGap {
+		return
 	}
 	if a.loadingPl[id] {
 		return
@@ -865,11 +873,13 @@ func (a *app) loadPlaylist(id int64, thenPlay bool) {
 				delete(a.loadingPl, id)
 				// Keep a local edit on screen; an initial load can ask again.
 				if a.playlists[id] == nil {
-					a.loadPlaylist(id, thenPlay)
+					a.askPlaylist(id)
+				} else {
+					a.playWanted(id)
 				}
 				return
 			}
-			a.playlistAnswered(gen, id, pl, err, thenPlay)
+			a.playlistAnswered(gen, id, pl, err)
 		})
 	}()
 }
@@ -891,12 +901,15 @@ func firstPlayable(tracks []netease.Track) int {
 }
 
 // playlistAnswered applies a reply only to the login that requested it.
-func (a *app) playlistAnswered(gen int, id int64, pl *netease.Playlist, err error, thenPlay bool) {
+func (a *app) playlistAnswered(gen int, id int64, pl *netease.Playlist, err error) {
 	if gen != a.accountGen {
 		return
 	}
 	delete(a.loadingPl, id)
 	if err != nil {
+		if a.wantsPlaylist(id) {
+			a.playlistPlay = nil
+		}
 		a.plErr[id] = "歌单加载失败"
 		return
 	}
@@ -905,7 +918,5 @@ func (a *app) playlistAnswered(gen int, id int64, pl *netease.Playlist, err erro
 		a.playlistAt = map[int64]time.Time{}
 	}
 	a.playlistAt[id] = time.Now()
-	if thenPlay {
-		a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
-	}
+	a.playWanted(id)
 }

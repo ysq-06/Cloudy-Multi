@@ -211,7 +211,7 @@ func privatePlayFixture(t *testing.T) (*app, *privatePlayRequest, []netease.Trac
 	a.dm.open = true
 	a.pl.Cue([]netease.Track{{Name: "原曲"}})
 	req := &privatePlayRequest{key: privateMediaKey{"album", 92}, account: a.accountGen, epoch: a.dm.epoch,
-		queue: a.pl.RadioGeneration(), radio: a.radioGen, track: a.pl.Current()}
+		queue: a.pl.RadioGeneration(), radio: a.playGen, track: a.pl.Current()}
 	a.dm.play = req
 	// Non-NetEase, missing local files exercise the real queue synchronously;
 	// asynchronous audio/lyrics workers have no network or personal data to read.

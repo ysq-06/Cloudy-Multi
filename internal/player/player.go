@@ -79,6 +79,7 @@ type Player struct {
 	radio    string
 	feed     func(got func([]netease.Track))
 	radioGen int  // counts radios, to drop what an old one gives
+	choice   int  // counts what the listener chose to play (Choice)
 	feeding  bool // the feed is asked
 	awaiting bool // at the queue's end, for what the feed gives
 
@@ -278,6 +279,9 @@ func (p *Player) ended() {
 
 // PlayQueue replaces the queue with tracks and plays the one at start.
 func (p *Player) PlayQueue(tracks []netease.Track, start int) {
+	if len(tracks) > 0 {
+		p.choice++
+	}
 	p.playQueue(tracks, start, 0)
 }
 
@@ -345,6 +349,7 @@ func (p *Player) RadioFrom(name string, tracks []netease.Track, feed func(got fu
 // AttachRadio makes the queue the radio name's, which feed goes on with,
 // as after restoring a session that played it.
 func (p *Player) AttachRadio(name string, feed func(got func([]netease.Track))) {
+	p.choice++
 	p.endRadio()
 	p.radio, p.feed = name, feed
 	p.refill()
@@ -386,6 +391,10 @@ func (p *Player) Radio() string { return p.radio }
 // RadioGeneration changes when a queue or a radio replaces the current one.
 // A pending first radio response must not replace that newer selection.
 func (p *Player) RadioGeneration() int { return p.radioGen }
+
+// Choice changes as the listener chooses what to play: a queue, a song, a
+// radio. It stays as one song follows another, or is skipped to.
+func (p *Player) Choice() int { return p.choice }
 
 // refill asks the radio for more once the queue is near its end.
 func (p *Player) refill() {
@@ -596,6 +605,7 @@ func (p *Player) Prev() {
 func (p *Player) Jump(i int) {
 	for k, v := range p.order {
 		if v == i {
+			p.choice++
 			p.load(k)
 			return
 		}

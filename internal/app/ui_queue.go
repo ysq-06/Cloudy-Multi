@@ -222,7 +222,7 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 					})
 					ui.Icon(c, iconPlay).Size(14, 14).TextColor(ink.muted.Alpha(b.AnimateTo("play", b2f(b.Hovered()), ui.Snappy))).Shrink(0)
 				})
-				if b.Clicked() && !loading {
+				if b.Clicked() {
 					a.loadPlaylist(id, true)
 				}
 			}

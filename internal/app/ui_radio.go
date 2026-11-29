@@ -136,27 +136,26 @@ func (a *app) startRadio(name, failed string) {
 	})
 }
 
-// A request belongs to one login and one playback selection. Even two
-// requests for the same station must not accept one another's results.
-type radioRequest struct{ gen, playback, account int }
-
-func (a *app) requestRadio(name string) radioRequest {
-	a.radioGen++
+// requestRadio asks for the first songs of the radio name.
+func (a *app) requestRadio(name string) playRequest {
+	req := a.requestPlay()
 	a.radioStarting = name
-	return radioRequest{a.radioGen, a.pl.RadioGeneration(), a.accountGen}
+	return req
 }
 
+// cancelRadioStart forgets the radio asked for, if one is.
 func (a *app) cancelRadioStart() {
-	a.radioGen++
-	a.radioStarting = ""
+	if a.radioStarting != "" {
+		a.requestPlay()
+	}
 }
 
-func (a *app) acceptRadio(req radioRequest) bool {
-	if req.gen != a.radioGen {
+func (a *app) acceptRadio(req playRequest) bool {
+	if req.gen != a.playGen {
 		return false
 	}
 	a.radioStarting = ""
-	return req.playback == a.pl.RadioGeneration() && req.account == a.accountGen
+	return a.acceptPlay(req)
 }
 
 // chooseFMMode leaves style roaming, including a pending first response.

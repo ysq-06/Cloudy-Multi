@@ -83,6 +83,7 @@ func (a *app) playDropped(tracks []netease.Track, other int) {
 		return
 	}
 	if a.pl.Current() != nil && a.pl.Radio() == "" && len(a.pl.Queue()) > 0 {
+		a.requestPlay() // over anything still loading to play
 		if a.pl.PlayNext(tracks) > 0 {
 			a.pl.Next()
 		}

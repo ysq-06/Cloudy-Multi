@@ -227,8 +227,9 @@ type app struct {
 
 	fmMode        int // the FM mode chosen, in fmModes
 	fmCoversState fmCoverStack
-	radioStarting string // the radio asked for its first songs, or ""
-	radioGen      int    // distinguishes requests for the same radio
+	radioStarting string        // the radio asked for its first songs, or ""
+	playGen       int           // counts what was asked to play once loaded (play_request.go)
+	playlistPlay  *playlistPlay // the playlist to play once it has loaded, if one is
 
 	volume      float64
 	volumeOpen  bool        // the volume popover of the player bar shows

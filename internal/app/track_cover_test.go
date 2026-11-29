@@ -134,7 +134,7 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("background playlist refresh did not run")
 	}
-	a.playlistAnswered(a.accountGen, 1, refreshed, nil, false)
+	a.playlistAnswered(a.accountGen, 1, refreshed, nil)
 	tt.Frame()
 	checkColor("while replacement loads", green)
 

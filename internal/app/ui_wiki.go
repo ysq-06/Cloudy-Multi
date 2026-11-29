@@ -73,10 +73,14 @@ func (a *app) playSimilar(s netease.WikiSong) {
 		return
 	}
 	ws.opening = s.ID
+	req := a.requestPlay()
 	go func() {
 		tracks, err := trackDetails([]int64{s.ID})
 		a.post(func() {
 			ws.opening = 0
+			if !a.acceptPlay(req) {
+				return
+			}
 			if err != nil || len(tracks) == 0 {
 				a.say("wiki", "没能播放「"+s.Name+"」")
 				return

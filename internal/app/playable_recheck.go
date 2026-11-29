@@ -133,7 +133,13 @@ func (a *app) recheckQueue(force bool) {
 // may have become playable, the membership renewed, so NetEase is asked
 // first, and play runs if it has; otherwise a toast says why it does not.
 func (a *app) playGrey(tracks []netease.Track, i int, play func()) {
+	// Something chosen while NetEase answers takes its place. It takes the
+	// place of what still loads only if it plays.
+	req := playRequest{a.playGen, a.pl.Choice(), a.accountGen}
 	a.recheckPlayable(tracks, func() {
+		if !a.acceptPlay(req) {
+			return
+		}
 		if i < len(tracks) && tracks[i].Playable() {
 			play()
 			return

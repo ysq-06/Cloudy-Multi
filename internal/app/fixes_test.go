@@ -50,13 +50,13 @@ func TestFixPlaylistReplyAfterAccountChange(t *testing.T) {
 	a.accountGen++
 	a.loadingPl[42] = true
 	old := &netease.Playlist{ID: 42, Tracks: []netease.Track{{ID: 1}}}
-	a.playlistAnswered(gen, 42, old, nil, true)
-	a.playlistAnswered(gen, 42, nil, errors.New("offline"), false)
+	a.playlistAnswered(gen, 42, old, nil)
+	a.playlistAnswered(gen, 42, nil, errors.New("offline"))
 	if !a.loadingPl[42] || a.playlists[42] != nil || a.plErr[42] != "" || a.pl.Current() != nil {
 		t.Fatal("a stale playlist changed the new login or playback")
 	}
 	current := &netease.Playlist{ID: 42, Name: "current"}
-	a.playlistAnswered(a.accountGen, 42, current, nil, false)
+	a.playlistAnswered(a.accountGen, 42, current, nil)
 	if a.loadingPl[42] || a.playlists[42] != current {
 		t.Fatal("the current playlist reply was not accepted")
 	}

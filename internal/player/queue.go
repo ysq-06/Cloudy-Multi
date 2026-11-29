@@ -77,6 +77,7 @@ func (p *Player) PlayNowAt(t netease.Track, from time.Duration) {
 }
 
 func (p *Player) playNow(t netease.Track, from time.Duration) {
+	p.choice++
 	p.endRadio()
 	if len(p.order) == 0 {
 		p.playQueue([]netease.Track{t}, 0, max(from, 0))

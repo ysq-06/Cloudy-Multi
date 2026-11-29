@@ -24,7 +24,7 @@ func privateMediaPlayable(media netease.PrivateMessageMedia) bool {
 
 func (a *app) privatePlayCurrent(req *privatePlayRequest) bool {
 	return a.profile != nil && a.dm.open && req.account == a.accountGen && req.epoch == a.dm.epoch &&
-		req.queue == a.pl.RadioGeneration() && req.radio == a.radioGen && req.track == a.pl.Current() && req.playing == a.pl.Playing()
+		req.queue == a.pl.RadioGeneration() && req.radio == a.playGen && req.track == a.pl.Current() && req.playing == a.pl.Playing()
 }
 
 func (a *app) playPrivateMedia(media netease.PrivateMessageMedia) {
@@ -35,9 +35,9 @@ func (a *app) playPrivateMedia(media netease.PrivateMessageMedia) {
 	if req := a.dm.play; req != nil && req.key == key && a.privatePlayCurrent(req) {
 		return
 	}
-	a.cancelRadioStart()
+	a.requestPlay()
 	req := &privatePlayRequest{key: key, account: a.accountGen, epoch: a.dm.epoch,
-		queue: a.pl.RadioGeneration(), radio: a.radioGen, track: a.pl.Current(), playing: a.pl.Playing()}
+		queue: a.pl.RadioGeneration(), radio: a.playGen, track: a.pl.Current(), playing: a.pl.Playing()}
 	a.dm.play = req
 	// Reuse full lists already loaded in this account, never the cover summary.
 	if media.Kind == "playlist" {

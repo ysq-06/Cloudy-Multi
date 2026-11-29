@@ -165,12 +165,12 @@ func TestCachedPlaylistRefreshKeepsContent(t *testing.T) {
 	if wait(t, calls, "playlist refresh") != 99 || !a.loadingPl[99] || a.playlists[99] != pl {
 		t.Fatal("cached page was not refreshed in the background")
 	}
-	a.playlistAnswered(a.accountGen, 99, nil, errors.New("offline"), false)
+	a.playlistAnswered(a.accountGen, 99, nil, errors.New("offline"))
 	if a.playlists[99] != pl || a.loadingPl[99] {
 		t.Fatal("failed refresh discarded readable content")
 	}
 	next := &netease.Playlist{ID: 99, Tracks: []netease.Track{{ID: 999}}}
-	a.playlistAnswered(a.accountGen, 99, next, nil, false)
+	a.playlistAnswered(a.accountGen, 99, next, nil)
 	if a.playlists[99] != next {
 		t.Fatal("fresh playlist was not applied")
 	}
