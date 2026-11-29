@@ -223,6 +223,7 @@ try {
     await app("open_song_recognition");
     assert.equal((await state()).song_recognition, true);
     await until(() => readNodes("开始识曲"), r => r.nodes.some(n => n.label === "开始识曲" && !n.offscreen), "song recognition dialog did not show its start button");
+    await until(() => readNodes("识曲记录"), r => r.nodes.some(n => n.label === "识曲记录" && !n.offscreen), "song recognition dialog did not offer its records");
     await app("close_song_recognition");
     await until(state, s => !s.song_recognition, "song recognition dialog did not close");
     console.log("Song recognition dialog verified");

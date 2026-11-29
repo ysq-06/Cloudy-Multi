@@ -42,10 +42,17 @@ const recognitionLimit = 45 * time.Second
 func (a *app) songRecognitionButton(c *ui.Context) {
 	if recognition.Available {
 		iconButton(c.Key("song-recognition"), iconRecognition, 15, a.pal.muted, "听歌识曲").Size(24, 28).Tooltip("听歌识曲").OnClick(func() {
-			a.songRecognition.open = true
+			a.openSongRecognition()
 			a.startSongRecognition()
 		})
 	}
+}
+
+// openSongRecognition opens the dialog to listen, whatever it last showed:
+// Escape closes it from its records too.
+func (a *app) openSongRecognition() {
+	a.recognized.open, a.recognized.sure = false, false
+	a.songRecognition.open = true
 }
 
 func (a *app) closeSongRecognition() {
@@ -129,6 +136,10 @@ func (a *app) songRecognized(source recognition.Source, results []recognition.Re
 	s := &a.songRecognition
 	a.cancelSongRecognition()
 	s.results, s.status = results, recognitionStatus(source, len(results), err, timedOut)
+	if len(results) > 0 {
+		// The likeliest: the others are candidates for the same sound.
+		a.rememberRecognized(results[0].Track, time.Now())
+	}
 	// What was heard may be Cloudy's own.
 	t := a.pl.Current()
 	if source == recognition.System && t != nil && a.pl.Playing() {
@@ -205,13 +216,13 @@ func recognizedTracks(ctx context.Context, results []recognition.Result) []netea
 }
 
 // recognizedRow is a song found: its cover and name go to its album, its
-// artists to theirs.
-func (a *app) recognizedRow(c *ui.Context, order int, result recognition.Result, ink paneInk) {
+// artists to theirs. when is when it was, for a record.
+func (a *app) recognizedRow(c *ui.Context, order int, result recognition.Result, when string, ink paneInk) {
 	track := result.Track
 	playable := track.Playable()
 	row := ui.Row(c.Key(track.ID)).AlignItems(ui.Center).Gap(10)
 	anim := motionLand
-	anim.Delay = time.Duration(order) * 40 * time.Millisecond
+	anim.Delay = time.Duration(min(order, 6)) * 40 * time.Millisecond
 	a.enterAfterPaint(row, ui.Pose{Fade: 1, Y: 4}, anim)
 	row.Children(func() {
 		album := track.Album.ID != 0
@@ -249,6 +260,9 @@ func (a *app) recognizedRow(c *ui.Context, order int, result recognition.Result,
 			})
 		})
 		label := "播放 " + track.Name
+		if when != "" {
+			ui.Text(c.Key("when"), when).FontSize(12).FontFeatures("tnum").TextColor(ink.muted)
+		}
 		if pos, ok := result.Position(time.Now()); ok {
 			// Where the song has got to since it was heard, counting on.
 			at := clock(pos)
@@ -287,6 +301,20 @@ func (a *app) playRecognized(result recognition.Result) {
 		return
 	}
 	a.playGrey(tracks, 0, func() { play(tracks[0]) })
+}
+
+// easedHeight builds a part of a dialog that grows and shrinks to what build
+// puts in it, rather than jumping.
+func (a *app) easedHeight(c *ui.Context, key string, build func()) {
+	box := ui.Column(c.Key(key)).Shrink(0).Clip()
+	var inner ui.Element
+	box.Children(func() {
+		inner = ui.Column(c.Key("inner")).Shrink(0)
+		inner.Children(build)
+	})
+	if h := inner.LayoutBounds().H; h > 0 && a.motion > motionOff {
+		box.Height(box.AnimateTo("height", h, motionPane))
+	}
 }
 
 // recognitionWords is the line under the meter, or over what was found.
@@ -379,26 +407,39 @@ func (a *app) songRecognitionDialog(c *ui.Context) {
 		width, _ := c.Size()
 		a.dialogPane(panel.Width(min(460, width-32)).Clip().TextColor(ink.text).Label("听歌识曲"), 26, false)
 		panel.Children(func() {
+			if a.recognized.open {
+				dialogHeader(c, ink, "识曲记录", "只保存在这台电脑上，最多 50 首。", a.closeSongRecognition)
+				a.easedHeight(c, "recognition-body", func() { a.recognizedList(c, ink) })
+				dialogFooter(c, func() { a.recognizedFooter(c, ink) })
+				return
+			}
 			dialogHeader(c, ink, "听歌识曲", "边听边认，最多 15 秒。只发送音频指纹给网易云。", a.closeSongRecognition)
-			ui.Row(c.Key("source")).Padding(0, 28, 12, 28).Children(func() {
-				at := 0
-				if a.settings.RecognizeMic {
-					at = 1
-				}
-				a.segmentedControl(c.Key("recognition-source"), &at, []string{"系统声音", "麦克风"}, true, func(i int) { a.setRecognitionSource(i == 1) })
-			})
-			ui.Column(c.Key("results")).Padding(4, 28, 4, 28).Gap(8).MinHeight(72).Justify(ui.Center).Children(func() {
-				if s.cancel != nil {
-					a.recognitionMeter(c)
-				}
-				if status := a.recognitionWords(); status != "" {
-					ui.Text(c.Key("status"), status).FontSize(13).TextColor(ink.muted).LineHeight(1.5)
-				}
-				for i, result := range s.results {
-					a.recognizedRow(c, i, result, ink)
-				}
+			a.easedHeight(c, "recognition-body", func() {
+				ui.Row(c.Key("source")).Padding(0, 28, 12, 28).Children(func() {
+					at := 0
+					if a.settings.RecognizeMic {
+						at = 1
+					}
+					a.segmentedControl(c.Key("recognition-source"), &at, []string{"系统声音", "麦克风"}, true, func(i int) { a.setRecognitionSource(i == 1) })
+				})
+				ui.Column(c.Key("results")).Padding(4, 28, 4, 28).Gap(8).MinHeight(72).Justify(ui.Center).Children(func() {
+					if s.cancel != nil {
+						a.recognitionMeter(c)
+					}
+					if status := a.recognitionWords(); status != "" {
+						ui.Text(c.Key("status"), status).FontSize(13).TextColor(ink.muted).LineHeight(1.5)
+					}
+					for i, result := range s.results {
+						a.recognizedRow(c, i, result, "", ink)
+					}
+				})
 			})
 			dialogFooter(c, func() {
+				a.footText(c.Key("records"), "识曲记录", ink.muted, ink).OnClick(func() {
+					a.cancelSongRecognition()
+					a.recognized.open = true
+				})
+				ui.Spacer(c)
 				if s.cancel != nil {
 					fillButton(c.Key("cancel"), "取消识别", nil, ink.hover, ink.text, !s.open).OnClick(a.cancelSongRecognition)
 				} else {

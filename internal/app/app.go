@@ -191,6 +191,7 @@ type app struct {
 	suggestShown suggestShown          // what the search field's popup showed last, as it goes
 
 	songRecognition recognitionView
+	recognized      recognizedSongs
 
 	nowPlaying  bool
 	npFull      bool       // Now Playing taking the whole screen

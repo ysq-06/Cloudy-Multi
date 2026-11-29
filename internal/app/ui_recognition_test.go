@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -189,5 +190,73 @@ func TestSongRecognitionGreyIsAsked(t *testing.T) {
 	}
 	if !a.songRecognition.open || !tt.HasText("这首歌需要 VIP 才能播放") {
 		t.Fatalf("open=%v, and no word of why it does not play", a.songRecognition.open)
+	}
+}
+
+// Songs recognized are kept, the latest first, each once and no more than
+// the limit, and can be cleared with a second click.
+func TestRecognizedSongsKept(t *testing.T) {
+	if !recognition.Available {
+		t.Skip("system audio capture is available on Windows")
+	}
+	a := newTestApp()
+	for i := range recognizedLimit + 5 {
+		a.rememberRecognized(netease.Track{ID: int64(i + 1), Name: fmt.Sprintf("Song %d", i+1)}, time.Now())
+	}
+	a.rememberRecognized(netease.Track{ID: 10, Name: "Song 10"}, time.Now())
+	songs := a.recognized.songs
+	if len(songs) != recognizedLimit || songs[0].Track.ID != 10 || songs[1].Track.ID != recognizedLimit+5 {
+		t.Fatalf("%d songs, first %+v", len(songs), songs[0].Track)
+	}
+	a.songRecognition.open = true
+	tt := ui.NewTester(a.view, 900, 600)
+	tt.SetScale(0.25)
+	settle(tt)
+	if err := tt.Click("识曲记录"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	for range 2 {
+		for _, label := range []string{"清空记录", "再点一次清空"} {
+			if err := tt.Click(label); err == nil {
+				break
+			}
+		}
+		tt.Frame()
+	}
+	if len(a.recognized.songs) != 0 || !a.songRecognition.open {
+		t.Fatalf("%d songs left", len(a.recognized.songs))
+	}
+}
+
+// The dialog closed from its records opens to listen.
+func TestRecognitionOpensToListen(t *testing.T) {
+	if !recognition.Available {
+		t.Skip("system audio capture is available on Windows")
+	}
+	started := hearNothing(t)
+	a := newTestApp()
+	a.songRecognition.open, a.recognized.open = true, true
+	tt := ui.NewTester(a.view, 900, 600)
+	tt.SetScale(0.25)
+	settle(tt)
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if err := tt.Click("听歌识曲"); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if !a.songRecognition.open || a.recognized.open {
+		t.Fatalf("open=%v, records=%v", a.songRecognition.open, a.recognized.open)
+	}
+	a.closeSongRecognition()
+}
+
+// A found song joins the records as it is found.
+func TestRecognizedSongRemembered(t *testing.T) {
+	a := newTestApp()
+	a.songRecognized(recognition.Microphone, []recognition.Result{{Track: netease.Track{ID: 19}}, {Track: netease.Track{ID: 20}}}, nil, false)
+	if songs := a.recognized.songs; len(songs) != 1 || songs[0].Track.ID != 19 {
+		t.Fatalf("songs=%+v", songs)
 	}
 }
