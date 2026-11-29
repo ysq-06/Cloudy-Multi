@@ -96,6 +96,10 @@ jobs:
         if: env.GO
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          # Small updates from the last three previews, and from the release.
+          MYGO_UPDATER_DELTA_FEEDS: >-
+            https://github.com/${{ github.repository }}/releases/download/preview/update-{target}.json
+            https://github.com/${{ github.repository }}/releases/latest/download/update-{target}.json
         run: go tool mygo build -platform "windows/amd64,windows/arm64"
       # mygo build points the manifests at the release tagged v and the
       # version: a preview's tag isn't one, so that it starts no release.
@@ -111,7 +115,10 @@ jobs:
             test -n "$installer" && test -n "$archive" && test -n "$manifest"
             cp "$installer" "upload/Cloudy-$VERSION-$arch-windows-setup.exe"
             cp "$archive" upload/
-            jq --arg url "$base/$(basename "$archive")" '.url = $url' "$manifest" > "feed/$(basename "$manifest")"
+            find build -name "cloudy-$VERSION-windows-$arch-from-*.delta" -exec cp {} upload/ \;
+            jq --arg url "$base/$(basename "$archive")" --arg base "$base" \
+              '.url = $url | .deltas = [.deltas[]? | .url = $base + "/" + (.url | split("/") | last)]' \
+              "$manifest" > "feed/$(basename "$manifest")"
             jq -e --arg v "$VERSION" '.version == $v and .signature != "" and .size > 0' "feed/$(basename "$manifest")"
           done
       - name: Publish the prerelease
@@ -125,6 +132,11 @@ jobs:
           for manifest in feed/*.json; do
             curl -sfL --retry 5 --retry-all-errors --retry-delay 3 -o "$RUNNER_TEMP/archive" "$(jq -r .url "$manifest")"
             test "$(stat -c %s "$RUNNER_TEMP/archive")" = "$(jq -r .size "$manifest")"
+            jq -r '.deltas[] | "\(.size) \(.url)"' "$manifest" | while read -r size url; do
+              curl -sfL --retry 5 --retry-all-errors --retry-delay 3 -o "$RUNNER_TEMP/delta" "$url"
+              test "$(stat -c %s "$RUNNER_TEMP/delta")" = "$size"
+              echo "$size $url"
+            done
           done
       - name: Tell installed previews
         if: env.GO

@@ -72,10 +72,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          # Small updates from the last three releases, and from the newest
+          # preview.
+          MYGO_UPDATER_DELTA_FEEDS: >-
+            https://github.com/${{ github.repository }}/releases/latest/download/update-{target}.json
+            https://github.com/${{ github.repository }}/releases/download/preview/update-{target}.json
         run: go tool mygo build -platform "${{ matrix.platform }}" -upload
       # The release holds the two installers and what installed apps update
-      # from (the manifests and archives): the install script and its
-      # checksums aren't offered, and mygo.json asks for no deltas.
+      # from (the manifests, the archives and the deltas): the install script
+      # and its checksums aren't offered.
       - name: Leave out the install script
         env:
           GH_TOKEN: ${{ github.token }}
