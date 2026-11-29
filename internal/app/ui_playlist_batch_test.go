@@ -360,7 +360,10 @@ func TestPlaylistBatchFrames(t *testing.T) {
 // place of its old record, and is listed once (#86).
 func TestRedownloadReplacesRecord(t *testing.T) {
 	a := testDownloadApp(t)
-	dir := t.TempDir()
+	dir := a.settings.DownloadFolder
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	kept := filepath.Join(dir, "八.mp3")
 	if err := os.WriteFile(kept, []byte("ID3"), 0o644); err != nil {
 		t.Fatal(err)
