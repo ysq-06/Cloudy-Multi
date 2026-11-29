@@ -84,7 +84,9 @@ jobs:
             echo "::error::NEXT_VERSION is $next, not above the release, $released: set it to the next one"
             exit 1
           fi
-          version=$next-preview.$GITHUB_RUN_NUMBER
+          # One above the last preview of it, from 1.
+          last=$(git tag -l "preview-$next-preview.*" | grep -oE '[0-9]+$' | sort -n | tail -1 || true)
+          version=$next-preview.$(( ${last:-0} + 1 ))
           jq --arg v "$version" '.version = $v' mygo.json > mygo.json.new
           mv mygo.json.new mygo.json
           { printf '# 更新日志\n\n## %s\n\n' "$version"; cat "$RUNNER_TEMP/notes.md"; } > CHANGELOG.md
