@@ -125,6 +125,7 @@ type Player struct {
 
 	lyrics       []lyrics.Line
 	lyricsLoaded bool
+	lyricsGen    int // counts loads of the lyrics, to drop what an old one gives
 
 	// pending holds a seek asked for while the track loads.
 	pending time.Duration
@@ -948,11 +949,6 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 	// What the preload has in already shows at once.
 	if pre != nil {
 		select {
-		case <-pre.words:
-			p.lyrics, p.lyricsLoaded = pre.lines, true
-		default:
-		}
-		select {
 		case <-pre.art:
 			if pre.coverErr == nil {
 				p.announce(&t, pre.cover)
@@ -982,38 +978,13 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 			}
 		}()
 	}
-	if !p.lyricsLoaded {
-		go func() {
-			var lines []lyrics.Line
-			if pre != nil {
-				<-pre.words
-				lines = pre.lines
-			} else {
-				lines = fetchLyrics(t)
-			}
-			p.post(func() {
-				if gen == p.gen {
-					p.lyrics = lines
-					p.lyricsLoaded = true
-				}
-			})
-			// Shown already, the lines are swapped for ones sung word by
-			// word if another source has them.
-			if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
-				if more := MoreWords(t); len(more) > 0 {
-					more = lyrics.KeepTranslations(more, lines)
-					p.post(func() {
-						if gen == p.gen {
-							p.lyrics = more
-							if p.Changed != nil {
-								p.Changed()
-							}
-						}
-					})
-				}
-			}
-		}()
+	var words *lyricsLoad
+	if pre != nil {
+		words = pre.words
+	} else {
+		words = startLyrics(t)
 	}
+	p.showLyrics(t, words)
 
 	// A preload with its audio in plays now, with no wait for a post:
 	// the end of one track runs into the start of the next.
@@ -1341,26 +1312,6 @@ func (p *Player) RefreshCover() {
 		p.post(func() {
 			if gen == p.gen {
 				p.announce(&t, cover)
-			}
-		})
-	}()
-}
-
-// ReloadLyrics fetches the lyrics of what plays again, as the listener
-// chose lyrics of their own for it or put them away.
-func (p *Player) ReloadLyrics() {
-	if p.track == nil {
-		return
-	}
-	t, gen := *p.track, p.gen
-	go func() {
-		lines := fetchLyrics(t)
-		p.post(func() {
-			if gen == p.gen {
-				p.lyrics, p.lyricsLoaded = lines, true
-				if p.Changed != nil {
-					p.Changed()
-				}
 			}
 		})
 	}()
