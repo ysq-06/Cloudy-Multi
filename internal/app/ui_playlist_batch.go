@@ -140,10 +140,16 @@ func (a *app) setLikedAll(tracks []netease.Track, like bool) {
 		doing, done = "正在取消喜欢 %d 首…", "已取消喜欢 %d 首"
 	}
 	a.toast = fmt.Sprintf(doing, len(ids))
-	gen := a.accountGen
+	gen, ends := a.accountGen, a.loginEnds()
 	go func() {
 		failed := 0
 		for i, id := range ids {
+			// Another account's hearts are not to change.
+			select {
+			case <-ends:
+				return
+			default:
+			}
 			if err := likeSong(id, like); err != nil {
 				failed++
 				a.post(func() {
@@ -155,7 +161,11 @@ func (a *app) setLikedAll(tracks []netease.Track, like bool) {
 				})
 			}
 			if i+1 < len(ids) && batchLikePause > 0 {
-				time.Sleep(batchLikePause)
+				select {
+				case <-ends:
+					return
+				case <-time.After(batchLikePause):
+				}
 			}
 		}
 		a.post(func() {

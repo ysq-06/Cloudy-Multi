@@ -47,9 +47,27 @@ func (a *app) boot() {
 	}()
 }
 
+// nextLogin ends the login so far: what was asked for it comes to nothing,
+// and what it still sends stops.
+func (a *app) nextLogin() {
+	a.accountGen++
+	if a.loginDone != nil {
+		close(a.loginDone)
+		a.loginDone = nil
+	}
+}
+
+// loginEnds is closed once another login takes the place of this one.
+func (a *app) loginEnds() <-chan struct{} {
+	if a.loginDone == nil {
+		a.loginDone = make(chan struct{})
+	}
+	return a.loginDone
+}
+
 // signedIn shows what is personal to prof, or to nobody.
 func (a *app) signedIn(prof *netease.Profile) {
-	a.accountGen++
+	a.nextLogin()
 	a.privKnown = nil
 	a.resetPrivateMessages()
 	for _, e := range a.likeEdits {
