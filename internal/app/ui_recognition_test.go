@@ -11,28 +11,82 @@ import (
 	"netease-music-mygo/internal/recognition"
 )
 
-// Opening the dialog does not capture audio, and dismissing it cancels an active request.
+// hearNothing has recognitions wait until they are cancelled, and sends the
+// source of each started.
+func hearNothing(t *testing.T) chan recognition.Source {
+	started := make(chan recognition.Source, 8)
+	old := recognizeSong
+	t.Cleanup(func() { recognizeSong = old })
+	recognizeSong = func(ctx context.Context, source recognition.Source, _ func(recognition.Progress)) ([]recognition.Result, error) {
+		started <- source
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return started
+}
+
+// The button opens the dialog and listens at once, and dismissing it stops.
 func TestSongRecognitionDismissesCapture(t *testing.T) {
 	if !recognition.Available {
 		t.Skip("system audio capture is available on Windows")
 	}
+	started := hearNothing(t)
 	a := newTestApp()
 	tt := ui.NewTester(a.view, 900, 600)
 	tt.SetScale(0.25)
 	if err := tt.Click("听歌识曲"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.songRecognition.open || a.songRecognition.cancel != nil {
-		t.Fatal("opening the dialog should wait for the start action")
+	if source := <-started; source != recognition.System || !a.songRecognition.open || a.songRecognition.cancel == nil {
+		t.Fatalf("open=%v, listening to %v", a.songRecognition.open, source)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.songRecognition.request, a.songRecognition.cancel = ctx, cancel
+	ctx := a.songRecognition.request
 	settle(tt)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.songRecognition.open || ctx.Err() != context.Canceled {
+	if a.songRecognition.open || a.songRecognition.cancel != nil || ctx.Err() != context.Canceled {
 		t.Fatal("Escape should close the dialog and cancel recognition")
+	}
+}
+
+// Choosing the microphone stops listening to the system and listens to it.
+func TestSongRecognitionChangesSource(t *testing.T) {
+	if !recognition.Available {
+		t.Skip("system audio capture is available on Windows")
+	}
+	started := hearNothing(t)
+	a := newTestApp()
+	a.songRecognition.open = true
+	a.startSongRecognition()
+	if <-started != recognition.System {
+		t.Fatal("did not listen to the system first")
+	}
+	before := a.songRecognition.request
+	tt := ui.NewTester(a.view, 900, 600)
+	tt.SetScale(0.25)
+	settle(tt)
+	if err := tt.Click("麦克风"); err != nil {
+		t.Fatal(err)
+	}
+	if source := <-started; source != recognition.Microphone || before.Err() != context.Canceled || !a.settings.RecognizeMic {
+		t.Fatalf("listening to %v, the system's %v", source, before.Err())
+	}
+	a.closeSongRecognition()
+}
+
+// What Cloudy itself plays, heard, is said to be.
+func TestSongRecognitionHearsCloudy(t *testing.T) {
+	a := newTestApp()
+	a.pl.Cue([]netease.Track{{ID: 19, Name: "Test song", Duration: 120000}})
+	found := []recognition.Result{{Track: netease.Track{ID: 19}}}
+	a.songRecognized(recognition.System, found, nil, false)
+	if a.songRecognition.note != "" {
+		t.Fatal("a song that does not play was said to")
+	}
+	a.pl.Hold(5 * time.Second)
+	a.songRecognized(recognition.System, found, nil, false)
+	if a.songRecognition.note == "" {
+		t.Fatal("the song playing was not said to be it")
 	}
 }
 
@@ -56,6 +110,19 @@ func TestSongRecognitionPlaysMatchedPosition(t *testing.T) {
 	}
 	if a.songRecognition.open || a.pl.Position() != at {
 		t.Fatalf("click left dialog open=%v, position=%v, want %v", a.songRecognition.open, a.pl.Position(), at)
+	}
+}
+
+// Playing a match goes on from where the song has got to since it was heard.
+func TestSongRecognitionCatchesUp(t *testing.T) {
+	a := newTestApp()
+	track := netease.Track{ID: 19, Name: "Test song", Duration: 120000}
+	a.pl.Cue([]netease.Track{track})
+	a.pl.Hold(5 * time.Second)
+	at := 45 * time.Second
+	a.playRecognized(recognition.Result{Track: track, Start: &at, HeardAt: time.Now().Add(-10 * time.Second)})
+	if p := a.pl.Position(); p < 55*time.Second || p > 57*time.Second {
+		t.Fatalf("position %v, want about 55s", p)
 	}
 }
 

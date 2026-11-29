@@ -9,6 +9,6 @@ import (
 
 const Available = false
 
-func Capture(context.Context) ([]float32, int, error) {
-	return nil, 0, errors.New("system audio capture is unavailable on this platform")
+func captureSource(context.Context, Source, func([]float32, int)) error {
+	return errors.New("audio capture is unavailable on this platform")
 }

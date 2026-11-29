@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -18,14 +21,29 @@ type recognitionView struct {
 	request context.Context
 	cancel  context.CancelFunc
 
-	status  string
-	results []recognition.Result
+	// status is why nothing was found, note what to know of what was.
+	status, note string
+	results      []recognition.Result
+
+	// How the listening under way goes: seconds heard and asks missed, as
+	// they change, and the level, which the meter reads as it draws.
+	heard, missed int
+	level         *atomic.Uint32 // float32 bits
+	meter         levelMeter
 }
+
+// recognizeSong listens and asks what plays; tests replace it.
+var recognizeSong = recognition.Recognize
+
+// recognitionLimit bounds a recognition: 15 seconds heard, the silence
+// before them and the asks.
+const recognitionLimit = 45 * time.Second
 
 func (a *app) songRecognitionButton(c *ui.Context) {
 	if recognition.Available {
 		iconButton(c.Key("song-recognition"), iconRecognition, 15, a.pal.muted, "听歌识曲").Size(24, 28).Tooltip("听歌识曲").OnClick(func() {
 			a.songRecognition.open = true
+			a.startSongRecognition()
 		})
 	}
 }
@@ -44,25 +62,52 @@ func (a *app) cancelSongRecognition() {
 	}
 }
 
+// recognitionSource is what the listener has songs heard from.
+func (a *app) recognitionSource() recognition.Source {
+	if a.settings.RecognizeMic {
+		return recognition.Microphone
+	}
+	return recognition.System
+}
+
+// setRecognitionSource hears songs from another source, at once.
+func (a *app) setRecognitionSource(mic bool) {
+	if a.settings.RecognizeMic == mic {
+		return
+	}
+	a.settings.RecognizeMic = mic
+	a.settings.save()
+	a.cancelSongRecognition()
+	a.startSongRecognition()
+}
+
 func (a *app) startSongRecognition() {
 	s := &a.songRecognition
 	if !s.open || s.cancel != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), recognitionLimit)
 	s.request, s.cancel = ctx, cancel
-	s.status, s.results = "正在采集系统音频…", nil
+	s.status, s.note, s.results = "", "", nil
+	s.heard, s.missed = 0, 0
+	level := &atomic.Uint32{}
+	s.level = level
+	source := a.recognitionSource()
 	go func() {
-		pcm, rate, err := recognition.Capture(ctx)
-		var results []recognition.Result
-		if err == nil && ctx.Err() == nil {
+		heard, missed := 0, 0
+		results, err := recognizeSong(ctx, source, func(p recognition.Progress) {
+			level.Store(math.Float32bits(p.Level))
+			h, m := int(p.Heard/time.Second), p.Missed
+			if h == heard && m == missed {
+				return
+			}
+			heard, missed = h, m
 			a.post(func() {
-				if a.songRecognition.request == ctx {
-					a.songRecognition.status = "正在匹配歌曲…"
+				if s := &a.songRecognition; s.request == ctx {
+					s.heard, s.missed = h, m
 				}
 			})
-			results, err = recognition.Match(ctx, pcm, rate)
-		}
+		})
 		// The match is asked without the account, which says nothing of what
 		// this listener may play: every VIP song came greyed, and stayed so
 		// for a member (1.4.1). Ask again as them.
@@ -70,28 +115,57 @@ func (a *app) startSongRecognition() {
 		for i := range results {
 			results[i].Track = tracks[i]
 		}
-		status := ""
-		switch {
-		case ctx.Err() == context.DeadlineExceeded:
-			status = "识别超时，请重试。"
-		case errors.Is(err, recognition.ErrNoAudio):
-			status = "没听到声音。请在 Windows 默认输出设备上播放音乐，再试一次。"
-		case err != nil && pcm == nil:
-			status = "无法采集系统音频。请检查 Windows 的默认输出设备。"
-		case err != nil:
-			status = "暂时无法匹配歌曲，请检查网络后重试。"
-		case len(results) == 0:
-			status = "没找到匹配的歌，可以换一段再试。"
-		}
+		timedOut := ctx.Err() == context.DeadlineExceeded
 		a.post(func() {
-			s := &a.songRecognition
-			if s.request != ctx {
-				return
+			if a.songRecognition.request == ctx {
+				a.songRecognized(source, results, err, timedOut)
 			}
-			a.cancelSongRecognition()
-			s.results, s.status = results, status
 		})
 	}()
+}
+
+// songRecognized shows what a recognition from source came to.
+func (a *app) songRecognized(source recognition.Source, results []recognition.Result, err error, timedOut bool) {
+	s := &a.songRecognition
+	a.cancelSongRecognition()
+	s.results, s.status = results, recognitionStatus(source, len(results), err, timedOut)
+	// What was heard may be Cloudy's own.
+	t := a.pl.Current()
+	if source == recognition.System && t != nil && a.pl.Playing() {
+		for _, r := range results {
+			if r.Track.ID == t.ID {
+				s.note = "这就是 Cloudy 正在播放的歌。"
+			}
+		}
+	}
+}
+
+// recognitionStatus is why a recognition found nothing, none if it did.
+func recognitionStatus(source recognition.Source, found int, err error, timedOut bool) string {
+	mic := source == recognition.Microphone
+	switch {
+	case found > 0:
+		return ""
+	case timedOut:
+		return "识别超时，请重试。"
+	case errors.Is(err, recognition.ErrNoAudio) && mic:
+		return "麦克风没有收到声音，靠近一些再试。"
+	case errors.Is(err, recognition.ErrNoAudio):
+		return "没听到声音。请在 Windows 默认输出设备上播放音乐，再试一次。"
+	case errors.Is(err, recognition.ErrDenied) && mic:
+		return "无法使用麦克风。请在 Windows 设置的“隐私和安全性 → 麦克风”里允许桌面应用访问。"
+	case errors.Is(err, recognition.ErrNoDevice) && mic:
+		return "没有找到麦克风。"
+	case errors.Is(err, recognition.ErrNoDevice):
+		return "没有找到 Windows 的默认输出设备。"
+	case errors.Is(err, recognition.ErrMatch):
+		return "暂时无法匹配歌曲，请检查网络后重试。"
+	case err != nil && mic:
+		return "无法使用麦克风，请检查 Windows 的默认录音设备。"
+	case err != nil:
+		return "无法采集系统音频，请检查 Windows 的默认输出设备。"
+	}
+	return "没找到匹配的歌，可以换一段再试。"
 }
 
 // recognitionDetailWait bounds how long results wait for their details.
@@ -132,10 +206,14 @@ func recognizedTracks(ctx context.Context, results []recognition.Result) []netea
 
 // recognizedRow is a song found: its cover and name go to its album, its
 // artists to theirs.
-func (a *app) recognizedRow(c *ui.Context, result recognition.Result, ink paneInk) {
+func (a *app) recognizedRow(c *ui.Context, order int, result recognition.Result, ink paneInk) {
 	track := result.Track
 	playable := track.Playable()
-	ui.Row(c.Key(track.ID)).AlignItems(ui.Center).Gap(10).Children(func() {
+	row := ui.Row(c.Key(track.ID)).AlignItems(ui.Center).Gap(10)
+	anim := motionLand
+	anim.Delay = time.Duration(order) * 40 * time.Millisecond
+	a.enterAfterPaint(row, ui.Pose{Fade: 1, Y: 4}, anim)
+	row.Children(func() {
 		album := track.Album.ID != 0
 		cover := ui.ButtonBase(c.Key("album-cover")).Size(40, 40).Radius(8).FocusRing(false).Label("查看专辑 " + track.Album.Name).Disabled(!album)
 		cover.Children(func() { a.coverBox(c, "cover", track.Album.PicURL, 96, 40, 8) })
@@ -171,10 +249,14 @@ func (a *app) recognizedRow(c *ui.Context, result recognition.Result, ink paneIn
 			})
 		})
 		label := "播放 " + track.Name
-		if result.Start != nil {
-			at := clock(*result.Start)
+		if pos, ok := result.Position(time.Now()); ok {
+			// Where the song has got to since it was heard, counting on.
+			at := clock(pos)
 			ui.Text(c.Key("match-time"), at).FontSize(12).FontFeatures("tnum").TextColor(ink.muted)
 			label = "从 " + at + " 播放 " + track.Name
+			if !result.HeardAt.IsZero() {
+				c.After(time.Second)
+			}
 		}
 		color := ink.text
 		if !playable {
@@ -183,7 +265,7 @@ func (a *app) recognizedRow(c *ui.Context, result recognition.Result, ink paneIn
 		iconButton(c.Key("play"), iconPlay, 16, color, label).Tooltip(label).OnClick(func() { a.playRecognized(result) })
 		more := iconButton(c.Key("more"), iconMore, 16, ink.muted, "更多操作 "+track.Name).Tooltip("更多")
 		if more.Clicked() {
-			a.menuBelow(more, a.nowPlaying, a.songActions(&track, 0), a.songHead(&track))
+			a.menuBelow(more, false, a.songActions(&track, 0), a.songHead(&track))
 		}
 	})
 }
@@ -193,8 +275,8 @@ func (a *app) recognizedRow(c *ui.Context, result recognition.Result, ink paneIn
 func (a *app) playRecognized(result recognition.Result) {
 	play := func(t netease.Track) {
 		a.closeSongRecognition()
-		if result.Start != nil {
-			a.pl.PlayNowAt(t, *result.Start)
+		if at, ok := result.Position(time.Now()); ok {
+			a.pl.PlayNowAt(t, at)
 		} else {
 			a.pl.PlayNow(t)
 		}
@@ -207,27 +289,113 @@ func (a *app) playRecognized(result recognition.Result) {
 	a.playGrey(tracks, 0, func() { play(tracks[0]) })
 }
 
+// recognitionWords is the line under the meter, or over what was found.
+func (a *app) recognitionWords() string {
+	s := &a.songRecognition
+	switch {
+	case s.cancel != nil && s.heard == 0:
+		return "正在等待声音…"
+	case s.cancel != nil && s.missed > 0:
+		return fmt.Sprintf("还没认出来，再听一会儿… 已听 %d 秒", s.heard)
+	case s.cancel != nil:
+		return fmt.Sprintf("正在听… 已听 %d 秒", s.heard)
+	case s.status != "":
+		return s.status
+	case s.note != "":
+		return s.note
+	case len(s.results) == 0 && a.settings.RecognizeMic:
+		return "让麦克风听到要找的歌，再点击开始识曲。"
+	case len(s.results) == 0:
+		return "先在电脑上播放要找的歌，再点击开始识曲。"
+	}
+	return ""
+}
+
+// meterBars is how many levels the meter shows, and meterStep how often it
+// takes one.
+const (
+	meterBars = 48
+	meterStep = 60 * time.Millisecond
+)
+
+// levelMeter is the last levels heard, the newest at the end.
+type levelMeter struct {
+	levels [meterBars]float32
+	at     time.Time
+}
+
+// step takes level at now, as often as meterStep.
+func (m *levelMeter) step(now time.Time, level float32) {
+	if now.Sub(m.at) > time.Second {
+		*m = levelMeter{at: now}
+	}
+	for now.Sub(m.at) >= meterStep {
+		m.at = m.at.Add(meterStep)
+		copy(m.levels[:], m.levels[1:])
+		// Loudness is heard by its ratios: quiet music moves the bars too.
+		m.levels[meterBars-1] = float32(math.Sqrt(float64(clamp01(level))))
+	}
+}
+
+// recognitionMeter shows what is being heard moving past, for the listener
+// to see that something is. With motion off the words alone say it.
+func (a *app) recognitionMeter(c *ui.Context) {
+	if a.motion == motionOff {
+		return
+	}
+	s := &a.songRecognition
+	color := a.pal.accent
+	ui.Box(c.Key("meter")).Height(36).Draw(func(p *ui.Painter, r ui.Rect) {
+		if s.level == nil {
+			return
+		}
+		s.meter.step(p.Now(), math.Float32frombits(s.level.Load()))
+		w := r.W / float32(meterBars*2-3)
+		// On its way to the next level, for the bars to move rather than
+		// step: the oldest fades out on the left, the newest grows.
+		on := clamp01(float32(p.Now().Sub(s.meter.at)) / float32(meterStep))
+		for i, v := range s.meter.levels {
+			h := max(w, r.H*v)
+			if i == meterBars-1 {
+				h *= on
+			}
+			at := float32(i) - on
+			if at < 0 {
+				continue
+			}
+			p.Fill(ui.Rect{X: r.X + (at-0.5)*2*w + w, Y: r.Y + (r.H-h)/2, W: w, H: h}, color.Alpha(min(1, at/8)), w/2)
+		}
+		p.AnimationFrame()
+	})
+}
+
 func (a *app) songRecognitionDialog(c *ui.Context) {
 	if !recognition.Available {
 		return
 	}
 	s := &a.songRecognition
 	a.dialog(c, "recognition", 0.25, &s.open, func(panel ui.Element) {
-		ink := a.inkOn(a.nowPlaying)
+		ink := a.inkOn(false)
 		width, _ := c.Size()
-		a.dialogPane(panel.Width(min(460, width-32)).Clip().TextColor(ink.text).Label("听歌识曲"), 24, a.nowPlaying)
+		a.dialogPane(panel.Width(min(460, width-32)).Clip().TextColor(ink.text).Label("听歌识曲"), 26, false)
 		panel.Children(func() {
-			dialogHeader(c, ink, "听歌识曲", "采集默认输出设备上约 6 秒的声音，只发送音频指纹给网易云。", a.closeSongRecognition)
-			ui.Column(c.Key("results")).Padding(4, 28, 4, 28).Gap(8).Children(func() {
-				status := s.status
-				if status == "" && len(s.results) == 0 {
-					status = "先在电脑上播放要找的歌，再点击开始识曲。"
+			dialogHeader(c, ink, "听歌识曲", "边听边认，最多 15 秒。只发送音频指纹给网易云。", a.closeSongRecognition)
+			ui.Row(c.Key("source")).Padding(0, 28, 12, 28).Children(func() {
+				at := 0
+				if a.settings.RecognizeMic {
+					at = 1
 				}
-				if status != "" {
+				a.segmentedControl(c.Key("recognition-source"), &at, []string{"系统声音", "麦克风"}, true, func(i int) { a.setRecognitionSource(i == 1) })
+			})
+			ui.Column(c.Key("results")).Padding(4, 28, 4, 28).Gap(8).MinHeight(72).Justify(ui.Center).Children(func() {
+				if s.cancel != nil {
+					a.recognitionMeter(c)
+				}
+				if status := a.recognitionWords(); status != "" {
 					ui.Text(c.Key("status"), status).FontSize(13).TextColor(ink.muted).LineHeight(1.5)
 				}
-				for _, result := range s.results {
-					a.recognizedRow(c, result, ink)
+				for i, result := range s.results {
+					a.recognizedRow(c, i, result, ink)
 				}
 			})
 			dialogFooter(c, func() {

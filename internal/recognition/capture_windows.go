@@ -56,96 +56,100 @@ type audioObject struct{ vtable *[15]uintptr }
 
 func audioError(method string, hr uintptr) error {
 	if int32(hr) < 0 {
+		switch uint32(hr) {
+		case 0x80070490: // ERROR_NOT_FOUND
+			return fmt.Errorf("%s: %w", method, ErrNoDevice)
+		case 0x80070005: // E_ACCESSDENIED
+			return fmt.Errorf("%s: %w", method, ErrDenied)
+		}
 		return fmt.Errorf("%s: HRESULT 0x%08x", method, uint32(hr))
 	}
 	return nil
 }
 
-// Capture reads the mix going to the default Windows playback device via
-// WASAPI loopback. All COM calls for the stream stay on one thread.
-func Capture(ctx context.Context) ([]float32, int, error) {
-	ctx, cancel := context.WithTimeout(ctx, (Seconds+2)*time.Second)
-	defer cancel()
+// captureSource gives sink what source sounds, in mono, until ctx ends: the
+// mix going to the default Windows playback device, via WASAPI loopback, or
+// the default recording device. All COM calls for the stream stay on one
+// thread.
+func captureSource(ctx context.Context, source Source, sink func(pcm []float32, rate int)) error {
 	if err := ctx.Err(); err != nil {
-		return nil, 0, err
+		return err
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	hr, _, _ := coInitialize.Call(0, 2) // COINIT_APARTMENTTHREADED
 	if err := audioError("CoInitializeEx", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer coUninitialize.Call()
 
+	flow, flags := uintptr(0), uintptr(0x00020000) // eRender, AUDCLNT_STREAMFLAGS_LOOPBACK
+	if source == Microphone {
+		flow, flags = 1, 0 // eCapture
+	}
 	var enumerator, device, client, capture *audioObject
 	hr, _, _ = coCreateInstance.Call(uintptr(unsafe.Pointer(&deviceEnumerator)), 0, 1,
 		uintptr(unsafe.Pointer(&iidEnumerator)), uintptr(unsafe.Pointer(&enumerator)))
 	if err := audioError("CoCreateInstance", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer syscall.SyscallN(enumerator.vtable[release], uintptr(unsafe.Pointer(enumerator)))
 	hr, _, _ = syscall.SyscallN(enumerator.vtable[getDefaultEndpoint], uintptr(unsafe.Pointer(enumerator)),
-		0, 1, uintptr(unsafe.Pointer(&device))) // eRender, eMultimedia
+		flow, 1, uintptr(unsafe.Pointer(&device))) // eMultimedia
 	if err := audioError("GetDefaultAudioEndpoint", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer syscall.SyscallN(device.vtable[release], uintptr(unsafe.Pointer(device)))
 	hr, _, _ = syscall.SyscallN(device.vtable[activate], uintptr(unsafe.Pointer(device)),
 		uintptr(unsafe.Pointer(&iidAudioClient)), 1, 0, uintptr(unsafe.Pointer(&client)))
 	if err := audioError("IMMDevice.Activate", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer syscall.SyscallN(client.vtable[release], uintptr(unsafe.Pointer(client)))
 	var format *byte
 	hr, _, _ = syscall.SyscallN(client.vtable[getMixFormat], uintptr(unsafe.Pointer(client)), uintptr(unsafe.Pointer(&format)))
 	if err := audioError("GetMixFormat", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer coTaskMemFree.Call(uintptr(unsafe.Pointer(format)))
 	mix, err := readMixFormat(format)
 	if err != nil {
-		return nil, 0, err
+		return err
 	}
 	hr, _, _ = syscall.SyscallN(client.vtable[initialize], uintptr(unsafe.Pointer(client)), 0,
-		0x00020000, 2_000_000, 0, uintptr(unsafe.Pointer(format)), 0) // shared, loopback, 200 ms buffer
+		flags, 2_000_000, 0, uintptr(unsafe.Pointer(format)), 0) // shared, 200 ms buffer
 	if err := audioError("IAudioClient.Initialize", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	hr, _, _ = syscall.SyscallN(client.vtable[getService], uintptr(unsafe.Pointer(client)),
 		uintptr(unsafe.Pointer(&iidCaptureClient)), uintptr(unsafe.Pointer(&capture)))
 	if err := audioError("GetService", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer syscall.SyscallN(capture.vtable[release], uintptr(unsafe.Pointer(capture)))
 	hr, _, _ = syscall.SyscallN(client.vtable[start], uintptr(unsafe.Pointer(client)))
 	if err := audioError("IAudioClient.Start", hr); err != nil {
-		return nil, 0, err
+		return err
 	}
 	defer syscall.SyscallN(client.vtable[stop], uintptr(unsafe.Pointer(client)))
 
-	pcm := make([]float32, 0, mix.rate*Seconds)
+	pcm := make([]float32, 0, mix.rate) // more than the stream's buffer holds
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
-	for len(pcm) < cap(pcm) {
+	for {
 		select {
 		case <-ctx.Done():
-			if ctx.Err() == context.DeadlineExceeded {
-				return nil, 0, ErrNoAudio
-			}
-			return nil, 0, ctx.Err()
+			return ctx.Err()
 		case <-tick.C:
-			pcm, err = readAudioPackets(capture, mix, pcm)
+			pcm, err = readAudioPackets(capture, mix, pcm[:0])
 			if err != nil {
-				return nil, 0, err
+				return err
+			}
+			if len(pcm) > 0 {
+				sink(pcm, mix.rate)
 			}
 		}
 	}
-	for _, sample := range pcm {
-		if sample > 0.0005 || sample < -0.0005 {
-			return pcm, mix.rate, nil
-		}
-	}
-	return nil, 0, ErrNoAudio
 }
 
 type mixFormat struct {
@@ -191,6 +195,8 @@ func readAudioPackets(capture *audioObject, mix mixFormat, pcm []float32) ([]flo
 		pcm = pcm[:from+n]
 		if flags&2 == 0 && data != nil { // AUDCLNT_BUFFERFLAGS_SILENT
 			mix.mono(unsafe.Slice(data, n*mix.frameBytes), pcm[from:])
+		} else {
+			clear(pcm[from:]) // what the buffer held before
 		}
 		hr, _, _ = syscall.SyscallN(capture.vtable[releaseBuffer], uintptr(unsafe.Pointer(capture)), uintptr(frames))
 		if err := audioError("IAudioCaptureClient.ReleaseBuffer", hr); err != nil {
