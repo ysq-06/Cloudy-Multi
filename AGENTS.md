@@ -44,7 +44,7 @@ Decided 2026-11-28: issue → a small branch → a pull request → CI → the c
 - Merge with a squash, so that a change reverts as one commit. Pull requests of others keep their commits and authorship.
 - Others' pull requests: let CI run (a first-time contributor's waits for approval) and leave a review on GitHub before merging. Never merge one whose CI hasn't run.
 - Commits are by `nya-owo <351638786+nya-owo@users.noreply.github.com>`, never a real address.
-- Between releases, a preview (`preview.yml`, once a day by itself when main changed the app) gives what main holds to the listeners who chose 预览版, so that the owner isn't the only one who tries it. What acts on the account, deletes, or touches the updates is still tried by the owner before it merges.
+- Between releases, a preview (`preview.yml`, once a day by itself when main changed the app) gives what main holds to the listeners who chose 预览版, so that the owner isn't the only one who tries it. Its notes leave out the supporters added to the thanks wall (`scripts/preview-notes.sh` skips them, and they alone make no preview): don't put them in by hand either. What acts on the account, deletes, or touches the updates is still tried by the owner before it merges.
 - Release what has been in previews for three to five days (RELEASING.md, "The two channels"). Only a crash, lost data or a broken update goes out at once.
 
 ## The interface
