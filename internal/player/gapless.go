@@ -177,32 +177,43 @@ func (p *Player) ReloadLyrics(changed func(netease.Track) bool) {
 	}
 }
 
-// fetchLyrics fetches a track's lyrics. A downloaded song is still
-// NetEase's, whose lyrics it fetches; a file put in the folder by hand has
-// only the .lrc beside it, if any, or those written into it, which is also
-// what a downloaded song falls back to offline, or when NetEase has none.
+// fetchLyrics fetches a track's lyrics, or none.
 func fetchLyrics(t netease.Track) []lyrics.Line {
+	lines, _ := FetchLyrics(t, lyricsOf)
+	return lines
+}
+
+// FetchLyrics fetches a track's lyrics, as they play and as they are saved:
+// those the listener chose for it, before any other. A downloaded song is
+// still NetEase's, whose lyrics of gives; a file put in the folder by hand
+// has only the .lrc beside it, if any, or those written into it, which is
+// also what a downloaded song falls back to offline, or when NetEase has
+// none. The error is of's, where nothing else has any.
+func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error)) ([]lyrics.Line, error) {
 	if lines := ownLyrics(t); len(lines) > 0 {
-		return lines
+		return lines, nil
 	}
-	var lines []lyrics.Line
-	var err error = errNoLyrics
+	var err error
 	if t.ID > 0 {
 		var got netease.LyricTexts
-		if got, err = lyricsOf(t.ID); err == nil {
-			lines = lyrics.AddRoman(lyrics.Build(got.LRC, got.Translation, got.YRC), got.Roman)
+		if got, err = of(t.ID); err == nil {
+			if lines := lyrics.AddRoman(lyrics.Build(got.LRC, got.Translation, got.YRC), got.Roman); len(lines) > 0 {
+				return lines, nil
+			}
 		}
 	}
-	if len(lines) == 0 && t.LocalPath != "" {
+	if t.LocalPath != "" {
 		if b, e := os.ReadFile(strings.TrimSuffix(t.LocalPath, filepath.Ext(t.LocalPath)) + ".lrc"); e == nil {
-			lines = lyrics.FromText(string(b))
+			if lines := lyrics.FromText(string(b)); len(lines) > 0 {
+				return lines, nil
+			}
 		}
-		if len(lines) == 0 {
-			// Lyrics a tagging app wrote into the file itself.
-			lines = lyrics.FromText(local.LyricsOf(t.LocalPath))
+		// Lyrics a tagging app wrote into the file itself.
+		if lines := lyrics.FromText(local.LyricsOf(t.LocalPath)); len(lines) > 0 {
+			return lines, nil
 		}
 	}
-	return lines
+	return nil, err
 }
 
 // OwnLyrics, if set, returns the lyrics the listener chose for t, an .lrc

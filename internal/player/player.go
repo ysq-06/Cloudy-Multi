@@ -1109,8 +1109,6 @@ var songURL = netease.SongURLContext
 // lyricsOf fetches a song's lyrics; tests keep it off the network.
 var lyricsOf = netease.LyricsWithRoman
 
-var errNoLyrics = errors.New("player: no lyrics")
-
 // openLocal opens the song in the file at path, of a format local.Playable
 // takes.
 func openLocal(path string, d int64) (*netease.Stream, stream, error) {
