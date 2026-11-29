@@ -15,10 +15,25 @@ import (
 // take a whole batch for one burst. Tests set it to zero.
 var batchLikePause = 100 * time.Millisecond
 
-// playlistDetailsMenu is what a playlist's three dots opens: its batch
-// actions, and the ways to share it.
+// playlistDetailsMenu is what a playlist's three dots opens: what to do with
+// its songs, then, for the listener's own, how it looks, the ways to share
+// it, and last what deletes it.
 func (a *app) playlistDetailsMenu(pl *netease.Playlist) [][]menuAction {
-	share := [][]menuAction{{
+	mine := a.editable(pl.ID)
+	var songs []menuAction
+	if (mine != nil || a.profile != nil && a.isLikedPlaylist(pl.ID) && a.orderedHere(pl.ID)) && len(pl.Tracks) > 1 {
+		songs = append(songs, menuAction{label: "调整顺序", icon: iconReorder, do: func() { a.startOrder(pl) }})
+	}
+	songs = append(songs, menuAction{label: "批量操作", icon: iconCheck, do: func() { a.startBatch(pl) }})
+	if mine != nil {
+		return append([][]menuAction{songs}, a.playlistMenu(mine)...)
+	}
+	return [][]menuAction{songs, {a.shareAction(pl)}}
+}
+
+// shareAction is the ways to share pl.
+func (a *app) shareAction(pl *netease.Playlist) menuAction {
+	return menuAction{label: "分享", icon: iconLink, sub: [][]menuAction{{
 		{label: "复制歌单链接", icon: iconCopy, do: func() { copyText(pl.URL()) }},
 		{label: "复制歌单名和链接", icon: iconCopy, do: func() { copyText(pl.Name + "\n" + pl.URL()) }},
 		{label: "在浏览器中打开", icon: iconLink, do: func() {
@@ -26,11 +41,7 @@ func (a *app) playlistDetailsMenu(pl *netease.Playlist) [][]menuAction {
 				a.toast = "无法打开浏览器"
 			}
 		}},
-	}}
-	return [][]menuAction{
-		{{label: "批量操作", icon: iconQueue, do: func() { a.startBatch(pl) }}},
-		{{label: "分享", icon: iconLink, sub: share}},
-	}
+	}}}
 }
 
 // playlistDetailsHead is the playlist the details menu acts on.
@@ -213,6 +224,7 @@ type batchSelection struct {
 	songs     bool  // the songs a page other than a playlist lists
 	at        route // that page
 	downloads bool
+	order     bool // to change the playlist's order (ui_order_mode.go)
 	selected  map[int64]bool
 }
 
@@ -387,6 +399,10 @@ func (a *app) batchBar(c *ui.Context, foreground float32) {
 	}
 	pl := a.playlists[a.route.id]
 	if pl == nil {
+		return
+	}
+	if a.batch.order {
+		a.orderBar(c, pl, foreground)
 		return
 	}
 	a.songsBar(c, pl.Tracks, pl.SpecialType == 5, foreground)

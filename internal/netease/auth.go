@@ -449,6 +449,9 @@ func Like(id int64, like bool) error {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 	}
+	// The liked songs are a playlist too.
+	playlistEdits.Lock()
+	defer playlistEdits.Unlock()
 	data := map[string]any{"alg": "itembased", "trackId": strconv.FormatInt(id, 10), "like": strconv.FormatBool(like), "time": "3"}
 	if err := eapiPost("/api/radio/like", data, &res); err != nil {
 		return err

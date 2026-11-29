@@ -229,7 +229,7 @@ func (a *app) albumRows(c *ui.Context, albums []netease.AlbumProfile) {
 		})
 		a.contextMenu(b, false, func() [][]menuAction {
 			return [][]menuAction{{
-				{label: "取消收藏", do: func() { a.toggleAlbum(*al) }},
+				{label: "取消收藏", icon: iconX, do: func() { a.toggleAlbum(*al) }},
 			}}
 		}, nil)
 		if b.Clicked() {

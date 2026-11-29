@@ -63,6 +63,12 @@ func AddToPlaylist(pid int64, songs ...int64) error { return manipulate("add", p
 func RemoveFromPlaylist(pid int64, songs ...int64) error { return manipulate("del", pid, songs) }
 
 func manipulate(op string, pid int64, songs []int64) error {
+	playlistEdits.Lock()
+	defer playlistEdits.Unlock()
+	return manipulateLocked(op, pid, songs)
+}
+
+func manipulateLocked(op string, pid int64, songs []int64) error {
 	var res struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`

@@ -452,7 +452,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []netease.Track) {
 		return
 	}
 	p, v := a.pal, &a.plView
-	ui.Row(c.Key("tools")).Gap(10).AlignItems(ui.Center).Margin(0, 12, 10, 12).Children(func() {
+	ui.Row(c.Key("tools")).MinHeight(32).Gap(10).AlignItems(ui.Center).Margin(0, 12, 10, 12).Children(func() {
 		// An album open counts its own songs (ui_album_open.go).
 		_, open := a.albumOpen()
 		counted := tracks
@@ -467,7 +467,14 @@ func (a *app) listTools(c *ui.Context, tracks, shown []netease.Track) {
 		if strings.TrimSpace(v.query) != "" {
 			line = fmt.Sprintf("找到 %d 首", len(shown))
 		}
-		ui.Text(c, line).FontSize(12.5).TextColor(p.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+		count := ui.Text(c, line).FontSize(12.5).TextColor(p.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+		if a.orderable(tracks) != nil {
+			count.Tooltip("拖动歌曲可调整顺序")
+		}
+		if a.route.page == pagePlaylist && a.ordering(a.route.id) {
+			// In its own order, all of it: nothing to search or sort.
+			return
+		}
 		// Back to the song playing is a button floating over the list
 		// (listFloats), as it scrolls out of view.
 		// A playlist's and the downloads' own menus start theirs.

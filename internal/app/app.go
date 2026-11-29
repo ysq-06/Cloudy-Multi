@@ -120,9 +120,13 @@ type app struct {
 	signingOut     bool           // whether to sign out, asked
 	liked          map[int64]bool // the songs the listener likes
 	likeEdits      map[int64]*likeEdit
-	likeNext       time.Time // earliest next individual song request
-	likeRevision   int       // local edits newer than a personal-data request
-	likeBatches    int       // bulk requests still being sent
+	likeNext       time.Time            // earliest next individual song request
+	likeRevision   int                  // local edits newer than a personal-data request
+	likeBatches    int                  // bulk requests still being sent
+	orderEdits     map[int64]*orderEdit // the moves of songs in playlists on their way
+	songDrag       songDrag
+	orderGlide     int // frames until the list glides to its songs, to be ordered
+	orderRevision  int // counts the moves of songs
 	librarySync    librarySync
 	playlistAt     map[int64]time.Time
 	redCounts      map[int64]*redCountState

@@ -482,9 +482,11 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 
 // playlistMenu is what can be done with a playlist of the listener's.
 func (a *app) playlistMenu(pl *netease.Playlist) [][]menuAction {
+	look := append([]menuAction{{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }}},
+		a.ownCoverActions(ownPlaylistKey(pl.ID), "")...)
 	return [][]menuAction{
-		{{label: "重命名…", do: func() { a.startRename(pl) }}},
-		a.ownCoverActions(ownPlaylistKey(pl.ID), ""),
-		{{label: "删除歌单…", do: func() { a.confirmDelete(pl) }}},
+		look,
+		{a.shareAction(pl)},
+		{{label: "删除歌单…", icon: iconTrash, danger: true, do: func() { a.confirmDelete(pl) }}},
 	}
 }

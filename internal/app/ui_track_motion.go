@@ -65,18 +65,23 @@ type trackRowPlace struct {
 }
 
 // A surviving song keeps its old visual position, then slides into the gap
-// left by an unlike. A later edit can retarget an unfinished move.
-func (a *app) trackRowShift(row ui.Element, top float32) float32 {
-	place := ui.Local(row, "song-place", func() trackRowPlace { return trackRowPlace{top, a.likeRevision} })
+// left by an unlike. A later edit can retarget an unfinished move. part is
+// how far it stands aside for a song dragged past it: let go there, the rows
+// are where they stood aside to already.
+func (a *app) trackRowShift(row ui.Element, top, part float32) float32 {
+	place := ui.Local(row, "song-place", func() trackRowPlace { return trackRowPlace{top, a.likeRevision + a.orderRevision} })
 	anim := ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.CubicBezier(0.22, 0.8, 0.25, 1)}
-	shift := row.AnimateTo("song-shift", 0, anim)
-	if a.motion == motionFull && place.revision != a.likeRevision && place.top != top {
-		row.Jump("song-shift", shift+place.top-top)
-		shift = row.AnimateTo("song-shift", 0, anim)
-	} else if a.motion != motionFull {
-		row.Jump("song-shift", 0)
-		shift = 0
+	if a.songDrag.on {
+		anim = motionLand
 	}
-	*place = trackRowPlace{top, a.likeRevision}
+	shift := row.AnimateTo("song-shift", part, anim)
+	if a.motion == motionFull && place.revision != a.likeRevision+a.orderRevision && place.top != top {
+		row.Jump("song-shift", shift+place.top-top)
+		shift = row.AnimateTo("song-shift", part, anim)
+	} else if a.motion != motionFull {
+		row.Jump("song-shift", part)
+		shift = part
+	}
+	*place = trackRowPlace{top, a.likeRevision + a.orderRevision}
 	return shift
 }

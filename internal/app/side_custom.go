@@ -210,11 +210,11 @@ func (a *app) sideMenu(label string) [][]menuAction {
 	}
 	if it.group {
 		id, folded := it.id, a.settings.sideFolded(it.id)
-		label := "默认收起"
+		label, icon := "默认收起", iconUp
 		if folded {
-			label = "默认展开"
+			label, icon = "默认展开", iconDown
 		}
-		mine = append(mine, menuAction{label: label, icon: iconDown, do: func() { a.setSideFolded(id, !folded) }})
+		mine = append(mine, menuAction{label: label, icon: icon, do: func() { a.setSideFolded(id, !folded) }})
 	}
 	if len(mine) == 0 {
 		return [][]menuAction{{edit}}

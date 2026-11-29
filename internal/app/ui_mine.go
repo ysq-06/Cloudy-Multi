@@ -444,7 +444,7 @@ func (a *app) minePage(c *ui.Context, d *userData) {
 			al := &albums[i]
 			card := a.albumCard(c.Key(al.ID), al)
 			a.contextMenu(card, false, func() [][]menuAction {
-				return [][]menuAction{{{label: "取消收藏", do: func() { a.toggleAlbum(*al) }}}}
+				return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleAlbum(*al) }}}}
 			}, nil)
 		})
 	}
@@ -497,11 +497,11 @@ func (a *app) minePlaylistCard(c *ui.Context, pl *netease.Playlist, mine bool) {
 	card, clicked := a.coverCardOf(c.Key(pl.ID), pl.Name, pl.Cover(), pl.PlayCount, sub, func() { a.loadPlaylist(pl.ID, true) })
 	switch {
 	case mine && pl.SpecialType != 5:
-		a.contextMenu(card, false, func() [][]menuAction { return a.playlistMenu(pl) }, nil)
+		a.contextMenu(card, false, func() [][]menuAction { return a.playlistMenu(pl) }, a.playlistDetailsHead(pl))
 	case !mine:
 		a.contextMenu(card, false, func() [][]menuAction {
-			return [][]menuAction{{{label: "取消收藏", do: func() { a.toggleSaved(*pl) }}}}
-		}, nil)
+			return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleSaved(*pl) }}, a.shareAction(pl)}}
+		}, a.playlistDetailsHead(pl))
 	}
 	if clicked {
 		a.open(route{page: pagePlaylist, id: pl.ID})

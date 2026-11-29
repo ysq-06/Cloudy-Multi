@@ -34,7 +34,7 @@ func (a *app) songActions(tr *netease.Track, pid int64) [][]menuAction {
 	a.loadDownloads(false)
 	save := menuAction{label: "下载到本机", icon: iconDownload, do: func() { a.startDownload(song) }}
 	if tr.LocalPath != "" && a.inDownloads(tr.LocalPath) || tr.LocalPath == "" && a.downloaded(tr.ID) {
-		save = menuAction{label: "从本地删除", icon: iconTrash, do: func() { a.confirmDeleteDownload(song) }}
+		save = menuAction{label: "从本地删除", icon: iconTrash, danger: true, do: func() { a.confirmDeleteDownload(song) }}
 	} else if tr.LocalPath != "" {
 		// A file of the listener's own music, which NetEase knows.
 		save = menuAction{label: "下载到本机", icon: iconDownload, do: func() {
@@ -86,7 +86,7 @@ func (a *app) songActions(tr *netease.Track, pid int64) [][]menuAction {
 	// On the drive's page, a song of the drive can leave it (#75).
 	if a.route.page == pageCloud {
 		if id, _ := a.cloud.drive.File(song); id != 0 {
-			groups = append(groups, []menuAction{{label: "从云盘删除", icon: iconTrash, do: func() {
+			groups = append(groups, []menuAction{{label: "从云盘删除", icon: iconTrash, danger: true, do: func() {
 				a.confirmCloudDelete([]netease.Track{song})
 			}}})
 		}

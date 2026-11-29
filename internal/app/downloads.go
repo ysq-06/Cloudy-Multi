@@ -741,7 +741,7 @@ func (a *app) downloadedSongActions(tr *netease.Track) [][]menuAction {
 	}
 	// Only what Cloudy downloaded: the listener's own music stays theirs.
 	if a.inDownloads(tr.LocalPath) {
-		groups = append(groups, []menuAction{{label: "从本地删除", icon: iconTrash, do: func() { a.confirmDeleteDownload(*tr) }}})
+		groups = append(groups, []menuAction{{label: "从本地删除", icon: iconTrash, danger: true, do: func() { a.confirmDeleteDownload(*tr) }}})
 	}
 	return groups
 }

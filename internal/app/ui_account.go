@@ -87,6 +87,7 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.uploadsFor(prof)
 	a.mine, a.saved, a.recPlaylists, a.daily, a.liked = nil, nil, nil, nil, nil
 	a.likeEdits, a.redCounts, a.playlistAt = nil, nil, nil
+	a.orderEdits = nil
 	a.likeRevision++
 	a.likeBatches = 0
 	a.librarySync = librarySync{}
@@ -575,11 +576,11 @@ func (a *app) playlistRows(c *ui.Context, lists []netease.Playlist, mine bool) {
 		})
 		switch {
 		case mine && pl.SpecialType != 5:
-			a.contextMenu(b, false, func() [][]menuAction { return a.playlistMenu(pl) }, nil)
+			a.contextMenu(b, false, func() [][]menuAction { return a.playlistMenu(pl) }, a.playlistDetailsHead(pl))
 		case !mine:
 			a.contextMenu(b, false, func() [][]menuAction {
-				return [][]menuAction{{{label: "取消收藏", do: func() { a.toggleSaved(*pl) }}}}
-			}, nil)
+				return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleSaved(*pl) }}, a.shareAction(pl)}}
+			}, a.playlistDetailsHead(pl))
 		}
 		if b.Clicked() {
 			a.open(route{page: pagePlaylist, id: pl.ID})
