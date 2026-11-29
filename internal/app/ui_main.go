@@ -125,6 +125,8 @@ func (a *app) view(c *ui.Context) {
 		a.nowPlayingLayer(c, npOpen, npSettled)
 		a.splash(c)
 	})
+	// Under the dialogs its songs' menus open.
+	a.songRecognitionDialog(c)
 	a.loginDialog(c)
 	a.playlistNameDialog(c)
 	a.stylePickerDialog(c)
@@ -146,7 +148,6 @@ func (a *app) view(c *ui.Context) {
 	a.fontPickerDialog(c)
 	a.effectsDialog(c)
 	a.lyricDownloadDialog(c)
-	a.songRecognitionDialog(c)
 	a.menuOverlay(c)
 	a.downloadQueueDialog(c)
 	a.uploadQueueDialog(c)
@@ -331,6 +332,8 @@ func (a *app) shortcuts(c *ui.Context) {
 // closes Now Playing over it, though it is the page open.
 func (a *app) open(r route) {
 	a.nowPlaying = false
+	// A link in the dialog opens the page it covers.
+	a.closeSongRecognition()
 	if r == a.route {
 		return
 	}

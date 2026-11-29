@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/recognition"
 )
 
@@ -62,6 +63,13 @@ func (a *app) startSongRecognition() {
 			})
 			results, err = recognition.Match(ctx, pcm, rate)
 		}
+		// The match is asked without the account, which says nothing of what
+		// this listener may play: every VIP song came greyed, and stayed so
+		// for a member (1.4.1). Ask again as them.
+		tracks := recognizedTracks(ctx, results)
+		for i := range results {
+			results[i].Track = tracks[i]
+		}
 		status := ""
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
@@ -86,6 +94,119 @@ func (a *app) startSongRecognition() {
 	}()
 }
 
+// recognitionDetailWait bounds how long results wait for their details.
+const recognitionDetailWait = 4 * time.Second
+
+// recognizedTracks is the songs of results as the listener has them, with
+// their privileges, or as the match gave them where NetEase does not answer
+// in time.
+func recognizedTracks(ctx context.Context, results []recognition.Result) []netease.Track {
+	tracks := make([]netease.Track, len(results))
+	ids := make([]int64, len(results))
+	for i, r := range results {
+		tracks[i], ids[i] = r.Track, r.Track.ID
+	}
+	if len(ids) == 0 {
+		return tracks
+	}
+	got := make(chan []netease.Track, 1)
+	go func() {
+		songs, _ := privilegeDetails(ids) // as many as came
+		got <- songs
+	}()
+	var songs []netease.Track
+	select {
+	case songs = <-got:
+	case <-ctx.Done():
+	case <-time.After(recognitionDetailWait):
+	}
+	for _, song := range songs {
+		for i := range tracks {
+			if tracks[i].ID == song.ID {
+				tracks[i] = song
+			}
+		}
+	}
+	return tracks
+}
+
+// recognizedRow is a song found: its cover and name go to its album, its
+// artists to theirs.
+func (a *app) recognizedRow(c *ui.Context, result recognition.Result, ink paneInk) {
+	track := result.Track
+	playable := track.Playable()
+	ui.Row(c.Key(track.ID)).AlignItems(ui.Center).Gap(10).Children(func() {
+		album := track.Album.ID != 0
+		cover := ui.ButtonBase(c.Key("album-cover")).Size(40, 40).Radius(8).FocusRing(false).Label("查看专辑 " + track.Album.Name).Disabled(!album)
+		cover.Children(func() { a.coverBox(c, "cover", track.Album.PicURL, 96, 40, 8) })
+		if album {
+			cover.Tooltip("查看专辑：" + track.Album.Name)
+			a.pressPose(cover, 0.97)
+			cover.OnClick(func() { a.openPage(route{page: pageAlbum, id: track.Album.ID}) })
+		}
+		words := ui.Column(c).Grow(1).MinWidth(0).Gap(2)
+		if !playable {
+			cover.Opacity(0.42)
+			words.Opacity(0.42)
+		}
+		words.Children(func() {
+			// In a row, the link is as wide as its words.
+			ui.Row(c.Key("title")).MinWidth(0).Children(func() {
+				ui.RichText(c).SingleLine().FontSize(14).FontWeight(600).Shrink(1).MinWidth(0).Children(func() {
+					if album {
+						a.link(c.Key("name"), track.Name, ink.text, a.pal.accent, route{page: pageAlbum, id: track.Album.ID})
+					} else {
+						ui.Text(c, track.Name)
+					}
+				})
+			})
+			ui.Row(c.Key("by")).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+				if track.Explicit() {
+					explicitBadge(c, ink.muted, a.pal.bg, 13)
+				}
+				if !playable {
+					ui.Text(c, "VIP").FontSize(9).FontWeight(800).TextColor(a.pal.accent).Padding(0, 4).Radius(3).Border(1, a.pal.accent.Alpha(0.6))
+				}
+				a.artistLinks(c, &track, ink.muted, ink.text).FontSize(12).SingleLine().Shrink(1).MinWidth(0)
+			})
+		})
+		label := "播放 " + track.Name
+		if result.Start != nil {
+			at := clock(*result.Start)
+			ui.Text(c.Key("match-time"), at).FontSize(12).FontFeatures("tnum").TextColor(ink.muted)
+			label = "从 " + at + " 播放 " + track.Name
+		}
+		color := ink.text
+		if !playable {
+			color = ink.muted
+		}
+		iconButton(c.Key("play"), iconPlay, 16, color, label).Tooltip(label).OnClick(func() { a.playRecognized(result) })
+		more := iconButton(c.Key("more"), iconMore, 16, ink.muted, "更多操作 "+track.Name).Tooltip("更多")
+		if more.Clicked() {
+			a.menuBelow(more, a.nowPlaying, a.songActions(&track, 0), a.songHead(&track))
+		}
+	})
+}
+
+// playRecognized plays a song found, from where it was heard: one that looks
+// unplayable is asked about again first, as a greyed song of a list is.
+func (a *app) playRecognized(result recognition.Result) {
+	play := func(t netease.Track) {
+		a.closeSongRecognition()
+		if result.Start != nil {
+			a.pl.PlayNowAt(t, *result.Start)
+		} else {
+			a.pl.PlayNow(t)
+		}
+	}
+	tracks := []netease.Track{result.Track}
+	if tracks[0].Playable() {
+		play(tracks[0])
+		return
+	}
+	a.playGrey(tracks, 0, func() { play(tracks[0]) })
+}
+
 func (a *app) songRecognitionDialog(c *ui.Context) {
 	if !recognition.Available {
 		return
@@ -106,28 +227,7 @@ func (a *app) songRecognitionDialog(c *ui.Context) {
 					ui.Text(c.Key("status"), status).FontSize(13).TextColor(ink.muted).LineHeight(1.5)
 				}
 				for _, result := range s.results {
-					track := result.Track
-					ui.Row(c.Key(track.ID)).AlignItems(ui.Center).Gap(10).Children(func() {
-						a.coverBox(c, "cover", track.Album.PicURL, 96, 40, 6)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Text(c, track.Name).SingleLine().FontSize(14).FontWeight(600)
-							ui.Text(c, track.ArtistNames()).SingleLine().FontSize(12).TextColor(ink.muted)
-						})
-						label := "播放 " + track.Name
-						if result.Start != nil {
-							at := clock(*result.Start)
-							ui.Text(c.Key("match-time"), at).FontSize(12).FontFeatures("tnum").TextColor(ink.muted)
-							label = "从 " + at + " 播放 " + track.Name
-						}
-						iconButton(c.Key("play"), iconPlay, 16, ink.text, label).Tooltip(label).Disabled(!track.Playable()).OnClick(func() {
-							a.closeSongRecognition()
-							if result.Start != nil {
-								a.pl.PlayNowAt(track, *result.Start)
-							} else {
-								a.pl.PlayNow(track)
-							}
-						})
-					})
+					a.recognizedRow(c, result, ink)
 				}
 			})
 			dialogFooter(c, func() {

@@ -82,5 +82,36 @@ func matches(response *ncm.Response) ([]Result, error) {
 			break
 		}
 	}
+	settleStarts(results)
 	return results, nil
+}
+
+// startsApart is how far the candidates' positions may lie apart and still
+// be believed.
+const startsApart = 2 * time.Second
+
+// settleStarts forgets the positions of candidates that disagree: NetEase
+// now and then gives one candidate's to another (measured 2026-11-28), and
+// a wrong one is worse than playing from the start.
+func settleStarts(results []Result) {
+	var lo, hi time.Duration
+	n := 0
+	for _, r := range results {
+		if r.Start == nil {
+			continue
+		}
+		if n == 0 || *r.Start < lo {
+			lo = *r.Start
+		}
+		if n == 0 || *r.Start > hi {
+			hi = *r.Start
+		}
+		n++
+	}
+	if n < 2 || hi-lo <= startsApart {
+		return
+	}
+	for i := range results {
+		results[i].Start = nil
+	}
 }

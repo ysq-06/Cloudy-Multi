@@ -58,3 +58,69 @@ func TestSongRecognitionPlaysMatchedPosition(t *testing.T) {
 		t.Fatalf("click left dialog open=%v, position=%v, want %v", a.songRecognition.open, a.pl.Position(), at)
 	}
 }
+
+// A match is asked without the account, so a member's VIP songs came greyed
+// and could not be played (1.4.1): they take what the listener may play.
+func TestSongRecognitionTakesTheListenersPrivileges(t *testing.T) {
+	defer func(f func([]int64) ([]netease.Track, error)) { privilegeDetails = f }(privilegeDetails)
+	privilegeDetails = func(ids []int64) ([]netease.Track, error) {
+		return []netease.Track{{ID: 19, Name: "Full name", Privilege: &netease.Privilege{ID: 19, Pl: 320000}}}, nil
+	}
+	asked := &netease.Privilege{ID: 19}
+	tracks := recognizedTracks(context.Background(), []recognition.Result{
+		{Track: netease.Track{ID: 19, Name: "Short", Fee: 1, Privilege: asked}},
+		{Track: netease.Track{ID: 20, Name: "Not answered"}},
+	})
+	if !tracks[0].Playable() || tracks[0].Name != "Full name" || tracks[1].Name != "Not answered" {
+		t.Fatalf("tracks=%+v", tracks)
+	}
+}
+
+// A found song's cover, name and artists open their pages, the dialog closed.
+func TestSongRecognitionOpensPages(t *testing.T) {
+	if !recognition.Available {
+		t.Skip("system audio capture is available on Windows")
+	}
+	track := netease.Track{ID: 19, Name: "Found song", Duration: 120000,
+		Artists: []netease.Artist{{ID: 5, Name: "Found artist"}}, Album: netease.Album{ID: 7, Name: "Found album"}}
+	for label, want := range map[string]route{
+		"查看专辑 Found album": {page: pageAlbum, id: 7},
+		"Found song":       {page: pageAlbum, id: 7},
+		"Found artist":     {page: pageArtist, id: 5},
+	} {
+		a := newTestApp()
+		a.albums[7] = &albumData{}
+		a.artists[5] = &artistData{}
+		a.songRecognition.open = true
+		a.songRecognition.results = []recognition.Result{{Track: track}}
+		tt := ui.NewTester(a.view, 900, 600)
+		tt.SetScale(0.25)
+		settle(tt)
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		if a.songRecognition.open || a.route != want {
+			t.Fatalf("%s: open=%v, route=%+v, want %+v", label, a.songRecognition.open, a.route, want)
+		}
+	}
+}
+
+// A greyed found song can be pressed: NetEase is asked again, and says why
+// it does not play rather than nothing happening.
+func TestSongRecognitionGreyIsAsked(t *testing.T) {
+	if !recognition.Available {
+		t.Skip("system audio capture is available on Windows")
+	}
+	a := newTestApp()
+	a.songRecognition.open = true
+	a.songRecognition.results = []recognition.Result{{Track: netease.Track{ID: 19, Name: "VIP song", Fee: 1}}}
+	tt := ui.NewTester(a.view, 900, 600)
+	tt.SetScale(0.25)
+	settle(tt)
+	if err := tt.Click("播放 VIP song"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.songRecognition.open || !tt.HasText("这首歌需要 VIP 才能播放") {
+		t.Fatalf("open=%v, and no word of why it does not play", a.songRecognition.open)
+	}
+}
