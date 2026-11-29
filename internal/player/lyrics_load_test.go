@@ -33,13 +33,26 @@ func lyricsFixture(t *testing.T) (*Player, func()) {
 
 func every(netease.Track) bool { return true }
 
+// later holds back what fetch gives until the returned function is called:
+// lyrics that are there as they are asked for show at once, with no post.
+func later[A, B any](fetch func(A) B) (held func(A) B, let func()) {
+	gate := make(chan struct{})
+	return func(a A) B {
+		<-gate
+		return fetch(a)
+	}, func() { close(gate) }
+}
+
 func words(text string) []lyrics.Line { return []lyrics.Line{{Text: text}} }
 
 // Going back to a song's own lyrics looks for words elsewhere again (#139).
 func TestReloadedLyricsLookForWords(t *testing.T) {
 	p, run := lyricsFixture(t)
 	MoreWords = func(netease.Track) []lyrics.Line { return words("word by word") }
+	var let func()
+	OwnLyrics, let = later(func(netease.Track) []lyrics.Line { return nil })
 	p.ReloadLyrics(every)
+	let()
 	run()
 	if len(p.lyrics) != 2 {
 		t.Fatalf("lines %+v", p.lyrics)
@@ -78,11 +91,15 @@ func TestLateWordsKeepOwnLyrics(t *testing.T) {
 		<-found
 		return words("found late")
 	}
+	var let func()
+	OwnLyrics, let = later(func(netease.Track) []lyrics.Line { return nil })
 	p.showLyrics(*p.track, startLyrics(*p.track))
+	let()
 	run()
 	<-asked
-	OwnLyrics = func(netease.Track) []lyrics.Line { return words("own") }
+	OwnLyrics, let = later(func(netease.Track) []lyrics.Line { return words("own") })
 	p.ReloadLyrics(every)
+	let()
 	run()
 	close(found)
 	run()
