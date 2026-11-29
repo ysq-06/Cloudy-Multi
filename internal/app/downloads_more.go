@@ -247,10 +247,15 @@ func songKeys(ids []int64) []string {
 	return keys
 }
 
-// removeDownloadFiles takes away what was written beside a downloaded
-// song: its lyrics.
-func removeDownloadFiles(path string) {
+// removeDownload deletes a downloaded song, and once it is gone what was
+// written beside it: its lyrics. A song in use by another program stays, and
+// its lyrics with it.
+func removeDownload(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	os.Remove(download.LyricsPath(path))
+	return nil
 }
 
 // dropEmptyDownloadDirs takes away the folders a deleted song left empty,
