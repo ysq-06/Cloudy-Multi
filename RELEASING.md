@@ -9,7 +9,7 @@ Cloudy is released from `nya-owo/cloudy`, the remote called `fork` in the local 
    git worktree add -b claude/<work> ../wt-<work> fork/main
    ```
 
-   The release holds what has been merged to main through pull requests (AGENTS.md, "How changes land"). Its Test run must have passed on the commit released; the suite isn't run again here:
+   The release holds what is on main (AGENTS.md, "How changes land"). Its Test run must have passed on the commit released; the suite isn't run again here:
 
    ```bash
    gh run list --repo nya-owo/cloudy --workflow test.yml --branch main -L1
@@ -17,23 +17,15 @@ Cloudy is released from `nya-owo/cloudy`, the remote called `fork` in the local 
 
 2. Bump `version` in `mygo.json`, and add a `## 1.2.7` section at the top of `CHANGELOG.md` saying, in Chinese, what changed for people using the app since the last release (`git log v1.2.6..HEAD`). Commit both in a commit titled just the version, e.g. `1.2.7`. MyGo's updater shows that section in the app's update window, and the release page takes it as its notes; the release fails without one.
 
-3. Open a pull request of that commit, which GitHub merges once its tests pass, and tag only what is on main then, as the tag starts the release build:
+3. Push main first, and tag only once that push has gone through. Pushing both at once still pushes the tag when main is rejected, and the tag starts a release build of a commit that isn't on main:
 
    ```bash
-   git push fork HEAD:refs/heads/release/1.2.7
-   gh pr create --repo nya-owo/cloudy --head release/1.2.7 --title 1.2.7 --body "Level A: the version and its changelog."
-   gh pr merge release/1.2.7 --repo nya-owo/cloudy --squash --auto
-   ```
-
-   Once it is merged and main's own Test run has passed:
-
-   ```bash
-   git fetch fork
-   git tag v1.2.7 fork/main
+   git push fork HEAD:main
+   git tag v1.2.7
    git push fork v1.2.7
    ```
 
-   Something else may have been merged meanwhile: look at `git log v1.2.6..fork/main` first and, if it did, add it to the changelog in another pull request. If a tag went up on the wrong commit anyway, cancel its run, then delete the tag and the draft it made before tagging again:
+   If main is rejected, someone pushed meanwhile: rebase onto `fork/main`, add what came in to the changelog, amend the version commit, test, and push main again before tagging. If a tag went up on the wrong commit anyway, cancel its run, then delete the tag and the draft it made before tagging again:
 
    ```bash
    git push fork :refs/tags/v1.2.7
@@ -68,10 +60,11 @@ The `website/` directory is the original project's site and is not deployed.
 
 ## Previews
 
-`preview.yml`, started by hand on main once its tests passed, publishes the Windows installers of what main holds as a prerelease (`preview-1.2.8-preview.7`), which no installed app updates to and which updates to the next release by itself:
+`preview.yml`, started by hand on main once its tests passed, drafts a prerelease of the Windows installers of what main holds (`preview-1.2.8-preview.7`), which no installed app updates to and which updates to the next release by itself. Publish the draft at the owner's yes:
 
 ```bash
 gh workflow run preview.yml --repo nya-owo/cloudy -f notes="要大家试什么"
+gh release edit preview-1.2.8-preview.7 --repo nya-owo/cloudy --draft=false --prerelease --latest=false
 ```
 
 ## The speech recognition libraries

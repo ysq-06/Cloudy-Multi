@@ -1,8 +1,8 @@
 # Started by hand, builds what main holds now for people who want to try it
-# before it is released: the Windows installers, as a prerelease, which never
-# becomes the latest that installed apps update from. Its version, such as
-# 1.4.2-preview.7 after 1.4.1, comes before 1.4.2, so whoever runs it updates
-# to the release by themselves.
+# before it is released: the Windows installers, in a draft that is published
+# by hand, as a prerelease, which never becomes the latest that installed
+# apps update from. Its version, such as 1.4.2-preview.7 after 1.4.1, comes
+# before 1.4.2, so whoever runs it updates to the release by themselves.
 name: Preview
 
 on:
@@ -47,7 +47,7 @@ jobs:
       # No update key: nothing updates to a preview.
       - name: Build
         run: go tool mygo build -platform "windows/amd64,windows/arm64"
-      - name: Publish
+      - name: Draft the prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: ${{ inputs.notes }}
@@ -61,4 +61,4 @@ jobs:
           done
           printf '预览版，可能有问题；出了下一个正式版会自动更新过去。\n\n%s\n' "$NOTES" > notes.md
           gh release create "preview-$VERSION" upload/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title "$VERSION" --notes-file notes.md
+            --draft --prerelease --latest=false --title "$VERSION" --notes-file notes.md

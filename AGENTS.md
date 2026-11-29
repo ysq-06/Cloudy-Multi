@@ -26,7 +26,7 @@ MyGo is our fork, github.com/nya-owo/mygo, pinned by the `replace` in `go.mod`; 
 
 ## How changes land
 
-Decided 2026-11-28: issue → a small branch → a pull request → CI → the check its level asks for → merge. Nothing is pushed straight to main, not even a release's version commit or the thanks wall's supporters: main takes pull requests alone, whose `test` check passed (a ruleset on GitHub, with nobody exempt). An agent neither changes that nor works around it.
+Decided 2026-11-28: issue → a small branch → a pull request → CI → the check its level asks for → merge. A pull request is the habit, not enforced: GitHub only refuses a force push to main and its deletion. The thanks wall's supporters, a release's version commit, and small changes to docs or the README go straight to main, as does anything the owner says to push. Code goes through a pull request.
 
 - **One change, one branch, one pull request**, off `fork/main` in a worktree of its own. Unrelated work is another pull request. A big feature lands in steps that each work, not as one commit of ninety files. Name the issue (`Fixes #93`), so that merging closes it.
 - What is to be done lives in GitHub issues, labeled (`bug`, `enhancement`), not in local notes. Security problems and anything about the owner's account stay out of them.
@@ -40,7 +40,7 @@ Decided 2026-11-28: issue → a small branch → a pull request → CI → the c
   | B | Ordinary interface that follows `docs/ui.md` | A, and pictures of before and after (both themes, and over Now Playing or with glass off where it shows there), from the isolated profile of `cloudy-dev`; the owner looks at the pictures |
   | C | Motion, glass and liquid, sound, new features, a new look, anything that acts on the account or deletes | B, and a test build that the owner tries. Several C changes go in one test build |
 
-- A may be merged without asking once CI passes. B and C wait for the owner's yes. Releases, replies to people and changes to the repository's settings always do.
+- A may be merged without asking once CI passes: watch the run, then `gh pr merge <number> --squash`. GitHub doesn't hold the merge back, so `--auto` would merge at once. B and C wait for the owner's yes. Releases, replies to people and changes to the repository's settings always do.
 - Merge with a squash, so that a change reverts as one commit. Pull requests of others keep their commits and authorship.
 - Others' pull requests: let CI run (a first-time contributor's waits for approval) and leave a review on GitHub before merging. Never merge one whose CI hasn't run.
 - Commits are by `nya-owo <351638786+nya-owo@users.noreply.github.com>`, never a real address.

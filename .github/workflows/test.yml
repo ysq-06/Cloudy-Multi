@@ -1,7 +1,7 @@
 # Every push to main and every pull request is checked on Windows, where the
 # app runs: the code is gofmt'd, go vet finds nothing, and the tests pass.
-# internal/app, most of the suite's time, runs in shards side by side. main
-# asks for the "test" job alone, which is the result of all the others.
+# internal/app, most of the suite's time, runs in shards side by side. The
+# "test" job is the result of all the others.
 name: Test
 
 on:
