@@ -392,6 +392,7 @@ func (a *app) segmented(c *ui.Context, selected *int, labels ...string) bool {
 type segment struct {
 	label string
 	icon  *ui.SVG
+	tip   string
 }
 
 // The segmented control's measures: a track 30 tall, the capsule inset by
@@ -428,6 +429,16 @@ func (a *app) segmentedIcons(c *ui.Context, selected *int, icons []*ui.SVG, labe
 		segs[i] = segment{label: l, icon: icons[i]}
 	}
 	return a.segmentedOf(c, "", selected, segs, true, pick)
+}
+
+// segmentedTips is a segmented control of words, each explained by its tip
+// as the pointer rests on it.
+func (a *app) segmentedTips(c *ui.Context, selected *int, labels, tips []string) bool {
+	segs := make([]segment, len(labels))
+	for i, l := range labels {
+		segs[i] = segment{label: l, tip: tips[i]}
+	}
+	return a.segmentedOf(c, "", selected, segs, true, nil)
 }
 
 // segmentedNamed is a segmented control of words named as a whole, as
@@ -498,6 +509,8 @@ func (a *app) segmentedOf(c *ui.Context, name string, selected *int, segs []segm
 			seg := parts.Segment(i).Width(width).Height(height - 2*inset).Center().Radius(999).Label(s.label)
 			if s.icon != nil {
 				seg.Tooltip(s.label)
+			} else if s.tip != "" {
+				seg.Tooltip(s.tip)
 			}
 			if pick != nil {
 				seg.OnClick(func() { pick(i) })

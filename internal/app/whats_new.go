@@ -17,12 +17,16 @@ import (
 type updateNotes struct {
 	Version string `json:"version"`
 	Notes   string `json:"notes"`
+	// Back is set when it is older than the version that installed it.
+	Back bool `json:"back,omitempty"`
 }
 
 // whatsNewState is the pane that says, at the first launch after an
 // update and only then, what the version brought.
 type whatsNewState struct {
 	open    bool
+	held    bool // opens once the listener chose a channel (channelSettled)
+	back    bool // the version is the release, from a preview
 	version string
 	notes   string
 	loading bool // the notes are on their way from GitHub
@@ -40,7 +44,7 @@ const releaseRepo = "nya-owo/cloudy"
 // fetchReleaseNotes asks GitHub for the notes of version's release, for an
 // update the app did not install itself; tests swap it.
 var fetchReleaseNotes = func(ctx context.Context, version string) (string, error) {
-	url := "https://api.github.com/repos/" + releaseRepo + "/releases/tags/v" + strings.TrimPrefix(version, "v")
+	url := "https://api.github.com/repos/" + releaseRepo + "/releases/tags/" + releaseTag(version)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
@@ -80,19 +84,21 @@ func (a *app) noteVersion(current string) {
 	}
 	// Settings from before LastVersion was kept are an update too.
 	updated := s.LastVersion != "" || s.loaded
-	notes := ""
+	notes, back := "", false
 	if n := s.UpdateNotes; n != nil && sameVersion(n.Version, current) {
-		notes = n.Notes
+		notes, back = n.Notes, n.Back
 	}
 	cover := updated && !s.CoverNoticed && !s.GlobalGlass && (s.sidebarGlass() || s.mainGlass())
 	try := updated && !s.TryNoticed
 	s.LastVersion, s.UpdateNotes, s.CoverNoticed, s.TryNoticed = current, nil, true, true
 	s.save()
+	a.askChannel(current, updated)
 	if !updated {
 		return
 	}
 	w := &a.whatsNew
-	*w = whatsNewState{open: true, version: current, notes: notes, cover: cover, try: try}
+	held := a.channel.asking
+	*w = whatsNewState{open: !held, held: held, back: back, version: current, notes: notes, cover: cover, try: try}
 	if notes != "" {
 		return
 	}
@@ -120,7 +126,11 @@ func (a *app) whatsNewDialog(c *ui.Context) {
 	a.dialog(c, "whats-new", 0.35, &w.open, func(panel ui.Element) {
 		a.dialogPane(panel, 26, false)
 		panel.Width(560).TextColor(ink.text).Label("更新内容")
-		dialogHeader(c, ink, "已更新到 "+strings.TrimPrefix(w.version, "v"), "本次更新内容", func() { w.open = false })
+		title := "已更新到 "
+		if w.back {
+			title = "已回到稳定版 "
+		}
+		dialogHeader(c, ink, title+strings.TrimPrefix(w.version, "v"), "本次更新内容", func() { w.open = false })
 		ui.Column(c).Padding(0, 28).Gap(12).Children(func() {
 			if w.cover {
 				ui.Row(c).Gap(8).AlignItems(ui.Start).Padding(10, 12).Radius(14).Background(p.accent.Alpha(0.1)).Children(func() {
@@ -166,7 +176,7 @@ func (a *app) whatsNewDialog(c *ui.Context) {
 				a.nowPlaying, a.npPane = true, paneAnalysis
 			}
 			if !w.loading && w.notes == "" && settingButton(c.Key("github"), ink, "在 GitHub 查看", nil, false, false).Clicked() {
-				mygo.Shell.OpenExternal("https://github.com/" + releaseRepo + "/releases/tag/v" + strings.TrimPrefix(w.version, "v"))
+				mygo.Shell.OpenExternal("https://github.com/" + releaseRepo + "/releases/tag/" + releaseTag(w.version))
 			}
 			if primaryButton(c.Key("ok"), "知道了", nil, p, false).Clicked() {
 				w.open = false

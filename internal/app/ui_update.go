@@ -27,10 +27,16 @@ func (a *app) updateDialog(c *ui.Context) {
 			title, sub = "正在检查更新", current
 		case u.ready:
 			title, sub = "新版本已经装好", "重启后生效"
+			if u.up != nil && u.up.Older {
+				title = "稳定版已经装好"
+			}
 		case u.err != "":
 			title, sub = "没能检查更新", u.err
 		case u.up != nil:
 			title, sub = "新版本 "+u.up.Version, current
+			if u.up.Older {
+				title = "回到稳定版 " + u.up.Version
+			}
 			if !u.up.Date.IsZero() {
 				sub = strings.TrimSuffix(u.up.Date.Format("2006年1月2日")+" 发布 · "+sub, " · ")
 			}
@@ -38,6 +44,9 @@ func (a *app) updateDialog(c *ui.Context) {
 		dialogHeader(c, ink, title, sub, func() { u.open = false })
 		if (u.downloading || u.up != nil) && !u.ready && u.err == "" {
 			ui.Column(c).Padding(0, 28).Gap(12).Children(func() {
+				if u.up.Older {
+					ui.Text(c, "预览版里新增的设置会恢复默认，现在的设置会先备份").FontSize(13).TextColor(ink.muted).LineHeight(1.5)
+				}
 				a.updateNotes(c, u.up, ink)
 				if u.downloading {
 					a.updateProgress(c, ink)
@@ -66,7 +75,7 @@ func (a *app) updateDialog(c *ui.Context) {
 				}
 			case u.up != nil && u.err == "":
 				later("later", "稍后")
-				if primaryButton(c.Key("install"), "下载并安装", iconDownload, p, false).Clicked() {
+				if primaryButton(c.Key("install"), installLabel(u.up), iconDownload, p, false).Clicked() {
 					a.installUpdate()
 				}
 			case u.err != "":
@@ -84,6 +93,14 @@ func (a *app) updateDialog(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// installLabel is what the button that installs up says.
+func installLabel(up *mygo.Update) string {
+	if up.Older {
+		return "回到稳定版"
+	}
+	return "下载并安装"
 }
 
 // updateNotes shows the release notes of up, the Markdown they come in

@@ -141,6 +141,7 @@ func (a *app) view(c *ui.Context) {
 	a.introDialog(c)
 	a.accentDialog(c)
 	a.updateDialog(c)
+	a.channelDialog(c)
 	a.whatsNewDialog(c)
 	a.supportCodeDialog(c)
 	a.supportWallDialog(c)

@@ -13,8 +13,11 @@ import (
 // The update check and the install, which tests swap: they need a build
 // with updates, and the network.
 var (
-	checkUpdate   = func(ctx context.Context) (*mygo.Update, error) { return mygo.Updater.Check(ctx) }
-	installUpdate = func(up *mygo.Update, progress func(got, total int64)) error {
+	checkUpdate = func(ctx context.Context) (*mygo.Update, error) { return mygo.Updater.Check(ctx) }
+	// checkAnyUpdate also finds the version of the channel that is older
+	// than the one running.
+	checkAnyUpdate = func(ctx context.Context) (*mygo.Update, error) { return mygo.Updater.CheckAny(ctx) }
+	installUpdate  = func(up *mygo.Update, progress func(got, total int64)) error {
 		return up.Install(context.Background(), progress)
 	}
 	relaunchApp = mygo.App.Relaunch
@@ -40,6 +43,7 @@ type updateState struct {
 func (a *app) useUpdater() {
 	a.updates = true
 	a.applyUpdateSource()
+	a.applyUpdateChannel()
 }
 
 // updateSources are the sources the listener may download updates from, in
@@ -99,11 +103,29 @@ func (a *app) startCheck(auto bool) {
 		u.open = true
 		a.redraw()
 	}
+	// Only the listener goes back, from a preview to the release, when they
+	// chose the releases and asked; the app's own check waits for the next.
+	check, channel := checkUpdate, a.settings.UpdateChannel
+	if !auto && !a.settings.takesPreviews() && isPreview(appVersion()) {
+		check = checkAnyUpdate
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		up, err := checkUpdate(ctx)
-		a.post(func() { a.checkedUpdates(up, err) })
+		up, err := check(ctx)
+		a.post(func() {
+			if a.settings.UpdateChannel != channel {
+				// The listener changed the channel meanwhile: what came is
+				// the other's. Waiting for it, they get the one they chose.
+				a.update.checking = false
+				if a.update.open {
+					a.startCheck(false)
+				}
+				a.redraw()
+				return
+			}
+			a.checkedUpdates(up, err)
+		})
 	}()
 }
 
@@ -145,6 +167,13 @@ func (a *app) installUpdate() {
 	}
 	u.downloading, u.err, u.got, u.total = true, "", 0, 0
 	up := u.up
+	if up.Older {
+		if err := a.backupSettings(appVersion()); err != nil {
+			u.downloading, u.err = false, "没能备份设置，所以没有安装："+err.Error()
+			a.redraw()
+			return
+		}
+	}
 	a.redraw()
 	go func() {
 		err := installUpdate(up, func(got, total int64) {
@@ -161,7 +190,7 @@ func (a *app) installUpdate() {
 			} else {
 				u.ready = true
 				// Said at the first launch of it.
-				a.settings.UpdateNotes = &updateNotes{Version: up.Version, Notes: up.Notes}
+				a.settings.UpdateNotes = &updateNotes{Version: up.Version, Notes: up.Notes, Back: up.Older}
 				a.settings.save()
 				if !u.open {
 					a.toast = "新版本已装好，下次打开软件时生效"
@@ -191,5 +220,11 @@ func (a *app) autoCheckUpdates() {
 	}
 	// Let the app open, and the first page load, before asking GitHub.
 	time.Sleep(12 * time.Second)
-	a.post(func() { a.startCheck(true) })
+	a.post(func() {
+		// Not while the listener is asked which channel to look on: the
+		// next launch does.
+		if !a.channel.asking {
+			a.startCheck(true)
+		}
+	})
 }

@@ -562,6 +562,12 @@ func (k *settingsKit) pick(key, label string, i *int, labels ...string) bool {
 	return k.a.segmentedControl(k.c.Key(key), i, labels, true, nil)
 }
 
+// pickTips is pick with each of labels explained, as the pointer rests on
+// it, by its tip.
+func (k *settingsKit) pickTips(key string, i *int, tips []string, labels ...string) bool {
+	return k.a.segmentedTips(k.c.Key(key), i, labels, tips)
+}
+
 // pickIcons is pick of icons, named by labels, as 外观's sun, moon and
 // screen.
 func (k *settingsKit) pickIcons(key string, i *int, icons []*ui.SVG, labels ...string) bool {
@@ -1379,6 +1385,7 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 			k.sub("自动安装更新", "后台发现新版本时直接装好，下次打开软件时生效；手动检查仍会先问你", s.UpdateChecks, func() {
 				k.toggle("update-downloads", "自动安装更新", &s.UpdateInstall, false, nil)
 			})
+			a.channelRow(k)
 			k.row("下载源", "自动：先连 GitHub，连不上再换镜像源；也可以固定用其中一个。无论从哪里下载，都会校验签名", func() {
 				sources := updateSources()
 				labels := make([]string, len(sources))

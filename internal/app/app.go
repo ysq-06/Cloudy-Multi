@@ -317,6 +317,7 @@ type app struct {
 	settingsView settingsView    // the settings panel
 	shownLines   shownCache      // the lyrics shown, without credits if hidden
 	update       updateState     // the update pane, and the update it found
+	channel      channelAsk      // which channel updates come from, asked once
 	whatsNew     whatsNewState   // what the version updated to brought, said once
 	support      supportState    // the support page (支持 Cloudy), under 关于
 	cacheUsed    int64           // the bytes the song cache takes, -1 until measured
@@ -458,9 +459,9 @@ func Run() error {
 		copyFormerData()
 	}
 	mygo.App.SetLanguages(appLanguage)
-	if !isolatedProfile {
-		a.useUpdater()
-	}
+	// An isolated profile too, where only its own copy would update and
+	// only when asked (UpdateChecks is off below).
+	a.useUpdater()
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
 		if isolatedProfile {
@@ -472,6 +473,7 @@ func Run() error {
 		netease.StartDiagLog(mygo.App.Version())
 		ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
 		a.applyUpdateSource()
+		a.applyUpdateChannel()
 		a.applyOutput()
 		a.settings.applyAppearance()
 		a.loadFont()

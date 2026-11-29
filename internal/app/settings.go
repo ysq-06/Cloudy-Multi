@@ -122,6 +122,10 @@ type settings struct {
 	// then its mirrors, "github" for GitHub alone, or the prefix of one of
 	// updateMirrors for that mirror alone.
 	UpdateSource string `json:"updateSource,omitempty"`
+	// UpdateChannel is where updates come from, empty for the releases or
+	// channelPreview; ChannelAsked is set once the listener was asked.
+	UpdateChannel string `json:"updateChannel,omitempty"`
+	ChannelAsked  bool   `json:"channelAsked,omitempty"`
 	// LastVersion is the version that last ran, which tells the first
 	// launch after an update; UpdateNotes are the notes of the update the
 	// app installed, said at that launch. CoverNoticed is set once the
