@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/discord"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
 )
@@ -53,6 +54,9 @@ type app struct {
 	// automation is the socket tools on this computer operate the app
 	// through, always (automation_server.go).
 	automation *automationServer
+
+	// presence shows on Discord what plays (presence.go), nil without.
+	presence *discord.Client
 
 	win   *mygo.Window
 	notch *notch
@@ -512,12 +516,14 @@ func Run() error {
 			a.sleep.minutes = 0
 			a.toast = "定时结束，本首播完后已暂停"
 		}
+		a.startPresence()
 		a.pl.Changed = func() {
 			a.keepSession()
 			a.noteQueueSource()
 			a.autoFollow()
 			a.syncCaptions()
 			a.syncThumbs()
+			a.syncPresence()
 			// 暂停后的桌面歌词已停止定时刷新，恢复播放时需唤醒其他窗口。
 			a.redraw()
 		}
