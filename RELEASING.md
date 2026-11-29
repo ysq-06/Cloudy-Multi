@@ -58,13 +58,23 @@ Cloudy is released from `nya-owo/cloudy`, the remote called `fork` in the local 
 
 The `website/` directory is the original project's site and is not deployed.
 
-## Previews
+## The two channels
 
-`preview.yml`, started by hand on main once its tests passed, drafts a prerelease of the Windows installers of what main holds (`preview-1.2.8-preview.7`), which no installed app updates to and which updates to the next release by itself. Publish the draft at the owner's yes:
+Listeners choose 稳定版 or 预览版 in 设置 → 关于 → 更新 (Windows; `internal/app/channel.go`). 稳定版 updates to the latest release, 预览版 to the newer of it and the newest preview. Going back to the release is offered only when a listener on a preview chose 稳定版 and asked for a check.
+
+- **Versions**: a release with new things is the next minor version (1.5.0), and previews before it are `1.5.0-preview.N`. A fix between them is a patch of the release (1.4.3), made on a branch off its tag with the fix cherry-picked from main, so that previews stay newer than it. The fix must be on main too: previews get it from there.
+- **Release** what has been in previews, unchanged, for three to five days with no report of a crash or lost data, at the owner's yes.
+
+`preview.yml` publishes a preview once a day (18:17 in Beijing) when main changed the app since the last one, of the newest commit whose tests passed; the owner allowed that once for all. By hand:
 
 ```bash
 gh workflow run preview.yml --repo nya-owo/cloudy -f notes="要大家试什么"
-gh release edit preview-1.2.8-preview.7 --repo nya-owo/cloudy --draft=false --prerelease --latest=false
+```
+
+A preview is the prerelease `preview-1.5.0-preview.N`, its notes the titles of the commits. Installed previews find it by the manifests in the prerelease tagged `preview`: never delete that one, nor the preview its manifests name. A bad preview is replaced by the next, not withdrawn: revert on main, then start the workflow. Check what it offers:
+
+```bash
+curl -sL https://github.com/nya-owo/cloudy/releases/download/preview/update-windows-amd64.json
 ```
 
 ## The speech recognition libraries
