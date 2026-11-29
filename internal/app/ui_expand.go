@@ -270,7 +270,9 @@ func (a *app) pageMotion(page ui.Element) {
 			in.Y = 10
 		}
 	}
-	page.Transition(ui.ElementTransition{Animation: &motionPage, Enter: in})
+	// Its size follows the window and the comments' drawer at once: eased
+	// again, the page ran behind the drawer it makes room for.
+	page.Transition(ui.ElementTransition{Animation: &motionPage, Colors: true, Enter: in})
 }
 
 // scalingBody holds what is in a dialog's panel. While the panel grows in,

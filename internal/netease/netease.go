@@ -163,7 +163,11 @@ type Playlist struct {
 	SpecialType int     `json:"specialType"` // 5: the listener's liked songs
 	Privacy     int     `json:"privacy"`     // 10: only its creator sees it
 	Subscribed  bool    `json:"subscribed"`  // the listener saved it
-	Creator     struct {
+	// How many saved it, commented on it and shared it, on its page.
+	SubscribedCount int `json:"subscribedCount"`
+	CommentCount    int `json:"commentCount"`
+	ShareCount      int `json:"shareCount"`
+	Creator         struct {
 		UserID   int64  `json:"userId"`
 		Nickname string `json:"nickname"`
 	} `json:"creator"`

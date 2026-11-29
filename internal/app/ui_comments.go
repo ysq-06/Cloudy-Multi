@@ -16,10 +16,11 @@ var (
 	likeComment    = netease.LikeComment
 )
 
-// commentState is the comments of the song or episode Now Playing shows:
-// the hot ones, and the latest, loaded a page at a time as they scroll.
+// commentState is the comments of a thread, the song's or episode's Now
+// Playing shows, or those of what a page is about (ui_social.go): the hot
+// ones, and the latest, loaded a page at a time as they scroll.
 type commentState struct {
-	track   int64
+	track   int64  // the song, for Now Playing's
 	thread  string // whose comments they are, as NetEase names it
 	hot     []netease.Comment
 	latest  []netease.Comment
@@ -29,6 +30,7 @@ type commentState struct {
 	loading bool
 	err     string
 	scroll  ui.ScrollState
+	draft   commentDraft // the comment being written
 }
 
 // commentPage is how many comments a page loads.
@@ -41,14 +43,13 @@ func (a *app) commentsFor(tr *netease.Track) *commentState {
 	cs := &a.comments
 	if cs.track != tr.ID {
 		*cs = commentState{track: tr.ID, thread: tr.Thread()}
-		a.loadComments()
+		a.loadComments(cs)
 	}
 	return cs
 }
 
-// loadComments loads the next page of comments.
-func (a *app) loadComments() {
-	cs := &a.comments
+// loadComments loads the next page of comments of cs.
+func (a *app) loadComments(cs *commentState) {
 	if cs.loading {
 		return
 	}
@@ -114,10 +115,15 @@ type rollState struct {
 // rollLine is how far a character rolls, about a line of the tab's text.
 const rollLine = 16
 
-// rollCount shows n as text, each character in a slot of its own, as
+// rollCount is rollText in the size of the comments' count.
+func rollCount(c *ui.Context, st *rollState, n int, text string, fg ui.Color) {
+	rollText(c, st, n, text, fg, 13)
+}
+
+// rollText shows n as text, each character in a slot of its own, as
 // the wheels of a counter: one that changes rolls out as the next rolls
 // in, upward as n grows and downward as it shrinks, the others staying.
-func rollCount(c *ui.Context, st *rollState, n int, text string, fg ui.Color) {
+func rollText(c *ui.Context, st *rollState, n int, text string, fg ui.Color, size float32) {
 	if n != st.n {
 		st.up = n > st.n
 		dir := float32(1)
@@ -149,7 +155,7 @@ func rollCount(c *ui.Context, st *rollState, n int, text string, fg ui.Color) {
 				Exit:  &ui.Motion{Collapse: true},
 			})
 			slot.Children(func() {
-				ui.Text(c.Key(ch), string(ch)).FontSize(13).FontWeight(600).FontFeatures("tnum").TextColor(fg).
+				ui.Text(c.Key(ch), string(ch)).FontSize(size).FontWeight(600).FontFeatures("tnum").TextColor(fg).
 					Transition(ui.ElementTransition{Animation: &roll, Colors: true, Enter: &ui.Motion{Y: dir * rollLine}, Exit: st.exit})
 			})
 		}
@@ -169,14 +175,13 @@ type commentKey struct {
 	id  int64
 }
 
-// commentsPane lists the comments of tr: the hot ones, then the latest,
+// commentsPane lists the comments of cs: the hot ones, then the latest,
 // which load on as they scroll into view.
 // It is on the drawer, a pane that takes the theme (the user, 1.3.7-test.6),
 // in the drawer's ink.
-func (a *app) commentsPane(c *ui.Context, tr *netease.Track) {
+func (a *app) commentsPane(c *ui.Context, cs *commentState) {
 	ink := a.cmInk()
-	cs := a.commentsFor(tr)
-	a.commentComposer(c, tr)
+	a.commentComposer(c, cs)
 	if len(cs.hot) == 0 && len(cs.latest) == 0 {
 		if cs.loading || !cs.loaded && cs.err == "" {
 			a.mk.comments = time.Now() // what comes in place of the skeleton fades in
@@ -192,7 +197,7 @@ func (a *app) commentsPane(c *ui.Context, tr *netease.Track) {
 			case cs.err != "":
 				ui.Text(c, cs.err).FontSize(15).TextColor(ink.Alpha(0.5))
 				if pillButton(c.Key("retry"), iconComment, "重试", ink.Alpha(0.14), ink).Clicked() {
-					a.loadComments()
+					a.loadComments(cs)
 				}
 			default:
 				ui.Icon(c, iconComment).Size(40, 40).TextColor(ink.Alpha(0.3))
@@ -213,13 +218,13 @@ func (a *app) commentsPane(c *ui.Context, tr *netease.Track) {
 				// past their new ends crashed the app.
 				hot := cs.hot
 				for i := range hot {
-					a.commentRow(c.Key(commentKey{true, hot[i].ID}), &hot[i], now)
+					a.commentRow(c.Key(commentKey{true, hot[i].ID}), cs, &hot[i], now)
 				}
 			}
 			commentHeadingIn(c, "最新评论 "+count(cs.total), ink)
 			latest := cs.latest
 			for i := range latest {
-				a.commentRow(c.Key(commentKey{false, latest[i].ID}), &latest[i], now)
+				a.commentRow(c.Key(commentKey{false, latest[i].ID}), cs, &latest[i], now)
 			}
 			if cs.loading {
 				a.mk.comments = time.Now()
@@ -234,7 +239,7 @@ func (a *app) commentsPane(c *ui.Context, tr *netease.Track) {
 						ui.Text(c, "加载失败，点按重试").FontSize(12.5).TextColor(ink.Alpha(0.7))
 					})
 					if retry.Clicked() {
-						a.loadComments()
+						a.loadComments(cs)
 					}
 				case !cs.more:
 					ui.Text(c, "没有更多评论了").FontSize(12).TextColor(ink.Alpha(0.35))
@@ -245,7 +250,7 @@ func (a *app) commentsPane(c *ui.Context, tr *netease.Track) {
 	})
 	// The next page, once the foot is within a screen of coming into view.
 	if box := scroll.Bounds(); cs.more && !cs.loading && cs.err == "" && end.W > 0 && end.Y < box.Y+box.H*2 {
-		a.loadComments()
+		a.loadComments(cs)
 	}
 }
 
@@ -258,7 +263,7 @@ func commentHeadingIn(c *ui.Context, title string, ink ui.Color) {
 
 // commentRow is a comment: who wrote it, what, and what it replies to,
 // when, from where, and how many liked it, with a thumb to like it too.
-func (a *app) commentRow(c *ui.Context, cm *netease.Comment, now time.Time) {
+func (a *app) commentRow(c *ui.Context, cs *commentState, cm *netease.Comment, now time.Time) {
 	ink := a.cmInk()
 	row := ui.Row(c).Padding(12).Gap(12).Radius(14).AlignItems(ui.Start)
 	a.commentIn(row)
@@ -268,12 +273,15 @@ func (a *app) commentRow(c *ui.Context, cm *netease.Comment, now time.Time) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, cm.User.Nickname).FontSize(13).FontWeight(600).TextColor(ink.Alpha(0.6)).SingleLine().Shrink(1).MinWidth(0)
 				ui.Spacer(c)
-				a.commentDelete(c, cm)
-				a.commentLike(c.Key("like"), cm)
+				a.commentDelete(c, cs, cm)
+				a.commentLike(c.Key("like"), cs, cm)
 			})
 			ui.Text(c, cm.Content).FontSize(15).LineHeight(1.55).TextColor(ink.Alpha(0.92))
 			if len(cm.BeReplied) > 0 {
 				r := cm.BeReplied[0]
+				if r.Content == "" {
+					r.Content = "该评论已删除"
+				}
 				ui.Box(c).Padding(8, 12).Radius(14).Background(ink.Alpha(0.07)).Children(func() {
 					ui.RichText(c,
 						ui.Span{Text: "@" + r.User.Nickname + "：", Color: ink.Alpha(0.75), Weight: 600},
@@ -292,7 +300,7 @@ func (a *app) commentRow(c *ui.Context, cm *netease.Comment, now time.Time) {
 
 // commentLike is a comment's thumb, with how many liked it, which likes it
 // or unlikes it: in red once liked.
-func (a *app) commentLike(c *ui.Context, cm *netease.Comment) {
+func (a *app) commentLike(c *ui.Context, cs *commentState, cm *netease.Comment) {
 	ink := a.cmInk()
 	label, fg := "赞", ink.Alpha(0.42)
 	if cm.Liked {
@@ -314,19 +322,18 @@ func (a *app) commentLike(c *ui.Context, cm *netease.Comment) {
 		}
 	})
 	if b.Clicked() {
-		a.toggleCommentLike(cm.ID)
+		a.toggleCommentLike(cs, cm.ID)
 	}
 }
 
 // toggleCommentLike likes a comment, or unlikes it, at once in the app and
 // then with NetEase, which may refuse: it goes back then. Signed out, it
 // asks the listener to sign in.
-func (a *app) toggleCommentLike(id int64) {
+func (a *app) toggleCommentLike(cs *commentState, id int64) {
 	if a.profile == nil {
 		a.openLogin()
 		return
 	}
-	cs := &a.comments
 	thread, like := cs.thread, true
 	if cm := cs.find(id); cm != nil {
 		like = !cm.Liked

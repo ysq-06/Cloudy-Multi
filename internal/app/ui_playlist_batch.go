@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/download"
@@ -33,15 +32,7 @@ func (a *app) playlistDetailsMenu(pl *netease.Playlist) [][]menuAction {
 
 // shareAction is the ways to share pl.
 func (a *app) shareAction(pl *netease.Playlist) menuAction {
-	return menuAction{label: "分享", icon: iconLink, sub: [][]menuAction{{
-		{label: "复制歌单链接", icon: iconCopy, do: func() { copyText(pl.URL()) }},
-		{label: "复制歌单名和链接", icon: iconCopy, do: func() { copyText(pl.Name + "\n" + pl.URL()) }},
-		{label: "在浏览器中打开", icon: iconLink, do: func() {
-			if err := mygo.Shell.OpenExternal(pl.URL()); err != nil {
-				a.toast = "无法打开浏览器"
-			}
-		}},
-	}}}
+	return menuAction{label: "分享", icon: iconLink, sub: [][]menuAction{a.linkActions("歌单", pl.Name, pl.URL())}}
 }
 
 // playlistDetailsHead is the playlist the details menu acts on.

@@ -15,8 +15,7 @@ const pagePad = 40
 
 // columns returns how many cards of at least min DIPs fit across the page.
 func (a *app) columns(c *ui.Context, min float32) int {
-	w, _ := c.Size()
-	inner := w - a.sideWidth(w) - 2*pagePad
+	inner := a.pageWidth(c) - 2*pagePad
 	return max(2, int((inner+20)/(min+20)))
 }
 
@@ -309,6 +308,9 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 			if pl.PlayCount > 0 {
 				meta = append(meta, plays(pl.PlayCount)+" 次播放")
 			}
+			if !a.savable(pl) && pl.SubscribedCount > 0 {
+				meta = append(meta, savedBy(pl.SubscribedCount))
+			}
 			ui.Text(c, strings.Join(meta, " · ")).FontSize(13).TextColor(p.muted)
 			a.introLine(c, "歌单简介", pl.Description, 0)
 			if a.batchActive(pl.ID) {
@@ -321,28 +323,25 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 				}
 				ui.Text(c, hint).FontSize(12.5).TextColor(p.muted).Margin(10, 0, 0, 0)
 			} else {
-				buttons := ui.Row(c).Gap(10).Margin(10, 0, 0, 0)
+				// Beside the drawer, or in a narrow window, the buttons
+				// that do without their words do.
+				tight := playlistTight(a.pageWidth(c))
+				buttons, fit := a.headRow(c, a.pageWidth(c), tight)
 				a.loadedIn(buttons, 2)
 				buttons.Children(func() {
 					if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
 						a.playList(pl.Tracks, false)
 					}
-					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
+					if a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", !tight).Clicked() {
 						a.playList(pl.Tracks, true)
 					}
-					if a.savable(pl) {
-						icon, label := iconPlus, "收藏"
-						if a.isSaved(pl) {
-							icon, label = iconCheck, "已收藏"
-						}
-						if pillButton(c.Key("save"), icon, label, p.hover.Over(p.bg), p.text).Clicked() {
-							a.toggleSaved(*pl)
-						}
+					if a.savable(pl) && a.savePill(c, a.isSaved(pl), pl.SubscribedCount, fit).Clicked() {
+						a.toggleSaved(*pl)
 					}
 					switch {
 					case pl.SpecialType != 5:
 					case a.pl.Radio() == heartRadio:
-						if pillButton(c.Key("heart"), iconX, "退出心动模式", p.hover.Over(p.bg), p.text).Clicked() {
+						if a.wordPill(c.Key("heart"), iconX, "退出心动模式", !tight).Clicked() {
 							a.exitRadio()
 						}
 					default:
@@ -350,9 +349,14 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 						if a.radioStarting == heartRadio {
 							label = "正在开启…"
 						}
-						if pillButton(c.Key("heart"), iconHeartFill, label, p.hover.Over(p.bg), p.text).Clicked() {
+						if a.wordPill(c.Key("heart"), iconHeartFill, label, !tight).Clicked() {
 							a.startHeartMode()
 						}
+					}
+					a.commentPill(c, pl.CommentCount, fit)
+					if pl.Privacy != privatePlaylist {
+						// Nobody else can open a private one's link.
+						a.sharePill(c, "歌单", pl.Name, pl.URL(), pl.ShareCount, fit)
 					}
 					// One ⋯, with what the listener can do to the playlist and
 					// what there is to know of it, rather than two side by side.
@@ -409,9 +413,8 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	if a.route.page == pagePlaylist {
 		pid = a.route.id
 	}
-	w, _ := c.Size()
 	// An album's page has no column of the album its songs are on.
-	wide := w-a.sideWidth(w) > 820 && a.route.page != pageAlbum
+	wide := a.pageWidth(c) > 820 && a.route.page != pageAlbum
 	top, bottom := a.insets(c)
 	listBottom := bottom
 	if batch {
@@ -528,7 +531,11 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			if hovered {
 				shade = p.text.Alpha(0.85)
 			}
-			album := ui.RichText(c).Grow(2).Basis(0).MinWidth(0).FontSize(12.5).TextColor(shade).SingleLine()
+			album := ui.RichText(c.Key("album-column")).Grow(2).Basis(0).MinWidth(0).FontSize(12.5).TextColor(shade).SingleLine()
+			if a.motion != motionOff {
+				// Coming and going as the drawer takes its room.
+				album.Transition(ui.ElementTransition{Animation: &motionFade, Colors: true, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
+			}
 			album.Children(func() {
 				if batch || tr.Album.ID == 0 {
 					ui.Text(c, tr.Album.Name)

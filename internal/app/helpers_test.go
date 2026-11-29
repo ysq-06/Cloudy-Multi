@@ -21,6 +21,7 @@ func newTestApp() *app {
 		fullHintAt: time.Unix(1, 0),
 	}
 	a.art = newArtCache(func(func()) {})
+	albumCounts = func(int64) (netease.Counts, error) { return netease.Counts{}, os.ErrNotExist }
 	a.pl = player.New(func(func()) {})
 	a.pl.SetVolume(0.5)
 	tagDownload = func(download.Item) bool { return true }

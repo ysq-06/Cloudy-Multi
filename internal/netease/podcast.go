@@ -18,6 +18,8 @@ type Podcast struct {
 	ProgramCount int     `json:"programCount"`
 	SubCount     int64   `json:"subCount"`
 	PlayCount    float64 `json:"playCount"`
+	CommentCount int     `json:"commentCount"`
+	ShareCount   int     `json:"shareCount"`
 	Subed        bool    `json:"subed"`    // by the listener signed in
 	RcmdText     string  `json:"rcmdtext"` // a line on why to listen, in lists
 	// LastProgram is the name of its newest episode, in the listener's

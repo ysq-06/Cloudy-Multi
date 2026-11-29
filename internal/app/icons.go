@@ -76,6 +76,7 @@ var (
 	iconMore           = fillIcon(`<circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/>`)
 	iconCopy           = strokeIcon(`<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
 	iconLink           = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>`)
+	iconShare          = strokeIcon(`<path d="m14 5 7 6.5-7 6.5v-4c-5 0-8.5 1.4-11 5 .6-6 4.2-9.3 11-10z"/>`)
 	iconAlbum          = strokeIcon(`<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2.5"/>`)
 )
 

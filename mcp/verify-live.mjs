@@ -245,6 +245,12 @@ try {
     await app("navigate", { page: "album", id: 74265645 });
     const head = await until(() => readNodes("批量操作"), r => byLabel(r, "批量操作"), "album page did not show 批量操作", 20000);
     assert.ok((await readNodes("下载")).nodes.some(n => n.role === "button" && ["下载", "下载中", "已下载"].includes(n.label) && n.parent !== -1), "album page has no 下载 button");
+    // The album's comments come out beside its songs, and go back.
+    const social = await readNodes("评论");
+    await input("click", { element: social.nodes.find(n => n.role === "button" && n.label === "评论" && n.parent !== -1 && !n.offscreen).id });
+    const drawer = await until(() => readNodes("收起评论"), r => byLabel(r, "收起评论"), "the album's comments did not come out");
+    await input("click", { element: byLabel(drawer, "收起评论").id });
+    await until(() => readNodes("收起评论"), r => !byLabel(r, "收起评论"), "the album's comments did not go back");
     await input("click", { element: byLabel(head, "批量操作").id });
     const all = await until(() => readNodes("全选"), r => barButton(r, "全选"), "batch bar did not show 全选");
     await input("click", { element: barButton(all, "全选").id });
@@ -255,7 +261,7 @@ try {
     await input("click", { element: (byLabel(dialog, "取消") ?? byLabel(dialog, "知道了")).id });
     await until(() => readNodes(""), r => barButton(r, "取消全选") && !byLabel(r, "下载选中的歌曲"), "cancelling the download dialog dropped the choice");
     await input("click", { element: barButton(await readNodes("取消"), "取消").id });
-    console.log("Album download and batch download dialog verified");
+    console.log("Album comments, download and batch download dialog verified");
   }
   await app("open_mini");
   await until(state, s => inWindow("mini")(s) && inWindow("main", false)(s), "mini window did not replace the main window");

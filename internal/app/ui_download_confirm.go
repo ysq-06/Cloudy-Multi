@@ -8,11 +8,13 @@ import (
 	"netease-music-mygo/internal/netease"
 )
 
-// downloadConfirm is the dialog a batch's 下载 opens (#86): how many of the
+// downloadConfirm is the dialog a batch's 下载 opens (#86), and an album's: how many of the
 // chosen songs are on the disk already and how many are not, and the ones
 // that will be queued, those already downloaded left out.
 type downloadConfirm struct {
 	open bool
+	// album is the name of the album it downloads, "" for a batch.
+	album string
 	// fresh is what 下载 queues: the chosen songs not downloaded, not
 	// waiting in the queue and allowed to download.
 	fresh []netease.Track
@@ -25,11 +27,17 @@ type downloadConfirm struct {
 // ones not downloaded. The choice stays until the listener confirms, so a
 // cancel leaves the batch as it was.
 func (a *app) confirmBatchDownload(chosen []netease.Track) {
+	a.confirmDownload(chosen, "")
+}
+
+// confirmDownload asks before queueing chosen, the songs of a batch, or
+// those of album.
+func (a *app) confirmDownload(chosen []netease.Track, album string) {
 	if len(chosen) == 0 {
 		return
 	}
 	a.loadDownloads(false)
-	d := downloadConfirm{open: true, chosen: len(chosen)}
+	d := downloadConfirm{open: true, chosen: len(chosen), album: album}
 	for _, tr := range chosen {
 		switch {
 		case tr.LocalPath != "" || a.downloaded(tr.ID):
@@ -51,7 +59,9 @@ func (a *app) downloadConfirmed() {
 	d := &a.dl.confirm
 	// What it says stays as it fades out: the next open sorts anew.
 	d.open = false
-	a.batch = batchSelection{}
+	if d.album == "" {
+		a.batch = batchSelection{}
+	}
 	a.downloadAll(d.fresh)
 }
 
@@ -77,7 +87,10 @@ func (a *app) downloadConfirmDialog(c *ui.Context) {
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
 			n := len(d.fresh)
-			sub := fmt.Sprintf("选中了 %d 首歌", d.chosen)
+			title, sub := "下载选中的歌曲", fmt.Sprintf("选中了 %d 首歌", d.chosen)
+			if d.album != "" {
+				title, sub = "下载整张专辑", fmt.Sprintf("《%s》共 %d 首歌", d.album, d.chosen)
+			}
 			switch {
 			case n == 0 && d.have == d.chosen:
 				sub += "，都已经下载过了。"
@@ -88,7 +101,7 @@ func (a *app) downloadConfirmDialog(c *ui.Context) {
 			default:
 				sub += "，都还没有下载。"
 			}
-			dialogHeader(c, ink, "下载选中的歌曲", sub, func() { d.open = false })
+			dialogHeader(c, ink, title, sub, func() { d.open = false })
 			ui.Row(c).Gap(10).Padding(0, 28, 0, 28).Children(func() {
 				downloadConfirmStat(c.Key("have"), ink, "已下载", d.have, ink.muted)
 				downloadConfirmStat(c.Key("fresh"), ink, "未下载", d.chosen-d.have, a.pal.accent)

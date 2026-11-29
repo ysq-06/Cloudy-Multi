@@ -34,6 +34,8 @@ type podcastData struct {
 	err         string
 	programs    []netease.Program
 	page        paged
+	counting    bool         // its numbers are on their way, anew
+	countedAt   time.Time    // when they last came
 	subscribing bool         // a subscription or its end is on its way
 	play        *playRequest // its card's play button waits for it to load
 }
@@ -47,7 +49,11 @@ func (a *app) loadPodcast(id int64) {
 	if !d.page.loaded {
 		a.loadPrograms(id)
 	}
-	if d.podcast != nil || d.loading {
+	if d.podcast != nil {
+		a.refreshPodcastCounts(d, id)
+		return
+	}
+	if d.loading {
 		return
 	}
 	d.loading, d.err = true, ""
@@ -59,7 +65,7 @@ func (a *app) loadPodcast(id int64) {
 				d.err, d.play = "播客加载失败", nil
 				return
 			}
-			d.podcast = pod
+			d.podcast, d.countedAt = pod, time.Now()
 			a.playLoaded(d)
 		})
 	}()
@@ -215,7 +221,8 @@ func (a *app) podcastPage(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("%d 期 · %s 人订阅", pod.ProgramCount, count(int(pod.SubCount))))
 				})
 				a.introLine(c, "播客简介", pod.Description, 0)
-				ui.Row(c).Gap(10).Margin(10, 0, 0, 0).Children(func() {
+				buttons, fit := a.headRow(c, a.pageWidth(c), a.pageWidth(c) < socialWide)
+				buttons.Children(func() {
 					if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
 						a.playProgram(d, 0)
 					}
@@ -226,6 +233,8 @@ func (a *app) podcastPage(c *ui.Context) {
 					if pillButton(c.Key("subscribe"), icon, label, p.hover.Over(p.bg), p.text).Clicked() {
 						a.toggleSubscribe(d)
 					}
+					a.commentPill(c, pod.CommentCount, fit)
+					a.sharePill(c, "播客", pod.Name, pod.URL(), pod.ShareCount, fit)
 				})
 			})
 		})

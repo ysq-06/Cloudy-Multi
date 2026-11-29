@@ -45,12 +45,8 @@ func TestPlaylistDetailsMenu(t *testing.T) {
 		t.Fatalf("batch did not start: %+v", a.batch)
 	}
 	a.cancelBatch()
-	tt.Frame()
-	if err := tt.Click("歌单详情"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 	settle(tt)
+	// Beside the dots, with how many shared it.
 	if err := chooseItem(tt, "分享"); err != nil {
 		t.Fatal(err)
 	}

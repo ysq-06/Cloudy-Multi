@@ -108,6 +108,14 @@ func (a *app) toggleSaved(pl netease.Playlist) {
 // -1.
 func (a *app) setSaved(pl netease.Playlist, save bool, at int) int {
 	if loaded := a.playlists[pl.ID]; loaded != nil {
+		// Counted in among those who saved it, or out.
+		if a.isSaved(loaded) != save {
+			if save {
+				loaded.SubscribedCount++
+			} else if loaded.SubscribedCount > 0 {
+				loaded.SubscribedCount--
+			}
+		}
 		loaded.Subscribed = save
 	}
 	// A new slice, not shifting the one the sidebar may be listing.

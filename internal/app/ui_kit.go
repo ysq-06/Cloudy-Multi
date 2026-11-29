@@ -152,6 +152,25 @@ func roundButton(c *ui.Context, size float32, color ui.Color, label string) ui.E
 
 // pillButton is a rounded button with an icon and a label.
 func pillButton(c *ui.Context, icon *ui.SVG, label string, bg, fg ui.Color) ui.Element {
+	b := pillBase(c, bg, fg)
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(14, 14)
+		}
+		ui.Text(c, label).FontSize(14).FontWeight(600).SingleLine()
+	})
+	return b
+}
+
+// pillIcon is a pillButton with no words, round, label its tooltip.
+func pillIcon(c *ui.Context, icon *ui.SVG, label string, bg, fg ui.Color) ui.Element {
+	b := pillBase(c, bg, fg).PaddingX(0).Width(36).Justify(ui.Center).Shrink(0).Label(label).Tooltip(label)
+	b.Children(func() { ui.Icon(c, icon).Size(14, 14) })
+	return b
+}
+
+// pillBase is the capsule of a pillButton, with nothing on it yet.
+func pillBase(c *ui.Context, bg, fg ui.Color) ui.Element {
 	b := ui.ButtonBase(c).Height(36).PaddingX(18).Gap(8).Radius(999).AlignItems(ui.Center).TextColor(fg)
 	fill := bg
 	if b.Hovered() {
@@ -163,12 +182,6 @@ func pillButton(c *ui.Context, icon *ui.SVG, label string, bg, fg ui.Color) ui.E
 		pose.Scale = 0.96
 	}
 	b.AnimatePose(pose, ui.Snappy)
-	b.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(14, 14)
-		}
-		ui.Text(c, label).FontSize(14).FontWeight(600).SingleLine()
-	})
 	return b
 }
 

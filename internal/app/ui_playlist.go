@@ -406,6 +406,9 @@ func (a *app) coverStack(c *ui.Context, pl *netease.Playlist) {
 			break
 		}
 	}
+	if !a.stackFits(c) {
+		return // the buttons need the room
+	}
 	a.coverStackItems(c, items)
 }
 
@@ -420,14 +423,16 @@ func (a *app) coverStackURLs(c *ui.Context, urls []string) {
 }
 
 func (a *app) coverStackItems(c *ui.Context, items []stackCover) {
-	w, _ := c.Size()
-	if w-a.sideWidth(w) < 860 {
+	if a.pageWidth(c) < 860 {
 		return
 	}
 	if len(items) < 3 {
 		return
 	}
 	stack := ui.Box(c.Key("stack")).Size(204, 164).Shrink(0).AlignSelf(ui.Center).Label("页面中的封面")
+	if a.motion != motionOff {
+		stack.Transition(ui.ElementTransition{Animation: &motionFade, Colors: true, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
+	}
 	fanned := stack.Hovered()
 	spring := ui.Animation{Spring: ui.SpringOptions{Duration: 460 * time.Millisecond, Bounce: 0.18}}
 	stack.Children(func() {

@@ -15,8 +15,8 @@ type moreState struct {
 		list ui.ListState
 		at   int // as app.queueAt
 	}
-	// draft is the comment being written in Now Playing.
-	draft commentDraft
+	// social is the comments of the album, playlist or podcast shown.
+	social pageSocial
 	// numbers are the album places of NetEase songs whose copies lacked
 	// them, as songs kept before 1.2.13 do (album_numbers.go).
 	numbers numberCache

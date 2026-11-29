@@ -11,7 +11,8 @@ import (
 	"netease-music-mygo/internal/netease"
 )
 
-// The listener comments on the song playing from Now Playing, as on
+// The listener comments on the song playing from Now Playing, or on an
+// album, a playlist or a podcast from its page, as on
 // NetEase's own apps, where the comment shows too; and deletes their own.
 
 // These post a comment and delete one with NetEase; tests replace them.
@@ -23,9 +24,8 @@ var (
 // commentLimit is how long a comment NetEase takes, in characters.
 const commentLimit = 140
 
-// commentDraft is the comment being written, for the song of track.
+// commentDraft is the comment being written, in the thread it is kept with.
 type commentDraft struct {
-	track   int64
 	text    string
 	box     ui.Handle
 	sending bool
@@ -42,15 +42,9 @@ func commentable(tr *netease.Track) bool {
 
 // commentComposer is the field to write a comment in, over the comments,
 // with its button to send it. Signed out, it asks the listener to sign in.
-func (a *app) commentComposer(c *ui.Context, tr *netease.Track) {
+func (a *app) commentComposer(c *ui.Context, cs *commentState) {
 	ink := a.cmInk()
-	d := &a.more.draft
-	if d.track != tr.ID {
-		*d = commentDraft{track: tr.ID}
-	}
-	if !commentable(tr) {
-		return
-	}
+	d := &cs.draft
 	n := utf8.RuneCountInString(d.text)
 	over := n > commentLimit
 	ui.Row(c.Key("compose")).Margin(4, 8, 6, 12).Padding(4, 4, 4, 16).Gap(8).Radius(999).AlignItems(ui.Center).
@@ -93,29 +87,28 @@ func (a *app) commentComposer(c *ui.Context, tr *netease.Track) {
 			ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(fg)
 		})
 		if (send.Clicked() || in.Submitted()) && ready {
-			a.sendComment(tr)
+			a.sendComment(cs)
 		}
 	})
 }
 
 // sendComment posts the draft, and puts it first among the latest once
 // NetEase took it.
-func (a *app) sendComment(tr *netease.Track) {
-	d := &a.more.draft
-	cs := a.commentsFor(tr)
-	thread, text, id := cs.thread, d.text, tr.ID
+func (a *app) sendComment(cs *commentState) {
+	d := &cs.draft
+	thread, text := cs.thread, d.text
 	d.sending = true
 	go func() {
 		cm, err := addComment(thread, text)
 		a.post(func() {
-			if d.track == id {
+			if cs.thread == thread {
 				d.sending = false
 			}
 			if err != nil {
 				a.say("comment", commentFailure(err))
 				return
 			}
-			if d.track == id {
+			if cs.thread == thread {
 				d.text = ""
 			}
 			a.say("comment", "评论已发送，已同步到网易云音乐")
@@ -124,8 +117,8 @@ func (a *app) sendComment(tr *netease.Track) {
 			}
 			if cm.ID == 0 || cm.Content == "" {
 				// NetEase took it but said nothing of it: load them again.
-				*cs = commentState{track: tr.ID, thread: thread}
-				a.loadComments()
+				*cs = commentState{track: cs.track, thread: thread}
+				a.loadComments(cs)
 				return
 			}
 			if cm.User.ID == 0 && a.profile != nil {
@@ -151,12 +144,12 @@ func commentFailure(err error) string {
 
 // commentDelete is the button on a comment of the listener's own that
 // deletes it: a first click asks, a second within a few seconds deletes.
-func (a *app) commentDelete(c *ui.Context, cm *netease.Comment) {
+func (a *app) commentDelete(c *ui.Context, cs *commentState, cm *netease.Comment) {
 	ink := a.cmInk()
 	if a.profile == nil || cm.User.ID != a.profile.UserID || cm.ID == 0 {
 		return
 	}
-	d := &a.more.draft
+	d := &cs.draft
 	now := c.Now()
 	armed := d.armed == cm.ID && now.Before(d.armedTill)
 	if armed {
@@ -174,7 +167,7 @@ func (a *app) commentDelete(c *ui.Context, cm *netease.Comment) {
 	if b.Clicked() {
 		if armed {
 			d.armed = 0
-			a.removeComment(cm.ID)
+			a.removeComment(cs, cm.ID)
 		} else {
 			d.armed, d.armedTill = cm.ID, now.Add(4*time.Second)
 		}
@@ -183,8 +176,7 @@ func (a *app) commentDelete(c *ui.Context, cm *netease.Comment) {
 
 // removeComment deletes the listener's comment id, from the list at once,
 // back if NetEase refuses.
-func (a *app) removeComment(id int64) {
-	cs := &a.comments
+func (a *app) removeComment(cs *commentState, id int64) {
 	thread := cs.thread
 	var kept *netease.Comment
 	for i := range cs.latest {

@@ -102,7 +102,10 @@ The settings' rows have their own rules in `AGENTS.md` ("Settings rows").
   - an icon on its own: `iconButton` / `roundButton` (a soft circle under the
     pointer, 0.88 when pressed);
   - play and pause: `playButton` (the icons trade places on a spring);
-  - a capsule with words on a page: `pillButton`;
+  - a capsule with words on a page: `pillButton`, or `wordPill` where its
+    words go when there is no room; with how many did what it does, 收藏,
+    评论, 分享: `socialPill` (the number rolls; the words show for none);
+  - comments: `drawComments`, the one drawer, over Now Playing and the pages;
   - a dialog's buttons: `dialogFooter` with `primaryButton` (accent),
     `dangerButton` (red) or plain `ui.Button`;
   - a choice among a few: `a.segmented` / `segmentedControl`, or

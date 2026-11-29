@@ -530,7 +530,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 				case paneLyrics:
 					tools = a.lyricsPane(c, tr, h)
 				case paneComments:
-					a.commentsPane(c, tr)
+					a.commentsPane(c, a.commentsFor(tr))
 				case paneWiki:
 					a.wikiPane(c, tr)
 				case paneProgram:
