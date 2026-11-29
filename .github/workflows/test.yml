@@ -1,7 +1,9 @@
 # Every push to main and every pull request is checked on Windows, where the
 # app runs: the code is gofmt'd, go vet finds nothing, and the tests pass.
 # internal/app, most of the suite's time, runs in shards side by side. The
-# "test" job is the result of all the others.
+# code is also built and vetted, tests included, for macOS and Linux, which
+# would show in a release otherwise. The "test" job is the result of all the
+# others.
 name: Test
 
 on:
@@ -67,8 +69,32 @@ jobs:
       - name: go test internal/app
         run: go run ./scripts/testshard -n ${{ strategy.job-total }} -i ${{ matrix.shard }} -times
 
+  # Built on Linux for them both: neither needs cgo.
+  platforms:
+    name: build ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, darwin]
+    env:
+      CGO_ENABLED: 0
+      GOOS: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go build amd64
+        run: GOARCH=amd64 go build ./...
+      - name: go build arm64
+        run: GOARCH=arm64 go build ./...
+      - name: go vet
+        run: GOARCH=amd64 go vet ./internal/... ./scripts/...
+
   test:
-    needs: [check, app]
+    needs: [check, app, platforms]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
