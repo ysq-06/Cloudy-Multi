@@ -793,28 +793,55 @@ func (a *app) loadHome() {
 	a.filteredPlaylists = [len(playlistFilters)]*playlistBrowseData{}
 	signedIn := a.profile != nil
 	at := time.Now()
+	a.homeGen++
+	gen := a.homeGen
 	go func() {
-		featured, err1 := netease.FeaturedPlaylists(30)
-		charts, err2 := netease.Charts()
-		daily, _ := netease.DailySongs()
-		var rec []netease.Playlist
-		if signedIn {
-			rec, _ = netease.RecommendedPlaylists()
-		}
-		a.post(func() {
-			a.homeLoading = false
-			if err1 != nil && err2 != nil {
-				// Loading the new day's again, what shows stays, to try
-				// once more.
-				if len(a.featured) == 0 && len(a.charts) == 0 {
-					a.homeErr = "无法连接网易云音乐，请检查网络"
-				}
-				return
-			}
-			a.featured, a.charts, a.daily, a.recPlaylists = featured, charts, daily, rec
-			a.homeAt = at
-		})
+		r := fetchHome(signedIn)
+		a.post(func() { a.homeAnswered(gen, at, r) })
 	}()
+}
+
+// homeReply is what the home page shows, as NetEase answered, and err if
+// none of it came.
+type homeReply struct {
+	featured, charts, rec []netease.Playlist
+	daily                 []netease.Track
+	err                   error
+}
+
+// fetchHome asks NetEase for the home page; tests replace it.
+var fetchHome = func(signedIn bool) homeReply {
+	var r homeReply
+	var err1, err2 error
+	r.featured, err1 = netease.FeaturedPlaylists(30)
+	r.charts, err2 = netease.Charts()
+	r.daily, _ = netease.DailySongs()
+	if signedIn {
+		r.rec, _ = netease.RecommendedPlaylists()
+	}
+	if err1 != nil && err2 != nil {
+		r.err = err1
+	}
+	return r
+}
+
+// homeAnswered shows the home page asked for at at, unless it was asked for
+// again since, as another listener signed in or out.
+func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
+	if gen != a.homeGen {
+		return
+	}
+	a.homeLoading = false
+	if r.err != nil {
+		// Loading the new day's again, what shows stays, to try
+		// once more.
+		if len(a.featured) == 0 && len(a.charts) == 0 {
+			a.homeErr = "无法连接网易云音乐，请检查网络"
+		}
+		return
+	}
+	a.featured, a.charts, a.daily, a.recPlaylists = r.featured, r.charts, r.daily, r.rec
+	a.homeAt = at
 }
 
 // freshenHome loads the home page again once NetEase has picked the day's

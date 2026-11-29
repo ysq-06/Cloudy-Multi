@@ -142,6 +142,7 @@ type app struct {
 	charts            []netease.Playlist
 	homeErr           string
 	homeLoading       bool
+	homeGen           int       // counts loads of the home page, to drop what an old one gives
 	homeAt            time.Time // when what the home page shows was asked for
 
 	playlists   map[int64]*netease.Playlist
