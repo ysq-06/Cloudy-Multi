@@ -8,8 +8,8 @@ import (
 	"strconv"
 )
 
-// Editing the listener's own playlists, through the eapi, which carries
-// the session.
+// Editing the listener's own playlists: through the eapi, which carries the
+// session, but for putting songs in and taking them out, which the weapi does.
 
 // ErrInPlaylist is what adding a song a playlist has already gives.
 var ErrInPlaylist = errors.New("the song is in the playlist already")
@@ -76,7 +76,7 @@ func manipulateLocked(op string, pid int64, songs []int64) error {
 	send := func(ids []int64) error {
 		b, _ := json.Marshal(ids)
 		data := map[string]any{"op": op, "pid": strconv.FormatInt(pid, 10), "trackIds": string(b), "imme": "true"}
-		return eapiPost("/api/playlist/manipulate/tracks", data, &res)
+		return weapiPost("/api/playlist/manipulate/tracks", data, &res)
 	}
 	if err := send(songs); err != nil {
 		return err
@@ -88,6 +88,7 @@ func manipulateLocked(op string, pid int64, songs []int64) error {
 			return err
 		}
 	}
+	DiagNote("PLAYLIST %s %d songs %v: code %d", op, pid, songs[:min(len(songs), 5)], res.Code)
 	switch res.Code {
 	case 200:
 		return nil
