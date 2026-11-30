@@ -73,13 +73,14 @@ func (a *app) syncThumbs() {
 		// back to the window in between, which shows nothing while it is
 		// minimized or in the tray, left the thumbnail blank.
 		//
-		// The cover changes in place, never off and on again: DWM sizes
-		// the thumbnail to the bitmap, and with it off for a moment it
-		// takes the window's wide frame and stretches the next cover into
-		// it until the pointer comes back over the taskbar. Turning it off
-		// to make DWM measure afresh (1.3.1, widened by #92) did not help
-		// Windows 10 (#89 still stretched on 1.4.0) and stretched the cover
-		// on Windows 11 when a song switched with the thumbnail open.
+		// The cover changes in place, never off and on again. The taskbar
+		// lays the thumbnail out with the bitmap DWM holds; without one it
+		// asks, and an answer not given at once came too late: it took the
+		// window's wide frame and stretched the cover into it the first
+		// time the pointer came after each song (#89, #223). The framework
+		// now gives DWM each cover as it comes, so it never has to ask.
+		// Turning the thumbnail off and on (1.3.1, widened by #92) only
+		// made DWM ask again.
 		//
 		// Match the player bar for animated WebP art: the system's
 		// image decoder needs a still frame rather than the animation.
