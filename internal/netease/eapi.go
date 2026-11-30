@@ -30,7 +30,6 @@ import (
 const (
 	eapiDomain = "https://interfacepc.music.163.com"
 	eapiKey    = "e82ckenh8dichen8"
-	eapiUA     = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
 )
 
 // The desktop client this app speaks as.
@@ -40,6 +39,11 @@ var eapiClient = map[string]string{
 	"osver":   "Microsoft-Windows-10-Professional-build-19045-64bit",
 	"channel": "netease",
 }
+
+// eapiUA is that client's user agent. It has to be the client the header
+// names: with the iPhone app's and a Windows header NetEase takes a request
+// for forged, and refuses songs' addresses with -460, 检测到您的网络环境存在风险.
+var eapiUA = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/" + eapiClient["appver"]
 
 var (
 	deviceOnce sync.Once
