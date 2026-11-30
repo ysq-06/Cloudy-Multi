@@ -38,9 +38,11 @@ func (a *app) view(c *ui.Context) {
 	}
 	p := a.pal
 	t.Accent, t.AccentText = p.accent, p.onAccent
-	if accent, ok := a.coverAccent(); ok && a.settingsView.open {
+	if accent, ok := a.coverAccent(); ok && (a.settingsView.open || a.settingsView.drawn) {
 		// The settings' switches take the color of what plays, a little
-		// quieter, not to outshine the rest of the pane.
+		// quieter, not to outshine the rest of the pane: as the pane goes
+		// too, whose switches showed the listener's own color for its
+		// exit (#97).
 		t.Accent = accent.Mix(ui.RGB(128, 128, 128), 0.22)
 	}
 	t.Selection = p.accent.Alpha(0.3)

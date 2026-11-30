@@ -77,8 +77,11 @@ type settingsView struct {
 	confirming string
 	confirmAt  time.Time
 	open       bool
-	tab        settingsCategory
-	scroll     [settingsCategoryCount]ui.ScrollState
+	// drawn is whether the pane was drawn last frame, its exit included:
+	// its switches keep the cover's color until it is gone (#97).
+	drawn  bool
+	tab    settingsCategory
+	scroll [settingsCategoryCount]ui.ScrollState
 	// query is what is searched in the settings, searchBox its field, and
 	// searchScroll how far what it found is scrolled.
 	query        string
