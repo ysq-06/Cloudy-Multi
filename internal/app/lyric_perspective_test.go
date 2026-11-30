@@ -124,7 +124,7 @@ func TestLyricToolsWheelValues(t *testing.T) {
 	a.npPointer = true
 	const id = 1
 	tt := ui.NewTester(func(c *ui.Context) {
-		a.lyricTools(c, id, ui.Rect{X: 20, Y: 60, W: 430, H: 32})
+		a.lyricTools(c, id, ui.Rect{X: 20, Y: 60, W: 430, H: 32}, lyricToolsAll)
 	}, 470, 160)
 	tt.Frame()
 	click := func(label string) {

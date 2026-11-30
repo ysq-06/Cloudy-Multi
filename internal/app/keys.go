@@ -224,8 +224,8 @@ func (a *app) lyricScale() float32 {
 // or late they run, kept for each song. They are of the view rather than over
 // it, as the tabs are: two capsules in a hairline, their words as faint as
 // the tabs' until the pointer is on them, and a value set brighter than one
-// left as it was.
-func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect) {
+// left as it was. set says which of them the lyrics showing have use for.
+func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) {
 	s := &a.settings
 	shift := s.LyricShift[id]
 	move := func(by int) {
@@ -292,38 +292,38 @@ func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect) {
 			}
 		}
 		// The size, between a small A and a large one.
-		group("size", func() {
-			chip("smaller", "歌词字号减小", 30, false, func() { size(-0.1) }, word("A", 11))
-			value := chip("scale", "恢复歌词字号", 48, scale != 100, func() { s.LyricScale = 1 }, number(fmt.Sprintf("%d%%", scale)))
-			a.lyricWheelOn(value, "滚动滚轮微调字号，点击恢复 100%", func(n int) { size(float64(n) / 100) })
-			chip("larger", "歌词字号增大", 30, false, func() { size(0.1) }, word("A", 16))
-		})
-		group("time", func() {
-			chip("earlier", "歌词提前 0.1 秒", 44, false, func() { move(100) }, word("提前", 13))
-			precision := 1
-			if shift%100 != 0 {
-				precision = 2
-			}
-			value := chip("reset", "恢复歌词时间", 52, shift != 0, func() { move(-shift) }, number(fmt.Sprintf("%+.*fs", precision, float64(shift)/1000)))
-			a.lyricWheelOn(value, "滚动滚轮微调歌词时间，点击复位", func(n int) { move(n * 10) })
-			chip("later", "歌词延后 0.1 秒", 44, false, func() { move(-100) }, word("延后", 13))
-		})
-		// What shows under each line: the one or the other (1.4.0).
-		group("under", func() {
-			at := a.lyricUnder()
-			for i, l := range lyricUnderLabels {
-				b := chip("under-"+l, "原文下方显示"+l, 44, i == at, func() { a.setLyricUnder(i) }, word(l, 13))
-				if i == at {
-					b.Background(white.Alpha(0.14))
-				}
-			}
-		})
-		// The rest of the lyrics' settings, in the settings.
-		group("more", func() {
-			chip("more", "更多歌词设置", 30, false, func() { a.openSettingsAt(settingsLyrics) }, func(fg ui.Color) ui.Element {
-				return ui.Icon(c, iconSettings).Size(14, 14).TextColor(fg)
+		if set >= lyricToolsPlain {
+			group("size", func() {
+				chip("smaller", "歌词字号减小", 30, false, func() { size(-0.1) }, word("A", 11))
+				value := chip("scale", "恢复歌词字号", 48, scale != 100, func() { s.LyricScale = 1 }, number(fmt.Sprintf("%d%%", scale)))
+				a.lyricWheelOn(value, "滚动滚轮微调字号，点击恢复 100%", func(n int) { size(float64(n) / 100) })
+				chip("larger", "歌词字号增大", 30, false, func() { size(0.1) }, word("A", 16))
 			})
-		})
+		}
+		// How early or late they run, and what shows under each line (1.4.0):
+		// of lyrics with times.
+		if set >= lyricToolsAll {
+			group("time", func() {
+				chip("earlier", "歌词提前 0.1 秒", 44, false, func() { move(100) }, word("提前", 13))
+				precision := 1
+				if shift%100 != 0 {
+					precision = 2
+				}
+				value := chip("reset", "恢复歌词时间", 52, shift != 0, func() { move(-shift) }, number(fmt.Sprintf("%+.*fs", precision, float64(shift)/1000)))
+				a.lyricWheelOn(value, "滚动滚轮微调歌词时间，点击复位", func(n int) { move(n * 10) })
+				chip("later", "歌词延后 0.1 秒", 44, false, func() { move(-100) }, word("延后", 13))
+			})
+			// What shows under each line: the one or the other (1.4.0).
+			group("under", func() {
+				at := a.lyricUnder()
+				for i, l := range lyricUnderLabels {
+					b := chip("under-"+l, "原文下方显示"+l, 44, i == at, func() { a.setLyricUnder(i) }, word(l, 13))
+					if i == at {
+						b.Background(white.Alpha(0.14))
+					}
+				}
+			})
+		}
 	})
 }
 
@@ -348,3 +348,16 @@ func (a *app) lyricWheelOn(b ui.Element, hint string, step func(int)) {
 		return true
 	})
 }
+
+// lyricToolSet is which of the lyrics' tools the lyrics showing have use
+// for, each set holding those before it.
+type lyricToolSet int
+
+const (
+	// lyricToolsNone: none, while the lyrics load or for a song without words.
+	lyricToolsNone lyricToolSet = iota
+	// lyricToolsPlain: their size, for lyrics without times.
+	lyricToolsPlain
+	// lyricToolsAll: their times and what shows under each line too.
+	lyricToolsAll
+)

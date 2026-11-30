@@ -506,7 +506,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 			})
 			// The rest of the column's room, for the lyrics to stay put.
 			ui.Box(c.Key("np-side-room")).Width(side-inner).Margin(0, -npGapX(w), 0, 0)
-			tools := false
+			tools := lyricToolsNone
 
 			pane := ui.Column(c.Key("pane")).Grow(1).Basis(0).MinWidth(0)
 			pane.Children(func() {
@@ -543,13 +543,13 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 			})
 			// The lyrics' tools go under the volume, in the room the column
 			// leaves at its foot: out of its flow, which moves nothing in it.
-			if tools && calm < 0.5 {
+			if tools != lyricToolsNone && calm < 0.5 {
 				r, s, v := row.LayoutBounds(), col.LayoutBounds(), volume.LayoutBounds()
 				if v.H == 0 {
 					c.AnimationFrame() // not laid out yet: the next frame places them
 					return
 				}
-				a.lyricTools(c, tr.ID, ui.Rect{X: s.X - r.X, Y: v.Y + v.H - r.Y + 12, W: s.W})
+				a.lyricTools(c, tr.ID, ui.Rect{X: s.X - r.X, Y: v.Y + v.H - r.Y + 12, W: s.W}, tools)
 			}
 		})
 	}
@@ -848,9 +848,9 @@ func (a *app) paneTab(c *ui.Context, i int, label string) ui.Element {
 	return b
 }
 
-// lyricsPane shows the lyrics of tr, and reports whether it has any, for
-// their tools to show with them.
-func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) bool {
+// lyricsPane shows the lyrics of tr, and reports which of their tools to
+// show with them.
+func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolSet {
 	pl := a.pl
 	lines, loaded := a.shownLyrics()
 	if len(lines) == 0 {
@@ -868,11 +868,12 @@ func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) bool {
 			ui.Text(c, "纯音乐，请欣赏").FontSize(24).FontWeight(700).TextColor(white.Alpha(0.4))
 		})
 		a.quietCard(c, dim, h*0.18)
-		return false
+		// Nothing to size or time: the settings are at the top right.
+		return lyricToolsNone
 	}
 	if lyrics.IsPlain(lines) {
 		a.plainLyrics(c, "plain-lyrics", lines, 24*a.lyricScale(), false)
-		return true
+		return lyricToolsPlain
 	}
 	shift := a.lyricShift(tr.ID)
 	pos := pl.Position() + shift
@@ -927,7 +928,7 @@ func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) bool {
 	defer a.quietCard(c, dim, h*0.18)
 	st.quiet = quiet
 	a.timedLines(c, scroll, lines, pos, cur, lag, st, nil)
-	return true
+	return lyricToolsAll
 }
 
 // linesStyle is how timedLines sets its lines: the size, weight and
