@@ -655,15 +655,17 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				// playing, rather than the results replacing the queue.
 				a.pl.PlayNow(*tr)
 			case tr.Playable():
-				a.playPicked(tracks, i)
+				a.playPicked(a.queueShown(tracks, i))
 			default:
 				// Grey, as it came: it may play now, a membership renewed.
 				search := a.route.page == pageSearch
+				queue, at := a.queueShown(tracks, i)
 				a.playGrey(tracks, i, func() {
 					if search {
 						a.pl.PlayNow(tracks[i])
 					} else {
-						a.playPicked(tracks, i)
+						queue[at] = tracks[i] // as it is now
+						a.playPicked(queue, at)
 					}
 				})
 			}

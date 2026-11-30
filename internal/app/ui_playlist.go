@@ -27,8 +27,9 @@ type plView struct {
 	sorted  int
 	tracks  []netease.Track
 	matched bool
-	album   string // the album chosen in the album index, by albumKey: only its songs show
-	only    string // the album the songs shown were kept to
+	whole   []netease.Track // the list searched, whose songs tracks are
+	album   string          // the album chosen in the album index, by albumKey: only its songs show
+	only    string          // the album the songs shown were kept to
 	// groups are the albums the songs shown fall in, sorted by album; all,
 	// those of every song matched, for the album index.
 	groups, all []albumGroup
@@ -191,17 +192,7 @@ func (a *app) listShown(tracks []netease.Track) []netease.Track {
 			out = append(out, tr)
 		}
 	}
-	switch v.sort {
-	case 1:
-		slices.SortStableFunc(out, func(x, y netease.Track) int { return strings.Compare(x.Name, y.Name) })
-	case 2:
-		slices.SortStableFunc(out, func(x, y netease.Track) int { return strings.Compare(firstArtist(&x), firstArtist(&y)) })
-	case 3:
-		slices.SortStableFunc(out, func(x, y netease.Track) int { return int(y.Length() - x.Length()) })
-	case sortAlbum:
-		a.numberTracks(out)
-		slices.SortStableFunc(out, byAlbum)
-	}
+	a.sortShown(out)
 	v.groups, v.all = nil, nil
 	switch {
 	case v.sort == sortAlbum && a.route.page != pageAlbum:
@@ -222,7 +213,23 @@ func (a *app) listShown(tracks []netease.Track) []netease.Track {
 		}
 	}
 	v.of, v.n, v.asked, v.sorted, v.tracks, v.matched, v.only = &tracks[0], len(tracks), q, v.sort, out, true, v.album
+	v.whole = tracks
 	return out
+}
+
+// sortShown sorts tracks as the list is sorted.
+func (a *app) sortShown(tracks []netease.Track) {
+	switch a.plView.sort {
+	case 1:
+		slices.SortStableFunc(tracks, func(x, y netease.Track) int { return strings.Compare(x.Name, y.Name) })
+	case 2:
+		slices.SortStableFunc(tracks, func(x, y netease.Track) int { return strings.Compare(firstArtist(&x), firstArtist(&y)) })
+	case 3:
+		slices.SortStableFunc(tracks, func(x, y netease.Track) int { return int(y.Length() - x.Length()) })
+	case sortAlbum:
+		a.numberTracks(tracks)
+		slices.SortStableFunc(tracks, byAlbum)
+	}
 }
 
 // toolRows lists tracks as trackRows does, with listTools under the header.
@@ -333,6 +340,45 @@ func (a *app) playPicked(tracks []netease.Track, i int) {
 		return
 	}
 	a.pl.PlayQueue(tracks, i)
+}
+
+// queueShown is what plays as the song at i of the songs the page lists is
+// chosen, and where that song is in it: the songs listed, or, found by a
+// search of the list, all of the list, sorted as it is, rather than the
+// songs found replacing the queue (#213). An album the list is kept to
+// stays that album.
+func (a *app) queueShown(tracks []netease.Track, i int) ([]netease.Track, int) {
+	v := &a.plView
+	searched := v.matched && v.route == a.route && v.asked != "" &&
+		len(v.tracks) == len(tracks) && &v.tracks[0] == &tracks[0]
+	kept := v.album != "" && len(v.groups) == 1 && v.groups[0].key == v.album
+	if !searched || kept {
+		return tracks, i
+	}
+	// Which of the same songs it is: a list may have one twice.
+	nth := 0
+	for j := range i {
+		if sameSong(&tracks[j], &tracks[i]) {
+			nth++
+		}
+	}
+	whole := slices.Clone(v.whole)
+	a.sortShown(whole)
+	for at := range whole {
+		if !sameSong(&whole[at], &tracks[i]) {
+			continue
+		}
+		if nth == 0 {
+			return whole, at
+		}
+		nth--
+	}
+	return tracks, i
+}
+
+// sameSong reports whether x and y are one song: of NetEase, or a file.
+func sameSong(x, y *netease.Track) bool {
+	return x.ID == y.ID && x.ProgramID == y.ProgramID && x.LocalPath == y.LocalPath
 }
 
 // playList plays tracks from the first that can, shuffled or not.
