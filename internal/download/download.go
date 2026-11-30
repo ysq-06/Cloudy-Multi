@@ -116,6 +116,15 @@ var (
 	client  = &http.Client{Timeout: 2 * time.Hour}
 )
 
+// SetSourceResolver 替换取流实现。签名与 default 的 SongURLContext 一致，
+// 多源接入时代入桥接层，否则下载会拿负数 ID 去问网易云。
+// 只在启动时调用一次，不参与并发。
+func SetSourceResolver(fn func(context.Context, int64, string) (*netease.Stream, error)) {
+	if fn != nil {
+		songURL = fn
+	}
+}
+
 // Fetch downloads tr at level into dir, and returns what was saved. A file
 // that is not the audio it claims to be is thrown away rather than kept.
 func Fetch(ctx context.Context, tr netease.Track, level, dir string, progress Progress) (Item, error) {

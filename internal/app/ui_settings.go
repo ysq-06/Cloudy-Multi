@@ -825,7 +825,6 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 	c, ink := k.c, k.ink
 	// The account and what it is told of the plays: one card.
 	k.group("网易云账号", func() {
-		defer a.scrobbleRow(k)
 		if a.profile == nil {
 			k.row("未登录", "登录后，每日推荐与歌单将根据你的口味生成", func() {
 				if ui.PrimaryButton(c.Key("login"), "扫码登录").Clicked() {
@@ -858,6 +857,43 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 			})
 		})
 	})
+	k.group("QQ 音乐", func() {
+		a.refreshQQLogin()
+		switch {
+		case a.qqLogin.running:
+			k.stateRow("正在等待登录", "在打开的浏览器窗口里登录 QQ 音乐，登录完成后会自动读回来",
+				func() {
+					ui.PrimaryButton(c.Key("qq-waiting"), "等待登录…").Disabled(true).Opacity(0.6)
+				})
+		case a.qqLogin.uin == "":
+			desc := "登录后可以搜索并播放 QQ 音乐的曲目；不登录也能用，但 QQ 的结果会被服务端限流"
+			if a.qqLogin.err != "" {
+				desc = a.qqLogin.err
+			}
+			k.stateRow("未登录", desc, func() {
+				if ui.PrimaryButton(c.Key("qq-login"), "登录").Clicked() {
+					a.startQQLogin()
+				}
+			})
+		default:
+			uin := a.qqLogin.uin
+			k.block("QQ 音乐 已登录 退出登录 "+uin, func() {
+				ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+						ui.Text(c, "QQ "+uin).FontSize(16).FontWeight(700).SingleLine()
+						ui.Text(c, "已登录 QQ 音乐").FontSize(12.5).TextColor(ink.muted)
+					})
+					if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {
+						a.growFrom("sign-out", b, 14)
+						a.signOutQQ()
+					}
+				})
+			})
+		}
+	})
+	k.group("听歌记录", func() {
+		a.scrobbleRow(k)
+	})
 }
 
 // scrobbleRow is whether the plays count on NetEase, under the account.
@@ -886,8 +922,8 @@ func (a *app) scrobbleRow(k *settingsKit) {
 
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.c, &a.settings
-	k.group("音质与声音", func() {
-		k.rowOf(settingRow{label: "播放音质", desc: "无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，切换后立即生效",
+	k.group("音质", func() {
+		k.rowOf(settingRow{label: "播放音质", desc: "网易云的曲目用这档。无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，切换后立即生效",
 			tip: "会员不够时，播放所能播放的最高音质"}, func() {
 			labels := make([]string, len(qualityLevels))
 			chosen := qualityLevels[2].label
@@ -905,6 +941,26 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				a.setQuality(qualityLevels[i].level)
 			})
 		})
+		// QQ 最高只到 320k：无损是 .mflac 加密容器，本项目不碰。
+		// 共用一个「无损」设置会让 QQ 静默降级还看不出来，所以单独一档。
+		k.rowOf(settingRow{label: "QQ 音乐音质", desc: "只影响 QQ 音乐的曲目，最高 320k（需要绿钻）",
+			tip: "QQ 音乐的无损是加密格式，本程序不解析，所以最高到 320k；没有绿钻时会自动退到 128k"}, func() {
+			labels := []string{"标准（128k）", "高（320k）"}
+			chosen := labels[1]
+			if s.QQQuality == "standard" {
+				chosen = labels[0]
+			}
+			k.choose("qqquality", "QQ 音乐音质", chosen, labels, func(i int) {
+				if i == 0 {
+					s.QQQuality = "standard"
+				} else {
+					s.QQQuality = "exhigh"
+				}
+				a.changed()
+			})
+		})
+	})
+	k.group("声音", func() {
 		k.row("音量均衡", "按网易云测得的响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
 		})

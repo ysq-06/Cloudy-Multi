@@ -1,0 +1,317 @@
+package qq
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"netease-music-mygo/internal/music"
+)
+
+// 端点做成变量，测试可以指向 httptest。
+var (
+	searchURL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+	streamURL = "https://u6.y.qq.com/cgi-bin/musics.fcg"
+)
+
+// Client 是 QQ 音乐源。零值时用默认 HTTP 客户端。
+type Client struct {
+	// Cookie 是网页登录后的 cookie 串，来自 MUSIC3_QQ_COOKIE。
+	Cookie string
+	HTTP   *http.Client
+}
+
+// New 用一个 cookie 建源；cookie 可以为空，表示匿名。
+func New(cookie string) *Client { return &Client{Cookie: cookie} }
+
+func (c *Client) http() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func (c *Client) Name() music.Source { return "qq" }
+
+func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limit int) ([]music.Track, error) {
+	if kind != music.KindSong {
+		return nil, music.ErrNotSupported
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	// comm 里的 uin 与 authst 决定服务端把这次搜索当成谁。匿名请求
+	// 会被按 IP 限流（返回 2001），带登录态才稳。
+	comm := map[string]any{"ct": "19", "cv": "1859", "uin": "0"}
+	if uin, key, ok := c.credentials(); ok {
+		comm["uin"] = uin
+		comm["authst"] = key
+	}
+	body := map[string]any{
+		"comm": comm,
+		"req": map[string]any{
+			"method": "DoSearchForQQMusicDesktop",
+			"module": "music.search.SearchCgiService",
+			"param": map[string]any{
+				"grp": 1, "num_per_page": fmt.Sprint(limit), "page_num": "1",
+				"query": query, "search_type": 0,
+			},
+		},
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, strings.NewReader(string(raw)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Referer", "https://y.qq.com/n/ryqq/search")
+	req.Header.Set("User-Agent", userAgent)
+	if c.Cookie != "" {
+		req.Header.Set("Cookie", c.Cookie)
+	}
+
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qq: 搜索返回 HTTP %d", resp.StatusCode)
+	}
+
+	var out struct {
+		Req struct {
+			Code int `json:"code"`
+			Data struct {
+				Body struct {
+					Song struct {
+						List []struct {
+							Mid      string `json:"mid"`
+							Title    string `json:"title"`
+							Interval int    `json:"interval"`
+							Singer   []struct {
+								Name string `json:"name"`
+							} `json:"singer"`
+							Album struct {
+								Name string `json:"name"`
+							} `json:"album"`
+						} `json:"list"`
+					} `json:"song"`
+				} `json:"body"`
+			} `json:"data"`
+		} `json:"req"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("qq: 搜索结果解析失败: %w", err)
+	}
+	if out.Req.Code != 0 {
+		return nil, fmt.Errorf("qq: 搜索返回 code %d", out.Req.Code)
+	}
+
+	list := out.Req.Data.Body.Song.List
+	tracks := make([]music.Track, 0, len(list))
+	for _, s := range list {
+		if s.Mid == "" {
+			continue
+		}
+		names := make([]string, 0, len(s.Singer))
+		for _, g := range s.Singer {
+			if g.Name != "" {
+				names = append(names, g.Name)
+			}
+		}
+		tracks = append(tracks, music.Track{
+			Source:   "qq",
+			ID:       s.Mid,
+			Name:     s.Title,
+			Artists:  names,
+			Album:    s.Album.Name,
+			Duration: time.Duration(s.Interval) * time.Second,
+			Extra:    map[string]string{"media_mid": s.Mid},
+		})
+	}
+	return tracks, nil
+}
+
+func (c *Client) Stream(ctx context.Context, t music.Track, q music.Quality) (*music.Stream, error) {
+	if t.Source != "" && t.Source != "qq" {
+		return nil, fmt.Errorf("qq: 曲目属于 %s", t.Source)
+	}
+	uin, key, ok := c.credentials()
+	if !ok {
+		return nil, music.ErrNeedLogin
+	}
+	// 无损要 .mflac 加密容器，本项目不碰（见 SDD 技术约束），
+	// 所以按从高到低依次尝试，能拿到哪档就用哪档。
+	// 这一条很关键：设置里选「无损」时不能直接报错，否则所有 QQ 曲目都放不了。
+	var lastErr error
+	for _, c := range candidates(q) {
+		returned, sip, err := c.fetch(ctx, uin, key, t.ID, c.prefix)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if returned == "" {
+			continue // 这一档没权限，往下一档试
+		}
+		return &music.Stream{
+			URL:     sip + returned,
+			Format:  "mp3",
+			Quality: c.quality,
+		}, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	// 每一档都试过还是空的：账号没有这首歌的权限（会员曲）。
+	return nil, music.ErrNoPermission
+}
+
+// qualityTry 是一档可尝试的音质：编码前缀与它实际代表的音质。
+type qualityTry struct {
+	prefix  string
+	quality music.Quality
+}
+
+// candidates 返回可尝试的音质，按从高到低排列。
+func candidates(q music.Quality) []qualityTry {
+	switch q {
+	case music.QualityLossless:
+		// 无损拿不到，退到 320k，再退到 128k。
+		return []qualityTry{
+			{"M800", music.QualityHigh},
+			{"M500", music.QualityStandard},
+		}
+	case music.QualityHigh:
+		return []qualityTry{
+			{"M800", music.QualityHigh},
+			{"M500", music.QualityStandard},
+		}
+	default:
+		return []qualityTry{{"M500", music.QualityStandard}}
+	}
+}
+
+// fetch 用指定前缀取一次播放地址。purl 为空表示这一档没权限。
+func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, prefix string) (purl, sip string, err error) {
+	payload := map[string]any{
+		"comm": map[string]any{
+			"uin": uin, "format": "json", "ct": 24, "cv": 0, "authst": key,
+		},
+		"req_0": map[string]any{
+			"module": "vkey.GetVkeyServer",
+			"method": "CgiGetVkey",
+			"param": map[string]any{
+				"guid": guid(), "songmid": []string{mid}, "songtype": []int{0},
+				"uin": uin, "loginflag": 1, "platform": "20",
+				"filename": []string{prefix + mid + ".mp3"},
+			},
+		},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", err
+	}
+	u, err := url.Parse(streamURL)
+	if err != nil {
+		return "", "", err
+	}
+	qs := url.Values{}
+	qs.Set("sign", sign(string(raw)))
+	qs.Set("format", "json")
+	qs.Set("inCharset", "utf8")
+	qs.Set("outCharset", "utf-8")
+	qs.Set("data", string(raw))
+	u.RawQuery = qs.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Referer", "https://y.qq.com/")
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Cookie", fmt.Sprintf("uin=o%s; qm_keyst=%s; qqmusic_key=%s", uin, key, key))
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("qq: 取流返回 HTTP %d", resp.StatusCode)
+	}
+
+	var out struct {
+		Req0 struct {
+			Code int `json:"code"`
+			Data struct {
+				Midurlinfo []struct {
+					Purl string `json:"purl"`
+				} `json:"midurlinfo"`
+				Sip []string `json:"sip"`
+			} `json:"data"`
+		} `json:"req_0"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", "", fmt.Errorf("qq: 取流结果解析失败: %w", err)
+	}
+	if out.Req0.Code != 0 {
+		return "", "", fmt.Errorf("qq: 取流返回 code %d", out.Req0.Code)
+	}
+	if len(out.Req0.Data.Midurlinfo) == 0 {
+		return "", "", nil
+	}
+	if len(out.Req0.Data.Sip) > 0 {
+		sip = out.Req0.Data.Sip[0]
+	}
+	return out.Req0.Data.Midurlinfo[0].Purl, sip, nil
+}
+
+func (c *Client) Playlists(context.Context) ([]music.Playlist, error) {
+	return nil, music.ErrNotSupported
+}
+
+func (c *Client) PlaylistTracks(context.Context, music.Playlist) ([]music.Track, error) {
+	return nil, music.ErrNotSupported
+}
+
+// credentials 从 cookie 串里取出 uin 与 qm_keyst。
+func (c *Client) credentials() (uin, key string, ok bool) {
+	return parseCookie(c.Cookie)
+}
+
+// SetCookie 换掉当前登录态。登录成功后不必重建源。
+func (c *Client) SetCookie(v string) { c.Cookie = v }
+
+const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+	"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// guid 是每次请求现造的 10 位设备号，服务端只要它格式对。
+func guid() string {
+	const digits = "0123456789"
+	var b [10]byte
+	n := time.Now().UnixNano()
+	for i := range b {
+		b[i] = digits[n%10]
+		n /= 10
+	}
+	return string(b[:])
+}
+
+var _ music.Provider = (*Client)(nil)

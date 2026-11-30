@@ -65,6 +65,9 @@ type app struct {
 	// together is the 一起听 room the listener is in, if any (together.go).
 	together togetherState
 
+	// qqLogin 是设置页「QQ 音乐」那一栏的状态（qq_login.go）。
+	qqLogin qqLoginState
+
 	win   *mygo.Window
 	notch *notch
 	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows
@@ -548,6 +551,8 @@ func Run() error {
 		a.pl.PodcastSpeed = a.settings.PodcastSpeed
 		a.pl.SetEffects(a.currentEffects(), false)
 		a.pl.Quality = func() string { return a.settings.Quality }
+		// QQ 的档位和网易云不是一回事，交给桥按源分流。
+		multiBridge.SetQQLevel(func() string { return a.settings.QQQuality })
 		a.useMoreWords()
 		a.useOwnLyrics()
 		a.useMediaCover(false)

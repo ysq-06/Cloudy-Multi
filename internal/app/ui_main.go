@@ -856,7 +856,7 @@ var fetchHome = func(signedIn bool) homeReply {
 	var r homeReply
 	var err1, err2 error
 	r.featured, err1 = netease.FeaturedPlaylists(30)
-	r.charts, err2 = netease.Charts()
+	r.charts, err2 = chartsOf()
 	r.daily, _ = netease.DailySongs()
 	if signedIn {
 		r.rec, _ = netease.RecommendedPlaylists()
