@@ -36,6 +36,7 @@ type wallState struct {
 	shown ui.Point // where Draggable showed it in the last frame
 	// The song the wall last brought into view, 0 until it shows.
 	track int64
+	find  wallFind
 }
 
 // wallLayout is how the wall lays out its covers in an area: as many
@@ -125,7 +126,11 @@ func (a *app) wallPane(c *ui.Context, tr *netease.Track, art *artwork, accent ui
 	a.wallSong(c, tr, art, top, songH)
 	a.wallBar(c, accent)
 	tabs := npTabsRow(c, w)
-	reveal(tabs, pointerIn).Children(func() { a.paneTabs(c, tabs) })
+	// Searching, they show with the pointer out of the window too.
+	reveal(tabs, pointerIn || a.wallState.find.open).Children(func() {
+		a.paneTabs(c, tabs)
+		a.wallFindField(c)
+	})
 }
 
 // wallSong is the song playing, over the wall: its cover, which breathes
@@ -197,10 +202,27 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 	if tr := pl.Current(); tr != nil && tr.ID != ws.track && playing >= 0 {
 		if ws.track == 0 {
 			ws.pan, ws.off = ui.Point{}, l.centre(playing, w, h, top, foot)
+		} else if ws.find.finding() {
+			// The wall is where the search took it.
 		} else if !l.shows(playing, addPoint(ws.shown, ws.pan), w, h, top, foot) {
 			ws.off = subPoint(l.centre(playing, w, h, top, foot), ws.pan)
 		}
 		ws.track = tr.ID
+	}
+	// Searched, it goes to the song found, its cover to the middle, and
+	// from there as the pointer moves it.
+	f := &ws.find
+	f.search(queue)
+	finding, foundAt := f.finding(), f.current()
+	if !finding {
+		f.shown = -1
+	} else if foundAt >= 0 && foundAt != f.shown {
+		ws.off = subPoint(l.centre(foundAt, w, h, top, foot), ws.pan)
+		f.shown = foundAt
+	}
+	glide := wallGlide
+	if a.motion == motionOff {
+		glide = ui.Animation{Duration: time.Millisecond}
 	}
 
 	// Covers go only into the frost, never past it over the song: the area
@@ -224,7 +246,7 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 		plane := ui.Box(c.Key("wall-plane")).Absolute().Top(0).Left(0).
 			Size(float32(l.cols)*wallPitch, float32(l.rows)*wallPitch).
 			Translate(ws.pan.X, ws.pan.Y).
-			Draggable(&ws.off, ui.DraggableOptions{Bounds: &bounds, Snap: func(p ui.Point) ui.Point { return p }, Animation: wallGlide})
+			Draggable(&ws.off, ui.DraggableOptions{Bounds: &bounds, Snap: func(p ui.Point) ui.Point { return p }, Animation: glide})
 		ws.shown = plane.DragOffset()
 		at := addPoint(ws.shown, ws.pan)
 		// The rows sway while the song plays, and settle while it is paused.
@@ -286,14 +308,20 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 						}
 						lift := float32(1)
 						switch {
-						case i == playing:
+						case i == playing || finding && i == foundAt:
 							lift = 1.08
 						case i == hover && pressed:
 							lift = 0.96
 						case i == hover:
 							lift = 1.04
 						}
-						a.wallTile(c, &queue[i], i, float32(col)*wallPitch, i == playing, i == hover, lift)
+						look := wallLook{playing: i == playing, caption: i == hover, lift: lift}
+						if finding {
+							look.match, look.at = f.hit[i], i == foundAt
+							look.dim = !look.match && i != hover
+							look.caption = look.caption || look.at
+						}
+						a.wallTile(c, &queue[i], i, float32(col)*wallPitch, look)
 					}
 				})
 			}
@@ -302,6 +330,9 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 			a.songContext(plane, &queue[hover], 0)
 		}
 		if plane.Clicked() && hover >= 0 && hover != playing && queue[hover].Playable() {
+			if finding {
+				a.closeWallFind()
+			}
 			pl.Jump(hover)
 		}
 	})
@@ -329,13 +360,24 @@ func rowSwayTarget(r int, now time.Time) (float32, time.Duration) {
 	return to, time.Duration(half - now.UnixNano()%half)
 }
 
-// wallTile is the cover of the i-th song of the queue, tr, x along its
-// row, scaled to lift: the song playing stands out,
-// ringed, and the one under the pointer says what it is.
-func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, playing, hovered bool, lift float32) {
+// wallLook is how a cover of the wall shows: the song playing ringed, the
+// one under the pointer saying what it is, and searched, those that match
+// glowing, the one the wall is at the most, and the others dim.
+type wallLook struct {
+	playing, caption bool
+	match, at, dim   bool
+	lift             float32
+}
+
+// wallTile is the cover of the i-th song of the queue, tr, x along its row.
+func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, look wallLook) {
+	playing, ring := look.playing, float32(0.9)
+	if look.dim {
+		ring = 0.35 // what is found stands out, not what plays
+	}
 	tile := ui.Box(c.Key(i)).Absolute().Left(x).Top(0).Size(wallTile, wallTile).Radius(14).
 		Label(tr.Name)
-	tile.AnimatePose(ui.Pose{Scale: lift}, ui.Animation{Spring: ui.SpringOptions{Duration: 400 * time.Millisecond, Bounce: 0.2}})
+	tile.AnimatePose(ui.Pose{Scale: look.lift}, ui.Animation{Spring: ui.SpringOptions{Duration: 400 * time.Millisecond, Bounce: 0.2}})
 	if !tr.Playable() {
 		tile.Opacity(0.4)
 	}
@@ -343,8 +385,18 @@ func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, playi
 		tile.Shadow(0, 14, 30, -8, ui.RGBA(0, 0, 0, 0.6))
 	}
 	tile.Children(func() {
-		a.cover(c, tr.Album.PicURL, 240, wallTile, 14)
-		if hovered {
+		if a.wallState.find.used {
+			a.wallGlow(c, tr, look.match, look.at)
+		}
+		// It dims apart from the pose of the tile, whose spring overshoots.
+		art := ui.Box(c.Key("art")).Size(wallTile, wallTile)
+		fade := float32(0)
+		if look.dim {
+			fade = 1 - wallDim
+		}
+		art.AnimatePose(ui.Pose{Fade: fade}, a.wallFade())
+		art.Children(func() { a.cover(c, tr.Album.PicURL, 240, wallTile, 14) })
+		if look.caption {
 			// Its name and artists over a shade along its foot, on the
 			// cover, so that they move with it.
 			ui.Column(c.Key("caption")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(14).Padding(8).Gap(1).
@@ -358,7 +410,7 @@ func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, playi
 				})
 		}
 		if playing {
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(14).Border(2, white.Alpha(0.9)).PassThrough()
+			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(14).Border(2, white.Alpha(ring)).PassThrough()
 		}
 	})
 }

@@ -103,7 +103,7 @@ func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 		}
 		a.backdropCache = backdropCache{}
 		layer.Top(0).Left(0).Right(0).Bottom(0).Invisible()
-		a.queueAt, a.wallState.track = -1, 0
+		a.queueAt, a.wallState.track, a.wallState.find = -1, 0, wallFind{}
 		a.npK = 0
 		return
 	}
@@ -235,7 +235,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 		a.queueAt = -1
 	}
 	if a.npPane != paneWall {
-		a.wallState.track = 0
+		a.wallState.track, a.wallState.find = 0, wallFind{}
 	}
 	{
 		// The top strip drags the window; the chevron closes the view,

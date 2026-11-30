@@ -158,7 +158,7 @@ func (a *app) view(c *ui.Context) {
 	// A retained Handle may stay focused after its input is omitted. Check
 	// this build, after the page and foreground panels have bound their inputs.
 	editing := false
-	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.mineView.box, a.settingsView.searchBox, a.dm.searchBox, a.dm.composer, a.comments.draft.box, a.more.social.cs.draft.box} {
+	for _, field := range []ui.Handle{a.searchBox, a.filterBox, a.dl.box, a.mineView.box, a.settingsView.searchBox, a.dm.searchBox, a.dm.composer, a.comments.draft.box, a.more.social.cs.draft.box, a.wallState.find.box} {
 		if c.Focused(field) && c.Resolve(field).Valid() {
 			editing = true
 		}
@@ -307,6 +307,10 @@ func (a *app) shortcuts(c *ui.Context) {
 	// As the global key, for when those are off.
 	c.OnShortcut(ui.Cmd|ui.Alt, ui.KeyV, a.likeCurrent)
 	c.OnShortcut(ui.Cmd, ui.KeyF, func() {
+		if a.nowPlaying && a.npPane == paneWall && a.pl.Current() != nil {
+			a.openWallFind()
+			return
+		}
 		a.nowPlaying = false
 		a.searchBox.Focus(c)
 	})
@@ -319,7 +323,9 @@ func (a *app) shortcuts(c *ui.Context) {
 	if a.nowPlaying {
 		c.OnShortcut(0, ui.KeyF11, func() { a.setNpFull(!a.npFull) })
 		c.OnShortcut(0, ui.KeyEscape, func() {
-			if a.npFull {
+			if a.wallState.find.open {
+				a.closeWallFind()
+			} else if a.npFull {
 				a.setNpFull(false)
 			} else {
 				a.nowPlaying = false
