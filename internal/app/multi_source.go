@@ -26,3 +26,21 @@ func init() {
 	// 下载也走桥：否则 QQ 曲目会用负数 ID 去问网易云，必定失败。
 	download.SetSourceResolver(multiBridge.Stream)
 }
+
+// searchSources 是搜索页提供的源选项，顺序就是分段控件的显示顺序。
+// 取值与 multi 包里的模式常量一致。
+var searchSources = []struct {
+	value string
+	label string
+}{
+	{multi.ModeAll, "聚合"},
+	{multi.ModeNetease, "网易云"},
+	{multi.ModeQQ, "QQ"},
+}
+
+// setSearchSource 应用搜索源的选择并存盘。
+func (a *app) setSearchSource(value string) {
+	a.settings.SearchSource = value
+	a.settings.save()
+	multiBridge.SetSearchMode(value)
+}

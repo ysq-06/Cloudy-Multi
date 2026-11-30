@@ -527,6 +527,11 @@ func Run() error {
 	a.useUpdater()
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
+		// 搜索页上次选的源：空值按聚合处理，兼容旧的设置文件。
+		if a.settings.SearchSource == "" {
+			a.settings.SearchSource = "all"
+		}
+		multiBridge.SetSearchMode(a.settings.SearchSource)
 		if isolatedProfile {
 			a.settings.GlobalKeys = false
 			a.settings.UpdateChecks = false

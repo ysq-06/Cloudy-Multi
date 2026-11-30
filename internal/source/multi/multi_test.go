@@ -103,6 +103,68 @@ func TestSearchMergesSources(t *testing.T) {
 	}
 }
 
+// 源开关：只看网易云、只看 QQ、聚合各问哪些源（REQ-025）。
+func TestSearchSourceModes(t *testing.T) {
+	newB := func() (*Bridge, *fakeProvider, *fakeProvider) {
+		a, q := cloudy(), qqm()
+		return New(a, q), a, q
+	}
+
+	b, a, q := newB()
+	b.SetSearchMode(ModeNetease)
+	res, err := b.SearchPage("晴天", ncm.SearchSongs, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 1 || q.calls != 0 {
+		t.Fatalf("只看网易云时各源请求数：netease=%d qq=%d", a.calls, q.calls)
+	}
+	for _, s := range res.Songs {
+		if s.ID < 0 {
+			t.Fatal("只看网易云却出现了 QQ 曲目")
+		}
+	}
+
+	b, a, q = newB()
+	b.SetSearchMode(ModeQQ)
+	res, err = b.SearchPage("晴天", ncm.SearchSongs, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 0 || q.calls != 1 {
+		t.Fatalf("只看 QQ 时各源请求数：netease=%d qq=%d", a.calls, q.calls)
+	}
+	for _, s := range res.Songs {
+		if s.ID >= 0 {
+			t.Fatal("只看 QQ 却出现了网易云曲目")
+		}
+	}
+
+	b, a, q = newB()
+	if _, err := b.SearchPage("晴天", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 1 || q.calls != 1 {
+		t.Fatalf("聚合时各源请求数：netease=%d qq=%d", a.calls, q.calls)
+	}
+}
+
+// 切换源之后要清掉旧的结果缓存，否则看到的还是上一次模式的曲目。
+func TestSearchModeClearsCache(t *testing.T) {
+	a, q := cloudy(), qqm()
+	br := New(a, q)
+	if _, err := br.SearchPage("晴天", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	br.SetSearchMode(ModeQQ)
+	if _, err := br.SearchPage("晴天", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if q.calls != 2 {
+		t.Fatalf("换模式后应重新问 QQ，得到 %d 次", q.calls)
+	}
+}
+
 // 同一个词 5 分钟内重复搜索，不再把各源问一遍（REQ-022 AC-1）。
 func TestSearchCachesFirstPage(t *testing.T) {
 	a, q := cloudy(), qqm()
@@ -405,7 +467,7 @@ func TestPlaylistDetailRoutesToSource(t *testing.T) {
 	}
 }
 
-// 合并顺序：主源连排 3 条、其余源各 1 条。
+// 合并顺序：每个源连排 2 条（2+2）。
 // 全排在后面的话，QQ 的结果会落在 60 条之后，界面上翻不到。
 func TestSearchInterleaves(t *testing.T) {
 	mk := func(src music.Source, n int) []music.Track {
@@ -432,8 +494,9 @@ func TestSearchInterleaves(t *testing.T) {
 			got[i] = "QQ"
 		}
 	}
-	want := []string{"netease", "netease", "netease", "QQ",
-		"netease", "netease", "netease", "QQ", "netease"}
+	// 这个夹具里 QQ 只有 2 条，第一轮就用完了，后面只剩网易云。
+	want := []string{"netease", "netease", "QQ", "QQ",
+		"netease", "netease", "netease", "netease", "netease"}
 	if len(got) != len(want) {
 		t.Fatalf("条数 %d，想要 %d：%v", len(got), len(want), got)
 	}

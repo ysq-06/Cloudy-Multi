@@ -80,9 +80,10 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 							Singer   []struct {
 								Name string `json:"name"`
 							} `json:"singer"`
-							Album struct {
-								Name string `json:"name"`
-							} `json:"album"`
+						Album struct {
+							Name string `json:"name"`
+							Mid  string `json:"mid"`
+						} `json:"album"`
 						} `json:"list"`
 					} `json:"song"`
 				} `json:"body"`
@@ -154,7 +155,8 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			Artists:  names,
 			Album:    s.Album.Name,
 			Duration: time.Duration(s.Interval) * time.Second,
-			Extra:    map[string]string{"media_mid": s.Mid},
+			Cover:    albumCover(s.Album.Mid),
+			Extra:    map[string]string{"media_mid": s.Mid, "album_mid": s.Album.Mid},
 		})
 	}
 	return tracks, nil
@@ -319,6 +321,15 @@ const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 
 // searchRetryDelay 是 2001 限流后的退避时间，做成变量便于测试调小。
 var searchRetryDelay = 1500 * time.Millisecond
+
+// albumCover 用 QQ 的专辑 mid 拼出封面地址。搜索结果自带 mid，
+// 不必再问一个接口；没有 mid 时留空，界面会画占位图。
+func albumCover(mid string) string {
+	if mid == "" {
+		return ""
+	}
+	return "https://y.qq.com/music/photo_new/T002R300x300M000" + mid + ".jpg"
+}
 
 // guid 是每次请求现造的 10 位设备号，服务端只要它格式对。
 func guid() string {

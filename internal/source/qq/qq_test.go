@@ -15,7 +15,7 @@ import (
 const searchFixture = `{
  "req":{"code":0,"data":{"body":{"song":{"list":[
    {"mid":"0039MnYb0qxYhV","title":"晴天","interval":269,
-    "singer":[{"name":"周杰伦"}],"album":{"name":"叶惠美"}},
+    "singer":[{"name":"周杰伦"}],"album":{"name":"叶惠美","mid":"0024bjiL2aocxT"}},
    {"mid":"","title":"没有 mid 的应被跳过","interval":0,"singer":[],"album":{"name":""}}
  ]}}}}
 }`
@@ -54,6 +54,21 @@ func TestSearchParsesFixture(t *testing.T) {
 	}
 	if got.Extra["media_mid"] != "0039MnYb0qxYhV" {
 		t.Errorf("Extra 丢了源私有字段: %v", got.Extra)
+	}
+	// 封面用专辑 mid 拼出，界面各行共用这个地址（REQ-026）。
+	wantCover := "https://y.qq.com/music/photo_new/T002R300x300M0000024bjiL2aocxT.jpg"
+	if got.Cover != wantCover {
+		t.Errorf("封面地址不对：%q，想要 %q", got.Cover, wantCover)
+	}
+	if got.Extra["album_mid"] != "0024bjiL2aocxT" {
+		t.Errorf("Extra 没留住专辑 mid: %v", got.Extra)
+	}
+}
+
+// 没有专辑 mid 时封面留空，界面会画占位图，不能拼出一个坏地址。
+func TestAlbumCoverEmpty(t *testing.T) {
+	if got := albumCover(""); got != "" {
+		t.Errorf("空 mid 应返回空封面，得到 %q", got)
 	}
 }
 

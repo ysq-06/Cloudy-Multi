@@ -38,7 +38,16 @@ type Bridge struct {
 	searchCache map[string]cachedSearch
 	// qqLevel 读界面的「QQ 音乐音质」，nil 时用 defaultQQLevel。
 	qqLevel func() string
+	// searchMode 决定搜索时问哪些源：all / netease / qq。
+	searchMode string
 }
+
+// SearchMode 是搜索页的源开关：聚合、只看网易云、只看 QQ。
+const (
+	ModeAll     = "all"
+	ModeNetease = "netease"
+	ModeQQ      = "qq"
+)
 
 // cachedSearch 是短时间内的搜索结果。QQ 服务端会按 IP 限流，
 // 同一个词反复搜没必要每次都把各源问一遍。
@@ -65,6 +74,7 @@ func New(providers ...music.Provider) *Bridge {
 		tracks:      make(map[int64]music.Track),
 		playlists:   make(map[int64]music.Playlist),
 		searchCache: make(map[string]cachedSearch),
+		searchMode:  ModeAll,
 	}
 }
 
@@ -83,10 +93,25 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	if len(b.providers) == 0 {
 		return ncm.SearchResult{}, errors.New("multi: 没有可用的源")
 	}
+	b.mu.RLock()
+	mode := b.searchMode
+	b.mu.RUnlock()
 	// 只有搜歌、且是第一页时才合并：音乐源的 Search 没有 offset，
 	// 翻页与非歌曲类型继续交给 Cloudy 自己的搜索，避免重复插入结果。
 	if kind != ncm.SearchSongs || offset > 0 {
-		return ncm.SearchPage(query, kind, limit, offset)
+		if mode == ModeAll {
+			return ncm.SearchPage(query, kind, limit, offset)
+		}
+		// 单源模式下翻页：桥只缓存了第一页，后续页问对应源自己的搜索。
+		if mode == ModeNetease {
+			return ncm.SearchPage(query, kind, limit, offset)
+		}
+		return ncm.SearchResult{}, nil
+	}
+
+	// 开关只选一个源时，直接问那个源，不走合并。
+	if mode == ModeNetease || mode == ModeQQ {
+		return b.searchOne(query, mode, limit)
 	}
 
 	// 同一个词短时间内直接给上次的合并结果，省掉一次 QQ 请求。
@@ -145,24 +170,22 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	return merged, nil
 }
 
-// sourceRun 是主源在交错结果里连排几条。
-const sourceRun = 3
+// sourceRun 是每个源在交错结果里连排几条。
+const sourceRun = 2
 
-// interleave 把各源的结果交错排列：主源连排 sourceRun 条，其余源各 1 条。
+// interleave 把各源的结果交错排列：每个源连排 sourceRun 条。
 //
 // 不分流的话，网易云一次给 60 条、QQ 给 15 条，QQ 的结果会全部落在
 // 第 60 条之后——界面上根本翻不到，等于没合并。
+// 2+2 让 QQ 的原唱（如周杰伦版《晴天》）排到第 3 条，而不是被网易云的
+// 翻唱版挤到更后面。
 func (b *Bridge) interleave(perSource [][]music.Track) []ncm.Track {
 	idx := make([]int, len(perSource))
 	out := make([]ncm.Track, 0, 64)
 	for {
 		progressed := false
 		for i := range perSource {
-			n := 1
-			if i == 0 {
-				n = sourceRun
-			}
-			for k := 0; k < n && idx[i] < len(perSource[i]); k++ {
+			for k := 0; k < sourceRun && idx[i] < len(perSource[i]); k++ {
 				out = append(out, b.convert(perSource[i][idx[i]]))
 				idx[i]++
 				progressed = true
@@ -212,6 +235,40 @@ func (b *Bridge) levelFor(src music.Source, level string) string {
 const defaultQQLevel = "exhigh"
 
 // SetQQCookie 换掉 QQ 的登录态，登录成功后调用，不必重建桥或重启程序。
+// SetSearchMode 切换搜索页的源：聚合、只看网易云、只看 QQ。
+// 换模式时清掉搜索缓存，免得拿到上一次模式的合并结果。
+func (b *Bridge) SetSearchMode(mode string) {
+	b.mu.Lock()
+	b.searchMode = mode
+	b.searchCache = make(map[string]cachedSearch)
+	b.mu.Unlock()
+}
+
+// searchOne 在单源模式下只问一个源，把中性曲目翻回界面要的类型。
+// 网易云的 ID 原样透传，QQ 的仍要登记成负数合成 ID。
+func (b *Bridge) searchOne(query, mode string, limit int) (ncm.SearchResult, error) {
+	var want music.Source = "qq"
+	if mode == ModeNetease {
+		want = "netease"
+	}
+	for _, p := range b.providers {
+		// 非歌曲类型本就交给主源；这里只处理歌曲。
+		if p.Name() != want {
+			continue
+		}
+		tracks, err := p.Search(ctx(), query, music.KindSong, limit)
+		if err != nil {
+			return ncm.SearchResult{}, err
+		}
+		out := make([]ncm.Track, 0, len(tracks))
+		for _, t := range tracks {
+			out = append(out, b.convert(t))
+		}
+		return ncm.SearchResult{Songs: out, Total: len(out)}, nil
+	}
+	return ncm.SearchResult{}, fmt.Errorf("multi: 没有 %s 这个源", want)
+}
+
 func (b *Bridge) SetQQCookie(cookie string) {
 	// 登录态变了，之前以匿名身份搜到的结果不能再复用。
 	b.mu.Lock()

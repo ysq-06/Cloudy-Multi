@@ -263,6 +263,31 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 			a.batchEntry(c)
 		}
 	})
+	// 源开关只在搜歌时出现：聚合 / 网易云 / QQ，和上面的分类同一种控件。
+	if r.kind == netease.SearchSongs {
+		ui.Row(c).Margin(0, 0, 14, 0).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "来源").FontSize(12).TextColor(a.pal.muted)
+			picked := a.searchSourceIndex()
+			labels := make([]string, len(searchSources))
+			for i, s := range searchSources {
+				labels[i] = s.label
+			}
+			if a.segmented(c.Key("source"), &picked, labels...) {
+				a.setSearchSource(searchSources[picked].value)
+				a.loadSearch(r, true)
+			}
+		})
+	}
+}
+
+// searchSourceIndex is where the saved search source sits in searchSources.
+func (a *app) searchSourceIndex() int {
+	for i, s := range searchSources {
+		if s.value == a.settings.SearchSource {
+			return i
+		}
+	}
+	return 0
 }
 
 // artistCard is an artist's round photo over their name, opening their page.
