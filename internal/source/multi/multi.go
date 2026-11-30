@@ -32,12 +32,22 @@ import (
 type Bridge struct {
 	providers []music.Provider
 
-	mu        sync.RWMutex
-	tracks    map[int64]music.Track
-	playlists map[int64]music.Playlist
+	mu          sync.RWMutex
+	tracks      map[int64]music.Track
+	playlists   map[int64]music.Playlist
+	searchCache map[string]cachedSearch
 	// qqLevel 读界面的「QQ 音乐音质」，nil 时用 defaultQQLevel。
 	qqLevel func() string
 }
+
+// cachedSearch 是短时间内的搜索结果。QQ 服务端会按 IP 限流，
+// 同一个词反复搜没必要每次都把各源问一遍。
+type cachedSearch struct {
+	at     time.Time
+	result ncm.SearchResult
+}
+
+const searchCacheTTL = 5 * time.Minute
 
 // Default 建一个带网易云与 QQ 的桥。
 func Default() *Bridge {
@@ -51,9 +61,10 @@ func Default() *Bridge {
 // 第一个源被当作"主源"：其它类型的搜索（专辑、歌手等）只问它。
 func New(providers ...music.Provider) *Bridge {
 	return &Bridge{
-		providers: providers,
-		tracks:    make(map[int64]music.Track),
-		playlists: make(map[int64]music.Playlist),
+		providers:   providers,
+		tracks:      make(map[int64]music.Track),
+		playlists:   make(map[int64]music.Playlist),
+		searchCache: make(map[string]cachedSearch),
 	}
 }
 
@@ -76,6 +87,14 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	// 翻页与非歌曲类型继续交给 Cloudy 自己的搜索，避免重复插入结果。
 	if kind != ncm.SearchSongs || offset > 0 {
 		return ncm.SearchPage(query, kind, limit, offset)
+	}
+
+	// 同一个词短时间内直接给上次的合并结果，省掉一次 QQ 请求。
+	b.mu.RLock()
+	cached, hit := b.searchCache[query]
+	b.mu.RUnlock()
+	if hit && time.Since(cached.at) < searchCacheTTL {
+		return cached.result, nil
 	}
 
 	// 各源并发问，顺序按 providers 固定，结果才稳定。
@@ -113,6 +132,13 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	}
 	merged := ncm.SearchResult{Songs: b.interleave(perSource)}
 	merged.Total = len(merged.Songs)
+	// 存一份副本：调用方往结果里追加时不能改到缓存里的底层数组。
+	b.mu.Lock()
+	b.searchCache[query] = cachedSearch{
+		at:     time.Now(),
+		result: ncm.SearchResult{Songs: append([]ncm.Track(nil), merged.Songs...), Total: merged.Total},
+	}
+	b.mu.Unlock()
 	return merged, nil
 }
 
@@ -184,6 +210,10 @@ const defaultQQLevel = "exhigh"
 
 // SetQQCookie 换掉 QQ 的登录态，登录成功后调用，不必重建桥或重启程序。
 func (b *Bridge) SetQQCookie(cookie string) {
+	// 登录态变了，之前以匿名身份搜到的结果不能再复用。
+	b.mu.Lock()
+	b.searchCache = make(map[string]cachedSearch)
+	b.mu.Unlock()
 	for _, p := range b.providers {
 		if c, ok := p.(*qq.Client); ok {
 			c.SetCookie(cookie)

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"netease-music-mygo/internal/music"
 )
@@ -53,6 +54,36 @@ func TestSearchParsesFixture(t *testing.T) {
 	}
 	if got.Extra["media_mid"] != "0039MnYb0qxYhV" {
 		t.Errorf("Extra 丢了源私有字段: %v", got.Extra)
+	}
+}
+
+// 2001 是短时限流，退避重试后应拿到结果，而不是让整个 QQ 源消失（REQ-022 AC-2）。
+func TestSearchRetriesOnRateLimit(t *testing.T) {
+	oldURL, oldDelay := searchURL, searchRetryDelay
+	t.Cleanup(func() { searchURL, searchRetryDelay = oldURL, oldDelay })
+	searchRetryDelay = time.Millisecond
+
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			_, _ = w.Write([]byte(`{"req":{"code":2001}}`))
+			return
+		}
+		_, _ = w.Write([]byte(searchFixture))
+	}))
+	t.Cleanup(srv.Close)
+	searchURL = srv.URL
+
+	tracks, err := New("").Search(context.Background(), "晴天", music.KindSong, 5)
+	if err != nil {
+		t.Fatalf("重试后仍失败: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("应请求两次，得到 %d", calls)
+	}
+	if len(tracks) != 1 {
+		t.Fatalf("应拿到 1 条曲目，得到 %d", len(tracks))
 	}
 }
 

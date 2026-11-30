@@ -67,31 +67,7 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, strings.NewReader(string(raw)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Referer", "https://y.qq.com/n/ryqq/search")
-	req.Header.Set("User-Agent", userAgent)
-	if c.Cookie != "" {
-		req.Header.Set("Cookie", c.Cookie)
-	}
-
-	resp, err := c.http().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("qq: 搜索返回 HTTP %d", resp.StatusCode)
-	}
-
-	var out struct {
+	type searchReply struct {
 		Req struct {
 			Code int `json:"code"`
 			Data struct {
@@ -113,8 +89,46 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			} `json:"data"`
 		} `json:"req"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("qq: 搜索结果解析失败: %w", err)
+
+	// 2001 是服务端的短时限流：退避一次再问，别让聚合搜索静默丢掉整个源。
+	var out searchReply
+	const rateLimited = 2001
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, strings.NewReader(string(raw)))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Referer", "https://y.qq.com/n/ryqq/search")
+		req.Header.Set("User-Agent", userAgent)
+		if c.Cookie != "" {
+			req.Header.Set("Cookie", c.Cookie)
+		}
+		resp, err := c.http().Do(req)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("qq: 搜索返回 HTTP %d", resp.StatusCode)
+		}
+		out = searchReply{}
+		if err := json.Unmarshal(data, &out); err != nil {
+			return nil, fmt.Errorf("qq: 搜索结果解析失败: %w", err)
+		}
+		if out.Req.Code == rateLimited && attempt == 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(searchRetryDelay):
+			}
+			continue
+		}
+		break
 	}
 	if out.Req.Code != 0 {
 		return nil, fmt.Errorf("qq: 搜索返回 code %d", out.Req.Code)
@@ -301,6 +315,9 @@ func (c *Client) SetCookie(v string) { c.Cookie = v }
 
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
 	"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// searchRetryDelay 是 2001 限流后的退避时间，做成变量便于测试调小。
+var searchRetryDelay = 1500 * time.Millisecond
 
 // guid 是每次请求现造的 10 位设备号，服务端只要它格式对。
 func guid() string {

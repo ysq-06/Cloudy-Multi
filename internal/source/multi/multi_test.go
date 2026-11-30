@@ -18,6 +18,7 @@ type fakeProvider struct {
 	name   music.Source
 	tracks []music.Track
 	err    error
+	calls  int
 
 	streamErr   error
 	streamURL   string
@@ -28,6 +29,7 @@ type fakeProvider struct {
 func (f *fakeProvider) Name() music.Source { return f.name }
 
 func (f *fakeProvider) Search(context.Context, string, music.Kind, int) ([]music.Track, error) {
+	f.calls++
 	return f.tracks, f.err
 }
 
@@ -98,6 +100,34 @@ func TestSearchMergesSources(t *testing.T) {
 	// 源名缀在专辑后面，界面上才分得出来。
 	if !strings.Contains(res.Songs[1].Album.Name, "QQ") {
 		t.Errorf("QQ 曲目应标出来源：%q", res.Songs[1].Album.Name)
+	}
+}
+
+// 同一个词 5 分钟内重复搜索，不再把各源问一遍（REQ-022 AC-1）。
+func TestSearchCachesFirstPage(t *testing.T) {
+	a, q := cloudy(), qqm()
+	b := New(a, q)
+	first, err := b.SearchPage("周杰伦", ncm.SearchSongs, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := b.SearchPage("周杰伦", ncm.SearchSongs, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 1 || q.calls != 1 {
+		t.Fatalf("各源应只被请求一次，得到 netease=%d qq=%d", a.calls, q.calls)
+	}
+	if len(second.Songs) != len(first.Songs) {
+		t.Fatalf("缓存结果应与首次一致：%d vs %d", len(second.Songs), len(first.Songs))
+	}
+	// 登录态换了就不能再复用匿名时搜到的结果。
+	b.SetQQCookie("uin=o1; qm_keyst=x")
+	if _, err := b.SearchPage("周杰伦", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 2 || q.calls != 2 {
+		t.Fatalf("换登录态后应重新请求，得到 netease=%d qq=%d", a.calls, q.calls)
 	}
 }
 
