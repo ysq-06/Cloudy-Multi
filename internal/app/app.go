@@ -125,6 +125,7 @@ type app struct {
 	liked          map[int64]bool // the songs the listener likes
 	likeEdits      map[int64]*likeEdit
 	likeNext       time.Time            // earliest next individual song request
+	hearts         []madeHeart          // given here lately, nil until read
 	likeRevision   int                  // local edits newer than a personal-data request
 	likeBatches    int                  // bulk requests still being sent
 	orderEdits     map[int64]*orderEdit // the moves of songs in playlists on their way

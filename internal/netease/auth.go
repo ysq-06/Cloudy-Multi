@@ -443,6 +443,14 @@ func RecentPlays(limit int) ([]Play, error) {
 	return plays, nil
 }
 
+// likeRequest is what likes a song: what other clients moved to. The
+// private FM's /api/radio/like answers 200 as well, but hearts given
+// through it went out again hours later (#81).
+func likeRequest(id int64, like bool) (path string, data map[string]any) {
+	return "/api/song/like", map[string]any{
+		"trackId": strconv.FormatInt(id, 10), "like": strconv.FormatBool(like), "time": "3"}
+}
+
 // Like likes a song, adding it to the listener's liked songs, or unlikes it.
 func Like(id int64, like bool) error {
 	var res struct {
@@ -452,10 +460,11 @@ func Like(id int64, like bool) error {
 	// The liked songs are a playlist too.
 	playlistEdits.Lock()
 	defer playlistEdits.Unlock()
-	data := map[string]any{"alg": "itembased", "trackId": strconv.FormatInt(id, 10), "like": strconv.FormatBool(like), "time": "3"}
-	if err := eapiPost("/api/radio/like", data, &res); err != nil {
+	path, data := likeRequest(id, like)
+	if err := eapiPost(path, data, &res); err != nil {
 		return err
 	}
+	DiagNote("LIKE song %d %t: code %d", id, like, res.Code)
 	if res.Code != 200 {
 		return fmt.Errorf("netease: like: code %d %s", res.Code, res.Msg)
 	}

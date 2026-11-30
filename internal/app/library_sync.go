@@ -73,6 +73,7 @@ func (a *app) libraryAnswered(gen, revision int, r libraryReply) {
 		for _, id := range r.liked {
 			a.liked[id] = true
 		}
+		a.heartsGone(a.liked, time.Now())
 	}
 	if r.listsErr == nil {
 		a.mine, a.saved = r.made, r.saved

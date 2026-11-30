@@ -161,6 +161,12 @@ func (a *app) setLikedAll(tracks []netease.Track, like bool) {
 						}
 					}
 				})
+			} else {
+				a.post(func() {
+					if gen == a.accountGen {
+						a.heartMade(id, like, time.Now())
+					}
+				})
 			}
 			if i+1 < len(ids) && batchLikePause > 0 {
 				select {

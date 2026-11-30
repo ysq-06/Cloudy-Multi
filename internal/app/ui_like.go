@@ -274,6 +274,7 @@ func (a *app) likeAnswered(gen int, id int64, like bool, err error) {
 	e.busy = false
 	if err == nil {
 		e.confirmed = like
+		a.heartMade(id, like, time.Now())
 		a.redCountChanged(id)
 	} else if e.desired == like {
 		e.desired = e.confirmed
