@@ -1198,6 +1198,13 @@ func (p *Player) openContext(ctx context.Context, t netease.Track, level string)
 	}
 	info, err := songURL(ctx, t.ID, level)
 	if err != nil {
+		// A type the player cannot take, from the cloud drive (APE, OGG):
+		// said so, and skipped, rather than stopping on NetEase's word for
+		// it (#88).
+		var format *netease.UnsupportedFormatError
+		if errors.As(err, &format) {
+			return nil, nil, &UnsupportedError{Format: strings.ToUpper(format.Type)}
+		}
 		return nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {

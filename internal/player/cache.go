@@ -87,7 +87,7 @@ func cacheKey(id int64, level string) string { return fmt.Sprintf("%d-%s", id, l
 // keepable reports whether a song of level and type ext may be kept: they
 // name its file, so only those known, which keep it in the cache's folder.
 func keepable(level, ext string) bool {
-	return slices.Contains(netease.Levels, level) && (ext == "mp3" || ext == "flac" || ext == "wav")
+	return slices.Contains(netease.Levels, level) && slices.Contains(netease.StreamTypes, ext)
 }
 
 // lookup returns a song kept at level or a better one, open to read, with
@@ -240,8 +240,8 @@ func songsIn(dir string) []cachedSong {
 	entries, _ := os.ReadDir(dir)
 	var out []cachedSong
 	for _, e := range entries {
-		ext := filepath.Ext(e.Name())
-		if ext != ".mp3" && ext != ".flac" && ext != ".wav" {
+		ext := strings.TrimPrefix(filepath.Ext(e.Name()), ".")
+		if !slices.Contains(netease.StreamTypes, ext) {
 			continue
 		}
 		info, err := e.Info()

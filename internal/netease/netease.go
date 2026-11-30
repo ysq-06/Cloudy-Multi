@@ -585,6 +585,26 @@ func SongURL(id int64, level string) (*Stream, error) {
 
 var errUnsupportedFormat = errors.New("unsupported format")
 
+// StreamTypes are the types of audio the player takes from NetEase: MP3,
+// FLAC and the cloud drive's WAV (#54) at any level; AAC, in an M4A or
+// bare, and WMA, which listeners upload to the cloud drive (#88), below
+// lossless only, as a song of the catalog asked for losslessly is better
+// heard as the exhigh MP3 than as the M4A it is sometimes answered with.
+var StreamTypes = []string{"mp3", "flac", "wav", "m4a", "aac", "wma"}
+
+// losslessTypes are those of StreamTypes taken at a lossless level.
+var losslessTypes = []string{"mp3", "flac", "wav"}
+
+// UnsupportedFormatError is a stream of a type the player does not take.
+type UnsupportedFormatError struct {
+	Type string
+}
+
+func (e *UnsupportedFormatError) Error() string { return "unsupported format " + e.Type }
+
+// Is makes it errUnsupportedFormat, which SongURLContext falls back on.
+func (e *UnsupportedFormatError) Is(target error) bool { return target == errUnsupportedFormat }
+
 // SongURLContext stops asking for a stream when the listener changes tracks.
 func SongURLContext(ctx context.Context, id int64, level string) (*Stream, error) {
 	st, err := songURLAt(ctx, id, level)
@@ -710,9 +730,8 @@ func streamFromSongURLData(code int, d songURLData, level string) (*Stream, erro
 			s.Type = "flac"
 		}
 	}
-	// WAV is the cloud drive's, of songs the listener uploaded (#54).
-	if s.Type != "mp3" && s.Type != "flac" && s.Type != "wav" {
-		return nil, fmt.Errorf("%w %s", errUnsupportedFormat, s.Type)
+	if !slices.Contains(StreamTypes, s.Type) || Lossless(level) && !slices.Contains(losslessTypes, s.Type) {
+		return nil, &UnsupportedFormatError{Type: s.Type}
 	}
 	if d.Peak != nil {
 		s.Peak = *d.Peak
