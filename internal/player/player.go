@@ -205,6 +205,7 @@ func (p *Player) keepTimeline() {
 	}
 	p.timeline = true
 	var tick func()
+	stalled := false
 	tick = func() {
 		time.AfterFunc(timelineEvery, func() {
 			mygo.RunOnMain(func() {
@@ -214,6 +215,13 @@ func (p *Player) keepTimeline() {
 				}
 				if !p.seeking {
 					mygo.NowPlaying.SetPlayback(mygo.PlaybackPlaying, p.Position())
+				}
+				// It is not told of otherwise: nothing else changed.
+				if now := p.stalled(); now != stalled {
+					stalled = now
+					if p.Changed != nil {
+						p.Changed()
+					}
 				}
 				tick()
 			})
@@ -484,7 +492,21 @@ func (p *Player) Queue() []netease.Track { return p.queue }
 func (p *Player) Playing() bool { return p.playing }
 
 // Loading reports whether the current track is still loading.
-func (p *Player) Loading() bool { return p.loading || p.awaiting }
+func (p *Player) Loading() bool { return p.loading || p.awaiting || p.stalled() }
+
+// stalledAfter is how long the stream waits for bytes before the track
+// counts as loading again: what is decoded ahead plays on that long.
+const stalledAfter = 1200 * time.Millisecond
+
+// stalled reports whether the track ran dry as it played, its connection
+// slower than it plays.
+func (p *Player) stalled() bool {
+	if !p.playing || p.stream == nil || p.out == nil {
+		return false
+	}
+	dl, _ := p.stream.source()
+	return dl != nil && dl.dry(stalledAfter)
+}
 
 // Ready reports whether the current track has loaded, to play.
 func (p *Player) Ready() bool { return p.out != nil }
@@ -680,6 +702,11 @@ func (p *Player) Seek(t time.Duration) {
 		p.endFade, p.fadeInNext = 0, 0
 		if p.playing {
 			p.fade.fade(1, fadeIn, nil)
+		}
+	}
+	if p.stream != nil {
+		if dl, _ := p.stream.source(); dl != nil {
+			dl.hurry()
 		}
 	}
 	out := p.out

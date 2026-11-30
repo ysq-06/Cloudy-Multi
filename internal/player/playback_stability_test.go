@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -462,5 +463,92 @@ func TestDownloadReconnectsSlowConnection(t *testing.T) {
 	}
 	if len(got) != len(ref) || maxDiff(got, ref) != 0 {
 		t.Fatalf("decoded %d of %d samples, diff=%v", len(got), len(ref), maxDiff(got, ref))
+	}
+}
+
+// slowDownload is a download of a song of 100 KB/s, 10 s long, and a reader
+// of it that plays, which had its first bytes.
+func slowDownload(t *testing.T) (*download, *downloadReader) {
+	t.Helper()
+	dl := &download{size: 1000 << 10, durationMs: 10_000, cancel: func() {}, users: 1}
+	dl.cond.L = &dl.mu
+	dl.head = &fetcher{head: true}
+	t.Cleanup(dl.Close)
+	r := &downloadReader{d: dl, rebuffer: true}
+	_ = dl.write(make([]byte, 1<<10))
+	if n, err := r.Read(make([]byte, 1<<10)); n != 1<<10 || err != nil {
+		t.Fatalf("read %d, %v", n, err)
+	}
+	return dl, r
+}
+
+// A connection slower than the song has the stream wait for more of it the
+// next time it runs dry, rather than stutter on 64 KB at a time; one that
+// keeps up does not.
+func TestSlowConnectionGrowsCushion(t *testing.T) {
+	dl, _ := slowDownload(t)
+	start := time.Now()
+	dl.mu.Lock()
+	defer dl.mu.Unlock()
+	var waits []time.Duration
+	for i := range 5 {
+		// 20 KB/s.
+		dl.grow(dl.head, int64(i)*40<<10, start.Add(time.Duration(i)*2*time.Second))
+		waits = append(waits, dl.cushion)
+	}
+	want := []time.Duration{0, 2 * time.Second, 4 * time.Second, 8 * time.Second, 12 * time.Second}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("cushions %v, want %v", waits, want)
+	}
+	// Running dry again at once says nothing of the connection.
+	dl.grow(dl.head, 160<<10+1, start.Add(8100*time.Millisecond))
+	if dl.cushion != cushionMax {
+		t.Fatalf("cushion %v after running dry at once", dl.cushion)
+	}
+	// 200 KB/s: it keeps up again.
+	dl.grow(dl.head, 560<<10, start.Add(10*time.Second))
+	if dl.cushion != 0 {
+		t.Fatalf("cushion %v on a connection that keeps up", dl.cushion)
+	}
+}
+
+// The stream waits for its cushion, and is reported dry meanwhile; a jump
+// elsewhere ends the wait.
+func TestCushionWaitEndsOnJump(t *testing.T) {
+	for _, jump := range []bool{false, true} {
+		dl, r := slowDownload(t)
+		dl.mu.Lock()
+		dl.cushion = 2 * time.Second // 200 KB
+		dl.mu.Unlock()
+		got := make(chan int, 1)
+		go func() {
+			n, _ := r.Read(make([]byte, 64<<10))
+			got <- n
+		}()
+		for !dl.dry(0) {
+			time.Sleep(time.Millisecond)
+		}
+		_ = dl.write(make([]byte, 100<<10))
+		select {
+		case n := <-got:
+			t.Fatalf("played on with %d bytes, short of the cushion", n)
+		case <-time.After(rebufferMaxWait + 200*time.Millisecond):
+		}
+		if jump {
+			dl.hurry()
+		} else {
+			_ = dl.write(make([]byte, 100<<10))
+		}
+		select {
+		case n := <-got:
+			if n != 64<<10 {
+				t.Fatalf("read %d bytes", n)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("still waiting, jump %v", jump)
+		}
+		if dl.dry(0) {
+			t.Fatal("dry while it plays")
+		}
 	}
 }
