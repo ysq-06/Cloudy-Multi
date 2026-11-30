@@ -133,24 +133,42 @@ func Build(lrc, translation, yrc string) []Line {
 			lines[i].Words = SpreadWords(lines[i].Text, lines[i].At, end)
 		}
 	}
-	// Translations go to the line nearest their time: word-timed lines
-	// start a little off the timed lines the translation follows.
-	for _, t := range parseLRC(translation) {
+	// Translations go to the line nearest their time.
+	trans := parseLRC(translation)
+	used := make([]bool, len(trans))
+	for k, t := range trans {
 		if t.Text == "" {
 			continue
 		}
-		best, bestGap := -1, 1500*time.Millisecond
-		for i := range lines {
-			gap := lines[i].At - t.At
-			if gap < 0 {
-				gap = -gap
-			}
-			if gap < bestGap {
-				best, bestGap = i, gap
-			}
-		}
-		if best >= 0 && lines[best].Translation == "" {
+		if best := nearest(lines, t.At); best >= 0 && lines[best].Translation == "" {
 			lines[best].Translation = t.Text
+			used[k] = true
+		}
+	}
+	if yrc == "" || len(trans) == 0 {
+		return lines
+	}
+	// Word-timed lines can start well off the timed lines a translation
+	// follows, two seconds and more (#221): those left without one take it
+	// through the timed line of the same words.
+	var timed []Line
+	var of []int // the translation of each timed line, or -1
+	for _, l := range parseLRC(lrc) {
+		if l.Text != "" {
+			timed = append(timed, l)
+			of = append(of, -1)
+		}
+	}
+	for k, t := range trans {
+		if best := nearest(timed, t.At); t.Text != "" && best >= 0 && of[best] < 0 {
+			of[best] = k
+		}
+	}
+	pair, _, _ := align(lines, timed)
+	for i, j := range pair {
+		if k := of[i]; j >= 0 && k >= 0 && !used[k] && lines[j].Translation == "" {
+			lines[j].Translation = trans[k].Text
+			used[k] = true
 		}
 	}
 	return lines
@@ -158,8 +176,9 @@ func Build(lrc, translation, yrc string) []Line {
 
 // KeepTranslations gives the lines of more, word-timed lyrics from
 // elsewhere, the translations of from, NetEase's, if it has any: each goes
-// to the line of more nearest its time, in place of more's own (Kugou's
-// are often a machine's). Without any in from, more keeps its own.
+// to the line of more of the same words, else the nearest its time, the
+// sources' offset taken off (align), in place of more's own (Kugou's are
+// often a machine's). Without any in from, more keeps its own.
 func KeepTranslations(more, from []Line) []Line {
 	has := false
 	for _, f := range from {
@@ -171,11 +190,9 @@ func KeepTranslations(more, from []Line) []Line {
 	for i := range more {
 		more[i].Translation = ""
 	}
-	for _, f := range from {
-		if f.Translation == "" {
-			continue
-		}
-		if best := nearest(more, f.At); best >= 0 && more[best].Translation == "" {
+	pair, _, _ := align(more, from)
+	for i, f := range from {
+		if best := pair[i]; f.Translation != "" && best >= 0 && more[best].Translation == "" {
 			more[best].Translation = f.Translation
 		}
 	}
@@ -183,13 +200,14 @@ func KeepTranslations(more, from []Line) []Line {
 }
 
 // KeepRoman gives the lines of more the romanizations of from, each to the
-// line nearest its time, where more has none of its own.
+// line paired with it as translations are, where more has none of its own.
 func KeepRoman(more, from []Line) []Line {
-	for _, f := range from {
+	pair, _, _ := align(more, from)
+	for i, f := range from {
 		if f.Roman == "" {
 			continue
 		}
-		if best := nearest(more, f.At); best >= 0 && more[best].Roman == "" {
+		if best := pair[i]; best >= 0 && more[best].Roman == "" {
 			more[best].Roman = f.Roman
 		}
 	}

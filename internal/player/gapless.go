@@ -158,7 +158,9 @@ func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
 			show(lines, again)
 		}
 		if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
-			if more := MoreWords(t); len(more) > 0 {
+			// Lyrics found of another song or version are left out:
+			// their words and NetEase's translations would not agree (#221).
+			if more := MoreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
 				show(lyrics.KeepTranslations(more, lines), true)
 			}
 		}
