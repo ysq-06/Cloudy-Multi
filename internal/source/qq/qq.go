@@ -90,10 +90,11 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 		} `json:"req"`
 	}
 
-	// 2001 是服务端的短时限流：退避一次再问，别让聚合搜索静默丢掉整个源。
+	// 2001 是服务端按 IP 的限流，冷却通常比一次退避长：
+	// 退避两次（约 1.5s + 3s），尽量在用户这一次搜索里等到恢复。
 	var out searchReply
 	const rateLimited = 2001
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, strings.NewReader(string(raw)))
 		if err != nil {
 			return nil, err
@@ -120,11 +121,11 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 		if err := json.Unmarshal(data, &out); err != nil {
 			return nil, fmt.Errorf("qq: 搜索结果解析失败: %w", err)
 		}
-		if out.Req.Code == rateLimited && attempt == 0 {
+		if out.Req.Code == rateLimited && attempt < 2 {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(searchRetryDelay):
+			case <-time.After(searchRetryDelay * time.Duration(1<<attempt)):
 			}
 			continue
 		}

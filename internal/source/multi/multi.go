@@ -132,13 +132,16 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	}
 	merged := ncm.SearchResult{Songs: b.interleave(perSource)}
 	merged.Total = len(merged.Songs)
-	// 存一份副本：调用方往结果里追加时不能改到缓存里的底层数组。
-	b.mu.Lock()
-	b.searchCache[query] = cachedSearch{
-		at:     time.Now(),
-		result: ncm.SearchResult{Songs: append([]ncm.Track(nil), merged.Songs...), Total: merged.Total},
+	// 只在所有源都成功时缓存。把「QQ 被限流时的单源结果」缓存 5 分钟，
+	// 等于让界面在冷却结束后依然看不到 QQ，这正是聚合最不能接受的。
+	if len(errs) == 0 {
+		b.mu.Lock()
+		b.searchCache[query] = cachedSearch{
+			at:     time.Now(),
+			result: ncm.SearchResult{Songs: append([]ncm.Track(nil), merged.Songs...), Total: merged.Total},
+		}
+		b.mu.Unlock()
 	}
-	b.mu.Unlock()
 	return merged, nil
 }
 

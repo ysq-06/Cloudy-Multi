@@ -131,6 +131,21 @@ func TestSearchCachesFirstPage(t *testing.T) {
 	}
 }
 
+// 部分源失败时不能把降级结果缓存起来，否则冷却结束后界面还是看不到它（REQ-022 AC-3）。
+func TestSearchDoesNotCachePartialFailure(t *testing.T) {
+	a := cloudy()
+	b := New(a, &fakeProvider{name: "qq", err: errors.New("code 2001")})
+	if _, err := b.SearchPage("晴天", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SearchPage("晴天", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if a.calls != 2 {
+		t.Fatalf("部分失败时不应缓存，成功的源应被请求两次，得到 %d", a.calls)
+	}
+}
+
 // 一个源失败不影响另一个（QQ 常有 2001 限流）。
 func TestSearchToleratesOneFailure(t *testing.T) {
 	bad := &fakeProvider{name: "qq", err: errors.New("code 2001")}
