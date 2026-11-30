@@ -917,6 +917,7 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 			}
 		})
 		a.outputRow(c, k.row)
+		a.exclusiveRow(k)
 	})
 	k.group("播放方式", func() {
 		k.row("单击歌曲时", "替换列表：播放这首歌所在的整个列表；插播：这首歌插到正在播放的歌后面马上播放，原来的列表不变。搜索结果里的歌总是插播，页头的「播放全部」总是替换列表", func() {

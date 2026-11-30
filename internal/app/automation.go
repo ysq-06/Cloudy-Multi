@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/audio"
 
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/recognition"
@@ -182,6 +183,19 @@ type automationState struct {
 	QueueCount      int                `json:"queue_count"`
 	PlaybackError   string             `json:"playback_error,omitempty"`
 	Windows         []automationWindow `json:"windows"`
+	// Output is the format the audio output plays in while it is open.
+	Output *automationOutput `json:"output,omitempty"`
+}
+
+// automationOutput is the audio output's format: exclusive with the
+// device to itself, else shared, with why where exclusive was asked for.
+type automationOutput struct {
+	Rate      int    `json:"rate"`
+	Bits      int    `json:"bits"`
+	Float     bool   `json:"float,omitempty"`
+	Channels  int    `json:"channels"`
+	Exclusive bool   `json:"exclusive"`
+	Shared    string `json:"shared,omitempty"`
 }
 
 var automationPages = [...]string{
@@ -448,6 +462,12 @@ func (a *app) automationState() automationState {
 	}
 	if a.profile != nil {
 		out.User, out.UserID = a.profile.Nickname, a.profile.UserID
+	}
+	if f, open := audio.OutputFormat(); open {
+		out.Output = &automationOutput{Rate: f.Rate, Bits: f.Bits, Float: f.Float, Channels: f.Channels, Exclusive: f.Exclusive}
+		if f.Shared != nil {
+			out.Output.Shared = f.Shared.Error()
+		}
 	}
 	describe := func(tr netease.Track) automationTrack {
 		var artists []string

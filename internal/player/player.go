@@ -517,6 +517,15 @@ func (p *Player) Err() string { return p.err }
 // Stream returns what the current track streams, once loaded, or nil.
 func (p *Player) Stream() *netease.Stream { return p.info }
 
+// SampleRate returns the rate the current track decodes at, once loaded,
+// or 0.
+func (p *Player) SampleRate() int {
+	if p.stream == nil {
+		return 0
+	}
+	return p.stream.SampleRate()
+}
+
 func (p *Player) Shuffle() bool      { return p.shuffle }
 func (p *Player) Repeat() RepeatMode { return p.repeat }
 
@@ -737,6 +746,10 @@ func (p *Player) Seek(t time.Duration) {
 	p.sync()
 }
 
+// FullVolume is the least volume shown as 100%, rounded: from it the
+// player plays at full volume.
+const FullVolume = 0.995
+
 func (p *Player) SetVolume(v float64) {
 	p.volume = v
 	p.applyGain()
@@ -745,7 +758,13 @@ func (p *Player) SetVolume(v float64) {
 // applyGain sets the volume of what plays: the listener's, which the ear
 // hears in powers, and the track's gain, if normalizing.
 func (p *Player) applyGain() {
-	g := p.volume * p.volume
+	v := p.volume
+	if v >= FullVolume {
+		// Shown as 100%, it is: a gain of 1 exactly, which an output with
+		// the device to itself hands it sample for sample.
+		v = 1
+	}
+	g := v * v
 	if p.Normalize != nil && p.Normalize() {
 		g *= p.gain
 	}
@@ -1092,7 +1111,13 @@ func (p *Player) opened(gen int, t netease.Track, info *netease.Stream, s stream
 	p.gain = p.startGain(gen, t, info, s)
 	p.stretcher = newStretch(checked, p.speedOf(&t))
 	p.curSpeed = p.stretcher.speed
-	p.out = audio.NewPlayer(newShaper(p.stretcher, &p.fx, &p.fxGlide))
+	shaped := newShaper(p.stretcher, &p.fx, &p.fxGlide)
+	// An output that has its device to itself plays at the track's rate,
+	// opening again where it changes: one crossfading from another opens
+	// again too, its overlap dipping for a moment, rather than play a
+	// track of a higher rate below it. A shared output ignores it.
+	audio.SetRate(shaped.SampleRate())
+	p.out = audio.NewPlayer(shaped)
 	// From its middle, as a session picked up again, it fades in, as it
 	// does fading into another.
 	level := 1.0

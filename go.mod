@@ -31,4 +31,4 @@ require (
 	golang.org/x/net v0.59.0 // indirect
 )
 
-replace github.com/egoist/mygo => github.com/nya-owo/mygo v0.7.1-0.20261130172128-e01952fdf143
+replace github.com/egoist/mygo => github.com/nya-owo/mygo v0.7.1-0.20261130174118-942a1cd46ed8
