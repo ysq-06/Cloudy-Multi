@@ -361,3 +361,21 @@ const (
 	// lyricToolsAll: their times and what shows under each line too.
 	lyricToolsAll
 )
+
+// seekStep is how far ← and → move on Now Playing.
+const seekStep = 5 * time.Second
+
+// seekBy moves playback by d, within the song: back before its start is
+// its start, and on past its end stops short of it, which would end the
+// song as the keys are held.
+func (a *app) seekBy(d time.Duration) {
+	if a.pl.Current() == nil {
+		return
+	}
+	dur := a.pl.Duration()
+	to := max(a.pl.Position()+d, 0)
+	if dur > 0 {
+		to = min(to, max(dur-time.Second, 0))
+	}
+	a.pl.Seek(to)
+}
