@@ -1311,7 +1311,7 @@ func (p *Player) finish(s *checkedStream) {
 	// A complete download whose real audio is slightly shorter than NetEase's
 	// metadata duration (common on edits/remasters and cloud drive files)
 	// finished naturally; a truly cut-off or zero-byte stream still retries.
-	wholeComplete := s.whole() && (p.cloudSong() || (s.hasBytes() && p.out.Position() > 0 && gap <= 15*time.Second))
+	wholeComplete := (s.whole() || s.endFetched()) && (p.cloudSong() || (s.hasBytes() && p.out.Position() > 0 && gap <= 15*time.Second))
 	if err == nil && gap > 2*time.Second && !wholeComplete {
 		err = errors.New("歌曲音频不完整，请重新加载")
 	}

@@ -541,6 +541,14 @@ func (d *download) avail(off int64) int64 {
 	return 0
 }
 
+// pastEnd reports whether off is at or past the song's end, as the
+// connection ahead found it: a reader there has all it will get, without
+// waiting for the head to bring in what lies before (#123). Its caller
+// holds the lock.
+func (d *download) pastEnd(off int64) bool {
+	return d.ahead != nil && d.ahead.ended && off >= d.a1
+}
+
 // jump has a connection of its own fetch the song from off on, if that
 // is far past what is in and no connection ahead is about to get there:
 // the listener jumped ahead in a song still coming in, and hears it from
@@ -575,7 +583,7 @@ func (d *download) waitAt(off, n int64) bool {
 	d = d.root()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for d.avail(off) < n && !d.done && view.errContext() == nil {
+	for d.avail(off) < n && !d.done && !d.pastEnd(off+d.avail(off)) && view.errContext() == nil {
 		if view.parent == nil {
 			d.jump(off)
 		}
@@ -833,7 +841,7 @@ func (r *downloadReader) Read(p []byte) (int, error) {
 	starved := false
 	playing := r.rebuffer && r.d.parent == nil
 	hurried := d.hurried
-	for d.avail(r.pos) <= 0 && !d.done && r.d.errContext() == nil {
+	for d.avail(r.pos) <= 0 && !d.done && !d.pastEnd(r.pos) && r.d.errContext() == nil {
 		if !starved && playing {
 			d.waiting = time.Now()
 			defer func() { d.waiting = time.Time{} }()
@@ -847,7 +855,7 @@ func (r *downloadReader) Read(p []byte) (int, error) {
 		}
 		d.cond.Wait()
 	}
-	if starved && playing && !d.done && r.d.errContext() == nil {
+	if starved && playing && !d.done && !d.pastEnd(r.pos+d.avail(r.pos)) && r.d.errContext() == nil {
 		want, longest := int64(rebufferBytes), rebufferMaxWait
 		if d.cushion > 0 {
 			want = max(want, int64(d.need()*d.cushion.Seconds()))
@@ -869,7 +877,7 @@ func (r *downloadReader) Read(p []byte) (int, error) {
 				}
 				d.mu.Unlock()
 			})
-			for d.avail(r.pos) < want && !d.done && r.d.errContext() == nil && !timedOut && hurried == d.hurried {
+			for d.avail(r.pos) < want && !d.done && !d.pastEnd(r.pos+d.avail(r.pos)) && r.d.errContext() == nil && !timedOut && hurried == d.hurried {
 				d.cond.Wait()
 			}
 			doneWait = true
@@ -1065,6 +1073,20 @@ func (s *checkedStream) whole() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.done && d.err == nil && (d.size <= 0 || d.n >= d.size)
+}
+
+// endFetched reports whether a connection ahead brought in the song up to
+// its end, so that a stream which reached it there played to the end,
+// though the head is still on its way (#123).
+func (s *checkedStream) endFetched() bool {
+	dl, _ := s.source()
+	if dl == nil {
+		return false
+	}
+	d := dl.root()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.ahead != nil && d.ahead.ended
 }
 
 // hasBytes reports whether the underlying download received any audio bytes.
