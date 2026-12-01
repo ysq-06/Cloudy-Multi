@@ -5,6 +5,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -218,9 +219,13 @@ func (a *app) deskScrollColumn(c *ui.Context, m deskMain, chars []rune, colors [
 		return col.Alpha(float32(col.A) / 255 * fade(i))
 	}
 	wide := m.size * deskStep
+	// Slid by whole pixels: each character stands on its own, and slid by
+	// a fraction, each came to the next pixel at a moment of its own, the
+	// characters jittering against one another as the line slid slowly.
+	shift := deskSnap(off, a.deskPixel(c))
 	box := ui.Box(c.Key("main")).Width(wide).Height(room).Shrink(0).ClipY().PassThrough()
 	box.Children(func() {
-		ui.Box(c.Key("slide")).Absolute().Left(0).Top(-off).Width(wide).Height(tall).PassThrough().Children(func() {
+		ui.Box(c.Key("slide")).Absolute().Left(0).Top(-shift).Width(wide).Height(tall).PassThrough().Children(func() {
 			// Where each piece stands, slid, for those flying (deskStood).
 			a.deskColumn(c, 0, pieces, color, m.size, 800, look, true, fade)
 		})
@@ -307,4 +312,26 @@ func softClamp(x, hi, d float32) float32 {
 		return hi - (hi+d-x)*(hi+d-x)/(4*d)
 	}
 	return hi
+}
+
+// deskPixel is how many of the screen's pixels a DIP of the lyrics' window
+// takes, 1 where it is not known.
+func (a *app) deskPixel(c *ui.Context) float32 {
+	if a.deskWin == nil || !mygo.App.IsReady() {
+		return 1
+	}
+	b := a.deskWin.Bounds()
+	f := mygo.Screen.DisplayNearestPoint(mygo.Point{X: b.X + b.Width/2, Y: b.Y + b.Height/2}).ScaleFactor
+	if f <= 0 {
+		f = 1
+	}
+	return float32(f) * max(c.Zoom(), 0.01)
+}
+
+// deskSnap is v on the nearest whole pixel, of scale pixels a DIP.
+func deskSnap(v, scale float32) float32 {
+	if scale <= 0 {
+		return v
+	}
+	return float32(math.Round(float64(v*scale))) / scale
 }

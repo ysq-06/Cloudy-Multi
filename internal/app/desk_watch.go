@@ -32,13 +32,18 @@ type deskState struct {
 	// toolsAt is the tools' capsule over unlocked lyrics, in the window,
 	// over whether the pointer is over the lyrics, which shows it; through
 	// that the window lets the pointer through, being away from both.
-	toolsAt  ui.Rect
-	moves    int // the listener's moves of the window, for deskSettleSoon
-	over     bool
-	through  bool
-	moreWin  *mygo.Window
-	moreShut time.Time
-	more     deskMore
+	toolsAt ui.Rect
+	// place is where the tools are (desk_edge.go); turnShift is how much
+	// lower than DeskY the window goes as the lyrics turn.
+	place     deskPlace
+	turnShift int
+	drag      deskDrag // the lyrics dragged by the pointer (deskDraggable)
+	moves     int      // the listener's moves of the window, for deskSettleSoon
+	over      bool
+	through   bool
+	moreWin   *mygo.Window
+	moreShut  time.Time
+	more      deskMore
 }
 
 // watchDesk follows, while the desktop lyrics are open, the pointer over
@@ -142,8 +147,11 @@ func (a *app) showDeskUnlock(on bool) {
 		return
 	}
 	b := a.deskWin.Bounds()
-	x := b.X + b.Width/2 - deskUnlockSize/2
-	y := b.Y + deskToolsRoom - 20 - deskUnlockSize/2
+	t := a.deskToolsNow()
+	x, y := b.X+int(t.X+t.W/2)-deskUnlockSize/2, b.Y+int(t.Y+t.H/2)-deskUnlockSize/2
+	if a.desk.vertical {
+		y = b.Y + int(t.Y) + 15 - deskUnlockSize/2 // by the first of them
+	}
 	if u == nil {
 		u = a.floatWindow(" 解锁桌面歌词", x, y, deskUnlockSize, deskUnlockSize, a.deskUnlockView, func() {
 			a.showDeskUnlock(false)
