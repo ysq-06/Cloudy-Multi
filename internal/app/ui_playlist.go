@@ -339,6 +339,10 @@ func (a *app) playPicked(tracks []netease.Track, i int) {
 		a.pl.PlayNow(tracks[i])
 		return
 	}
+	if a.heartPick(&tracks[i]) {
+		a.heartFrom(tracks[i])
+		return
+	}
 	a.pl.PlayQueue(tracks, i)
 }
 
