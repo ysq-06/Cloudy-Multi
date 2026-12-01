@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
@@ -144,7 +145,7 @@ func (a *app) setLikedAll(tracks []netease.Track, like bool) {
 	a.toast = fmt.Sprintf(doing, len(ids))
 	gen, ends := a.accountGen, a.loginEnds()
 	go func() {
-		failed := 0
+		failed, reason := 0, ""
 		for i, id := range ids {
 			// Another account's hearts are not to change.
 			select {
@@ -154,6 +155,7 @@ func (a *app) setLikedAll(tracks []netease.Track, like bool) {
 			}
 			if err := likeSong(id, like); err != nil {
 				failed++
+				reason = cmp.Or(netease.Reason(err), reason)
 				a.post(func() {
 					if gen == a.accountGen {
 						if a.likeEdits[id] == nil && a.liked[id] == like {
@@ -183,6 +185,8 @@ func (a *app) setLikedAll(tracks []netease.Track, like bool) {
 			a.likeBatches--
 			if failed == 0 {
 				a.toast = fmt.Sprintf(done, len(ids))
+			} else if reason != "" {
+				a.toast = fmt.Sprintf("操作完成，%d 首失败：%s", failed, reason)
 			} else {
 				a.toast = fmt.Sprintf("操作完成，%d 首失败", failed)
 			}

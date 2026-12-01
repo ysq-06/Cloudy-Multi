@@ -267,7 +267,7 @@ func (a *app) likeAnswered(gen int, id int64, like bool, err error) {
 	if e == nil {
 		if err != nil {
 			a.setLiked(id, !like)
-			a.toast = "操作失败，请稍后再试"
+			a.toast = likeFailed(err, "操作失败，请稍后再试")
 		}
 		return
 	}
@@ -279,7 +279,7 @@ func (a *app) likeAnswered(gen int, id int64, like bool, err error) {
 	} else if e.desired == like {
 		e.desired = e.confirmed
 		a.applyLike(e, e.confirmed)
-		a.say("like", "操作失败，已恢复原状态，请稍后重试")
+		a.say("like", likeFailed(err, "操作失败，已恢复原状态，请稍后重试"))
 	}
 	if err != nil {
 		a.likeNext = time.Now().Add(2 * time.Second)
@@ -288,6 +288,16 @@ func (a *app) likeAnswered(gen int, id int64, like bool, err error) {
 	if len(a.likeEdits) == 0 && a.route.page == pagePlaylist && a.playlists[a.route.id] == nil {
 		a.loadPlaylist(a.route.id, false)
 	}
+}
+
+// likeFailed is what a heart NetEase refused says: its reason when it gives
+// one, as the liked songs being full (#234), which "try again later" would
+// only mislead about; otherwise fallback.
+func likeFailed(err error, fallback string) string {
+	if r := netease.Reason(err); r != "" {
+		return "操作失败：" + r
+	}
+	return fallback
 }
 
 // programLikeAnswered applies a reply only to the login that requested it.

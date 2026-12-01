@@ -44,7 +44,10 @@ func TestLibraryWritesGoToWeapi(t *testing.T) {
 	}{
 		{"like", func() error { return Like(1, true) }, []string{"200"}, like, func(err error) bool { return err == nil }},
 		{"unlike", func() error { return Like(1, false) }, []string{"200"}, like, func(err error) bool { return err == nil }},
-		{"like refused", func() error { return Like(1, true) }, []string{"-460"}, like, func(err error) bool { return err != nil }},
+		{"like refused", func() error { return Like(1, true) }, []string{"-460"}, like, func(err error) bool { return err != nil && Reason(err) == "" }},
+		// #234: the liked songs full say so, not "try again later".
+		{"like full", func() error { return Like(1, true) }, []string{`400,"msg":"歌单已满"`}, like, func(err error) bool { return Reason(err) == "歌单已满" }},
+		{"like refused, message", func() error { return Like(1, true) }, []string{`524,"message":"当前环境异常"`}, like, func(err error) bool { return Reason(err) == "当前环境异常" }},
 		{"add", func() error { return AddToPlaylist(9, 1, 2) }, []string{"200"}, tracks, func(err error) bool { return err == nil }},
 		{"add taken the second time", func() error { return AddToPlaylist(9, 1, 2) }, []string{"512", "200"}, tracks, func(err error) bool { return err == nil }},
 		{"add again", func() error { return AddToPlaylist(9, 1) }, []string{"502"}, tracks, func(err error) bool { return errors.Is(err, ErrInPlaylist) }},

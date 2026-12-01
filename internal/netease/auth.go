@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 )
@@ -452,10 +454,13 @@ func likeRequest(id int64, like bool) (path string, data map[string]any) {
 }
 
 // Like likes a song, adding it to the listener's liked songs, or unlikes it.
+// A refusal is a *RefusedError, with NetEase's reason when it gives one: the
+// liked songs full (#234), or a song of the cloud drive it won't take (#183).
 func Like(id int64, like bool) error {
 	var res struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
+		Code    int    `json:"code"`
+		Msg     string `json:"msg"`
+		Message string `json:"message"`
 	}
 	// The liked songs are a playlist too.
 	playlistEdits.Lock()
@@ -464,9 +469,36 @@ func Like(id int64, like bool) error {
 	if err := weapiPost(path, data, &res); err != nil {
 		return err
 	}
-	DiagNote("LIKE song %d %t: code %d", id, like, res.Code)
+	msg := cmp.Or(res.Msg, res.Message)
+	DiagNote("LIKE song %d %t: code %d %q", id, like, res.Code, msg)
 	if res.Code != 200 {
-		return fmt.Errorf("netease: like: code %d %s", res.Code, res.Msg)
+		return &RefusedError{Op: "like", Code: res.Code, Msg: msg}
 	}
 	return nil
+}
+
+// RefusedError is NetEase turning a request down, with the reason it gave.
+type RefusedError struct {
+	Op   string
+	Code int
+	Msg  string
+}
+
+func (e *RefusedError) Error() string {
+	return fmt.Sprintf("netease: %s: code %d %s", e.Op, e.Code, e.Msg)
+}
+
+// Reason returns the reason NetEase gave for refusing err, in its own words
+// for the listener, or "" if it gave none.
+func Reason(err error) string {
+	var r *RefusedError
+	if !errors.As(err, &r) {
+		return ""
+	}
+	msg := strings.TrimSpace(r.Msg)
+	// A reason is a short sentence; anything else is no message for anyone.
+	if utf8.RuneCountInString(msg) > 40 || strings.ContainsAny(msg, "{}<>") {
+		return ""
+	}
+	return msg
 }

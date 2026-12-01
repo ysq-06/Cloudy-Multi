@@ -78,6 +78,28 @@ func TestLikeFailureDoesNotLockFurtherActions(t *testing.T) {
 	}
 }
 
+// #234: a heart NetEase refuses with a reason, as the liked songs being full,
+// says that reason rather than "try again later"; one without says that still.
+func TestLikeRefusalSaysWhy(t *testing.T) {
+	old := likeSong
+	likeSong = func(int64, bool) error { return nil }
+	defer func() { likeSong = old }()
+	a, pl := likedTestPage()
+	tr := pl.Tracks[10]
+	delete(a.liked, tr.ID)
+	a.toggleLike(&tr)
+	a.likeAnswered(a.accountGen, tr.ID, true, &netease.RefusedError{Op: "like", Code: 400, Msg: "歌单已满"})
+	if a.liked[tr.ID] || a.toast != "操作失败：歌单已满" {
+		t.Fatalf("liked %t, toast %q", a.liked[tr.ID], a.toast)
+	}
+	a.likeEdits = nil
+	a.toggleLike(&tr)
+	a.likeAnswered(a.accountGen, tr.ID, true, errors.New("timeout"))
+	if a.toast != "操作失败，已恢复原状态，请稍后重试" {
+		t.Fatalf("toast %q", a.toast)
+	}
+}
+
 // A cancelled timer must not send through a new edit, and different songs share the request interval.
 func TestLikeRequestOwnershipAndSpacing(t *testing.T) {
 	old := likeSong
