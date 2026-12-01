@@ -901,7 +901,7 @@ func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolS
 		scroll.Effect(scrollEdgeFade{depth: 72, top: easeRange(a.lyricScroll.Y, 0, 16), bottom: 1})
 	}
 	st := linesStyle{size: 30 * a.lyricScale() * npLyricGrow(a.more.npPaneW), weight: 800, lineHeight: 1.25, shift: shift,
-		edges: !a.settings.LyricPerspective}
+		edges: !a.settings.LyricPerspective, scrolled: a.lyricScroll.Y - beforeY}
 	if a.settings.LyricPerspective {
 		st.tilt = 2 * clamp01(float32(a.settings.LyricTilt))
 		if a.motion != motionOff {
@@ -941,13 +941,29 @@ type linesStyle struct {
 	blur       bool    // the lines other than the one sung are blurred
 	blurLevel  float32 // how much, 0 to 1, 0.5 as designed
 	edges      bool    // lines fade as they near the pane's top and foot
-	arcY       float32 // arc center in the previous layout's coordinates
-	arcInset   float32 // horizontal room reserved for the arc's rightmost point
-	arcRadius  float32
-	tilt       float32 // 1 preserves the original arc, 0 uses the flat layout
-	bounce     float32 // the strength of the automatic scroll's overshoot
-	quiet      bool
-	shift      time.Duration // how early they run, as a line clicked seeks
+	// scrolled is how far the offset moved since the lines were laid out
+	// last, which their bounds are of: the frame the glide jumps to the
+	// next line, they show that much higher than they were laid out.
+	scrolled  float32
+	arcY      float32 // arc center in the previous layout's coordinates
+	arcInset  float32 // horizontal room reserved for the arc's rightmost point
+	arcRadius float32
+	tilt      float32 // 1 preserves the original arc, 0 uses the flat layout
+	bounce    float32 // the strength of the automatic scroll's overshoot
+	quiet     bool
+	shift     time.Duration // how early they run, as a line clicked seeks
+}
+
+// lineEdge is how much of a line shows by the lyrics pane's top and foot,
+// view: b is where it was laid out last, scrolled how far the offset has
+// moved since, and lag how far the glide holds it back. The frame the glide
+// jumps to the next line, the offset moves a line on and lag holds the lines
+// back as far: they show where they were. Faded by where they were laid out,
+// held back by lag alone, they faded as a line lower, and the line gone out
+// at the top showed for that frame, a flash at the lyrics' top (#202).
+func lineEdge(b, view ui.Rect, scrolled, lag float32) float32 {
+	mid := b.Y + b.H/2 - scrolled - lag - view.Y
+	return min(easeRange(mid, 0, npLyricEdge), easeRange(view.H-mid, 0, npLyricEdge))
 }
 
 // timedLines fills scroll with lines that follow the track playing at
@@ -984,10 +1000,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 					alpha *= quietFaded
 				}
 				if b := line.LayoutBounds(); st.edges && view.H > 0 && b.H > 0 {
-					// Where it is in the pane, as it shows, held back by lag.
-					mid := b.Y + b.H/2 - lag - view.Y
-					edge := min(easeRange(mid, 0, npLyricEdge), easeRange(view.H-mid, 0, npLyricEdge))
-					if edge < 1 {
+					if edge := lineEdge(b, view, st.scrolled, lag); edge < 1 {
 						line.Opacity(edge)
 					}
 				}
