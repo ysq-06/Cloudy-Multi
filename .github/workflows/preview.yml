@@ -1,7 +1,7 @@
-# Once a day, publishes a preview of the next release when main changed the
-# app since the last one: for the listeners who chose 预览版 in 设置 → 关于 →
-# 更新, whose Cloudy updates to it (internal/app/channel.go). Windows only.
-# Also started by hand.
+# Publishes a preview of the next release, started by hand when the owner
+# says so: for the listeners who chose 预览版 in 设置 → 关于 → 更新, whose
+# Cloudy updates to it (internal/app/channel.go). Windows only. It went out
+# by itself once a day until 1.4.5-preview.5, when the owner stopped that.
 #
 # It is of the newest commit of main whose tests passed. Its version is of
 # the release it leads to, in NEXT_VERSION: 1.4.5-preview.7 before 1.4.5,
@@ -13,14 +13,17 @@
 name: Preview
 
 on:
-  schedule:
-    # Midnight in Beijing. GitHub starts it later, by some minutes to an
-    # hour or so, more at the hour itself.
-    - cron: "3 16 * * *"
   workflow_dispatch:
     inputs:
       notes:
         description: 想让大家重点试什么（可以不填，会写在更新内容最前面）
+        required: false
+      replace:
+        description: 用上面填的内容作为完整的更新说明（Markdown），不再列出提交标题
+        type: boolean
+        default: false
+      commit:
+        description: 要发布的提交（可以不填，默认是 main 上最新一个测试通过的；填了必须在 main 上、测试通过过）
         required: false
 
 permissions:
@@ -43,9 +46,28 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Find the newest commit whose tests passed
+        env:
+          ASKED_COMMIT: ${{ inputs.commit }}
         run: |
-          sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --branch main --event push \
-            --status success --limit 1 --json headSha -q '.[0].headSha')
+          if [ -n "$ASKED_COMMIT" ]; then
+            # A commit the owner chose, as to leave out what came after it:
+            # one of main's, whose tests passed.
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ASKED_COMMIT" -q .sha)
+            on=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" -q .status)
+            if [ "$on" != ahead ] && [ "$on" != identical ]; then
+              echo "::error::$ASKED_COMMIT is not on main"
+              exit 1
+            fi
+            passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --commit "$sha" \
+              --status success --limit 1 --json headSha -q '.[0].headSha')
+            if [ "$passed" != "$sha" ]; then
+              echo "::error::the tests of $ASKED_COMMIT have not passed"
+              exit 1
+            fi
+          else
+            sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --branch main --event push \
+              --status success --limit 1 --json headSha -q '.[0].headSha')
+          fi
           test -n "$sha"
           echo "SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
@@ -56,12 +78,18 @@ jobs:
       - name: Say what changed
         env:
           ASKED: ${{ inputs.notes }}
+          REPLACE: ${{ inputs.replace }}
         run: |
           from=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --match 'preview-[0-9]*' "$SHA")
           echo "Since $from"
           scripts/preview-notes.sh "$from" "$SHA" | tee "$RUNNER_TEMP/changes.md"
-          if [ -n "$ASKED" ]; then printf -- '- %s\n' "$ASKED"; fi > "$RUNNER_TEMP/notes.md"
-          cat "$RUNNER_TEMP/changes.md" >> "$RUNNER_TEMP/notes.md"
+          if [ "$REPLACE" = true ] && [ -n "$ASKED" ]; then
+            # The owner's notes, whole, in place of the titles.
+            printf '%s\n' "$ASKED" > "$RUNNER_TEMP/notes.md"
+          else
+            if [ -n "$ASKED" ]; then printf -- '- %s\n' "$ASKED"; fi > "$RUNNER_TEMP/notes.md"
+            cat "$RUNNER_TEMP/changes.md" >> "$RUNNER_TEMP/notes.md"
+          fi
           if [ ! -s "$RUNNER_TEMP/changes.md" ]; then
             echo "The app did not change since $from." >> "$GITHUB_STEP_SUMMARY"
             # Asked for by hand, as to try the updates, it goes out anyway.
