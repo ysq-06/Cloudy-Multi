@@ -187,6 +187,7 @@ type app struct {
 	scrolled   route // the page trackList and pageScroll are of
 
 	mineCollapsed, savedCollapsed bool
+	mineSidebar                   mineSidebar
 	albumsCollapsed               bool
 	mineView                      mineView // the search on the listener's page, and the kinds opened on it
 

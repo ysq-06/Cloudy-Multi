@@ -1,12 +1,172 @@
 package app
 
 import (
+	"encoding/json"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
 )
+
+// Expanding the sidebar keeps the page in place and the left button still opens the full page.
+func TestSidebarPlaylistExpand(t *testing.T) {
+	a := mineApp(t, 12)
+	a.motion = motionOff
+	tt := ui.NewTester(a.view, 1200, 1200)
+	tt.Frame()
+	before := a.route
+	left, leftOK := tt.Find("查看全部 12 个")
+	right, rightOK := tt.Find("向下展开 12 个")
+	if !leftOK || !rightOK || left.Y != right.Y || left.X+left.W > right.X || left.W != right.W {
+		t.Fatalf("expected two equal buttons on one row, got %v and %v", left, right)
+	}
+	if err := tt.Click("向下展开 12 个"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.route != before || !tt.HasText("歌单 12") {
+		t.Fatal("expanding the sidebar changed the page or left playlists hidden")
+	}
+	if err := tt.Click("收起"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.route != before || tt.HasText("歌单 12") {
+		t.Fatal("collapsing the sidebar changed the page or left extra playlists visible")
+	}
+	if err := tt.Click("查看全部 12 个"); err != nil {
+		t.Fatal(err)
+	}
+	if a.route != (route{page: pageUser, id: 1}) || !a.mineView.open[mineMade] {
+		t.Fatalf("left button opened %+v, want the complete playlist page", a.route)
+	}
+}
+
+// A drag can bring a formerly hidden playlist to the top without disturbing liked songs or the main page order.
+func TestSidebarPlaylistDragKeepsOrder(t *testing.T) {
+	a := mineApp(t, 12)
+	a.motion = motionOff
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	tt := ui.NewTester(a.view, 1200, 1200)
+	if err := tt.Click("向下展开 12 个"); err != nil {
+		t.Fatal(err)
+	}
+	from, found := tt.Find("拖动排序 歌单 10")
+	liked, pinned := tt.Find("我喜欢的音乐")
+	if !found || !pinned {
+		t.Fatalf("playlist grip or liked songs unavailable: %v, %v", found, pinned)
+	}
+	before := a.route
+	x, startY, endY := from.X+from.W/2, from.Y+from.H/2, liked.Y+liked.H/2
+	tt.Press(x, startY)
+	tt.Move(x, endY)
+	tt.Frame()
+	tt.Release(x, endY)
+	tt.Frame()
+	want := []int64{100, 109, 101, 102, 103, 104, 105, 106, 107, 108, 110, 111}
+	if got := playlistIDs(a.orderedMine(a.mine)); !slices.Equal(got, want) || a.route != before {
+		t.Fatalf("drag left order %v and route %+v", got, a.route)
+	}
+	if !slices.Equal(playlistIDs(a.mine), playlistIDs(madePlaylists(12))) {
+		t.Fatal("the drag changed the main page's source order")
+	}
+	b, err := os.ReadFile(a.settings.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := defaultSettings()
+	if err := json.Unmarshal(b, &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reloaded.SidebarPlaylistOrder[a.profile.UserID], want) {
+		t.Fatal("the new order was not saved for this account")
+	}
+	a.profile = &netease.Profile{UserID: 2}
+	if !slices.Equal(playlistIDs(a.orderedMine(a.mine)), playlistIDs(a.mine)) {
+		t.Fatal("another account inherited the playlist order")
+	}
+}
+
+// Holding a drag at the bottom edge scrolls far enough to reach playlists initially off screen.
+func TestSidebarPlaylistDragScrolls(t *testing.T) {
+	a := mineApp(t, 28)
+	a.settings.SidebarAll = true
+	a.motion = motionOff
+	var viewport ui.Rect
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.view(c)
+		viewport = a.navScroll.Bounds(c)
+	}, 1100, 760)
+	tt.Frame()
+	handle, ok := tt.Find("拖动排序 歌单 2")
+	if !ok || handle.Y+handle.H > viewport.Y+viewport.H {
+		t.Fatalf("first movable playlist is outside %v: %v", viewport, handle)
+	}
+	x, start, edge := handle.X+handle.W/2, handle.Y+handle.H/2, viewport.Y+viewport.H-5
+	tt.Press(x, start)
+	tt.Move(x, edge)
+	tt.Frame()
+	for range 100 {
+		tt.Advance(16 * time.Millisecond)
+		last, found := tt.Find("拖动排序 歌单 28")
+		if found && last.Y+last.H/2 <= edge {
+			break
+		}
+	}
+	tt.Release(x, edge)
+	tt.Frame()
+	if got := playlistIDs(a.orderedMine(a.mine)); got[0] != 100 || got[len(got)-1] != 101 {
+		t.Fatalf("drag did not reach the end of the list, order %v, scroll %v", got, a.navScroll.Y)
+	}
+}
+
+// With NM_FRAMES set, saves the two footer states in light and dark mode.
+func TestSidebarPlaylistFooterFrames(t *testing.T) {
+	dir := os.Getenv("NM_FRAMES")
+	if dir == "" {
+		t.Skip("set NM_FRAMES to a directory to save frames")
+	}
+	for _, theme := range []string{"light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			a := mineApp(t, 10)
+			a.settings.SidebarGlass = false
+			a.settings.SidebarWidth = 275
+			if theme == "dark" {
+				a.settings.SidebarWidth = sidebarWidth
+			}
+			a.motion = motionOff
+			tt := ui.NewTester(a.view, 1100, 1150)
+			tt.SetDark(theme == "dark")
+			save := func(state string) {
+				t.Helper()
+				tt.Advance(time.Second)
+				tt.Frame()
+				img := tt.Image()
+				crop := img.SubImage(image.Rect(0, 0, a.settings.SidebarWidth, img.Bounds().Dy()))
+				f, err := os.Create(filepath.Join(dir, "sidebar-playlists-"+theme+"-"+state+".png"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := png.Encode(f, crop); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save("collapsed")
+			if err := tt.Click("向下展开 10 个"); err != nil {
+				t.Fatal(err)
+			}
+			save("expanded")
+		})
+	}
+}
 
 // Each playlist header hides only its own rows without changing the page
 // or queue, and Enter restores their navigation.

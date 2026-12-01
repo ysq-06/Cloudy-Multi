@@ -679,7 +679,7 @@ func (a *app) settingsHomePage(k *settingsKit) {
 			}
 		})
 		k.row("列出全部歌单", "关闭时每组只列出前 8 个，其余在「我的主页」里", func() {
-			k.toggle("sidebar-all", "侧边栏列出全部歌单", &s.SidebarAll, false, nil)
+			k.toggle("sidebar-all", "侧边栏列出全部歌单", &s.SidebarAll, false, func() { a.mineSidebar.expanded = nil })
 		})
 	})
 }

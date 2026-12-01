@@ -79,6 +79,7 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.trackLayout = trackRowLayout{}
 	a.cancelRadioStart()
 	a.profile = prof
+	a.mineSidebar = mineSidebar{}
 	a.loadMemberships(prof)
 	// Playback picks up where it was left, once the session that lets
 	// the listener play their songs is back.
@@ -509,6 +510,9 @@ func (a *app) menuItem(c *ui.Context, icon *ui.SVG, label, shortcut string) ui.E
 // and a menu to rename them, or else with a menu to unsave them.
 func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist, mine bool, collapsed *bool) {
 	if len(lists) == 0 {
+		if mine {
+			a.mineSidebar.drag = 0
+		}
 		return
 	}
 	p := a.pal
@@ -535,20 +539,24 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist,
 			a.newPlaylist(nil)
 		}
 	})
-	if !*collapsed {
-		rows := ui.Column(c.Key(title + "-rows")).Gap(4)
+	if *collapsed {
+		if mine {
+			a.mineSidebar.drag = 0
+		}
+	} else {
+		rows := ui.Column(c.Key(title + "-rows")).Gap(sidePlaylistGap)
 		if a.motion > motionOff {
 			rows.Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}})
 		}
 		rows.Children(func() {
+			if mine {
+				a.minePlaylistRows(c, rows, lists)
+				return
+			}
 			shown := a.sideShown(len(lists))
-			a.playlistRows(c, lists[:shown], mine)
+			a.playlistRows(c, lists[:shown], false)
 			if shown < len(lists) {
-				kind := mineSaved
-				if mine {
-					kind = mineMade
-				}
-				a.sideMore(c, len(lists), kind)
+				a.sideMore(c, len(lists), mineSaved)
 			}
 		})
 	}
@@ -556,9 +564,14 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist,
 
 // playlistRows lists playlists in the sidebar.
 func (a *app) playlistRows(c *ui.Context, lists []netease.Playlist, mine bool) {
-	p := a.pal
 	for i := range lists {
-		pl := &lists[i]
+		a.playlistRow(c, &lists[i], mine, false)
+	}
+}
+
+func (a *app) playlistRow(c *ui.Context, pl *netease.Playlist, mine, sortable bool) {
+	p := a.pal
+	render := func() ui.Element {
 		selected := a.route.page == pagePlaylist && a.route.id == pl.ID && !a.nowPlaying
 		d := a.side()
 		b := ui.ButtonBase(c.Key(pl.ID)).Height(d.row).Radius(8).FocusRing(false).Label(pl.Name)
@@ -573,6 +586,9 @@ func (a *app) playlistRows(c *ui.Context, lists []netease.Playlist, mine bool) {
 			if selected {
 				label.FontWeight(600)
 			}
+			if sortable {
+				label.Margin(0, 12, 0, 0)
+			}
 		})
 		switch {
 		case mine && pl.SpecialType != 5:
@@ -585,7 +601,15 @@ func (a *app) playlistRows(c *ui.Context, lists []netease.Playlist, mine bool) {
 		if b.Clicked() {
 			a.open(route{page: pagePlaylist, id: pl.ID})
 		}
+		return b
 	}
+	if !sortable {
+		render()
+		return
+	}
+	ui.Box(c.Key(pl.ID)).Height(a.side().row).Children(func() {
+		a.minePlaylistGrip(c, pl, render())
+	})
 }
 
 // bootRetries is how long, and how often, the session in the keychain is
