@@ -1206,17 +1206,20 @@ func (d *download) spectrum(rate int, frames int64) *spectrum {
 	return newSpectrum(rate, frames)
 }
 
-// mp3Stream decodes a download for package audio, seeking by bytes: songs
-// are encoded at a constant bit rate, so time and bytes are in proportion.
-// It also measures the spectrum of what it decodes, for the visualizers.
+// mp3Stream decodes a download for package audio, seeking by bytes: at a
+// constant bit rate time and bytes are in proportion, and a variable bit
+// rate file carries a table of contents (Xing or VBRI) that maps one to the
+// other. It also measures the spectrum of what it decodes, for the
+// visualizers.
 type mp3Stream struct {
 	dl      *download
 	dec     *gomp3.Decoder
 	rate    int
-	frames  int64 // the song's length in frames, from its duration
-	start   int64 // the first audio frame's byte, after the ID3 tag
-	pos     int64 // the frame decoded next
-	skip    int   // bytes of decoded audio to drop after a seek
+	frames  int64       // the song's length in frames, from its duration
+	start   int64       // the first audio frame's byte, after the ID3 tag
+	toc     []seekPoint // a VBR file's table of contents, or nil
+	pos     int64       // the frame decoded next
+	skip    int         // bytes of decoded audio to drop after a seek
 	buf     []byte
 	spec    *spectrum
 	drop    func() // lets the download go, as the stream closes
@@ -1233,6 +1236,7 @@ func openMP3Stream(dl *download, durationMs int64) (*mp3Stream, error) {
 	dr.rebuffer = dl.parent == nil
 	s := &mp3Stream{dl: dl, dec: dec, rate: dec.SampleRate(), start: start, drop: dl.Close}
 	s.frames = durationMs * int64(s.rate) / 1000
+	s.toc = vbrTOC(dl, start)
 	s.spec = dl.spectrum(s.rate, s.frames)
 	return s, nil
 }
@@ -1320,7 +1324,12 @@ func (s *mp3Stream) SetPosition(frame int64) error {
 			size = s.dl.waitFor(math.MaxInt64)
 		}
 		if size > s.start {
-			off = s.start + int64(float64(size-s.start)*float64(from)/float64(s.frames))
+			frac := float64(from) / float64(s.frames)
+			if s.toc != nil {
+				off = tocOffset(s.toc, frac)
+			} else {
+				off = s.start + int64(float64(size-s.start)*frac)
+			}
 			off = min(max(off, s.start), size-1)
 			off = findFrame(s.dl, off)
 		}
