@@ -192,7 +192,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	if !commentable(tr) {
 		a.npComments = false
 	}
-	a.npDrawer = root.AnimateTo("comments", b2f(a.npComments), npDrawerMove)
+	a.npDrawer = root.AnimateTo("comments", b2f(a.npCommentsOut()), npDrawerMove)
 	root.Children(func() {
 		a.backdrop(c, shown, tint, artOpacity)
 
@@ -229,7 +229,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 		a.npPane = a.lyricsPaneChosen()
 	case a.npPane == paneComments:
 		// The comments are a drawer now, not a pane.
-		a.npPane, a.npComments = a.lyricsPaneChosen(), true
+		a.npPane, a.npComments = paneLyrics, true
 	}
 	if a.npPane != paneQueue {
 		a.queueAt = -1

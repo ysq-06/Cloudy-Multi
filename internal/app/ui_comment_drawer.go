@@ -42,7 +42,7 @@ func (a *app) commentDrawer(c *ui.Context, tr *netease.Track, w float32) {
 		return
 	}
 	a.drawComments(c, commentDrawerLook{
-		key: "comment-drawer", k: a.npDrawer, opacity: 1, out: a.npComments,
+		key: "comment-drawer", k: a.npDrawer, opacity: 1, out: a.npCommentsOut(),
 		w: npDrawerWidth(w), top: topBar(c) + 4, bottom: 16,
 		// The count rolls as it changes, from one song's to the next, and
 		// holds the last song's while the next one's loads.
@@ -87,6 +87,19 @@ func (a *app) drawComments(c *ui.Context, l commentDrawerLook) {
 			ui.Text(c, "评论").FontSize(18).FontWeight(800).TextColor(a.cmInk())
 			rollCount(c, l.roll, l.count, text, a.cmInk().Alpha(0.55))
 			ui.Spacer(c)
+			// The best, or the latest: once there are best ones to
+			// choose, the switch fades in.
+			if cs := l.cs; cs.choosable() {
+				at := 0
+				if cs.showsNewest() {
+					at = 1
+				}
+				views := ui.Box(c.Key("comment-views")).Margin(0, 6, 0, 0)
+				a.enterAfterPaint(views, ui.Pose{Fade: 1}, motionFade)
+				views.Children(func() {
+					a.segmentedControl(c.Key("comment-view"), &at, commentViews, true, func(i int) { cs.showNewest(i == 1) })
+				})
+			}
 			if iconButton(c.Key("close-comments"), iconX, 16, a.cmInk().Alpha(0.75), "收起评论").Clicked() {
 				l.close()
 			}
@@ -105,4 +118,29 @@ func (a *app) cmInk() ui.Color { return a.inkOn(false).text }
 func (a *app) cmShimmer(c *ui.Context) shimmer {
 	ink := a.cmInk()
 	return shimmer{base: ink.Alpha(0.1), sheen: ink.Alpha(0.2)}.in(c)
+}
+
+// npCommentsHere reports whether the pane Now Playing shows is where the
+// comments' drawer comes out: the lyrics, or an episode's words in their
+// place. Over the other panes it stays away, and comes back with the
+// lyrics (the owner, 2026-12-01: it stayed out over them).
+func (a *app) npCommentsHere() bool {
+	switch a.npPane {
+	case paneLyrics, paneProgram, paneCaptions:
+		return true
+	}
+	return false
+}
+
+// npCommentsOut reports whether the drawer is out.
+func (a *app) npCommentsOut() bool { return a.npComments && a.npCommentsHere() }
+
+// openNpComments brings the drawer out, over the lyrics: from another
+// pane, the lyrics come first (an episode's words, for an episode), the
+// pane the listener keeps choosing left as it is.
+func (a *app) openNpComments() {
+	a.npComments = true
+	if !a.npCommentsHere() {
+		a.npPane = paneLyrics
+	}
 }
