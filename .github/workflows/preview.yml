@@ -49,6 +49,13 @@ jobs:
         env:
           ASKED_COMMIT: ${{ inputs.commit }}
         run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs"
+          # The newest runs, asked for without a filter and sorted out here.
+          # A filtered list (by commit, branch, event or status) comes from an
+          # index that was an hour behind on 2026-12-02: the tests of b632ec49
+          # had passed and it said they hadn't, or gave an older commit.
+          recent=$(gh api "$runs?per_page=100" \
+            --jq '.workflow_runs[] | select(.conclusion == "success") | [.head_sha, .head_branch, .event] | @tsv')
           if [ -n "$ASKED_COMMIT" ]; then
             # A commit the owner chose, as to leave out what came after it:
             # one of main's, whose tests passed.
@@ -58,17 +65,28 @@ jobs:
               echo "::error::$ASKED_COMMIT is not on main"
               exit 1
             fi
-            passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --commit "$sha" \
-              --status success --limit 1 --json headSha -q '.[0].headSha')
-            if [ "$passed" != "$sha" ]; then
-              echo "::error::the tests of $ASKED_COMMIT have not passed"
-              exit 1
+            if ! awk -F'\t' -v s="$sha" '$1 == s { f = 1 } END { exit !f }' <<< "$recent"; then
+              # Older than the newest runs, which the index has caught up with.
+              passed=$(gh api "$runs?head_sha=$sha&status=success&per_page=1" -q '.workflow_runs[0].head_sha')
+              if [ "$passed" != "$sha" ]; then
+                echo "::error::the tests of $ASKED_COMMIT have not passed"
+                exit 1
+              fi
             fi
           else
-            sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --branch main --event push \
-              --status success --limit 1 --json headSha -q '.[0].headSha')
+            # The newest in main's order of those pushed to main whose tests
+            # passed. Not the newest run: commits merged together start theirs
+            # within seconds, in any order.
+            main=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=100" -q '.[].sha')
+            sha=$(awk -F'\t' 'NR == FNR { if ($2 == "main" && $3 == "push") ok[$1] = 1; next }
+              $1 in ok { print; exit }' <(printf '%s\n' "$recent") <(printf '%s\n' "$main"))
+            if [ -z "$sha" ]; then
+              echo "::error::none of main's last 100 commits is among the last 100 tests that passed"
+              exit 1
+            fi
           fi
           test -n "$sha"
+          echo "Publishing $sha"
           echo "SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
