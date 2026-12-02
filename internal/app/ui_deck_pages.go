@@ -458,7 +458,19 @@ type deckSort struct {
 const (
 	deckRowH   = 50
 	deckRowGap = 6
+	// deckCaptionH is the room of 可添加 over the pages taken out.
+	deckCaptionH = 30
+	// deckSwapRide is how long a page taken out or added back rides over
+	// the rows, lifted, on its way.
+	deckSwapRide = 420 * time.Millisecond
 )
+
+// deckSwap is the page last taken out of the calendar or added back, and
+// when, in the drawer of what it holds.
+type deckSwap struct {
+	pg deckPage
+	at time.Time
+}
 
 // deckManager is what the calendar holds: the pages it keeps, in their
 // order, each dragged by its row to a new place, the others making room,
@@ -504,9 +516,65 @@ func (a *app) deckManager(c *ui.Context, ink paneInk) {
 		return i
 	}
 	glide := ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.15}}
+	if a.motion != motionFull {
+		// Lite or off, the rows are where they go at once.
+		glide = ui.Animation{Duration: time.Millisecond}
+	}
+	// Where the rows of the pages taken out begin: under the kept, and the
+	// caption over them.
+	keptH := float32(len(kept))*step - deckRowGap
+	outTop := keptH + deckRowGap + deckCaptionH
+	// A page is one row wherever it is: taken out, it glides down among
+	// those that may be added, the rows under it closing up; added, it
+	// glides back up after the last kept. What it offers fades in.
+	swapIn := func(el ui.Element) { a.enterAfterPaint(el, ui.Pose{Fade: 1}, motionFade) }
+	lifted := ui.Hex("#ffffff")
+	if a.pal.dark {
+		lifted = ui.Hex("#323238")
+	}
+	// The page on its way from one list to the other rides over the rows it
+	// passes, lifted as a dragged one is, until it lands.
+	swap := &a.deckSwap
+	moving := func(pg deckPage) bool {
+		return swap.pg == pg && c.Now().Sub(swap.at) < deckSwapRide && a.motion == motionFull
+	}
+	ride := func(r ui.Element, pg deckPage) {
+		// Lifted at once, so that what it passes never shows through it,
+		// and set down slowly as it lands.
+		var k float32
+		if moving(pg) {
+			k = r.Jump("lift", 1)
+			c.After(deckSwapRide - c.Now().Sub(swap.at))
+		} else {
+			k = r.AnimateTo("lift", 0, motionFade)
+		}
+		r.Background(ink.hover.Mix(lifted, k))
+		if k > 0.01 {
+			r.Shadow(0, 10, 24, -8, ui.RGBA(0, 0, 0, 0.3*k))
+		}
+	}
+	outRow := func(j int, pg deckPage) {
+		r := ui.Row(c.Key(pg)).Absolute().Top(0).Left(0).Right(0).Height(deckRowH).Gap(10).Padding(6, 8, 6, 8).Radius(14).
+			AlignItems(ui.Center)
+		ride(r, pg)
+		r.AnimatePose(ui.Pose{Y: outTop + float32(j)*step}, glide)
+		r.Children(func() {
+			swapIn(ui.Box(c.Key("plus")).Size(14, 20).Shrink(0).Center().Children(func() {
+				ui.Icon(c, iconPlus).Size(12, 12).TextColor(ink.faint)
+			}))
+			words(pg)
+			add := settingButton(c.Key("add"), ink, "添加", iconPlus, false, false).Label("添加 " + deckName(pg))
+			swapIn(add)
+			if add.Clicked() {
+				*swap = deckSwap{pg: pg, at: c.Now()}
+				a.deckAdd(pg)
+			}
+		})
+	}
 	row := func(i int, pg deckPage) {
 		r := ui.Row(c.Key(pg)).Absolute().Top(0).Left(0).Right(0).Height(deckRowH).Gap(10).Padding(6, 8, 6, 8).Radius(14).
-			Background(ink.hover).AlignItems(ui.Center).Label("拖动排序 " + deckName(pg)).Cursor(ui.CursorGrab)
+			AlignItems(ui.Center).Label("拖动排序 " + deckName(pg)).Cursor(ui.CursorGrab)
+		ride(r, pg)
 		dragged := s.dragging && s.pg == pg
 		if _, dy, ok := r.Dragged(); ok {
 			if !s.dragging || s.pg != pg {
@@ -527,10 +595,6 @@ func (a *app) deckManager(c *ui.Context, ink paneInk) {
 		if dragged {
 			lo, hi := -float32(i)*step-6, float32(len(kept)-1-i)*step+6
 			pose = ui.Pose{Y: float32(i)*step + max(lo, min(hi, s.dy)), Scale: 1.02}
-			lifted := ui.Hex("#ffffff")
-			if a.pal.dark {
-				lifted = ui.Hex("#323238")
-			}
 			r.Cursor(ui.CursorGrabbing).Shadow(0, 10, 24, -8, ui.RGBA(0, 0, 0, 0.35)).Background(lifted)
 			r.AnimatePose(pose, ui.Animation{Spring: ui.SpringOptions{Duration: 70 * time.Millisecond}})
 		} else {
@@ -538,7 +602,9 @@ func (a *app) deckManager(c *ui.Context, ink paneInk) {
 		}
 		r.Children(func() {
 			// The grip: two columns of dots.
-			ui.Box(c).Size(14, 20).Shrink(0).Draw(func(p *ui.Painter, b ui.Rect) {
+			grip := ui.Box(c.Key("grip")).Size(14, 20).Shrink(0)
+			swapIn(grip)
+			grip.Draw(func(p *ui.Painter, b ui.Rect) {
 				for x := range 2 {
 					for y := range 3 {
 						p.Fill(ui.Rect{X: b.X + 3 + float32(x)*6, Y: b.Y + 3 + float32(y)*6, W: 2.5, H: 2.5}, ink.faint, 1.25)
@@ -546,38 +612,67 @@ func (a *app) deckManager(c *ui.Context, ink paneInk) {
 				}
 			})
 			words(pg)
-			if len(kept) > 1 && iconButton(c.Key("remove"), iconTrash, 16, dangerColor, "删除 "+deckName(pg)).Clicked() {
-				a.deckRemove(pg)
+			if len(kept) > 1 {
+				remove := iconButton(c.Key("remove"), iconTrash, 16, dangerColor, "删除 "+deckName(pg))
+				swapIn(remove)
+				if remove.Clicked() {
+					*swap = deckSwap{pg: pg, at: c.Now()}
+					a.deckRemove(pg)
+				}
 			}
 		})
 	}
+	total := keptH
+	if len(out) > 0 {
+		total = outTop + float32(len(out))*step - deckRowGap
+	}
 	ui.Column(c).Gap(6).Children(func() {
 		caption("已添加 · 拖动调整顺序，从上到下就是台历的页序")
-		ui.Box(c.Key("kept")).Height(float32(len(kept))*step - deckRowGap).Children(func() {
-			// The dragged row last, over the others.
+		// One box for both lists, its height easing as a page goes from
+		// one to the other, and the pane's with it.
+		box := ui.Box(c.Key("rows"))
+		box.Height(box.AnimateTo("height", total, glide)).Children(func() {
+			more := ui.Text(c.Key("more"), "可添加").FontSize(12).FontWeight(600).TextColor(ink.muted).
+				Absolute().Top(0).Left(4).PassThrough()
+			// 可添加 comes once the page taken out has landed under it, and
+			// goes at once as the last is added back.
+			fade := motionFade
+			if len(out) > 0 {
+				fade.Delay = deckSwapRide / 2
+			} else {
+				fade = motionLeave
+			}
+			if a.motion == motionOff {
+				fade = ui.Animation{Duration: time.Millisecond}
+			}
+			more.AnimatePose(ui.Pose{Y: keptH + deckRowGap + 10}, glide)
+			more.Opacity(more.AnimateTo("shown", b2f(len(out) > 0), fade))
+			// The page on its way over the others, and the dragged row
+			// over all.
+			var last func()
+			for j, pg := range out {
+				if moving(pg) {
+					last = func() { outRow(j, pg) }
+					continue
+				}
+				outRow(j, pg)
+			}
 			for i, pg := range kept {
-				if !(s.dragging && s.pg == pg) {
+				switch {
+				case s.dragging && s.pg == pg:
+				case moving(pg):
+					last = func() { row(i, pg) }
+				default:
 					row(i, pg)
 				}
+			}
+			if last != nil {
+				last()
 			}
 			if from >= 0 {
 				row(from, s.pg)
 			}
 		})
-		if len(out) > 0 {
-			caption("可添加")
-			for _, pg := range out {
-				ui.Row(c.Key(pg)).Height(deckRowH).Gap(10).Padding(6, 8, 6, 8).Radius(14).Background(ink.hover).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(14, 20).Shrink(0).Center().Children(func() {
-						ui.Icon(c, iconPlus).Size(12, 12).TextColor(ink.faint)
-					})
-					words(pg)
-					if settingButton(c.Key("add"), ink, "添加", iconPlus, false, false).Label("添加 " + deckName(pg)).Clicked() {
-						a.deckAdd(pg)
-					}
-				})
-			}
-		}
 	})
 }
 

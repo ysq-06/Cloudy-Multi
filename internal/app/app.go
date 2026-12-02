@@ -360,6 +360,7 @@ type app struct {
 	hist          historyDaily // the past daily recommendations NetEase keeps
 	deckDrawer    bool         // the settings' drawer of what the calendar holds is open
 	deckSort      deckSort     // a page dragged to a new place in that drawer
+	deckSwap      deckSwap     // a page on its way between its lists there
 	sideDrawer    bool         // the settings' drawer of what the sidebar shows is open
 	sideSort      sideSort     // an item dragged to a new place in it
 	homeDrawer    bool         // the settings' drawer of the home page's sections is open
