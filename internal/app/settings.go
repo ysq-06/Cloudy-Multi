@@ -227,6 +227,11 @@ type settings struct {
 	// MiniDesk keeps the mini window down on the desktop, under the other
 	// windows, rather than over them.
 	MiniDesk bool `json:"miniDesk,omitempty"`
+	// MiniLocked holds the mini window where it is, at its size: no drag
+	// moves it, no edge resizes it (#196).
+	MiniLocked bool `json:"miniLocked,omitempty"`
+	// MiniStill keeps the mini window's record from turning (#204).
+	MiniStill bool `json:"miniStill,omitempty"`
 	// Smoke makes the progress bars comets trailing smoke as music plays,
 	// for a few percent of a core: the listener turns it on.
 	Smoke bool `json:"smoke"`

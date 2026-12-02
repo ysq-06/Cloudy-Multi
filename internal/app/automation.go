@@ -313,6 +313,8 @@ func (a *app) automationWindow(name string) (*mygo.Window, error) {
 		w = a.miniWin
 	case "lyrics":
 		w = a.deskWin
+	case "mini-panel":
+		w = a.more.miniMore.win
 	default:
 		return nil, fmt.Errorf("unknown window %q", name)
 	}
@@ -529,6 +531,11 @@ func (a *app) automationState() automationState {
 			x, y := w.AutomationSize()
 			out.Windows = append(out.Windows, automationWindow{Name: name, Title: w.Title(), Width: x, Height: y, Visible: w.IsVisible(), Minimized: w.IsMinimized()})
 		}
+	}
+	// The mini window's panel, while it is open (mini_more.go).
+	if w, err := a.automationWindow("mini-panel"); err == nil {
+		x, y := w.AutomationSize()
+		out.Windows = append(out.Windows, automationWindow{Name: "mini-panel", Title: w.Title(), Width: x, Height: y, Visible: w.IsVisible(), Minimized: w.IsMinimized()})
 	}
 	return out
 }

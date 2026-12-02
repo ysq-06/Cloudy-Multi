@@ -280,8 +280,15 @@ try {
   await until(state, s => inWindow("mini")(s) && inWindow("main", false)(s), "mini window did not replace the main window");
   const mini = await tool("ui_inspect", { window: "mini", limit: 80 });
   assert.ok(mini.nodes.length > 0);
+  // Its gear opens its panel, a window of its own beside it (2026-12-01).
+  const miniGear = r => r.nodes.find(n => n.label === "迷你窗口设置" && n.role === "button");
+  const withGear = await until(() => tool("ui_inspect", { window: "mini", query: "迷你窗口设置", limit: 20 }), miniGear, "mini window has no gear");
+  await input("click", { window: "mini", element: miniGear(withGear).id });
+  await until(state, inWindow("mini-panel"), "mini window panel did not open");
+  const panel = await tool("ui_inspect", { window: "mini-panel", query: "固定在桌面", limit: 40 });
+  assert.ok(panel.nodes.some(n => n.label === "固定在桌面"), "mini window panel has no 固定在桌面");
   await app("close_mini");
-  await until(state, s => inWindow("main")(s) && !inWindow("mini")(s), "main window did not return from Mini mode");
+  await until(state, s => inWindow("main")(s) && !inWindow("mini")(s) && !inWindow("mini-panel")(s), "main window did not return from Mini mode");
   console.log("Mini and desktop lyrics windows verified");
 
   // Out of sight: hidden to the tray, then minimized, the window still

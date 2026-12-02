@@ -1345,6 +1345,7 @@ func (a *app) closeMini() {
 	if a.morph.win != nil {
 		return
 	}
+	a.closeMiniMore()
 	var x, y int
 	if a.miniWin != nil {
 		b := a.miniWin.Bounds()

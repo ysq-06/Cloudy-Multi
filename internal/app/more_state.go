@@ -46,6 +46,8 @@ type moreState struct {
 	miniCoverAt    ui.Rect
 	miniCoverRound float32   // its corners
 	miniHoverAt    time.Time // when the pointer was last over the square
+	// miniMore is the mini window's panel, beside it (mini_more.go).
+	miniMore miniMore
 	// wiki is the 百科 of the song playing, for Now Playing.
 	wiki wikiState
 	// marquees are the titles that slide, by where they show.

@@ -412,6 +412,10 @@ func (a *app) redraw() {
 	if a.miniWin != nil {
 		a.miniWin.Invalidate()
 	}
+	if a.more.miniMore.win != nil {
+		// Its queue lights the song playing.
+		a.more.miniMore.win.Invalidate()
+	}
 }
 
 // shotHook, when set, drives the app to check its design.

@@ -251,7 +251,16 @@ func (a *app) miniView(c *ui.Context) {
 	w, h := c.Size()
 	layout := miniLayoutOf(w, h)
 	root := ui.Box(c.Key("mini")).Fill().Radius(miniRadius(layout, h)).TextColor(white).
-		Background(a.miniSurface()).Border(1, white.Alpha(0.14)).DragWindow()
+		Background(a.miniSurface()).Border(1, white.Alpha(0.14))
+	locked := a.settings.MiniLocked
+	if !locked {
+		root.DragWindow()
+	}
+	if root.RightClicked() {
+		// Its panel, from anywhere on it: a narrow strip has no room
+		// for the gear.
+		a.toggleMiniMore()
+	}
 	over := root.Hovered()
 	root.HandleInput(func(ev ui.InputEvent) bool {
 		if a.scrollVolume(ev) {
@@ -271,7 +280,9 @@ func (a *app) miniView(c *ui.Context) {
 		default:
 			a.miniSquareView(c, tr, w, h, over)
 		}
-		a.miniGrips(c)
+		if !locked {
+			a.miniGrips(c)
+		}
 	})
 	switch {
 	case layout >= miniCard && pl.Playing():
@@ -319,6 +330,9 @@ func (a *app) miniCover(c *ui.Context, tr *netease.Track, size float32, square b
 			ui.Box(c).Size(size, size).Radius(14).Shadow(0, 8, 24, -6, ui.RGBA(0, 0, 0, 0.45)).Children(func() {
 				a.coverFill(c, tr.Album.PicURL, miniArtPx(size, size), 14)
 			})
+		case !a.miniSpins():
+			// Still, as chosen, or as motion is less (#204).
+			a.cover(c, tr.Album.PicURL, 120, size, size/2)
 		default:
 			frame := discSmooth
 			if size < 60 {
@@ -355,10 +369,14 @@ func (a *app) miniTitle(c *ui.Context, tr *netease.Track, size float32, percent 
 	})
 }
 
-// miniBack goes back to the main window, after the pin if pin.
-func (a *app) miniBack(c *ui.Context, over, pin bool) {
-	if pin {
-		a.miniPin(c, over)
+// miniBack goes back to the main window, after the lock if lock and the
+// gear of its panel if gear.
+func (a *app) miniBack(c *ui.Context, over, lock, gear bool) {
+	if lock {
+		a.miniLock(c, over)
+	}
+	if gear {
+		a.miniGear(c, over)
 	}
 	ink := white.Alpha(0.35)
 	if over {
@@ -420,7 +438,7 @@ func (a *app) miniStripView(c *ui.Context, tr *netease.Track, w, h float32, over
 		ui.Row(c).Gap(0).AlignItems(ui.Center).Shrink(0).Children(func() {
 			a.miniControls(c, tr, 1, w >= 380)
 		})
-		a.miniBack(c, over, w >= 340)
+		a.miniBack(c, over, w >= 340, w >= 300)
 	})
 	a.miniScrubber(c).Absolute().Left(h / 2).Right(h / 2).Bottom(-3)
 }
@@ -432,7 +450,7 @@ func (a *app) miniStandardView(c *ui.Context, tr *netease.Track, w float32, over
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Start).Children(func() {
 				a.miniTitle(c, tr, 14, w < 380)
-				a.miniBack(c, over, true)
+				a.miniBack(c, over, true, true)
 			})
 			ui.Row(c).Gap(2).AlignItems(ui.Center).Margin(3, 0, 0, -6).Children(func() {
 				a.miniControls(c, tr, 1, w >= 330)
@@ -493,7 +511,7 @@ func (a *app) miniCardView(c *ui.Context, tr *netease.Track, w, h float32, over 
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Height(side).Gap(0).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Start).Children(func() {
 				a.miniTitle(c, tr, 16*scale, false)
-				a.miniBack(c, over, true)
+				a.miniBack(c, over, true, true)
 			})
 			ui.Spacer(c)
 			a.miniLyric(c, tr, 15*scale, false)
@@ -555,7 +573,7 @@ func (a *app) miniSquareView(c *ui.Context, tr *netease.Track, w, h float32, ove
 	scale := min(1.3, max(1, w/300))
 	rest := 1 - k
 	if rest > 0.01 {
-		ui.Row(c).Absolute().Top(10).Right(10).Opacity(rest).Children(func() { a.miniBack(c, true, true) })
+		ui.Row(c).Absolute().Top(10).Right(10).Opacity(rest).Children(func() { a.miniBack(c, true, true, true) })
 		ui.Column(c.Key("square-foot")).Absolute().Left(18).Right(18).Bottom(14).Gap(6).AlignItems(ui.Stretch).
 			Opacity(rest).Translate(0, 10*k).Children(func() {
 			a.miniTitle(c, tr, 17*scale, false)
@@ -630,21 +648,49 @@ func (a *app) sinkMini() {
 	}
 }
 
-// miniPin keeps the mini window on the desktop, or over the others again.
-func (a *app) miniPin(c *ui.Context, over bool) {
-	ink, tip := white.Alpha(0.35), "固定在桌面"
+// miniOnInk is the ink of the mini window's buttons for what is on: the
+// lock locked, the panel open.
+var miniOnInk = ui.Hex("#7cc4ff")
+
+// miniLock holds the mini window where it is, at its size, or lets it go
+// (#196): in the place the pin had, which went into the panel. Its
+// buttons work all the same.
+func (a *app) miniLock(c *ui.Context, over bool) {
+	ink, tip, icon := white.Alpha(0.35), "锁定位置和大小", iconUnlock
 	if over {
 		ink = white.Alpha(0.85)
 	}
-	if a.settings.MiniDesk {
-		ink, tip = ui.Hex("#7cc4ff"), "取消固定，回到最上层"
+	if a.settings.MiniLocked {
+		ink, tip, icon = miniOnInk, "解除锁定", iconLock
 	}
-	// Tilted, as a pushpin is pressed in: along the arrows beside it.
-	pin := roundButton(c.Key("pin"), 14, ink, tip).Size(26, 26).Shrink(0).Tooltip(tip)
-	pin.Children(func() { ui.Icon(c, iconPin).Size(14, 14).Rotate(45) })
-	if pin.Clicked() {
-		a.settings.MiniDesk = !a.settings.MiniDesk
+	lock := roundButton(c.Key("lock"), 13, ink, tip).Size(26, 26).Shrink(0).Tooltip(tip)
+	lock.Children(func() {
+		// The shackle closes or opens as the icon changes, on a little
+		// spring, the old one fading.
+		ui.Icon(c.Key(icon), icon).Size(13, 13).
+			Transition(ui.ElementTransition{Animation: &motionPress, Enter: &ui.Motion{Scale: 0.7}, Exit: &ui.Motion{Scale: 0.7}})
+	})
+	if lock.Clicked() {
+		a.settings.MiniLocked = !a.settings.MiniLocked
 		a.settings.save()
-		a.applyMiniLayer()
 	}
 }
+
+// miniGear opens the mini window's panel, or closes it.
+func (a *app) miniGear(c *ui.Context, over bool) {
+	ink := white.Alpha(0.35)
+	if over {
+		ink = white.Alpha(0.85)
+	}
+	if a.more.miniMore.win != nil {
+		ink = miniOnInk
+	}
+	gear := iconButton(c.Key("gear"), iconSettings, 14, ink, "迷你窗口设置").Size(26, 26).Shrink(0).Tooltip("设置")
+	if gear.Clicked() {
+		a.toggleMiniMore()
+	}
+}
+
+// miniSpins reports whether the mini window's record turns: unless kept
+// still, as the bar's, with full motion.
+func (a *app) miniSpins() bool { return !a.settings.MiniStill && a.motion == motionFull }
