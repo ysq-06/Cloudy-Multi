@@ -346,9 +346,10 @@ type app struct {
 	ownCovers ownCovers
 	opened    *openedFiles // the songs opened with Cloudy, coming in
 
-	restored     bool   // playback picked up where it was left
-	savedSession string // the session as last kept
-	sessionDue   bool   // a save of the session is due
+	restored     bool        // playback picked up where it was left
+	savedSession string      // the session as last kept
+	sessionDue   bool        // a save of the session is due
+	resume       resumeState // where playlists were left (#145)
 
 	style         styleState   // the day's songs in the styles picked
 	deck          deckState    // the home page's calendar of the daily and style cards
@@ -519,6 +520,7 @@ func Run() error {
 				a.together.natural = true
 			}
 		}
+		a.pl.Leaving = a.noteSpot
 		a.pl.SongStopped = func() {
 			a.sleep.minutes = 0
 			a.toast = "定时结束，本首播完后已暂停"
@@ -527,6 +529,7 @@ func Run() error {
 		a.pl.Changed = func() {
 			a.keepSession()
 			a.noteQueueSource()
+			a.followResume()
 			a.autoFollow()
 			a.syncCaptions()
 			a.syncThumbs()

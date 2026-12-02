@@ -329,7 +329,14 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 				buttons, fit := a.headRow(c, a.pageWidth(c), tight)
 				a.loadedIn(buttons, 2)
 				buttons.Children(func() {
-					if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
+					// Left midway, it goes on from there (#145).
+					if i, at, ok := a.resumeAt(pl); ok {
+						b := pillButton(c.Key("play"), iconPlay, "继续播放", p.accent, p.onAccent).
+							Tooltip("从「" + pl.Tracks[i].Name + "」继续")
+						if b.Clicked() {
+							a.resumeList(pl, i, at)
+						}
+					} else if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
 						a.playList(pl.Tracks, false)
 					}
 					if a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", !tight).Clicked() {

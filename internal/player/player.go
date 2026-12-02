@@ -61,6 +61,11 @@ type Player struct {
 	// listener moves on from it or it plays to its end.
 	Listened func(t netease.Track, played time.Duration, ended bool)
 
+	// Leaving, if set, hears that the listener is about to choose something
+	// else to play (a queue, a song played now, a radio, a song of the
+	// queue) or to empty the queue: what plays still does, where it is.
+	Leaving func()
+
 	stretcher *stretch                // between the stream and what plays, for a speed
 	curSpeed  float64                 // the speed the track playing plays at
 	heardGen  int                     // the load whose listening was told, so it is told once
@@ -288,10 +293,24 @@ func (p *Player) ended() {
 
 // PlayQueue replaces the queue with tracks and plays the one at start.
 func (p *Player) PlayQueue(tracks []netease.Track, start int) {
+	p.PlayQueueAt(tracks, start, 0)
+}
+
+// PlayQueueAt is PlayQueue, the song at start played from a point in it:
+// where it was left.
+func (p *Player) PlayQueueAt(tracks []netease.Track, start int, from time.Duration) {
 	if len(tracks) > 0 {
-		p.choice++
+		p.choose()
 	}
-	p.playQueue(tracks, start, 0)
+	p.playQueue(tracks, start, max(from, 0))
+}
+
+// choose counts a choice of the listener's, once Leaving has heard of it.
+func (p *Player) choose() {
+	if p.Leaving != nil && p.track != nil {
+		p.Leaving()
+	}
+	p.choice++
 }
 
 func (p *Player) playQueue(tracks []netease.Track, start int, from time.Duration) {
@@ -358,7 +377,7 @@ func (p *Player) RadioFrom(name string, tracks []netease.Track, feed func(got fu
 // AttachRadio makes the queue the radio name's, which feed goes on with,
 // as after restoring a session that played it.
 func (p *Player) AttachRadio(name string, feed func(got func([]netease.Track))) {
-	p.choice++
+	p.choose()
 	p.endRadio()
 	p.radio, p.feed = name, feed
 	p.refill()
@@ -637,7 +656,7 @@ func (p *Player) Prev() {
 func (p *Player) Jump(i int) {
 	for k, v := range p.order {
 		if v == i {
-			p.choice++
+			p.choose()
 			p.load(k)
 			return
 		}

@@ -26,6 +26,8 @@ var sessionPath = func() (string, error) {
 // saveSession keeps where playback is, if it moved on since last kept,
 // and drops the kept file once the queue is emptied.
 func (a *app) saveSession() {
+	a.noteSpot()
+	a.saveResume()
 	s, ok := a.pl.Session()
 	if !ok {
 		if len(a.pl.Queue()) == 0 && a.savedSession != "" {
@@ -103,6 +105,7 @@ func (a *app) restoreSession() {
 	}
 	a.savedSession = string(b)
 	a.pl.Restore(s)
+	a.restoreResumeList()
 	// Kept from the last run, the songs say what the listener could play
 	// then: a membership renewed since lets them play more.
 	a.recheckQueue(true)
