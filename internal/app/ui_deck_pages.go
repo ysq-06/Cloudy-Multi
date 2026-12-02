@@ -412,8 +412,14 @@ func (a *app) deckTabs(c *ui.Context, pages []deckPage) {
 			})
 		})
 		if edit.Clicked() {
-			d.editing = !d.editing
+			switch {
+			case d.editing:
+				d.editing = false
+			case !a.growJustShut("deck-edit"):
+				d.editing = true
+			}
 		}
+		a.deckEditPane(c, edit)
 	})
 }
 
@@ -621,24 +627,51 @@ func (a *app) deckSettings(k *settingsKit) {
 	})
 }
 
-// deckEditor is the drawer under the calendar that the bookmark under its
-// bookmarks opens: what the calendar holds, as the settings have it.
-func (a *app) deckEditor(c *ui.Context) {
+// deckEditPane is what the calendar holds, in a pane that grows out of the
+// bookmark under its bookmarks, up and to the left, over the calendar's
+// right side: the bookmarks stay in view beside it, in the order its rows
+// are dragged to. It floats, as the queue does, rather than open a drawer
+// under the calendar that left the page empty to its left.
+func (a *app) deckEditPane(c *ui.Context, from ui.Element) {
+	d := &a.deck
+	k := a.growK(c, "deck-edit", d.editing, growOpen)
+	if !d.editing && k <= growGone {
+		return
+	}
+	r := from.Bounds()
+	if r.W <= 0 || r.H <= 0 {
+		return
+	}
 	ink := a.inkOn(false)
-	fill, edge := a.cardColors()
-	drawer(c, "deck-editor", a.deck.editing, func() {
-		ui.Row(c).Justify(ui.End).Padding(14, deckTabW, 4, 0).Children(func() {
-			ui.Column(c).Width(min(560, a.deckInner(c))).Radius(20).Background(fill).Border(0.5, edge).Padding(14, 16, 16, 16).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "编辑台历").FontSize(15).FontWeight(700).TextColor(ink.text)
-					ui.Box(c).Grow(1)
-					if settingButton(c.Key("done"), ink, "完成", nil, false, false).Clicked() {
-						a.deck.editing = false
+	const w = 400
+	h := a.growKeep("deck-edit").h
+	if h <= 0 {
+		h = 400
+	}
+	top, _ := a.insets(c)
+	// Its right edge a little inside the calendar's, left of the bookmarks
+	// that stand out past it; its foot on the bookmark's, or lower where
+	// the window is short.
+	right := r.X + dailyRadius - 12
+	full := ui.Rect{X: right - w, Y: max(top+8, r.Y+r.H-h), W: w}
+	ui.Overlay(c, func() {
+		spec := growSpec{key: "deck-edit", k: k, open: d.editing, from: r, fromRadius: 8, full: full, guess: h, radius: 20}
+		shape, _ := a.growPane(c, spec, func(panel ui.Element) {
+			panel.Padding(10, 8, 12, 8).TextColor(ink.text).Label("编辑台历")
+			panel.Children(func() {
+				ui.Row(c).PaddingX(10).Height(30).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "编辑台历").FontSize(15).FontWeight(700).Grow(1)
+					if iconButton(c.Key("deck-edit-close"), iconX, 12, ink.muted, "关闭").Size(26, 26).Clicked() {
+						d.editing = false
 					}
 				})
-				a.deckManager(c, ink)
+				ui.Box(c).PaddingX(8).Children(func() { a.deckManager(c, ink) })
 			})
 		})
+		if d.editing && (shape.PressedOutside() || shape.OverlayShortcut(0, ui.KeyEscape)) {
+			d.editing = false
+			a.growShut("deck-edit")
+		}
 	})
 }
 
