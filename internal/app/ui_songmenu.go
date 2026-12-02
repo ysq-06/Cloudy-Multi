@@ -173,7 +173,7 @@ func (a *app) songMenuLabeled(c *ui.Context, tr *netease.Track, onDark bool, siz
 	if b.Clicked() {
 		// The details of what plays, which the sound effects shape too.
 		fx := menuAction{label: "音效", icon: iconWave, note: a.effectsNote(), do: a.openEffects}
-		groups := append([][]menuAction{{fx, a.qualityAction()}}, extra...)
+		groups := append([][]menuAction{{fx, a.qualityAction(tr)}}, extra...)
 		a.menuBelow(b, onDark, append(groups, a.songActions(tr, 0)...), a.songHead(tr))
 	}
 	return b
@@ -210,9 +210,12 @@ func (a *app) songContext(el ui.Element, tr *netease.Track, pid int64) {
 	a.contextMenu(el, false, func() [][]menuAction { return a.songActions(tr, pid) }, a.songHead(tr))
 }
 
-// qualityAction is 音质 in the menu of what plays: its levels, the one
-// chosen checked, each taking at once (#60).
-func (a *app) qualityAction() menuAction {
+// qualityAction is 音质 in the menu of tr, what plays: its levels, the one
+// chosen checked, each taking at once (#60). A song of the listener's cloud
+// drive streams as uploaded whatever their membership, so nothing of it is
+// locked or tagged (#253).
+func (a *app) qualityAction(tr *netease.Track) menuAction {
+	cloud := tr != nil && tr.Privilege != nil && tr.Privilege.Cs
 	var levels []menuAction
 	note := ""
 	for _, q := range qualityLevels {
@@ -220,7 +223,11 @@ func (a *app) qualityAction() menuAction {
 		if on {
 			note = qualityShort(q.label)
 		}
-		levels = append(levels, menuAction{label: q.label, checked: on, tag: levelNeeds(q.level), locked: a.levelLocked(q.level), do: func() { a.setQuality(q.level) }})
+		tag, locked := levelNeeds(q.level), a.levelLocked(q.level)
+		if cloud {
+			tag, locked = "", ""
+		}
+		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQuality(q.level) }})
 	}
 	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: [][]menuAction{levels}}
 }
