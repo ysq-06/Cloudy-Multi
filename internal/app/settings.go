@@ -299,6 +299,10 @@ type settings struct {
 	SideOrder  []string `json:"sideOrder,omitempty"`
 	SideHidden []string `json:"sideHidden,omitempty"`
 	SideFolded []string `json:"sideFolded,omitempty"`
+	// HomeOrder is the order of the home page's sections, by homeSection
+	// id; HomeHidden those it does not show (#228).
+	HomeOrder  []string `json:"homeOrder,omitempty"`
+	HomeHidden []string `json:"homeHidden,omitempty"`
 	// LocalFolders are the folders of the listener's own music, which the
 	// 本地音乐 page lists and watches.
 	LocalFolders []string `json:"localFolders,omitempty"`

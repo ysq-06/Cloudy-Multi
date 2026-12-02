@@ -60,23 +60,33 @@ func (a *app) homePage(c *ui.Context) {
 			return
 		}
 		a.homeDeck(c, now)
-
-		if len(a.recPlaylists) > 0 {
-			a.section(c, "今日为你推荐")
-			a.recommendedGrid(c)
-		}
-		a.radarSection(c)
-
-		a.section(c, "官方榜单")
-		official := a.charts[:min(4, len(a.charts))]
-		cols := min(4, max(2, a.columns(c, 260)))
-		ui.Grid(c).Columns(cols).Gap(20).Children(func() {
-			for i := range official {
-				a.chartCard(c.Key(official[i].ID), &official[i])
+		// The sections, in the order the listener chose, those hidden
+		// left out (#228).
+		for _, id := range a.settings.homeOrder() {
+			if !a.settings.homeOn(id) {
+				continue
 			}
-		})
-
-		a.recommendedPlaylists(c)
+			switch id {
+			case "daily":
+				if len(a.recPlaylists) > 0 {
+					a.section(c, "今日为你推荐")
+					a.recommendedGrid(c)
+				}
+			case "radar":
+				a.radarSection(c)
+			case "charts":
+				a.section(c, "官方榜单")
+				official := a.charts[:min(4, len(a.charts))]
+				cols := min(4, max(2, a.columns(c, 260)))
+				ui.Grid(c.Key("home-charts")).Columns(cols).Gap(20).Children(func() {
+					for i := range official {
+						a.chartCard(c.Key(official[i].ID), &official[i])
+					}
+				})
+			case "playlists":
+				a.recommendedPlaylists(c)
+			}
+		}
 	})
 }
 

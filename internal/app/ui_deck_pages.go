@@ -603,19 +603,21 @@ func (a *app) deckSummary() string {
 // it holds, whose button opens a drawer under it to change that.
 func (a *app) deckSettings(k *settingsKit) {
 	c := k.c
-	k.group("首页台历", func() {
+	k.group("首页", func() {
 		open := a.deckDrawer
 		label := "管理"
 		if open {
 			label = "收起"
 		}
 		k.opens("deck-manage", label+"台历内容", "台历内容", a.deckSummary(), open, func() { a.deckDrawer = !open })
-		if k.probe {
-			return
+		if !k.probe {
+			drawer(c, "deck-drawer", open, func() {
+				ui.Box(c).Padding(0, 20, 16, 20).Children(func() { a.deckManager(c, k.ink) })
+			})
 		}
-		drawer(c, "deck-drawer", open, func() {
-			ui.Box(c).Padding(0, 20, 16, 20).Children(func() { a.deckManager(c, k.ink) })
-		})
+		// The sections under the calendar, in the same group: a group of
+		// one row is not one (#228).
+		a.homeSettings(k)
 	})
 }
 
