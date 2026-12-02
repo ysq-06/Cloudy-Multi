@@ -17,6 +17,8 @@ type moreState struct {
 	}
 	// social is the comments of the album, playlist or podcast shown.
 	social pageSocial
+	// rowActs is the song whose row's buttons opened the menu open (#245).
+	rowActs int64
 	// numbers are the album places of NetEase songs whose copies lacked
 	// them, as songs kept before 1.2.13 do (album_numbers.go).
 	numbers numberCache

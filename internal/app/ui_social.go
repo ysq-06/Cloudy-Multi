@@ -35,6 +35,49 @@ type pageSocial struct {
 	// stackOf is the page whose covers showed beside it, and in which frame.
 	stackOf    route
 	stackFrame uint64
+	// song is the song whose comments are out in place of the page's, from
+	// its row's button (#245); songOn, whether they are.
+	song   netease.Track
+	songOn bool
+}
+
+// drawerThread names the comments the drawer over the page holds: a
+// song's, or those of what the page is about.
+func (a *app) drawerThread() string {
+	if s := &a.more.social; s.songOn {
+		return s.song.Thread()
+	}
+	return a.pageThread()
+}
+
+// songCommentsOut reports whether the comments of the song id are out over
+// the page.
+func (a *app) songCommentsOut(id int64) bool {
+	s := &a.more.social
+	return a.pageCommentsOut() && s.songOn && s.song.ID == id
+}
+
+// toggleSongComments brings the comments of tr out over the page, beside
+// its songs, without playing it, or puts them away (#245).
+func (a *app) toggleSongComments(tr netease.Track) {
+	s := &a.more.social
+	if a.songCommentsOut(tr.ID) {
+		s.out = false
+		return
+	}
+	s.out, s.at, s.song, s.songOn = true, a.route, tr, true
+	a.loadDrawerComments()
+}
+
+// loadDrawerComments loads the comments the drawer holds, unless they are
+// those loaded, for the login signed in.
+func (a *app) loadDrawerComments() {
+	s := &a.more.social
+	thread := a.drawerThread()
+	if s.cs.thread != thread || s.gen != a.accountGen {
+		s.cs, s.gen = commentState{thread: thread}, a.accountGen
+		a.loadComments(&s.cs)
+	}
 }
 
 // pageThread names the comments of what the page shown is about, or "" if
@@ -52,25 +95,26 @@ func (a *app) pageThread() string {
 	return ""
 }
 
-// pageCommentsOut reports whether the comments of the page shown are out.
+// pageCommentsOut reports whether the drawer of comments is out over the
+// page shown: its own, or a song's of it.
 func (a *app) pageCommentsOut() bool {
-	return a.more.social.out && a.more.social.at == a.route && a.pageThread() != ""
+	return a.more.social.out && a.more.social.at == a.route && a.drawerThread() != ""
 }
 
-// togglePageComments brings the comments of the page shown out, or puts
-// them away.
+// ownCommentsOut reports whether the comments of the page shown are out,
+// not a song's.
+func (a *app) ownCommentsOut() bool { return a.pageCommentsOut() && !a.more.social.songOn }
+
+// togglePageComments brings the comments of the page shown out, in place
+// of a song's, or puts them away.
 func (a *app) togglePageComments() {
 	s := &a.more.social
-	if a.pageCommentsOut() {
+	if a.ownCommentsOut() {
 		s.out = false
 		return
 	}
-	s.out, s.at = true, a.route
-	thread := a.pageThread()
-	if s.cs.thread != thread || s.gen != a.accountGen {
-		s.cs, s.gen = commentState{thread: thread}, a.accountGen
-		a.loadComments(&s.cs)
-	}
+	s.out, s.at, s.songOn = true, a.route, false
+	a.loadDrawerComments()
 }
 
 // pageCommentCount is how many comments the page shown has: as many as
@@ -289,6 +333,7 @@ func (a *app) pageDrawer(c *ui.Context, foreground float32) {
 		w: pageDrawerWidth(w - a.sideWidth(w)), top: topBar(c) + 4, bottom: playerBarHeight + 12 + s.lift,
 		still: a.motion == motionLite,
 		cs:    &s.cs, count: s.cs.total, roll: &s.head, close: func() { s.out = false },
+		about: a.drawerAbout(),
 	})
 	if out && !a.nowPlaying && !a.menu.open && !a.batch.on {
 		c.OnShortcut(0, ui.KeyEscape, func() { s.out = false })
@@ -345,7 +390,7 @@ func grouped(n int) string {
 
 // commentPill brings out the comments of the page, n of them.
 func (a *app) commentPill(c *ui.Context, n int, fit headFit) {
-	if a.socialPill(c, "comments", iconComment, "评论", a.pageCommentCount(n), "条评论", a.pal.text, a.pageCommentsOut(), fit).Clicked() {
+	if a.socialPill(c, "comments", iconComment, "评论", a.pageCommentCount(n), "条评论", a.pal.text, a.ownCommentsOut(), fit).Clicked() {
 		a.togglePageComments()
 	}
 }
@@ -440,4 +485,17 @@ func (a *app) refreshPodcastCounts(d *podcastData, id int64) {
 			d.podcast.SubCount, d.podcast.CommentCount, d.podcast.ShareCount = pod.SubCount, pod.CommentCount, pod.ShareCount
 		})
 	}()
+}
+
+// drawerAbout is the song the drawer's comments are of, under its title,
+// or "" for the page's own.
+func (a *app) drawerAbout() string {
+	s := &a.more.social
+	if !s.songOn {
+		return ""
+	}
+	if artists := s.song.ArtistNames(); artists != "" {
+		return s.song.Name + " · " + artists
+	}
+	return s.song.Name
 }

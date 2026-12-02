@@ -29,7 +29,7 @@ func (a *app) songActions(tr *netease.Track, pid int64) [][]menuAction {
 	song := *tr
 	next := menuAction{label: "下一首播放", icon: iconNext, do: func() { a.playNext([]netease.Track{song}) }}
 	if tr.ProgramID != 0 {
-		return a.withCoverAction(append([][]menuAction{{next}}, a.programActions(tr)...), tr)
+		return a.withCoverAction(append([][]menuAction{a.withComments([]menuAction{next}, song)}, a.programActions(tr)...), tr)
 	}
 	a.loadDownloads(false)
 	save := menuAction{label: "下载到本机", icon: iconDownload, do: func() { a.startDownload(song) }}
@@ -50,6 +50,8 @@ func (a *app) songActions(tr *netease.Track, pid int64) [][]menuAction {
 			{label: "复制链接", icon: iconLink, do: func() { copyText(tr.URL()) }},
 		},
 	}
+	// 查看评论 beside the first (#245).
+	groups[0] = a.withComments(groups[0], song)
 	if tr.LocalPath != "" {
 		groups = append(groups, []menuAction{
 			{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }},

@@ -60,6 +60,7 @@ type commentDrawerLook struct {
 	top, bottom float32
 	cs          *commentState
 	count       int
+	about       string // whose comments they are, under the title: a song's
 	roll        *rollState
 	close       func()
 }
@@ -104,7 +105,14 @@ func (a *app) drawComments(c *ui.Context, l commentDrawerLook) {
 				l.close()
 			}
 		})
-		ui.Column(c.Key("comment-drawer-body")).Grow(1).MinHeight(0).Children(func() {
+		if l.about != "" {
+			// Whose they are: a song's, from its row. Another song's
+			// comes in where the last one's was.
+			about := ui.Text(c.Key(commentAbout{l.about}), l.about).FontSize(12.5).TextColor(a.cmInk().Alpha(0.55)).
+				SingleLine().Margin(-4, 6, 6, 0)
+			a.enterAfterPaint(about, ui.Pose{Fade: 1, Y: 4}, motionSwap)
+		}
+		ui.Column(c.Key("comment-drawer-body")).Grow(1).MinHeight(0).ClipY().Children(func() {
 			a.commentsPane(c, l.cs)
 		})
 	})

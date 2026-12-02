@@ -473,6 +473,8 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	// The columns of a song's row, the at-th, which its card shows too as it
 	// is dragged.
 	ordering := own != nil && a.ordering(own.ID)
+	// What can be done with a song, in its row as it is looked at (#245).
+	actsFit := !batch && !ordering && rowActsFit(a.pageWidth(c))
 	cells := func(c *ui.Context, row ui.Element, tr *netease.Track, at int, hovered bool) {
 		playing := cur != nil && cur.ID == tr.ID
 		selected := batch && a.batch.selected[tr.ID]
@@ -530,6 +532,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				}
 			})
 		})
+		if actsFit {
+			a.rowActs(c, row, tr, pid, hovered || a.rowActsHeld(tr))
+		}
 		if wide {
 			// As quiet as the artists under the title, a column of the
 			// list rather than a word floating in it; brighter as the row
@@ -612,7 +617,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			row.Cursor(ui.CursorGrab)
 		}
 		// Its menu open, the row keeps its hover, as on macOS.
-		held := hovered || a.menuHeld(row)
+		held := hovered || a.menuHeld(row) || a.rowActsHeld(tr)
 		bg := ui.Transparent
 		switch {
 		case selected:
