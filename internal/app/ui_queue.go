@@ -89,7 +89,9 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			bg = look.hover
 		}
 		row.Background(row.AnimateColor("bg", bg, motionHover))
-		if !tr.Playable() {
+		// In a room, what cannot be shared is skipped there (#185).
+		apart := a.inTogether() && !shareable(tr)
+		if !tr.Playable() || apart {
 			row.Opacity(0.4)
 		}
 		row.Children(func() {
@@ -101,6 +103,9 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 				}
 				a.artistLinks(c, tr, look.artist, look.text).FontSize(12.5).SingleLine()
 			})
+			if apart {
+				ui.Text(c.Key("apart"), "不能共享").FontSize(10.5).Padding(2, 8).Radius(999).Background(look.hover).TextColor(look.time).Shrink(0)
+			}
 			ui.Text(c, clock(tr.Length())).FontSize(12).FontFeatures("tnum").TextColor(look.time)
 			// 播放中的歌曲不可移除，但仍保留操作区，让各行时长对齐。
 			reveal(ui.Box(c.Key("remove-reveal")).Size(26, 26).Shrink(0), row.Hovered()).Children(func() {

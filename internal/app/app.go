@@ -58,6 +58,9 @@ type app struct {
 	// presence shows on Discord what plays (presence.go), nil without.
 	presence *discord.Client
 
+	// together is the 一起听 room the listener is in, if any (together.go).
+	together togetherState
+
 	win   *mygo.Window
 	notch *notch
 	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows
@@ -502,7 +505,7 @@ func Run() error {
 		a.useMediaCover(false)
 		a.useOwnCovers()
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
-		a.pl.Crossfade = a.crossfade
+		a.pl.Crossfade = a.togetherCrossfade
 		a.pl.Cache = newSongCache(a.settings.CacheFolder, a.settings.CacheMB)
 		a.pl.Loud = openLoudness()
 		go player.DropStreamSpools()
@@ -512,6 +515,9 @@ func Run() error {
 			a.listened(t, played, ended)
 			a.keepListened(t, played, ended, time.Now())
 			a.remember(t, played, ended)
+			if ended {
+				a.together.natural = true
+			}
 		}
 		a.pl.SongStopped = func() {
 			a.sleep.minutes = 0
@@ -525,6 +531,7 @@ func Run() error {
 			a.syncCaptions()
 			a.syncThumbs()
 			a.syncPresence()
+			a.togetherNoteLocal()
 			// 暂停后的桌面歌词已停止定时刷新，恢复播放时需唤醒其他窗口。
 			a.redraw()
 		}

@@ -79,6 +79,7 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.trackLayout = trackRowLayout{}
 	a.cancelRadioStart()
 	a.profile = prof
+	a.togetherSignedIn(prof)
 	a.loadMemberships(prof)
 	// Playback picks up where it was left, once the session that lets
 	// the listener play their songs is back.

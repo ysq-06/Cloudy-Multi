@@ -43,7 +43,7 @@ func (a *app) songActions(tr *netease.Track, pid int64) [][]menuAction {
 		}}
 	}
 	groups := [][]menuAction{
-		{next},
+		{a.togetherAction(song)},
 		{
 			{label: "复制歌名", icon: iconCopy, do: func() { copyText(tr.Name) }},
 			{label: "复制歌名和歌手", icon: iconCopy, do: func() { copyText(tr.Name + " - " + tr.ArtistNames()) }},
@@ -92,6 +92,20 @@ func (a *app) songActions(tr *netease.Track, pid int64) [][]menuAction {
 		}
 	}
 	return groups
+}
+
+// togetherAction is 一起听 in the menu of song, which took the place of
+// 下一首播放 (the user, 2026-12-01): it opens the panel, to listen to
+// song with a friend, or, in a room, to see it.
+func (a *app) togetherAction(song netease.Track) menuAction {
+	act := menuAction{label: "一起听…", icon: iconTogether, do: func() { a.openTogether(&song) }}
+	if t := &a.together; t.in {
+		act.label, act.note = "一起听", "等对方加入"
+		if t.room.Connected {
+			act.note = a.togetherPartnerName()
+		}
+	}
+	return act
 }
 
 // withCoverAction adds saving the cover, in a group of its own, to the

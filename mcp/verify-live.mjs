@@ -236,6 +236,19 @@ try {
     await until(state, s => !s.song_recognition, "song recognition dialog did not close");
     console.log("Song recognition dialog verified");
   }
+  // 一起听: signed out, its commands say what they need, and nothing
+  // reaches NetEase. A room needs two real accounts, tried by hand.
+  {
+    const listed = session.app.actions.map(x => x.name);
+    for (const name of ["together_open", "together_create", "together_join", "together_leave"]) {
+      assert.ok(listed.includes(name), name + " is not listed");
+    }
+    await assert.rejects(app("together_create"), /signed-in/, "together_create ran signed out");
+    await assert.rejects(app("together_join", { args: { link: "https://st.music.163.com/listen-together/share/?roomId=a&inviterId=1" } }), /signed-in/, "together_join ran signed out");
+    await assert.rejects(app("together_leave"), /not in a 一起听 room/, "together_leave ran outside a room");
+    assert.equal((await state()).together, undefined, "a signed-out Cloudy showed a room");
+    console.log("一起听 commands verified signed out");
+  }
   // An album's 下载, and a batch's 下载 asking first how many of the songs
   // are on the disk (#86); cancelling the dialog keeps the choice. Nothing
   // is downloaded here.

@@ -393,6 +393,11 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 				actions := func(size float32) {
 					a.likeCountButton(c.Key("like"), tr, size, white.Alpha(0.7))
 					a.commentCountButton(c.Key("comment-count"), tr, size, white.Alpha(0.7))
+					if a.inTogether() {
+						// In a room, the two: what opens it (the song menu's row
+						// does too).
+						a.togetherAvatars(c.Key("together"), size, white, ui.RGB(40, 36, 46))
+					}
 					a.dislikeButton(c, tr, size, white.Alpha(0.7))
 				}
 				switch {
