@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -281,27 +280,7 @@ func (a *app) foldHead(c *ui.Context, kind, title string, n, perRow int, order f
 		if searching || n <= perRow {
 			return
 		}
-		label := fmt.Sprintf("展开全部 %d", n)
-		if open {
-			label = "收起"
-		}
-		b := ui.ButtonBase(c.Key("fold")).Height(28).PaddingX(12).Gap(6).Radius(999).AlignItems(ui.Center).FocusRing(false).
-			Role(ui.RoleDisclosure).Label(label)
-		b.Expanded(open)
-		bg := p.hover
-		if b.Hovered() {
-			bg = p.press
-		}
-		b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond}))
-		b.Children(func() {
-			ui.Text(c, label).FontSize(12.5).SingleLine()
-			turn := float32(0)
-			if open {
-				turn = 180
-			}
-			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.muted).Rotate(b.AnimateTo("turn", turn, motionFast))
-		})
-		if b.Clicked() {
+		if a.foldButton(c, open, n) {
 			if v.open == nil {
 				v.open = map[string]bool{}
 			}
