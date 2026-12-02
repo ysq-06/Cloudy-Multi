@@ -1,12 +1,44 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"sync"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // Icons drawn on a 24-point grid, in the color of the text: transport
 // controls filled, the rest in a 1.75-point stroke.
 
 func strokeIcon(paths string) *ui.SVG {
-	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">` + paths + `</svg>`))
+	s := strokeSVG(paths, "1.75")
+	strokeSources.Store(s, paths)
+	return s
+}
+
+func strokeSVG(paths, width string) *ui.SVG {
+	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="` + width + `" stroke-linecap="round" stroke-linejoin="round">` + paths + `</svg>`))
+}
+
+// strokeSources are the paths of the stroked icons, and crispIcons those
+// icons in a 2-point stroke, as crisp makes them.
+var strokeSources, crispIcons sync.Map
+
+// crisp is icon, a stroked one, in a 2-point stroke: drawn 16 DIPs, it is
+// as heavy as at 18 in its own 1.75, and on a screen at 150 % its grid is
+// the screen's pixels, every line on whole pixels, sharp. At 18 DIPs, 27
+// pixels, a line lay across three, soft at both sides, which looked
+// pixelated in the player bar (2026-12-01). Other icons come back as they
+// are.
+func crisp(icon *ui.SVG) *ui.SVG {
+	if c, ok := crispIcons.Load(icon); ok {
+		return c.(*ui.SVG)
+	}
+	paths, ok := strokeSources.Load(icon)
+	if !ok {
+		return icon
+	}
+	c, _ := crispIcons.LoadOrStore(icon, strokeSVG(paths.(string), "2"))
+	return c.(*ui.SVG)
 }
 
 // roundFillIcon fills paths and strokes their edge as strokeIcon does, so

@@ -136,7 +136,7 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 	if q.open {
 		tint = a.pal.accent
 	}
-	b := iconButton(c.Key("queue-button"), iconQueue, size, tint, "播放列表")
+	b := iconButton(c.Key("queue-button"), crisp(iconQueue), size, tint, "播放列表").Size(size+18, size+18)
 	if b.Clicked() {
 		switch {
 		case q.open:

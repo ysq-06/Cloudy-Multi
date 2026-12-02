@@ -321,7 +321,7 @@ func (a *app) tickTimes(c *ui.Context) {
 // shows that the wheel there turns it, and closes a moment after the
 // pointer has left both; a click keeps it open until a click elsewhere.
 func (a *app) volumeButton(c *ui.Context, color ui.Color, size float32) {
-	b := iconButton(c.Key("volume-button"), volumeIcon(a.volume), size, color, "音量")
+	b := iconButton(c.Key("volume-button"), crisp(volumeIcon(a.volume)), size, color, "音量").Size(size+18, size+18)
 	h := &a.volumeHover
 	now := c.Now()
 	if b.Clicked() {
@@ -613,6 +613,9 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	// the comments. The queue always sits with the tools on the other side.
 	const toolIcon, toolGap = 18, 4
 	const toolButton = toolIcon + 16 // icon and the padding of roundButton
+	// What the tools draw in their room: 16 in a 2-point stroke (crisp),
+	// sharp on a screen at 150 %, as heavy as 18 in 1.75.
+	const toolGlyph = 16
 	gap := float32(20)
 	tools := float32(6*toolButton + 5*toolGap)
 	songMin := 48 + 12 + 96 + 2*(countSlot(16, true)+4)
@@ -760,7 +763,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 				desk = p.accent
 			}
 			if !compact {
-				deskBtn := iconButton(c.Key("desk-lyrics"), iconSubtitles, toolIcon, desk, "桌面歌词")
+				deskBtn := iconButton(c.Key("desk-lyrics"), crisp(iconSubtitles), toolGlyph, desk, "桌面歌词").Size(toolButton, toolButton)
 				a.deskBtn = deskBtn.LayoutBounds()
 				if deskBtn.Clicked() {
 					a.toggleDeskLyrics()
@@ -772,22 +775,22 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			if a.settings.LyricTrans {
 				trans = p.accent
 			}
-			if iconButton(c.Key("lyric-trans"), iconTranslate, toolIcon, trans, "歌词翻译").Clicked() {
+			if iconButton(c.Key("lyric-trans"), crisp(iconTranslate), toolGlyph, trans, "歌词翻译").Size(toolButton, toolButton).Clicked() {
 				a.toggleLyricTrans()
 			}
 			if !compact && tr != nil && tr.ProgramID == 0 && tr.ID > 0 {
-				add := iconButton(c.Key("add-to-playlist"), iconListPlus, toolIcon, muted, "添加到歌单")
+				add := iconButton(c.Key("add-to-playlist"), crisp(iconListPlus), toolGlyph, muted, "添加到歌单").Size(toolButton, toolButton)
 				if add.Clicked() {
 					a.addToPlaylistMenu(add, tr)
 				}
 			}
-			a.queueButton(c, muted, toolIcon)
-			a.volumeButton(c, p.text.Alpha(0.75), toolIcon)
+			a.queueButton(c, muted, toolGlyph)
+			a.volumeButton(c, p.text.Alpha(0.75), toolGlyph)
 			if tr != nil {
 				if compact {
-					a.songMenuLabeled(c.Key("details"), tr, false, toolIcon, muted, "歌曲详情", a.compactPlayerActions(tr))
+					a.songMenuLabeled(c.Key("details"), tr, false, toolGlyph, muted, "歌曲详情", a.compactPlayerActions(tr)).Size(toolButton, toolButton)
 				} else {
-					a.songMenuLabeled(c.Key("details"), tr, false, toolIcon, muted, "歌曲详情")
+					a.songMenuLabeled(c.Key("details"), tr, false, toolGlyph, muted, "歌曲详情").Size(toolButton, toolButton)
 				}
 			}
 		})
