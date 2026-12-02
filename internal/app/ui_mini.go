@@ -284,6 +284,8 @@ func (a *app) miniView(c *ui.Context) {
 			a.miniGrips(c)
 		}
 	})
+	// ← and → go back and on there too.
+	a.seekKeys(c)
 	switch {
 	case layout >= miniCard && pl.Playing():
 		c.After(200 * time.Millisecond) // the line sung

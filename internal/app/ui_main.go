@@ -129,6 +129,7 @@ func (a *app) view(c *ui.Context) {
 		a.nowPlayingLayer(c, npOpen, npSettled)
 		a.splash(c)
 	})
+	a.dialogsUp = 0 // counted as they are built, for the keys after (seekKeys)
 	// Under the dialogs its songs' menus open.
 	a.songRecognitionDialog(c)
 	a.loginDialog(c)
@@ -175,11 +176,7 @@ func (a *app) view(c *ui.Context) {
 		// And where nothing has the focus, as once Now Playing covers the
 		// button that had it.
 		c.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
-		// On Now Playing, ← and → go back and on 5 s (#118).
-		if a.nowPlaying {
-			root.OnShortcut(0, ui.KeyLeft, func() { a.seekBy(-seekStep) })
-			root.OnShortcut(0, ui.KeyRight, func() { a.seekBy(seekStep) })
-		}
+		a.seekKeys(c)
 	}
 	if a.toast != "" {
 		if a.toastAs != "" {

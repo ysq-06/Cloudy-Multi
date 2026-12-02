@@ -273,6 +273,7 @@ type app struct {
 	mk                    motionKit    // what the motion of the app keeps from frame to frame (motion_kit.go)
 	reveal                *themeReveal // light turning dark or back, revealed from the control (theme_reveal.go)
 	dialogScaling         bool         // the dialog being built grows in (scalingBody)
+	dialogsUp             int          // how many dialogs this frame built so far
 	dialogFlying          bool         // the dialog being built flies out of what opened it, dialogFlyK of the way
 	dialogFlyK            float32
 	playFlies             func(ui.Element)   // what hides the play button being built as it flies

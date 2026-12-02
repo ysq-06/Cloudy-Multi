@@ -323,6 +323,7 @@ func (a *app) dialogProgress(c *ui.Context, key string, dim float32, open *bool,
 	if k <= 0 && !*open || fly && k <= growGone && !*open {
 		return false
 	}
+	a.dialogsUp++
 	shown := true
 	ui.DialogBase(c.Key(key), &shown, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, dim*clamp01(k)))

@@ -362,8 +362,24 @@ const (
 	lyricToolsAll
 )
 
-// seekStep is how far ← and → move on Now Playing.
+// seekStep is how far ← and → move.
 const seekStep = 5 * time.Second
+
+// seekKeys has ← and → go back and on seekStep, held down again and again,
+// anywhere in the window (#118; the owner, 2026-12-01): on the window, not
+// its root, which takes keys only while the focus is in it, so that they
+// worked on Now Playing until a click on nothing took the focus away.
+// Where the arrows mean something else they are left to it: typing (the
+// caller leaves them out then), a menu, a dialog, the settings, the volume
+// open, and a row of choices, as a segmented control, which takes them
+// before the window does.
+func (a *app) seekKeys(c *ui.Context) {
+	if a.pl.Current() == nil || a.menu.open || a.dialogsUp > 0 || a.volumeOpen {
+		return
+	}
+	c.OnShortcut(0, ui.KeyLeft, func() { a.seekBy(-seekStep) })
+	c.OnShortcut(0, ui.KeyRight, func() { a.seekBy(seekStep) })
+}
 
 // seekBy moves playback by d, within the song: back before its start is
 // its start, and on past its end stops short of it, which would end the
