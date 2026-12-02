@@ -114,7 +114,11 @@ func TestUploadList(t *testing.T) {
 	}, 0)
 	a.up.queue.done, a.up.queue.size = 1<<19, 1<<20
 	tt.Frame()
-	if err := tt.Click("上传列表 2 · 50%"); err != nil {
+	// How far it has come in the words, how many wait on the badge.
+	if !tt.HasText("上传中 50%") || !tt.HasText("2") {
+		t.Fatalf("no progress or count: %v", tt.Texts())
+	}
+	if err := tt.Click("上传中 50%，2 首"); err != nil {
 		t.Fatalf("%v: %v", err, tt.Texts())
 	}
 	tt.Frame()

@@ -178,29 +178,48 @@ func playlistTight(w float32) bool {
 // wordPill is a pillButton that closes up round its icon, its words going,
 // where there is no room for them.
 func (a *app) wordPill(c *ui.Context, icon *ui.SVG, label string, words bool) ui.Element {
+	return a.countPill(c, icon, label, 0, words)
+}
+
+// countPill is a wordPill with how many things wait in what it opens (下载队列,
+// 上传列表) as a badge: after its words, or on the corner of its icon once
+// they go. A plain number after the words read as which queue it was.
+func (a *app) countPill(c *ui.Context, icon *ui.SVG, label string, n int, words bool) ui.Element {
 	p := a.pal
-	b := pillBase(c, p.hover.Over(p.bg), p.text).Gap(0).Label(label)
+	name := label
+	if n > 0 {
+		name = fmt.Sprintf("%s，%d 首", label, n)
+	}
+	b := pillBase(c, p.hover.Over(p.bg), p.text).Gap(0).Label(name)
 	k := b2f(words)
 	if a.motion == motionFull {
 		k = b.AnimateTo("words", k, npDrawerMove)
 	}
 	b.PaddingX(lerp(11, 18, k))
 	if !words {
-		b.Tooltip(label)
+		b.Tooltip(name)
 	}
 	b.Children(func() {
-		ui.Icon(c, icon).Size(14, 14)
+		ui.Box(c.Key("icon")).Size(14, 14).Shrink(0).Children(func() {
+			ui.Icon(c, icon).Size(14, 14)
+			if n > 0 && k < 0.5 {
+				countBadge(c.Key("corner"), n, p.accent, p.onAccent).Absolute().Top(-7).Left(9)
+			}
+		})
 		if k <= 0.01 {
 			return
 		}
 		// The words stay whole, cut off by the pill as it closes.
-		room := max(0, (wordPillText(label)+8)*k)
+		room := max(0, (wordPillText(label)+8+countBadgeWidth(n))*k)
 		row := ui.Row(c.Key("words")).Width(room).Height(20).Shrink(0).Clip().AlignItems(ui.Center).Opacity(easeRange(k, 0.2, 0.9))
 		if k < 0.99 {
 			row.Effect(sideEdgeFade{depth: 22 * clamp01((1-k)*5)})
 		}
 		row.Children(func() {
 			ui.Text(c, label).FontSize(14).FontWeight(600).SingleLine().Width(wordPillText(label)).Shrink(0).Margin(0, 0, 0, 8)
+			if n > 0 && k >= 0.5 {
+				countBadge(c.Key("after"), n, p.accent, p.onAccent).Margin(0, 0, 0, 6)
+			}
 		})
 	})
 	return b
