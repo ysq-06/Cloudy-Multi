@@ -351,6 +351,8 @@ type settings struct {
 	// SidebarAll lists every playlist and album in the sidebar, rather than
 	// the first few with a way to the listener's page for the rest.
 	SidebarAll bool `json:"sidebarAll,omitempty"`
+	// SidebarPlaylistOrder keeps the order of created playlists by account.
+	SidebarPlaylistOrder map[int64][]int64 `json:"sidebarPlaylistOrder,omitempty"`
 	// PlaylistSort is how the listener's page lists playlists: empty for
 	// NetEase's own order, name or songs.
 	PlaylistSort string `json:"playlistSort,omitempty"`
