@@ -981,7 +981,7 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 		// One row for where the accent comes from: a color of ours, the
 		// desktop's, the cover's or one of the listener's own, a swatch
 		// each, the one chosen ringed.
-		k.row("主题色", "窗口和侧栏的底色、按钮与高亮都跟着它；也可以跟随 Windows 主题色、当前歌曲的封面，或自己调一个颜色", func() {
+		k.row("主题色", "窗口和侧栏的底色、按钮与高亮都跟着它；也可以"+onSystem("跟随", "主题色")+"、当前歌曲的封面，或自己调一个颜色", func() {
 			dark := c.Theme().Dark
 			base := paletteFor(c.Theme())
 			cover := s.AccentCover
@@ -1002,7 +1002,7 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 					if a.sysAccent != "" {
 						sys = accentFor(ui.Hex(a.sysAccent), dark)
 					}
-					if a.accentSwatch(c.Key("accent-system"), ink, "跟随 Windows 主题色", !cover && s.Accent == accentSystem, func(b ui.Element) {
+					if a.accentSwatch(c.Key("accent-system"), ink, onSystem("跟随", "主题色"), !cover && s.Accent == accentSystem, func(b ui.Element) {
 						b.Background(sys).Center().Children(func() { ui.Icon(c, iconMonitor).Size(11, 11).TextColor(white) })
 					}) {
 						s.Accent, s.AccentCover = accentSystem, false
@@ -1309,7 +1309,7 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 	})
 	k.group("启动", func() {
 		login := a.openAtLogin()
-		k.row("开机时启动", "登录 Windows 后自动打开 Cloudy", func() {
+		k.row("开机时启动", onSystem("登录", "后自动打开 Cloudy"), func() {
 			on := login
 			if settingSwitch(k.c.Key("open-at-login"), &on).Label("开机时启动").Changed() {
 				a.setOpenAtLogin(on)

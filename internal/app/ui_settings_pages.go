@@ -569,7 +569,7 @@ func (a *app) materialGroup(k *settingsKit) {
 			// Where Windows's transparency effects are off, the glass chosen
 			// above is solid: said, with the way to keep it (#69).
 			if a.sysOpaque || s.IgnoreSystemTransparency || k.searching {
-				k.sub("无视系统透明效果设置", "Windows 关闭了透明效果时，玻璃会改用不透明底色；打开后仍按上面的设置显示玻璃", true, func() {
+				k.sub("无视系统透明效果设置", onSystem("", "关闭了透明效果时，玻璃会改用不透明底色；打开后仍按上面的设置显示玻璃"), true, func() {
 					k.toggle("ignore-system-transparency", "无视系统透明效果设置", &s.IgnoreSystemTransparency, false, nil)
 				})
 			}
@@ -635,7 +635,7 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 		// Only where the desktop asks for less motion, or it was turned on:
 		// elsewhere it changes nothing (PR #28).
 		if s.IgnoreSystemMotion || c.Preferences().ReduceMotion || k.searching {
-			k.row("无视系统动效设置", "Windows 关闭了动画效果时，仍按上面的设置播放动画", func() {
+			k.row("无视系统动效设置", onSystem("", "关闭了动画效果时，仍按上面的设置播放动画"), func() {
 				k.toggle("ignore-system-motion", "无视系统动效设置", &s.IgnoreSystemMotion, false, nil)
 			})
 		}
