@@ -472,33 +472,57 @@ func (a *app) miniStandardView(c *ui.Context, tr *netease.Track, w float32, over
 	a.miniScrubber(c).Absolute().Left(18).Right(18).Bottom(5)
 }
 
-// miniLyric is the line sung, and the one after it or its translation.
+// miniLyric is the line sung, and under it what 原文下方 asks for or the
+// one after it.
 func (a *app) miniLyric(c *ui.Context, tr *netease.Track, size float32, center bool) {
 	main, next := "", ""
 	if tr != nil {
 		lines, _ := a.shownLyrics()
-		if cur := lyrics.Index(lines, a.lyricPos()); cur >= 0 && cur < len(lines) {
-			main = lines[cur].Text
-			switch {
-			case lines[cur].Translation != "" && a.settings.LyricTrans:
-				next = lines[cur].Translation
-			case cur+1 < len(lines):
-				next = lines[cur+1].Text
-			}
-		} else if len(lines) > 0 {
-			next = lines[0].Text
-		}
+		main, next, _ = a.lyricPair(lines)
 		if main == "" && next == "" {
 			main = tr.Album.Name
 		}
 	}
-	// Centered, alone on the cover, a long line takes two lines rather
-	// than ending in an ellipsis.
-	col := ui.Column(c.Key("mini-lyric")).Gap(4).MinWidth(0).AlignItems(ui.Stretch)
+	a.lyricLines(c, "mini-lyric", main, next, size, 4, 8, center)
+}
+
+// lyricPair is what the mini window and the analysis show of lines where
+// the song is: the line sung, and under it what 原文下方 asks for, its
+// translation or how it reads, or else the next line with words (#296).
+// cur is the line sung, -1 before the first.
+func (a *app) lyricPair(lines []lyrics.Line) (main, next string, cur int) {
+	cur = lyrics.Index(lines, a.lyricPos())
+	if cur < 0 || cur >= len(lines) {
+		if len(lines) > 0 {
+			next = lines[0].Text
+		}
+		return "", next, -1
+	}
+	l := lines[cur]
+	switch {
+	case l.Translation != "" && a.settings.LyricTrans:
+		return l.Text, l.Translation, cur
+	case l.Roman != "" && a.settings.LyricRoman:
+		return l.Text, l.Roman, cur
+	}
+	for _, n := range lines[cur+1:] {
+		if n.Text != "" {
+			return l.Text, n.Text, cur
+		}
+	}
+	return l.Text, "", cur
+}
+
+// lyricLines shows main, large, and next under it, smaller and faint, as
+// the mini window has them: a new line rises rise into place as the one
+// before rises away, and the line under it changes along. Centered, a long
+// line takes two lines rather than ending in an ellipsis.
+func (a *app) lyricLines(c *ui.Context, key, main, next string, size, gap, rise float32, center bool) ui.Element {
+	col := ui.Column(c.Key(key)).Gap(gap).MinWidth(0).AlignItems(ui.Stretch)
 	a.lyricFace(col)
 	col.Children(func() {
 		line := ui.Text(c.Key(main), main).FontSize(size).FontWeight(700).TextColor(white.Alpha(0.95)).
-			Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{Y: -8}})
+			Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Y: rise}, Exit: &ui.Motion{Y: -rise}})
 		after := ui.Text(c.Key("next"+next), next).FontSize(size * 0.78).TextColor(white.Alpha(0.5))
 		if center {
 			line.TextAlign(ui.Center).MaxLines(2).LineHeight(1.3)
@@ -508,6 +532,7 @@ func (a *app) miniLyric(c *ui.Context, tr *netease.Track, size float32, center b
 			after.SingleLine()
 		}
 	})
+	return col
 }
 
 // miniCardView is the card: the cover beside all the rest.

@@ -142,18 +142,6 @@ type anView struct {
 	sleeveAt    int
 	sleeveExit  *ui.Motion
 	outAt       time.Time
-
-	// The lyrics, as the wallpaper has them: the line sung leaves, down and
-	// fading, and comes back as the next; the line under it changes on its
-	// own, fading over.
-	lineTrack int64
-	line      int
-	main      string    // the line sung, as shown
-	mainNext  string    // what takes its place as it comes back
-	mainAt    time.Time // when it began to go; zero when still
-	sub       string    // the line under it, as shown
-	subWas    string    // the one before, fading out
-	subAt     time.Time
 }
 
 // anLabel is a record's label: the cover of, cut round in canvas, and
@@ -193,15 +181,6 @@ const (
 	anRecX    = 187
 	anRecY    = 22
 	anRecD    = 352
-)
-
-// The lyrics' changes, as the wallpaper times them: the line sung goes in
-// anLineOut and comes back in anLineIn; the line under it fades over in
-// anSubSwap.
-const (
-	anLineOut = 200 * time.Millisecond
-	anLineIn  = 280 * time.Millisecond
-	anSubSwap = 450 * time.Millisecond
 )
 
 // step brings v to what plays at now, once a frame.
@@ -698,8 +677,8 @@ func (a *app) analysisPane(c *ui.Context, tr *netease.Track, art *artwork, accen
 		if tall < anH {
 			return
 		}
-		ui.Box(c.Key("an-lyrics")).Absolute().Left(0).Top(S(anLyricY)).Width(S(W)).Height(S(anH - anLyricY)).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
-			a.anLyrics(p, r, s, tr)
+		ui.Box(c.Key("an-lyrics")).Absolute().Left(S(48)).Top(S(anLyricY)).Width(S(W - 96)).Height(S(anH - anLyricY)).PassThrough().Children(func() {
+			a.anLyrics(c, s)
 		})
 	})
 }
@@ -1217,115 +1196,26 @@ func (a *app) anGram(p *ui.Painter, now time.Time, accent ui.Color) {
 	v.front = 1 - v.front
 }
 
-// anLyrics paints, under the cards, in r at scale s, the line being sung,
-// large, and under it its translation, or else the next line, faint. As
-// the wallpaper has them: the line sung, giving way, goes down a little
-// and fades, and the next comes back up into its place; the line under it
-// fades over to its next on its own.
-func (a *app) anLyrics(p *ui.Painter, r ui.Rect, s float32, tr *netease.Track) {
-	v := &a.an
+// anLyrics shows, under the cards, at scale s, the line sung and under it
+// what 原文下方 asks for or the next line, as the mini window does: the new
+// line rises into place as the one before rises away.
+func (a *app) anLyrics(c *ui.Context, s float32) {
 	lines, loaded := a.shownLyrics()
-	pos := a.pl.Position()
-	cur, now, next := -1, "", ""
+	main, next := "", ""
 	switch {
-	case lyrics.IsPlain(lines) || len(lines) == 0:
-		if loaded && len(lines) == 0 {
-			now = "纯音乐，请欣赏"
+	case len(lines) == 0:
+		if loaded {
+			main = "纯音乐，请欣赏"
 		}
-	default:
-		for i, l := range lines {
-			if l.At <= pos {
-				cur = i
-			}
-		}
-		if cur >= 0 {
-			now = lines[cur].Text
-			next = lines[cur].Translation
-		}
-		if next == "" {
-			for j := cur + 1; j < len(lines); j++ {
-				if lines[j].Text != "" {
-					next = lines[j].Text
-					break
-				}
-			}
+	case !lyrics.IsPlain(lines):
+		var cur int
+		main, next, cur = a.lyricPair(lines)
+		if cur+1 < len(lines) && a.pl.Playing() {
+			// Built again when the next line comes.
+			c.After(lines[cur+1].At - a.lyricPos())
 		}
 	}
-	t := p.Now()
-	if v.lineTrack != tr.ID {
-		// A song's first lines come in as they are.
-		v.lineTrack, v.line, v.main, v.mainNext, v.mainAt, v.sub, v.subWas, v.subAt = tr.ID, cur, now, now, time.Time{}, next, "", time.Time{}
-	}
-	if cur != v.line || now != v.mainNext {
-		v.line, v.mainNext = cur, now
-		if v.mainAt.IsZero() || t.Sub(v.mainAt) >= anLineOut {
-			// Going again, or still: it goes from where it is.
-			v.mainAt = t
-		}
-	}
-	if next != v.sub {
-		v.subWas, v.sub, v.subAt = v.sub, next, t
-	}
-	animating := false
-	// The line sung: going, then back as the next.
-	mainText, mainAlpha, mainDy := v.main, float32(1), float32(0)
-	drop := 21 * s
-	if !v.mainAt.IsZero() {
-		gone := t.Sub(v.mainAt)
-		switch {
-		case gone < anLineOut:
-			k := anSmooth(float32(gone) / float32(anLineOut))
-			mainAlpha, mainDy = 1-k, k*drop
-			animating = true
-		case gone < anLineOut+anLineIn:
-			v.main = v.mainNext
-			k := easeOutCubic(clamp01(float32(gone-anLineOut) / float32(anLineIn)))
-			mainText, mainAlpha, mainDy = v.main, k, (1-k)*drop
-			animating = true
-		default:
-			v.main, v.mainAt = v.mainNext, time.Time{}
-			mainText = v.main
-		}
-	}
-	cx := r.X + r.W/2
-	line := func(text string, y, size float32, weight int, color ui.Color) {
-		if text == "" || color.A == 0 {
-			return
-		}
-		sp := ui.Span{Text: text, Size: size, Weight: weight, Color: color}
-		w, _ := p.MeasureText(r.W*2, sp)
-		if w > r.W {
-			// Too long for the width: smaller, rather than cut.
-			sp.Size *= r.W / w
-			w, _ = p.MeasureText(r.W*2, sp)
-		}
-		p.RichText(cx-w/2, y, r.W*2, sp)
-	}
-	line(mainText, r.Y+mainDy, 42*s, 800, white.Alpha(mainAlpha))
-	// The line under it, a fixed way down, for the line sung, as long or
-	// short as it is, not to move it.
-	subY := r.Y + 42*s*1.45 + 10*s
-	k := float32(1)
-	if !v.subAt.IsZero() {
-		k = clamp01(float32(t.Sub(v.subAt)) / float32(anSubSwap))
-		if k < 1 {
-			animating = true
-		}
-	}
-	line(v.subWas, subY, 24*s, 500, white.Alpha(0.55*(1-k)))
-	line(v.sub, subY, 24*s, 500, white.Alpha(0.55*k))
-	if animating {
-		p.AnimationFrame()
-	} else if cur+1 < len(lines) && a.pl.Playing() {
-		// Painted again when the next line comes.
-		p.After(lines[cur+1].At - pos)
-	}
-}
-
-// anSmooth eases k, 0 to 1, in and out.
-func anSmooth(k float32) float32 {
-	k = clamp01(k)
-	return k * k * (3 - 2*k)
+	a.lyricLines(c, "an-lyric", main, next, 36*s, 4*s, 8*s, true)
 }
 
 // anLevels name NetEase's levels as its app does.
