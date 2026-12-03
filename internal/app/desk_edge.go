@@ -324,6 +324,8 @@ func (a *app) deskDraggable(e ui.Element) ui.Element {
 				return false
 			}
 			d.on = false
+			// Kept on the desktop, back under the others once let go.
+			a.sinkDesk()
 			return true
 		}
 		return false

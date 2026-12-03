@@ -44,6 +44,7 @@ type deskState struct {
 	moreWin   *mygo.Window
 	moreShut  time.Time
 	more      deskMore
+	swap      deskSwap // the lying line changing (desk_options.go)
 }
 
 // watchDesk follows, while the desktop lyrics are open, the pointer over
@@ -124,7 +125,9 @@ func (a *app) deskTick() {
 		near = true // over the button, which may reach past the window
 	}
 	a.desk.near = near
-	a.showDeskUnlock(near)
+	// With no unlock button, a pointer over them in a game unlocks nothing
+	// (#255): the tray's menu, the shortcut or the settings do.
+	a.showDeskUnlock(near && !s.DeskNoUnlock)
 }
 
 // deskUnlockSize is how large the unlock button's window is: the button,
@@ -170,7 +173,10 @@ func (a *app) showDeskUnlock(on bool) {
 	// A flyout shows by its anchor: over the lyrics, and over them in
 	// front, both always on top.
 	u.SetPosition(x, y)
-	u.SetAlwaysOnTop(true)
+	// Kept on the desktop, the lyrics are under the other windows: the
+	// button with them, just over them, not over what covers them (#233).
+	u.SetAlwaysOnTop(!a.settings.DeskDown)
+	a.sinkDesk()
 	u.Invalidate()
 }
 

@@ -218,6 +218,23 @@ type settings struct {
 	ChorusMarks bool `json:"chorusMarks,omitempty"`
 	// DeskFont is the desktop lyrics' own font, "" for the lyrics'.
 	DeskFont string `json:"deskFont,omitempty"`
+	// DeskDown keeps the desktop lyrics down on the desktop, under the
+	// other windows, as the mini window's 固定在桌面 does (#233).
+	DeskDown bool `json:"deskDown,omitempty"`
+	// DeskNoUnlock shows no unlock button over locked lyrics, for a pointer
+	// passing over them in a game not to unlock them (#255): the tray's
+	// menu, the shortcut or the settings unlock them.
+	DeskNoUnlock bool `json:"deskNoUnlock,omitempty"`
+	// DeskAlign is where lying lyrics' lines line up: "" in the middle,
+	// "left" or "right", for lyrics by a screen's edge to grow away from it
+	// (#173).
+	DeskAlign string `json:"deskAlign,omitempty"`
+	// DeskOpacity is how opaque the lyrics are, their tools not: 0 for
+	// whole, else from deskOpacityMin to 1 (#173).
+	DeskOpacity float64 `json:"deskOpacity,omitempty"`
+	// DeskStill changes the line at once, rather than the new one rising in
+	// as the one before goes (#173).
+	DeskStill bool `json:"deskStill,omitempty"`
 	// NpWholeLines lights the line sung in Now Playing whole, at once,
 	// rather than word by word as it is sung.
 	NpWholeLines bool `json:"npWholeLines,omitempty"`
