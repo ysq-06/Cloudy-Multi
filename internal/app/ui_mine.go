@@ -117,24 +117,32 @@ func (a *app) sideShown(n int) int {
 // sideMore is the sidebar's row under a group it lists only the first few
 // of, to the listener's page with them all.
 func (a *app) sideMore(c *ui.Context, n int, kind string) {
-	p := a.pal
 	label := fmt.Sprintf("查看全部 %d 个", n)
 	if kind == mineAlbums {
 		label = fmt.Sprintf("查看全部 %d 张", n)
 	}
-	b := ui.ButtonBase(c.Key("more")).Height(30).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
-	color := p.faint
-	if b.Hovered() {
-		b.Background(p.hover)
-		color = p.muted
-	}
-	b.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(color).Grow(1)
-		ui.Icon(c, iconForward).Size(11, 11).TextColor(color)
-	})
-	if b.Clicked() {
+	if a.sideMoreButton(c, "more", label, label, iconForward).Clicked() {
 		a.openMine(kind)
 	}
+}
+
+func (a *app) sideMoreButton(c *ui.Context, key, label, words string, icon *ui.SVG) ui.Element {
+	p := a.pal
+	b := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(label)
+	color := p.muted
+	bg := ui.Transparent
+	if b.Hovered() {
+		bg = p.hover
+		color = p.text
+	}
+	b.Background(b.AnimateColor("bg", bg, motionHover))
+	b.Children(func() {
+		ui.Text(c, words).FontSize(12).TextColor(color).Grow(1).MinWidth(0).SingleLine()
+		if icon != nil {
+			ui.Icon(c, icon).Size(11, 11).TextColor(color).Shrink(0)
+		}
+	})
+	return b
 }
 
 // mineQuery is what a search matches, in lower case.

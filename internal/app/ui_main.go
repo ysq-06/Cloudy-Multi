@@ -507,6 +507,7 @@ func (a *app) sidebar(c *ui.Context, foreground float32) {
 	// the title bar it reaches up into would.
 	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(4).DragWindow().Opacity(foreground).Children(func() {
 		if foreground == 0 {
+			a.mineSidebar.drag = 0
 			// Keep the sidebar's box and window drag region, but not its
 			// fully transparent controls. Scroll and collapsed groups live
 			// in app state, as when Now Playing covers the entire page.
