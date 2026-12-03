@@ -626,9 +626,10 @@ func (a *app) miniSquareView(c *ui.Context, tr *netease.Track, w, h float32, ove
 	}
 	if k > 0.01 {
 		// Alone, the lyrics: centered, low, and a size larger, rising into
-		// place as the rest goes.
+		// place as the rest goes, straight on the cover, with nothing under
+		// them.
 		ui.Column(c.Key("square-lyric")).Absolute().Left(22).Right(22).Bottom(h*0.1+8).AlignItems(ui.Center).
-			Opacity(k).Translate(0, 14*(1-k)).PassThrough().Shadow(0, 2, 12, 0, ui.RGBA(0, 0, 0, 0.35)).Children(func() {
+			Opacity(k).Translate(0, 14*(1-k)).PassThrough().Children(func() {
 			a.miniLyric(c, tr, 19*scale, true)
 		})
 	}
@@ -640,11 +641,11 @@ const miniIdleAfter = 1500 * time.Millisecond
 
 // drawSquareShade darkens the cover of the square where things are over it:
 // its top a little, for its buttons, and its foot, for the rest. Idle (k
-// 1), only the foot, under the lyrics, and less.
+// 1), with only the lyrics over it, nothing: the cover shows as it is.
 func drawSquareShade(p *ui.Painter, r ui.Rect, k float32) {
 	top := 0.25 * (1 - k)
 	mid := 0.15 * (1 - k)
-	foot := lerp(0.78, 0.62, k)
+	foot := 0.78 * (1 - k)
 	p.FillGradient(r, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 		{Color: ui.RGBA(0, 0, 0, top), At: 0}, {Color: ui.RGBA(0, 0, 0, 0), At: 0.22},
 		{Color: ui.RGBA(0, 0, 0, mid), At: lerp(0.42, 0.55, k)}, {Color: ui.RGBA(0, 0, 0, foot), At: 1},
