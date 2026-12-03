@@ -42,6 +42,64 @@ func TestMiniLock(t *testing.T) {
 	}
 }
 
+// A press anywhere on the mini window but its buttons moves it, and a
+// right click there still opens its panel; locked, it does not move.
+// RightClicked on its handle made the handle a button: no press moved it.
+func TestMiniDrags(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	opened := 0
+	miniRightClick = func(*app) { opened++ }
+	restore := restoreFromMini
+	restoreFromMini = func(*app) {}
+	t.Cleanup(func() { miniRightClick, restoreFromMini = (*app).toggleMiniMore, restore })
+	for _, l := range []struct {
+		name string
+		w, h int
+	}{{"strip", 360, 64}, {"standard", miniW, miniH}, {"card", 300, 200}, {"square", 320, 320}} {
+		t.Run(l.name, func(t *testing.T) {
+			a.settings.MiniLocked = false
+			tt := ui.NewTester(a.miniView, l.w, l.h)
+			tt.Frame()
+			x, y, ok := miniDragSpot(tt, l.w, l.h)
+			if !ok {
+				t.Fatal("no press anywhere on it moves it")
+			}
+			drags := tt.WindowDrags()
+			before := opened
+			tt.RightClickAt(x, y)
+			tt.Frame()
+			if opened != before+1 {
+				t.Error("a right click did not open the panel")
+			}
+			a.settings.MiniLocked = true
+			tt.Frame()
+			tt.Press(x, y)
+			tt.Release(x, y)
+			if tt.WindowDrags() != drags {
+				t.Error("locked, a press still moved it")
+			}
+		})
+	}
+}
+
+// miniDragSpot presses the mini window over a grid until a press moves
+// it, and says where.
+func miniDragSpot(tt *ui.Tester, w, h int) (float32, float32, bool) {
+	for y := float32(4); y < float32(h); y += 8 {
+		for x := float32(4); x < float32(w); x += 8 {
+			n := tt.WindowDrags()
+			tt.Press(x, y)
+			tt.Release(x, y)
+			if tt.WindowDrags() > n {
+				return x, y, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
 // The record turns unless kept still, or motion is less (#204).
 func TestMiniSpins(t *testing.T) {
 	a := newTestApp()

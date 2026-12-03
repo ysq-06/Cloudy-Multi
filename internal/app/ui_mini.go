@@ -256,13 +256,15 @@ func (a *app) miniView(c *ui.Context) {
 	if !locked {
 		root.DragWindow()
 	}
-	if root.RightClicked() {
-		// Its panel, from anywhere on it: a narrow strip has no room
-		// for the gear.
-		a.toggleMiniMore()
-	}
 	over := root.Hovered()
 	root.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 1 {
+			// Its panel, from anywhere on it: a narrow strip has no room
+			// for the gear. Taken here, not with RightClicked, which makes
+			// the window's handle a button that a press no longer moves.
+			miniRightClick(a)
+			return true
+		}
 		if a.scrollVolume(ev) {
 			a.more.miniVolumeAt = c.Now()
 			return true
@@ -306,6 +308,10 @@ func miniRadius(l miniLayout, h float32) float32 {
 var restoreFromMini func(*app)
 
 func init() { restoreFromMini = (*app).closeMini }
+
+// miniRightClick is what a right click on the mini window does: its panel;
+// tests count it.
+var miniRightClick = (*app).toggleMiniMore
 
 // miniCover is the cover at size: the disc, turning, while small; else the
 // cover, square. Hovered, it dims under the expand mark, and a click on it
