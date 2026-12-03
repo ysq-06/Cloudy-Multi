@@ -667,6 +667,10 @@ func (p *Player) Jump(i int) {
 	}
 }
 
+// yieldOutput gives the output device back once nothing plays, where Cloudy
+// has it to itself; tests count it.
+var yieldOutput = audio.Yield
+
 // TogglePlay pauses, fading out, or plays, fading in.
 func (p *Player) TogglePlay() {
 	if p.out == nil {
@@ -691,6 +695,10 @@ func (p *Player) TogglePlay() {
 			p.post(func() {
 				if p.out == out && !p.playing {
 					out.Pause()
+					// Paused by the listener, a device had to itself
+					// (独占模式) goes back to the system at once, for other
+					// apps to play through (#300).
+					yieldOutput()
 					p.sync()
 				}
 			})
