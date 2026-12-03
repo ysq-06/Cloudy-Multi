@@ -178,13 +178,17 @@ func (a *app) deskSize() (int, int) {
 	return deskW, a.deskLieH()
 }
 
+// deskScaleMin and deskScaleMax are the smallest and largest sizes of the
+// lyrics (DeskScale): 50% for a corner of a screen at work, 150% (#292).
+const deskScaleMin, deskScaleMax = 0.5, 1.5
+
 // deskExtraH is how much taller than deskH the lying lyrics' window is: room
 // for the reading over the line (音译) at the largest size, whether it shows
 // or not. The window never changes size for it: a flyout made another size
 // goes back by its anchor, and the more panel with it (mygo places them
 // all again), which jumped as 音译 was turned on or off.
 func (a *app) deskExtraH() int {
-	return int(math.Ceil((deskReadingSize*1.4 + 3) * 1.3))
+	return int(math.Ceil((deskReadingSize*1.4 + 3) * deskScaleMax))
 }
 
 // fitDeskSize makes the lyrics' window as large as the settings now have it.
@@ -894,7 +898,7 @@ func (a *app) deskTools(c *ui.Context, look deskLook, shown bool) {
 		if s.DeskScale == 0 {
 			s.DeskScale = 1
 		}
-		s.DeskScale = math.Max(0.7, math.Min(s.DeskScale+by, 1.3))
+		s.DeskScale = math.Max(deskScaleMin, math.Min(math.Round((s.DeskScale+by)*10)/10, deskScaleMax))
 		a.changed()
 		a.fitDeskSize()
 	}

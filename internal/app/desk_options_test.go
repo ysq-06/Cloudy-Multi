@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -151,6 +152,39 @@ func TestDeskMoreOptions(t *testing.T) {
 	}
 }
 
+// The size goes from 50% to 150%: in the settings, ten points a step, and
+// with the tools' A buttons, which stop at the ends (#292).
+func TestDeskScaleRange(t *testing.T) {
+	labels, values := scaleChoices(int(deskScaleMin*100), int(deskScaleMax*100))
+	if len(labels) != 11 || labels[0] != "50%" || labels[10] != "150%" || values[0] != 0.5 || values[10] != 1.5 {
+		t.Fatalf("choices %v %v", labels, values)
+	}
+	a := deskTestApp("夜空中最亮的星")
+	a.settings.DeskLyrics = true
+	tt := ui.NewTester(a.deskView, deskW, a.deskLieH())
+	tt.Frame()
+	// The tools show with the pointer over the lyrics.
+	tt.Move(deskW/2, float32(a.deskLieH())/2)
+	tt.Advance(time.Second)
+	tt.Frame()
+	for range 12 {
+		if err := tt.Click("歌词字号减小"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if a.settings.DeskScale != 0.5 {
+		t.Errorf("smallest %v, want 0.5", a.settings.DeskScale)
+	}
+	for range 12 {
+		tt.Click("歌词字号增大")
+		tt.Frame()
+	}
+	if a.settings.DeskScale != 1.5 {
+		t.Errorf("largest %v, want 1.5", a.settings.DeskScale)
+	}
+}
+
 // With NM_FRAMES set, saves the more panel, the lyrics lined up each way and
 // fainter, and the line swapping frame by frame, for looking at them.
 func TestDeskOptionsFrames(t *testing.T) {
@@ -199,6 +233,28 @@ func TestDeskOptionsFrames(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 		save("lyrics-"+c.name+".png", onDesk(tt.Image()))
+	}
+
+	// The sizes at their ends and in the middle, lying with how it reads and
+	// its translation, and standing (#292).
+	for _, scale := range []float64{0.5, 1, 1.5} {
+		for _, standing := range []bool{false, true} {
+			a := newTestApp()
+			a.settings = defaultSettings()
+			a.settings.DeskLyrics, a.settings.DeskScale, a.settings.DeskRoman, a.settings.DeskVertical = true, scale, true, standing
+			a.pl.Cue([]netease.Track{{ID: 7, Name: "x", Duration: 200000}})
+			a.pl.SetLyrics([]lyrics.Line{{Text: "夜に駆ける君の声", Roman: "yoru ni kakeru kimi no koe", Translation: "奔向夜晚的你的声音"}, {At: 100 * time.Second, Text: "b"}})
+			w, h := a.deskSize()
+			tt := ui.NewTester(a.deskView, w, h)
+			tt.Frame()
+			tt.Advance(time.Second)
+			tt.Frame()
+			name := fmt.Sprintf("scale-%d", int(scale*100))
+			if standing {
+				name += "-standing"
+			}
+			save(name+".png", onDesk(tt.Image()))
+		}
 	}
 
 	// The line swapping, every 40 ms.
