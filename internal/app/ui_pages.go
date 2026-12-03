@@ -670,7 +670,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 		if row.Clicked() {
 			switch {
 			case batch:
-				a.toggleBatch(tr.ID)
+				a.clickBatch(tracks, i, row.ClickModifiers())
 			case tr.Playable() && a.route.page == pageSearch:
 				// A song searched for joins what plays, after the one
 				// playing, rather than the results replacing the queue.
