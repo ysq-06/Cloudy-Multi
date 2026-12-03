@@ -40,6 +40,13 @@ Decided 2026-11-28: issue → a small branch → a pull request → CI → the c
   | B | Ordinary interface that follows `docs/ui.md` | A, and pictures of before and after (both themes, and over Now Playing or with glass off where it shows there), from the isolated profile of `cloudy-dev`; the owner looks at the pictures |
   | C | Motion, glass and liquid, sound, new features, a new look, anything that acts on the account or deletes | B, and a test build that the owner tries. Several C changes go in one test build |
 
+- **B and C are iterated on before the owner sees them** (decided 2026-12-03). Code that compiles and passes its tests isn't done. Before the pictures or the test build, run the change yourself, find what's wrong, fix it and look again, until you can't find anything more. The owner's look is the last check, not the one that finds the problems.
+  - Run it: start the isolated profile of `cloudy-dev` from your worktree (`app_session` start, `profile: isolated`: muted, hidden, signed out). Read the layout with `ui_inspect`, drive it with `ui_input` (click, hover, drag, scroll, type, in the order a person would) and look with `ui_capture`. Record motion and look at it frame by frame.
+  - Look for faults against what was asked, `docs/ui.md` and "Settings rows": both themes, over Now Playing (`onDark`), glass off, motion off / lite / full; a small, large and zoomed window; an empty list, long text, loading, an error, a slow network; opening, closing, switching back and forth, clicking twice, interrupting halfway; next to and under neighbouring controls, menus and dialogs.
+  - Fix, rebuild and look at the same scene again. Never hand over something you know is wrong, or haven't seen on screen yourself.
+  - In the pull request, say what the isolated profile can't show (the real account, sound, several monitors, touch, other GPUs) for the owner to try, and under how it was checked, what you looked at, how many rounds it took and what each fixed, with the final pictures.
+  - This doesn't replace the owner's yes: B still waits for the pictures to be seen, C for the test build to be tried.
+
 - A may be merged without asking once CI passes: watch the run, then `gh pr merge <number> --squash`. GitHub doesn't hold the merge back, so `--auto` would merge at once. B and C wait for the owner's yes. Releases, replies to people and changes to the repository's settings always do.
 - Merge with a squash, so that a change reverts as one commit. Pull requests of others keep their commits and authorship.
 - Others' pull requests: let CI run (a first-time contributor's waits for approval) and leave a review on GitHub before merging. Never merge one whose CI hasn't run.
