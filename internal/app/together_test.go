@@ -110,8 +110,8 @@ func TestTogetherFollowsTheOther(t *testing.T) {
 	}
 }
 
-// 一起听… takes the place of 下一首播放 in a song's menu (the user,
-// 2026-12-01), and names the other member in a room.
+// 一起听… heads a song's menu, 下一首播放 under it (the user,
+// 2026-12-03), and names the other member in a room.
 func TestTogetherInTheSongMenu(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -120,12 +120,8 @@ func TestTogetherInTheSongMenu(t *testing.T) {
 	if groups[0][0].label != "一起听…" || groups[0][0].icon != iconTogether {
 		t.Fatalf("first row %q, want 一起听…", groups[0][0].label)
 	}
-	for _, g := range groups {
-		for _, act := range g {
-			if act.label == "下一首播放" {
-				t.Fatal("下一首播放 is still in the song menu")
-			}
-		}
+	if groups[0][1].label != "下一首播放" {
+		t.Fatalf("second row %q, want 下一首播放", groups[0][1].label)
 	}
 	b := togetherTestApp(1)
 	if act := b.togetherAction(tr); act.label != "一起听" || act.note != "阿梨" {

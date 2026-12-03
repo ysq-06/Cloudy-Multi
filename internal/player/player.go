@@ -125,6 +125,7 @@ type Player struct {
 	pre        *preload      // the next track, loading as this one nears its end
 	watchDone  chan struct{} // closed to stop watching the track's end
 	endFade    int           // the load whose end fades, once
+	again      int           // one past the load to play once more as it ends (SetAgain), 0 for none
 	fadeInNext time.Duration // how long the next track loaded fades in
 	tail       *tail         // the track before, fading out under this one
 
@@ -268,6 +269,9 @@ func (p *Player) ended() {
 		}
 		p.playing = false
 		p.sync()
+		return
+	}
+	if p.playAgain() {
 		return
 	}
 	if p.repeat == RepeatOne {
