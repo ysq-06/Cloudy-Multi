@@ -86,6 +86,7 @@ type artistData struct {
 	latest        []netease.Track
 	latestLoading bool
 	latestErr     string
+	latestPage    paged // the pages of the newest songs after the first
 	albums        []netease.AlbumProfile
 	albumsPage    paged
 	events        []netease.Event
@@ -103,8 +104,8 @@ const (
 	artistEvents
 )
 
-// latestCount is how many of an artist's newest songs their page lists;
-// albumsPage and eventsPage how many albums and events load at a time.
+// latestCount, albumsPage and eventsPage are how many of an artist's
+// newest songs, albums and events load at a time.
 const (
 	latestCount = 100
 	albumsPage  = 30
@@ -155,21 +156,56 @@ func (a *app) loadArtist(id int64) {
 	}()
 }
 
+// loadLatest loads the first page of an artist's newest songs, and once
+// they are listed, the next (#268: all of them, not the first 100 only).
 func (a *app) loadLatest(id int64) {
 	d := a.artist(id)
-	if d.latest != nil || d.latestLoading {
+	if d.latestLoading || d.latestPage.loading {
 		return
 	}
-	d.latestLoading, d.latestErr = true, ""
+	first := d.latest == nil
+	if !first && !d.latestPage.more {
+		return
+	}
+	if first {
+		d.latestLoading, d.latestErr = true, ""
+	} else {
+		d.latestPage.loading, d.latestPage.err = true, ""
+	}
+	offset := len(d.latest)
 	go func() {
-		songs, err := artistLatestSongs(id, latestCount)
+		songs, more, err := artistLatestSongs(id, latestCount, offset)
 		a.post(func() {
-			d.latestLoading = false
-			if err != nil {
-				d.latestErr = "歌曲加载失败"
+			if first {
+				d.latestLoading = false
+				if err != nil {
+					d.latestErr = "歌曲加载失败"
+					return
+				}
+				d.latest = songs
+				d.latestPage = paged{loaded: true, more: more}
 				return
 			}
-			d.latest = songs
+			d.latestPage.loading = false
+			if err != nil {
+				d.latestPage.err = "歌曲加载失败"
+				return
+			}
+			// A song out since the last page shifts the rest by one: what
+			// came again is listed once.
+			seen := make(map[int64]bool, len(d.latest))
+			for _, t := range d.latest {
+				seen[t.ID] = true
+			}
+			added := 0
+			for _, t := range songs {
+				if !seen[t.ID] {
+					seen[t.ID] = true
+					d.latest = append(d.latest, t)
+					added++
+				}
+			}
+			d.latestPage.more = more && added > 0
 		})
 	}()
 }
@@ -309,6 +345,12 @@ func (a *app) artistPage(c *ui.Context) {
 				})
 			}
 		}
+	}
+	if a.artistTab == artistLatest && d.latest != nil {
+		a.toolRows(c, songs, true, header, func(c *ui.Context) {
+			a.pageFoot(c, &d.latestPage, func() { a.loadLatest(d.profile.ID) })
+		})
+		return
 	}
 	a.toolRows(c, songs, true, header)
 }

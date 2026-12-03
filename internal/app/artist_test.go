@@ -64,7 +64,10 @@ func TestArtistNameOpensTheirPage(t *testing.T) {
 // on one plays the list shown.
 func TestArtistSongsByLatest(t *testing.T) {
 	asked := make(chan int64, 4)
-	artistLatestSongs = func(id int64, _ int) ([]netease.Track, error) { asked <- id; return nil, errors.New("offline") }
+	artistLatestSongs = func(id int64, _, _ int) ([]netease.Track, bool, error) {
+		asked <- id
+		return nil, false, errors.New("offline")
+	}
 	defer func() { artistLatestSongs = netease.ArtistLatestSongs }()
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -107,5 +110,54 @@ func TestArtistSongsByLatest(t *testing.T) {
 	tt.Frame()
 	if len(asked) > 0 {
 		t.Error("the newest songs were asked for again")
+	}
+}
+
+// 最新 lists all of an artist's songs, not the first 100 only (#268): with
+// more to come, the end of the list asks for the page after those listed.
+func TestArtistLatestLoadsNextPage(t *testing.T) {
+	type ask struct {
+		id     int64
+		offset int
+	}
+	asked := make(chan ask, 4)
+	artistLatestSongs = func(id int64, _, offset int) ([]netease.Track, bool, error) {
+		asked <- ask{id, offset}
+		return nil, false, errors.New("offline")
+	}
+	defer func() { artistLatestSongs = netease.ArtistLatestSongs }()
+	a := newTestApp()
+	a.settings = defaultSettings()
+	song := func(id int64, name string) netease.Track {
+		return netease.Track{ID: id, Name: name, Artists: []netease.Artist{{ID: 12, Name: "乙"}}, Duration: 200000}
+	}
+	d := &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 12, Name: "乙"}}}
+	d.latest = []netease.Track{song(1, "一"), song(2, "二"), song(3, "三")}
+	d.latestPage = paged{loaded: true, more: true}
+	a.artists[12] = d
+	a.artistTab = artistLatest
+	a.open(route{page: pageArtist, id: 12})
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	tt.Frame()
+	select {
+	case got := <-asked:
+		if got.id != 12 || got.offset != 3 {
+			t.Fatalf("asked for %+v, want the songs of 12 after 3", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the songs after the first page weren't asked for")
+	}
+	if !d.latestPage.loading {
+		t.Error("the next page is not loading")
+	}
+	// No more to come, nothing more is asked.
+	d.latestPage = paged{loaded: true}
+	tt.Frame()
+	tt.Frame()
+	select {
+	case got := <-asked:
+		t.Errorf("asked for %+v with no more songs", got)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

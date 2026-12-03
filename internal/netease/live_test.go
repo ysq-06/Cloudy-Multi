@@ -149,7 +149,7 @@ func TestArtistLatestSongsLive(t *testing.T) {
 	deviceOnce.Do(func() { deviceID = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123" })
 	// The brilliant green's come in the old shape, 毛不易's in the new.
 	for _, id := range []int64{21823, 12138269} {
-		songs, err := ArtistLatestSongs(id, 100)
+		songs, _, err := ArtistLatestSongs(id, 100, 0)
 		if err != nil || len(songs) == 0 {
 			t.Fatalf("artist %d: %d songs, %v", id, len(songs), err)
 		}
@@ -159,6 +159,19 @@ func TestArtistLatestSongsLive(t *testing.T) {
 		}
 		t.Logf("artist %d: %d songs, newest %q", id, len(songs), s.Name)
 	}
+	// 周杰伦 has hundreds: the page after the first 100 is another (#268).
+	first, more, err := ArtistLatestSongs(6452, 100, 0)
+	if err != nil || len(first) != 100 || !more {
+		t.Fatalf("first page: %d songs, more %v, %v", len(first), more, err)
+	}
+	second, _, err := ArtistLatestSongs(6452, 100, 100)
+	if err != nil || len(second) == 0 {
+		t.Fatalf("second page: %d songs, %v", len(second), err)
+	}
+	if second[0].ID == first[0].ID {
+		t.Fatal("the second page is the first again")
+	}
+	t.Logf("周杰伦: page 2 starts with %q", second[0].Name)
 }
 
 // Each kind of search finds something for a common query, and says how

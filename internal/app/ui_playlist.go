@@ -232,8 +232,9 @@ func (a *app) sortShown(tracks []netease.Track) {
 	}
 }
 
-// toolRows lists tracks as trackRows does, with listTools under the header.
-func (a *app) toolRows(c *ui.Context, tracks []netease.Track, covers bool, header func(c *ui.Context)) {
+// toolRows lists tracks as trackRows does, with listTools under the header,
+// and footer, if any, after them.
+func (a *app) toolRows(c *ui.Context, tracks []netease.Track, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
 	if a.plView.route == a.route {
 		a.albumMoved(c.Now())
 	}
@@ -242,6 +243,7 @@ func (a *app) toolRows(c *ui.Context, tracks []netease.Track, covers bool, heade
 	if len(shown) == 0 && len(tracks) > 0 {
 		foot = append(foot, func(c *ui.Context) { a.empty(c, "没有匹配的歌曲") })
 	}
+	foot = append(foot, footer...)
 	groups := a.plView.groups
 	g, open := a.albumOpen()
 	if open {
