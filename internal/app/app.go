@@ -139,10 +139,15 @@ type app struct {
 	librarySync    librarySync
 	playlistAt     map[int64]time.Time
 	redCounts      map[int64]*redCountState
-	chorus         chorusState // where songs' choruses are (chorus.go)
-	toast          string      // a message to show once
-	toastAs        string      // what the toast says the state of, to take the place of the last
-	picked         pickedUp    // the song a login picked up, waiting to play
+	leaves         map[string][]*rowLeave // rows on their way out of lists (list_leave.go)
+	queueTakeOut   []netease.Track        // songs to take out of the queue as it is built next
+	trackSeen      trackSeen              // what the list of songs showed last (track_leave.go)
+	tracksLeaving  bool                   // songs are leaving the list of songs
+	seen           map[string]*keyedSeen  // what keyed lists showed last (list_leave.go)
+	chorus         chorusState            // where songs' choruses are (chorus.go)
+	toast          string                 // a message to show once
+	toastAs        string                 // what the toast says the state of, to take the place of the last
+	picked         pickedUp               // the song a login picked up, waiting to play
 
 	// The episodes the listener likes, and doesn't, as far as NetEase has
 	// answered, and those asked about: see ui_like.go.

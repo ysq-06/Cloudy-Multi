@@ -444,6 +444,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	// the songs, under the same header (ui_album_grid.go).
 	grid := a.albumGridShown() && len(groups) > 1
 	a.listOpened(c, items, grid)
+	// Songs gone since the frame before leave where they were (track_leave.go).
+	leaving := a.trackRowsLeaving(c, tracks, items, grid)
+	a.tracksLeaving = len(leaving) > 0
 	cols, lines := 1, 0
 	if grid {
 		cols = a.columns(c, 156)
@@ -627,6 +630,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 		}
 		// Its menu open, the row keeps its hover, as on macOS.
 		held := hovered || a.menuHeld(row) || a.rowActsHeld(tr)
+		a.trackRowBuilt(tr, held)
 		bg := ui.Transparent
 		switch {
 		case selected:
@@ -700,12 +704,36 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	}
 	// The header stays as the rows under it switch between the songs and
 	// the grid, those coming sliding in from the side of their button.
-	list := ui.List(c.Key(a.route), &a.trackList, rows, func(i int) {
+	// A song leaving shows as it was, among the rows (list_leave.go).
+	for _, l := range leaving {
+		g := l.item.(trackGhost)
+		l.draw = func(c *ui.Context) {
+			bg := ui.Transparent
+			if g.held {
+				bg = p.hover
+			}
+			row := ui.Row(c).Height(songRowH).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).Background(bg)
+			row.Children(func() { cells(c, row, &g.track, g.at, g.held) })
+		}
+	}
+	if k := a.trackList.Key; k != nil && len(leaving) > 0 {
+		a.trackList.Key = func(n int) any { return leaveKeyOf(leaving, n, k) }
+	}
+	now := c.Now()
+	list := ui.List(c.Key(a.route), &a.trackList, rows+len(leaving), func(n int) {
+		i, gone := leaveRow(leaving, n)
+		if gone != nil {
+			a.leaveGhost(c, leaving, gone, 0)
+			return
+		}
 		if i == 0 {
 			rowAt(0)
 			return
 		}
 		view := ui.Column(c.Key(listView{grid, a.plView.album}))
+		if y := a.leaveShift(leaving, i, 0, now); y > 0 {
+			view.Translate(0, y)
+		}
 		a.slideIn(c, view, grid)
 		view.Children(func() {
 			if !grid {

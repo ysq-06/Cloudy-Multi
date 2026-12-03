@@ -281,8 +281,31 @@ func (a *app) commentsPane(c *ui.Context, cs *commentState) {
 		}
 		col.Children(func() {
 			latest := cs.latest
+			// A comment deleted leaves where it was, those after it
+			// closing up (list_leave.go).
+			list := "comments:" + cs.thread
+			keys := make([]any, len(latest))
 			for i := range latest {
-				a.commentRow(c.Key(commentKey{false, latest[i].ID}), cs, &latest[i], now)
+				keys[i] = latest[i].ID
+			}
+			leaving := a.keyedRowsLeaving(c, list, cs.thread, keys, func(i int) any { return latest[i] }, 10)
+			for _, l := range leaving {
+				cm := l.item.(netease.Comment)
+				l.draw = func(c *ui.Context) { a.commentRow(c.Key("row"), cs, &cm, now) }
+			}
+			for r := range len(latest) + len(leaving) {
+				i, gone := leaveRow(leaving, r)
+				if gone != nil {
+					a.leaveGhost(c, leaving, gone, 2)
+					continue
+				}
+				id := latest[i].ID
+				row := ui.Column(c.Key(commentKey{false, id}))
+				if y := a.leaveShift(leaving, i, 2, now); y > 0 {
+					row.Translate(0, y)
+				}
+				row.Children(func() { a.commentRow(c.Key("row"), cs, &latest[i], now) })
+				a.keyedRowLaid(list, id, row.LayoutBounds().H)
 			}
 			if cs.loading {
 				a.mk.comments = time.Now()
