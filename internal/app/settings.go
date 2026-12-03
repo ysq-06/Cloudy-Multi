@@ -200,6 +200,9 @@ type settings struct {
 	// DeskColor is the color the desktop lyrics light in: "" for the
 	// cover's, "accent" for the app's, else one of deskColors.
 	DeskColor string `json:"deskColor,omitempty"`
+	// ChorusMarks shows the choruses on the progress bars (#94): off
+	// unless turned on, also for those updating.
+	ChorusMarks bool `json:"chorusMarks,omitempty"`
 	// DeskFont is the desktop lyrics' own font, "" for the lyrics'.
 	DeskFont string `json:"deskFont,omitempty"`
 	// NpWholeLines lights the line sung in Now Playing whole, at once,

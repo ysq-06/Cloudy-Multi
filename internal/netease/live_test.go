@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestQRLoginLive(t *testing.T) {
@@ -305,4 +306,21 @@ func TestLyricsFromEapiLive(t *testing.T) {
 	if lrc == "" {
 		t.Fatal("no lyrics")
 	}
+}
+
+// NetEase marks the chorus of a well-known song, within it (#94).
+func TestChorusesLive(t *testing.T) {
+	if os.Getenv("LIVE") == "" {
+		t.Skip()
+	}
+	deviceOnce.Do(func() { deviceID = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123" })
+	got, err := Choruses([]int64{186016, 347230})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := got[186016]
+	if !ok || c.Start <= 0 || c.End <= c.Start || c.End > 10*time.Minute {
+		t.Fatalf("晴天: %+v %v (all %v)", c, ok, got)
+	}
+	t.Logf("晴天's chorus %v to %v", c.Start, c.End)
 }

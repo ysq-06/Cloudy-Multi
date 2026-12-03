@@ -139,9 +139,10 @@ type app struct {
 	librarySync    librarySync
 	playlistAt     map[int64]time.Time
 	redCounts      map[int64]*redCountState
-	toast          string   // a message to show once
-	toastAs        string   // what the toast says the state of, to take the place of the last
-	picked         pickedUp // the song a login picked up, waiting to play
+	chorus         chorusState // where songs' choruses are (chorus.go)
+	toast          string      // a message to show once
+	toastAs        string      // what the toast says the state of, to take the place of the last
+	picked         pickedUp    // the song a login picked up, waiting to play
 
 	// The episodes the listener likes, and doesn't, as far as NetEase has
 	// answered, and those asked about: see ui_like.go.
