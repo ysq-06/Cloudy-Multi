@@ -550,6 +550,8 @@ func Run() error {
 		a.volume = a.settings.Volume
 		a.pl.SetVolume(a.volume)
 		a.windowMaterial = a.settings.mainWindowMaterial()
+		startHidden := a.startsHidden()
+		a.art.setHidden(startHidden)
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:         mygo.App.Name(),
 			Width:         1180,
@@ -567,7 +569,7 @@ func Run() error {
 			BackgroundColor:      "light-dark(#ffffff, #141416)",
 			Content:              ui.View(a.view),
 			// Started at login, as the listener asked: to the tray.
-			Hidden: a.startsHidden(),
+			Hidden: startHidden,
 		})
 		a.setMenu()
 		if isolatedProfile {
@@ -588,7 +590,10 @@ func Run() error {
 		// From the menu bar alone, the Dock icon shows while the window
 		// does.
 		a.syncDock()
-		a.win.OnShow(a.syncDock)
+		a.win.OnShow(func() {
+			a.art.setHidden(false)
+			a.syncDock()
+		})
 		a.win.OnHide(func() {
 			a.syncDock()
 			a.privateWindowPaused()
