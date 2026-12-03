@@ -501,8 +501,9 @@ func ArtistDetail(id int64) (*ArtistProfile, error) {
 }
 
 // ArtistLatestSongs returns up to limit of an artist's songs, the newest
-// first, after the first offset of them, and whether more follow.
-func ArtistLatestSongs(id int64, limit, offset int) ([]Track, bool, error) {
+// first, after the first offset of them, whether more follow, and how many
+// they have in all, 0 when NetEase does not say.
+func ArtistLatestSongs(id int64, limit, offset int) ([]Track, bool, int, error) {
 	var res struct {
 		Songs []struct {
 			ID int64 `json:"id"`
@@ -512,7 +513,7 @@ func ArtistLatestSongs(id int64, limit, offset int) ([]Track, bool, error) {
 	}
 	form := url.Values{"id": {strconv.FormatInt(id, 10)}, "order": {"time"}, "limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
 	if err := post("/api/v1/artist/songs", form, &res); err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	more := len(res.Songs) > 0 && (res.More || offset+len(res.Songs) < res.Total)
 	// Some artists' songs come in the old shape (artists, album, duration)
@@ -523,7 +524,7 @@ func ArtistLatestSongs(id int64, limit, offset int) ([]Track, bool, error) {
 		ids[i] = s.ID
 	}
 	songs, err := SongDetails(ids)
-	return songs, more, err
+	return songs, more, res.Total, err
 }
 
 var ErrUnavailable = errors.New("this song isn't available to stream")

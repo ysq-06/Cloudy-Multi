@@ -64,9 +64,9 @@ func TestArtistNameOpensTheirPage(t *testing.T) {
 // on one plays the list shown.
 func TestArtistSongsByLatest(t *testing.T) {
 	asked := make(chan int64, 4)
-	artistLatestSongs = func(id int64, _, _ int) ([]netease.Track, bool, error) {
+	artistLatestSongs = func(id int64, _, _ int) ([]netease.Track, bool, int, error) {
 		asked <- id
-		return nil, false, errors.New("offline")
+		return nil, false, 0, errors.New("offline")
 	}
 	defer func() { artistLatestSongs = netease.ArtistLatestSongs }()
 	a := newTestApp()
@@ -121,9 +121,9 @@ func TestArtistLatestLoadsNextPage(t *testing.T) {
 		offset int
 	}
 	asked := make(chan ask, 4)
-	artistLatestSongs = func(id int64, _, offset int) ([]netease.Track, bool, error) {
+	artistLatestSongs = func(id int64, _, offset int) ([]netease.Track, bool, int, error) {
 		asked <- ask{id, offset}
-		return nil, false, errors.New("offline")
+		return nil, false, 0, errors.New("offline")
 	}
 	defer func() { artistLatestSongs = netease.ArtistLatestSongs }()
 	a := newTestApp()
@@ -159,5 +159,34 @@ func TestArtistLatestLoadsNextPage(t *testing.T) {
 	case got := <-asked:
 		t.Errorf("asked for %+v with no more songs", got)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// With only some of an artist's newest songs loaded, the count above them
+// says how many they have in all, not how many are loaded (#307); once all
+// are, it says how long they play.
+func TestArtistLatestCountsAll(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	song := func(id int64, name string) netease.Track {
+		return netease.Track{ID: id, Name: name, Artists: []netease.Artist{{ID: 12, Name: "乙"}}, Duration: 200000}
+	}
+	d := &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 12, Name: "乙"}}}
+	d.latest = []netease.Track{song(1, "一"), song(2, "二"), song(3, "三")}
+	d.latestPage = paged{loaded: true, more: true, loading: true}
+	d.latestTotal = 250
+	a.artists[12] = d
+	a.artistTab = artistLatest
+	a.open(route{page: pageArtist, id: 12})
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	if !tt.HasText("共 250 首 · 已加载 3 首") {
+		t.Fatalf("with 3 of 250 loaded, the count reads %q", tt.Texts())
+	}
+
+	d.latestPage = paged{loaded: true}
+	tt.Frame()
+	if !tt.HasText("共 3 首 · 10 分钟") {
+		t.Fatalf("with all loaded, the count reads %q", tt.Texts())
 	}
 }

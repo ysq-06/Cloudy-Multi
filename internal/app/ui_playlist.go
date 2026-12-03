@@ -531,6 +531,10 @@ func (a *app) listTools(c *ui.Context, tracks, shown []netease.Track) {
 			total += counted[i].Length()
 		}
 		line := fmt.Sprintf("共 %d 首 · %s", len(counted), longTime(total))
+		if all, ok := a.artistSongsInAll(tracks); ok && !open {
+			// How long they play is known once all are loaded.
+			line = fmt.Sprintf("共 %d 首 · 已加载 %d 首", all, len(tracks))
+		}
 		if strings.TrimSpace(v.query) != "" {
 			line = fmt.Sprintf("找到 %d 首", len(shown))
 		}

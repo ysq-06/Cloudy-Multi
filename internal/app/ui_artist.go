@@ -87,6 +87,7 @@ type artistData struct {
 	latestLoading bool
 	latestErr     string
 	latestPage    paged // the pages of the newest songs after the first
+	latestTotal   int   // how many songs NetEase says they have, 0 unknown
 	albums        []netease.AlbumProfile
 	albumsPage    paged
 	events        []netease.Event
@@ -174,7 +175,7 @@ func (a *app) loadLatest(id int64) {
 	}
 	offset := len(d.latest)
 	go func() {
-		songs, more, err := artistLatestSongs(id, latestCount, offset)
+		songs, more, total, err := artistLatestSongs(id, latestCount, offset)
 		a.post(func() {
 			if first {
 				d.latestLoading = false
@@ -182,7 +183,7 @@ func (a *app) loadLatest(id int64) {
 					d.latestErr = "歌曲加载失败"
 					return
 				}
-				d.latest = songs
+				d.latest, d.latestTotal = songs, total
 				d.latestPage = paged{loaded: true, more: more}
 				return
 			}
@@ -190,6 +191,9 @@ func (a *app) loadLatest(id int64) {
 			if err != nil {
 				d.latestPage.err = "歌曲加载失败"
 				return
+			}
+			if total > 0 {
+				d.latestTotal = total
 			}
 			// A song out since the last page shifts the rest by one: what
 			// came again is listed once.
@@ -208,6 +212,20 @@ func (a *app) loadLatest(id int64) {
 			d.latestPage.more = more && added > 0
 		})
 	}()
+}
+
+// artistSongsInAll returns how many songs the artist whose newest songs
+// tracks are has in all, while only some of them are loaded (#307): the
+// count of those listed alone would tell 100, then 200, as pages come.
+func (a *app) artistSongsInAll(tracks []netease.Track) (int, bool) {
+	if a.route.page != pageArtist || a.artistTab != artistLatest {
+		return 0, false
+	}
+	d := a.artists[a.route.id]
+	if d == nil || !d.latestPage.more || len(tracks) != len(d.latest) || d.latestTotal <= len(d.latest) {
+		return 0, false
+	}
+	return d.latestTotal, true
 }
 
 // loadAlbums loads the next page of an artist's albums.
