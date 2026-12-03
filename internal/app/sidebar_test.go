@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -264,5 +265,50 @@ func TestSidebarPlaylistsByRecentPlay(t *testing.T) {
 	a.settings.SidebarRecent = false
 	if got := playlistIDs(a.orderedMine(a.mine)); !slices.Equal(got, []int64{100, 105, 104, 103, 102, 101}) {
 		t.Errorf("off, listed %v", got)
+	}
+}
+
+// With NM_FRAMES set, saves the sidebar as a playlist is dragged three rows
+// down and let go, frame by frame: it lifts, those it passes make room, and
+// it settles into its place.
+func TestSidebarPlaylistDragFrames(t *testing.T) {
+	dir := os.Getenv("NM_FRAMES")
+	if dir == "" {
+		t.Skip("set NM_FRAMES to a directory to save frames")
+	}
+	os.MkdirAll(dir, 0o755)
+	a := mineApp(t, 10)
+	a.settings.SidebarAll = true
+	a.motion = motionFull
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	tt := ui.NewTester(a.view, 1100, 1000)
+	tt.Frame()
+	from, ok := tt.Find("拖动排序 歌单 3")
+	if !ok {
+		t.Fatal("no grip")
+	}
+	n := 0
+	save := func() {
+		img := tt.Image()
+		crop := img.SubImage(image.Rect(0, 380, int(a.sideWidth(1100)), 900))
+		f, _ := os.Create(filepath.Join(dir, fmt.Sprintf("drag-%02d.png", n)))
+		png.Encode(f, crop)
+		f.Close()
+		n++
+	}
+	x, y := from.X+from.W/2, from.Y+from.H/2
+	step := a.side().row + sidePlaylistGap
+	tt.Press(x, y)
+	for i := 1; i <= 6; i++ {
+		tt.Move(x, y+float32(i)*step/2)
+		tt.Advance(40 * time.Millisecond)
+		tt.Frame()
+		save()
+	}
+	tt.Release(x, y+3*step)
+	for range 6 {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+		save()
 	}
 }

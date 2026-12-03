@@ -571,46 +571,49 @@ func (a *app) playlistRows(c *ui.Context, lists []netease.Playlist, mine bool) {
 }
 
 func (a *app) playlistRow(c *ui.Context, pl *netease.Playlist, mine, sortable bool) {
-	p := a.pal
-	render := func() ui.Element {
-		selected := a.route.page == pagePlaylist && a.route.id == pl.ID && !a.nowPlaying
-		d := a.side()
-		b := ui.ButtonBase(c.Key(pl.ID)).Height(d.row).Radius(8).FocusRing(false).Label(pl.Name)
-		bg := ui.Transparent
-		if (b.Hovered() || a.menuHeld(b)) && !selected {
-			bg = p.hover
-		}
-		b.Background(b.AnimateColor("bg", bg, motionHover))
-		a.navRowContent(c, b, selected, 8, func() {
-			a.cover(c, pl.Cover(), 96, d.cover, d.coverRadius)
-			label := ui.Text(c, pl.Name).FontSize(d.text).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
-			if selected {
-				label.FontWeight(600)
-			}
-			if sortable {
-				label.Margin(0, 12, 0, 0)
-			}
-		})
-		switch {
-		case mine && pl.SpecialType != 5:
-			a.contextMenu(b, false, func() [][]menuAction { return a.playlistMenu(pl) }, a.playlistDetailsHead(pl))
-		case !mine:
-			a.contextMenu(b, false, func() [][]menuAction {
-				return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleSaved(*pl) }}, a.shareAction(pl)}}
-			}, a.playlistDetailsHead(pl))
-		}
-		if b.Clicked() {
-			a.open(route{page: pagePlaylist, id: pl.ID})
-		}
-		return b
-	}
 	if !sortable {
-		render()
+		a.playlistButton(c, pl, mine, false)
 		return
 	}
 	ui.Box(c.Key(pl.ID)).Height(a.side().row).Children(func() {
-		a.minePlaylistGrip(c, pl, render())
+		a.minePlaylistGrip(c, pl, a.playlistButton(c, pl, mine, true))
 	})
+}
+
+// playlistButton is a playlist's row in the sidebar, room kept at its end
+// for the grip of one that can be dragged (sortable).
+func (a *app) playlistButton(c *ui.Context, pl *netease.Playlist, mine, sortable bool) ui.Element {
+	p := a.pal
+	selected := a.route.page == pagePlaylist && a.route.id == pl.ID && !a.nowPlaying
+	d := a.side()
+	b := ui.ButtonBase(c.Key(pl.ID)).Height(d.row).Radius(8).FocusRing(false).Label(pl.Name)
+	bg := ui.Transparent
+	if (b.Hovered() || a.menuHeld(b)) && !selected {
+		bg = p.hover
+	}
+	b.Background(b.AnimateColor("bg", bg, motionHover))
+	a.navRowContent(c, b, selected, 8, func() {
+		a.cover(c, pl.Cover(), 96, d.cover, d.coverRadius)
+		label := ui.Text(c, pl.Name).FontSize(d.text).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+		if selected {
+			label.FontWeight(600)
+		}
+		if sortable {
+			label.Margin(0, 12, 0, 0)
+		}
+	})
+	switch {
+	case mine && pl.SpecialType != 5:
+		a.contextMenu(b, false, func() [][]menuAction { return a.playlistMenu(pl) }, a.playlistDetailsHead(pl))
+	case !mine:
+		a.contextMenu(b, false, func() [][]menuAction {
+			return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleSaved(*pl) }}, a.shareAction(pl)}}
+		}, a.playlistDetailsHead(pl))
+	}
+	if b.Clicked() {
+		a.open(route{page: pagePlaylist, id: pl.ID})
+	}
+	return b
 }
 
 // bootRetries is how long, and how often, the session in the keychain is
