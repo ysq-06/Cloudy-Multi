@@ -97,6 +97,19 @@ type settings struct {
 	// transparency effects are off: the app draws it itself, and some turn
 	// those off for the taskbar's look, not to keep apps opaque (#69).
 	IgnoreSystemTransparency bool `json:"ignoreSystemTransparency,omitempty"`
+	// PageImage is the main window's own background picture, a copy kept
+	// in the app's data (page_image.go), "" for none; PageImageShow how
+	// much of it shows through the window's color, 0 for the default, and
+	// PageImageBlur softens it (#222).
+	PageImage     string  `json:"pageImage,omitempty"`
+	PageImageShow float64 `json:"pageImageShow,omitempty"`
+	PageImageBlur bool    `json:"pageImageBlur,omitempty"`
+	// PageImageLabel is the chosen picture's own file name, for the
+	// settings to show.
+	PageImageLabel string `json:"pageImageLabel,omitempty"`
+	// PageImages are the pictures kept for the background, the gallery of
+	// 自定义背景 (page_gallery.go), PageImage one of them.
+	PageImages []pageImageItem `json:"pageImages,omitempty"`
 	// GlassPreviewBg is the picture the glass preview lies over, by its
 	// label in glassBackdrops: "" for the first.
 	GlassPreviewBg string `json:"glassPreviewBg,omitempty"`

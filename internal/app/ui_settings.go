@@ -285,6 +285,7 @@ type rowOpens struct {
 	toggle    func()
 	hovered   bool     // whether the pointer is over it
 	lit       ui.Color // its light under the pointer
+	at        ui.Rect  // where it is in the window, for what it opens to grow out of
 }
 
 func (k *settingsKit) match(texts ...string) bool {

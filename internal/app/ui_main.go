@@ -81,12 +81,21 @@ func (a *app) view(c *ui.Context) {
 			}
 			sideGlass, mainGlass := a.settings.sidebarGlass(), a.settings.mainGlass()
 			sharedGlass := sideGlass && mainGlass
-			if mainGlass || sideGlass {
+			// The listener's own picture takes the place of the cover's
+			// colors behind both (#222).
+			image := a.pageImageOn()
+			switch {
+			case image:
+				a.imagePageBackdrop(page)
+			case mainGlass || sideGlass:
 				a.glassPageBackdrop(page)
 			}
 			winW, _ := c.Size()
 			side := ui.Column(c).Width(a.sideWidth(winW))
 			switch {
+			case image:
+				// A heavier veil than the page's, which tells it apart.
+				side.Background(p.bg.Alpha(0.34))
 			case sideGlass:
 				if !sharedGlass {
 					side.Background(p.bg.Alpha(0.16))
@@ -109,9 +118,11 @@ func (a *app) view(c *ui.Context) {
 			// Keyed, so that a popover of the sidebar opening or closing
 			// keeps what the page and its bars hold, their edges' fades.
 			main := ui.Box(c.Key("main")).Grow(1)
-			if mainGlass && !sharedGlass {
+			switch {
+			case image:
+			case mainGlass && !sharedGlass:
 				main.Background(p.bg.Alpha(0.16))
-			} else if !mainGlass {
+			case !mainGlass:
 				main.Background(p.bg)
 			}
 			a.pageDrawerStep(main)
