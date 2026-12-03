@@ -681,6 +681,9 @@ func (a *app) settingsHomePage(k *settingsKit) {
 		k.row("列出全部歌单", "关闭时每组只列出前 8 个，其余在「我的主页」里", func() {
 			k.toggle("sidebar-all", "侧边栏列出全部歌单", &s.SidebarAll, false, func() { a.mineSidebar.expanded = nil })
 		})
+		k.row("歌单按最近播放排序", "「我喜欢的音乐」固定在最前，其余按在这台电脑上最近播放的先后排列；打开时不能拖动调整顺序", func() {
+			k.toggle("sidebar-recent", "侧边栏歌单按最近播放排序", &s.SidebarRecent, false, nil)
+		})
 	})
 }
 

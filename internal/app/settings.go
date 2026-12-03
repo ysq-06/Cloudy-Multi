@@ -353,6 +353,10 @@ type settings struct {
 	SidebarAll bool `json:"sidebarAll,omitempty"`
 	// SidebarPlaylistOrder keeps the order of created playlists by account.
 	SidebarPlaylistOrder map[int64][]int64 `json:"sidebarPlaylistOrder,omitempty"`
+	// SidebarRecent lists the listener's own playlists in the sidebar by
+	// when they were last played on this computer, the latest first, 我喜欢的
+	// 音乐 still at the top, rather than in SidebarPlaylistOrder (#195).
+	SidebarRecent bool `json:"sidebarRecent,omitempty"`
 	// PlaylistSort is how the listener's page lists playlists: empty for
 	// NetEase's own order, name or songs.
 	PlaylistSort string `json:"playlistSort,omitempty"`

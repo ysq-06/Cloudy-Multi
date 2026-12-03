@@ -238,3 +238,31 @@ func TestNewPlaylistInCollapsedSidebar(t *testing.T) {
 		t.Error("the plus also toggled a playlist section")
 	}
 }
+
+// Set to, the sidebar lists the listener's playlists by when each was last
+// played here, the one playing first, 我喜欢的音乐 still at the top, those
+// never played after in their order; and they are not dragged (#195).
+func TestSidebarPlaylistsByRecentPlay(t *testing.T) {
+	a := mineApp(t, 6)
+	a.motion = motionOff
+	a.settings.SidebarRecent = true
+	a.settings.SidebarPlaylistOrder = map[int64][]int64{1: {105, 104, 103, 102, 101}}
+	now := time.Now().Unix()
+	a.resume = resumeState{loaded: true, from: 103, spots: map[int64]listSpot{
+		102: {When: now - 60}, 104: {When: now - 3600}, 103: {When: now - 7200},
+	}}
+	want := []int64{100, 103, 102, 104, 101, 105}
+	if got := playlistIDs(a.orderedMine(a.mine)); !slices.Equal(got, want) {
+		t.Fatalf("listed %v, want %v", got, want)
+	}
+	tt := ui.NewTester(a.view, 1200, 1000)
+	tt.Frame()
+	if tt.HasText("拖动排序 歌单 2") {
+		t.Error("playlists listed by when they played can be dragged")
+	}
+	// Off, the order dragged comes back.
+	a.settings.SidebarRecent = false
+	if got := playlistIDs(a.orderedMine(a.mine)); !slices.Equal(got, []int64{100, 105, 104, 103, 102, 101}) {
+		t.Errorf("off, listed %v", got)
+	}
+}

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -23,6 +25,9 @@ type mineSidebar struct {
 func (a *app) orderedMine(lists []netease.Playlist) []netease.Playlist {
 	if a.profile == nil {
 		return lists
+	}
+	if a.settings.SidebarRecent {
+		return a.recentMine(lists)
 	}
 	order := a.settings.SidebarPlaylistOrder[a.profile.UserID]
 	if len(order) == 0 {
@@ -66,7 +71,7 @@ func (a *app) minePlaylistRows(c *ui.Context, rows ui.Element, lists []netease.P
 		first++
 	}
 	for i := range shown {
-		sortable := a.profile != nil && shown-first > 1 && lists[i].SpecialType != 5
+		sortable := a.profile != nil && shown-first > 1 && lists[i].SpecialType != 5 && !a.settings.SidebarRecent
 		a.playlistRow(c, &lists[i], true, sortable)
 	}
 	if len(lists) > sidebarShown {
@@ -205,4 +210,30 @@ func (a *app) keepMinePlaylistOrder(lists []netease.Playlist, from, to int) {
 	if a.settings.save() != nil {
 		a.say("sidebar-playlist-order", "未能保存侧栏歌单顺序")
 	}
+}
+
+// recentMine is lists by when each was last played on this computer, the
+// latest first (#195): the one the queue plays now, then those left, as
+// where each was left says (resume.go); those never played after, in their
+// own order. 我喜欢的音乐 stays at the top.
+func (a *app) recentMine(lists []netease.Playlist) []netease.Playlist {
+	a.loadResume()
+	r := &a.resume
+	when := func(pl netease.Playlist) int64 {
+		if pl.ID == r.from && r.from != 0 {
+			return math.MaxInt64
+		}
+		return r.spots[pl.ID].When
+	}
+	out := slices.Clone(lists)
+	slices.SortStableFunc(out, func(x, y netease.Playlist) int {
+		if lx, ly := x.SpecialType == 5, y.SpecialType == 5; lx != ly {
+			if lx {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(when(y), when(x))
+	})
+	return out
 }
