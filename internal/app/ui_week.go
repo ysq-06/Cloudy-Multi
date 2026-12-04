@@ -515,7 +515,7 @@ func (a *app) weekStrip(c *ui.Context, weeks []time.Time, pick time.Time) {
 				}
 			}
 		})
-		ui.Text(c, "柱子是每周听了几个小时；虚线的周在开始记录之前，只有每首歌的最后一次播放。").FontSize(12).TextColor(p.muted)
+		ui.Text(c, "柱子显示每周的收听时长。虚线表示该周的播放记录可能不完整。").FontSize(12).TextColor(p.muted)
 	})
 }
 
@@ -545,7 +545,7 @@ func (a *app) weekPicker(c *ui.Context, weeks []time.Time, pick time.Time, r *we
 			}
 			chip := "已结束"
 			if r.partial {
-				chip = "补记 · 只有每首歌最后一次"
+				chip = "记录可能不完整"
 			}
 			ui.Text(c, chip).FontSize(12).FontWeight(600).Padding(5, 10).Radius(999).Background(p.accent.Alpha(0.14))
 		})
@@ -946,7 +946,7 @@ func (a *app) allFigures(c *ui.Context, l *listenState, days map[int64]int, now 
 		})
 		ui.Grid(c.Key("mine")).Columns(2).GapX(14).GapY(14).Children(func() {
 			since := time.UnixMilli(l.since).In(beijing)
-			a.weekTile(c, "secs", "Cloudy 记下的时长", weekLength(secs), fmt.Sprintf("%d.%02d.%02d 起逐次记录", since.Year(), since.Month(), since.Day()), nil)
+			a.weekTile(c, "secs", "Cloudy 记下的时长", weekLength(secs), fmt.Sprintf("逐次记录起算日 %d.%02d.%02d", since.Year(), since.Month(), since.Day()), nil)
 			a.weekTile(c, "count", "播放次数", groupDigits(len(l.plays))+" 次", groupDigits(len(songs))+" 首不同的歌", nil)
 			a.weekTile(c, "days", "听歌的天数", fmt.Sprintf("%d / %d 天", len(days), span), fmt.Sprintf("最长连续 %d 天", longestStreak(days)), nil)
 			if bestSecs > 0 {
