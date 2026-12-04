@@ -199,6 +199,7 @@ func (a *app) view(c *ui.Context) {
 		}
 		a.toast, a.toastAs = "", ""
 	}
+	a.settleQueueTakeOut()
 	a.syncWindows()
 }
 

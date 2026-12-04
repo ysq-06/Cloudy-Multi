@@ -250,3 +250,72 @@ func TestDeletedCommentLeaves(t *testing.T) {
 		t.Errorf("after: leaving %d, the next comment's text at %v, the one gone's was at %v", len(a.leaves["comments:R_SO_4_2"]), now.Y, was.Y)
 	}
 }
+
+// From the bar's queue pane, a song's menu takes it out at once and the pane
+// stays: with motion off the pane used to close on the press on the menu,
+// and the song stayed queued until the pane opened again (#305).
+func TestQueuePaneMenuRemoves(t *testing.T) {
+	for _, motion := range []string{"off", "full"} {
+		t.Run(motion, func(t *testing.T) {
+			a := editTestApp()
+			a.settings.Motion = motion
+			var songs []netease.Track
+			for i := range 6 {
+				songs = append(songs, netease.Track{ID: int64(100 + i), Name: fmt.Sprintf("第 %d 首", i+1), Duration: 200000})
+			}
+			a.pl.PlayQueue(songs, 0)
+			tt := ui.NewTester(a.view, 1200, 800)
+			tt.Advance(time.Second)
+			if err := tt.Click("播放列表"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if err := tt.RightClick("第 3 首"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			// The rows' ✕ share the item's name: the item is the menu's
+			// first, a row above 一起听…, the first of the song's own.
+			together, ok1 := tt.Find("一起听…")
+			next, ok2 := tt.Find("下一首播放")
+			if !ok1 || !ok2 || !a.menu.open {
+				t.Fatalf("no song menu: %q", tt.Texts())
+			}
+			tt.ClickAt(together.X+together.W/2, together.Y-(next.Y-together.Y)+together.H/2)
+			tt.Frame()
+			for _, tr := range a.pl.Queue() {
+				if tr.ID == 102 {
+					t.Fatalf("第 3 首 is still queued: %d songs", len(a.pl.Queue()))
+				}
+			}
+			if len(a.pl.Queue()) != 5 || !a.more.queue.open {
+				t.Errorf("%d songs, pane open %v", len(a.pl.Queue()), a.more.queue.open)
+			}
+			tt.Advance(time.Second)
+			if len(a.pl.Queue()) != 5 {
+				t.Errorf("%d songs once settled, want 5", len(a.pl.Queue()))
+			}
+		})
+	}
+}
+
+// Asked for while no queue was built, a song still goes by the end of the
+// frame, and only once.
+func TestQueueTakeOutWithoutRows(t *testing.T) {
+	a := newTestApp()
+	var songs []netease.Track
+	for i := range 4 {
+		songs = append(songs, netease.Track{ID: int64(100 + i), Duration: 200000})
+	}
+	a.pl.PlayQueue(songs, 0)
+	a.queueTakeOut = append(a.queueTakeOut, songs[2])
+	a.settleQueueTakeOut()
+	if n := len(a.pl.Queue()); n != 3 || len(a.queueTakeOut) != 0 {
+		t.Fatalf("%d songs, %d waiting", n, len(a.queueTakeOut))
+	}
+	a.pl.AddToQueue([]netease.Track{songs[2]})
+	a.settleQueueTakeOut()
+	if n := len(a.pl.Queue()); n != 4 {
+		t.Fatalf("added back, %d songs, want 4", n)
+	}
+}

@@ -141,6 +141,7 @@ type app struct {
 	redCounts      map[int64]*redCountState
 	leaves         map[string][]*rowLeave // rows on their way out of lists (list_leave.go)
 	queueTakeOut   []netease.Track        // songs to take out of the queue as it is built next
+	queueRowsBuilt bool                   // a queue's rows were built this frame, to take them out with
 	trackSeen      trackSeen              // what the list of songs showed last (track_leave.go)
 	tracksLeaving  bool                   // songs are leaving the list of songs
 	seen           map[string]*keyedSeen  // what keyed lists showed last (list_leave.go)

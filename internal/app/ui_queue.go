@@ -24,6 +24,7 @@ type queueLook struct {
 // they were not shown, for them to open at the song playing.
 func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLook, rowH, coverSize float32) {
 	pl := a.pl
+	a.queueRowsBuilt = true
 	a.takeOutOfQueue(c.Now(), rowH, look, coverSize)
 	order, cur := pl.PlayOrder()
 	// Opened, it shows the track playing at its top; after, it follows it
@@ -217,7 +218,9 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 				}, 52, 38)
 			})
 		})
-		if q.open && (shape.PressedOutside() || shape.OverlayShortcut(0, ui.KeyEscape)) {
+		// A press on a row's menu, over the pane, is not one outside it:
+		// the menu closes first, and the pane stays for what it chose.
+		if q.open && ((shape.PressedOutside() && !a.menu.open) || shape.OverlayShortcut(0, ui.KeyEscape)) {
 			q.open = false
 			a.growShut("queue")
 		}
@@ -374,6 +377,26 @@ func (a *app) takeOutOfQueue(now time.Time, rowH float32, look queueLook, coverS
 		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: gone.ID, draw: func(c *ui.Context) {
 			a.queueGhost(c, &gone, look, rowH, coverSize)
 		}})
+	}
+	a.queueTakeOut = a.queueTakeOut[:0]
+}
+
+// settleQueueTakeOut takes out, at the end of a frame that built no queue
+// rows, the songs still asked to go: the pane that asked closed, or went
+// at once with motion off, and no row is left to leave from.
+func (a *app) settleQueueTakeOut() {
+	built := a.queueRowsBuilt
+	a.queueRowsBuilt = false
+	if built || len(a.queueTakeOut) == 0 {
+		return
+	}
+	pl := a.pl
+	for _, gone := range a.queueTakeOut {
+		order, _ := pl.PlayOrder()
+		q := pl.Queue()
+		if at := slices.IndexFunc(order, func(i int) bool { return q[i].ID == gone.ID && q[i].ProgramID == gone.ProgramID }); at >= 0 {
+			pl.RemoveAt(at)
+		}
 	}
 	a.queueTakeOut = a.queueTakeOut[:0]
 }
