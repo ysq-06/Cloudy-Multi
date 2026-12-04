@@ -1316,23 +1316,25 @@ func (p *Player) Session() (Session, bool) {
 }
 
 // Restore picks up a session where it was left, paused, and loads its
-// track to play at once when asked.
-func (p *Player) Restore(s Session) {
+// track to play at once when asked. An invalid session leaves the player alone.
+func (p *Player) Restore(s Session) bool {
 	n := len(s.Queue)
 	if n == 0 || len(s.Order) != n || s.At < 0 || s.At >= n {
-		return
+		return false
 	}
 	seen := make([]bool, n)
 	for _, i := range s.Order {
 		if i < 0 || i >= n || seen[i] {
-			return
+			return false
 		}
 		seen[i] = true
 	}
+	p.endRadio()
 	p.queue, p.order = s.Queue, s.Order
 	p.shuffle, p.repeat = s.Shuffle, s.Repeat%3
 	p.normalizeMode()
 	p.loadSkipping(s.At, 0, false, time.Duration(s.Position)*time.Millisecond, 1)
+	return true
 }
 
 // finish keeps a broken stream from looking like a song played to its end.

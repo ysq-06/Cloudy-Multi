@@ -1,11 +1,14 @@
 package app
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
 )
 
 func isolateResumePath(t *testing.T) string {
@@ -15,6 +18,151 @@ func isolateResumePath(t *testing.T) string {
 	resumePath = func() (string, error) { return path, nil }
 	t.Cleanup(func() { resumePath = old })
 	return path
+}
+
+// A legacy From can belong to a later queue, even if the two playlists share the current song.
+func TestSessionRestoreIgnoresLegacyFrom(t *testing.T) {
+	session, resume := isolateSessionPath(t), isolateResumePath(t)
+	x := netease.Track{ID: -1, Duration: 200000, LocalPath: filepath.Join(t.TempDir(), "shared.mp3")}
+	write := func(path string, value any) {
+		t.Helper()
+		b, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(session, player.Session{Queue: []netease.Track{x}, Order: []int{0}, Position: 23000})
+	spot := listSpot{Song: x.ID, At: 85000, When: time.Now().Add(-time.Hour).Unix()}
+	write(resume, map[string]any{"from": 2, "spots": map[int64]listSpot{2: spot}})
+
+	a := newTestApp()
+	a.restoreSession()
+	if cur := a.pl.Current(); cur == nil || cur.ID != x.ID || a.pl.Position() != 23*time.Second || a.pl.Playing() {
+		t.Fatalf("restored track %v at %v, playing=%v", cur, a.pl.Position(), a.pl.Playing())
+	}
+	a.saveSession()
+	b := newTestApp()
+	b.restoreSession()
+	b.loadResume()
+	if b.resume.from != 0 || b.resume.spots[2] != spot {
+		t.Fatalf("legacy source %d, playlist 2 spot %+v, want no source and %+v", b.resume.from, b.resume.spots[2], spot)
+	}
+}
+
+// A failed session replacement leaves the old queue and its source together while the newer spots survive.
+func TestSessionKeepsPlaylistSourceWhenSaveInterrupted(t *testing.T) {
+	path := isolateSessionPath(t)
+	resume := isolateResumePath(t)
+	dir := t.TempDir()
+	old := &netease.Playlist{ID: 1, Tracks: []netease.Track{{ID: -1, Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")}}}
+	next := &netease.Playlist{ID: 2, Tracks: []netease.Track{{ID: -2, Duration: 200000, LocalPath: filepath.Join(dir, "b.mp3")}}}
+	a := newTestApp()
+	choose := func(pl *netease.Playlist, at time.Duration) {
+		a.playlists[pl.ID] = pl
+		a.route = route{page: pagePlaylist, id: pl.ID}
+		a.pl.PlayQueueAt(pl.Tracks, 0, at)
+	}
+	// The stream may still be opening when the app quits and saves.
+	block := func(path string) func() {
+		t.Helper()
+		part := path + ".part"
+		if err := os.Mkdir(part, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		hold := filepath.Join(part, "hold")
+		if err := os.WriteFile(hold, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := os.Remove(hold); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(part); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	choose(old, 31*time.Second)
+	a.saveSession()
+	snapshot, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unblock := block(path)
+	choose(next, 47*time.Second)
+	a.saveSession()
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(snapshot) {
+		t.Fatalf("interrupted save replaced old snapshot: %s %v", got, err)
+	}
+	spot := a.resume.spots[next.ID]
+	if spot.Song != next.Tracks[0].ID || spot.At != 47000 {
+		t.Fatalf("new playlist's spot before restart: %+v", spot)
+	}
+	unblock()
+
+	b := newTestApp()
+	b.restoreSession()
+	b.loadResume()
+	if cur := b.pl.Current(); cur == nil || cur.ID != old.Tracks[0].ID || b.pl.Position() != 31*time.Second {
+		t.Fatalf("restored track %v at %v", cur, b.pl.Position())
+	}
+	b.saveSession()
+	if b.resume.from != old.ID || b.resume.spots[next.ID] != spot {
+		t.Fatalf("restored source %d, next playlist spot %+v, want %d and %+v", b.resume.from, b.resume.spots[next.ID], old.ID, spot)
+	}
+	check := newTestApp()
+	check.loadResume()
+	if check.resume.spots[next.ID] != spot {
+		t.Fatalf("only the wrong spot survived on disk: %+v", check.resume.spots[next.ID])
+	}
+
+	a.saveSession()
+	c := newTestApp()
+	c.restoreSession()
+	if cur := c.pl.Current(); cur == nil || cur.ID != next.Tracks[0].ID || c.pl.Position() != 47*time.Second || c.resume.from != next.ID {
+		t.Fatalf("retried session restored track %v at %v from %d", cur, c.pl.Position(), c.resume.from)
+	}
+
+	// A new session is also valid if the separate history could not be updated.
+	unblock = block(resume)
+	choose(old, 53*time.Second)
+	a.saveSession()
+	d := newTestApp()
+	d.restoreSession()
+	if d.resume.from != old.ID || d.pl.Position() != 53*time.Second || d.resume.spots[old.ID].At != 31000 || d.resume.spots[next.ID] != a.resume.spots[next.ID] {
+		t.Fatalf("new session with old history: source %d at %v, spots %v", d.resume.from, d.pl.Position(), d.resume.spots)
+	}
+	unblock()
+}
+
+// A one-off song stays in the restored queue without becoming a playlist's resume spot.
+func TestSessionRestoresPlaylistMembership(t *testing.T) {
+	isolateSessionPath(t)
+	isolateResumePath(t)
+	dir := t.TempDir()
+	x := netease.Track{ID: -1, Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")}
+	extra := netease.Track{ID: -2, Duration: 200000, LocalPath: filepath.Join(dir, "extra.mp3")}
+	pl := &netease.Playlist{ID: 1, Tracks: []netease.Track{x}}
+	a := newTestApp()
+	a.playlists[pl.ID] = pl
+	a.route = route{page: pagePlaylist, id: pl.ID}
+	a.pl.PlayQueueAt(pl.Tracks, 0, 20*time.Second)
+	a.followResume()
+	a.route = route{page: pageSearch}
+	a.pl.PlayNowAt(extra, 30*time.Second)
+	a.followResume()
+	a.saveSession()
+	spot := a.resume.spots[pl.ID]
+
+	b := newTestApp()
+	b.restoreSession()
+	b.saveSession()
+	if cur := b.pl.Current(); cur == nil || cur.ID != extra.ID || b.resume.from != pl.ID || b.resume.spots[pl.ID] != spot || spot.Song != x.ID {
+		t.Fatalf("track %v, source %d, spot %+v, want extra track in playlist %d and %+v", cur, b.resume.from, b.resume.spots[pl.ID], pl.ID, spot)
+	}
 }
 
 func resumeTracks(n int) []netease.Track {
@@ -53,8 +201,7 @@ func TestSpotInPlaylist(t *testing.T) {
 }
 
 // The queue played on a playlist's page is that playlist's; another queue
-// is not, and the place it was left is offered on its page, kept across
-// launches with the playlist the queue played.
+// is not, and the place it was left is offered on its page across launches.
 func TestPlaylistResumesWhereLeft(t *testing.T) {
 	isolateResumePath(t)
 	a := newTestApp()
@@ -86,13 +233,9 @@ func TestPlaylistResumesWhereLeft(t *testing.T) {
 	}
 
 	// Kept, it is offered after a restart.
-	a.resume.from = pl.ID
 	a.saveResume()
 	b := newTestApp()
 	b.loadResume()
-	if b.resume.kept != pl.ID {
-		t.Errorf("restarted, the queue played playlist %d, want %d", b.resume.kept, pl.ID)
-	}
 	if s := b.resume.spots[pl.ID]; s.Song != 103 || s.At != 42000 {
 		t.Errorf("restarted, left at %+v", s)
 	}

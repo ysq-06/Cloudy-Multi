@@ -15,7 +15,8 @@ import (
 // Where each playlist was left (#145): a playlist played, then left for
 // other songs, offers to go on from the song it was left at, and from
 // where in it, as its page's play button says 继续播放. The places are kept
-// in resume.json in the user data directory, with the session.
+// in resume.json in the user data directory. The current queue's playlist
+// source belongs to session.json, where it is saved together with the queue.
 
 // listSpot is where a playlist was left.
 type listSpot struct {
@@ -31,13 +32,20 @@ type resumeState struct {
 	songs  map[int64]bool     // that playlist's songs, by ID
 	gen    int                // the player's queue generation from was found for
 	saved  string             // resume.json as last kept
-	kept   int64              // from as resume.json last said, for the session restored
 	loaded bool
+}
+
+// resumeSource identifies the playlist and its original songs, excluding
+// other tracks added to the queue later.
+type resumeSource struct {
+	ID    int64          `json:"id"`
+	Songs map[int64]bool `json:"songs"`
 }
 
 // resumeFile is resume.json.
 type resumeFile struct {
-	From  int64              `json:"from,omitempty"` // the playlist the queue played
+	// Old files also had a From field, saved separately from the queue.
+	// It cannot identify which queue was restored, so only load the spots.
 	Spots map[int64]listSpot `json:"spots"`
 }
 
@@ -79,19 +87,7 @@ func (a *app) loadResume() {
 	if f.Spots != nil {
 		r.spots = f.Spots
 	}
-	r.kept = f.From
 	r.saved = string(b)
-}
-
-// restoreResumeList takes up the playlist the restored queue played, so
-// that where it goes on is noted.
-func (a *app) restoreResumeList() {
-	a.loadResume()
-	r := &a.resume
-	if r.kept == 0 || a.pl.Radio() != "" || len(a.pl.Queue()) == 0 {
-		return
-	}
-	r.from, r.songs, r.gen = r.kept, songIDs(a.pl.Queue()), a.pl.RadioGeneration()
 }
 
 // saveResume keeps the places, if they changed, the oldest dropped.
@@ -101,7 +97,7 @@ func (a *app) saveResume() {
 		return
 	}
 	pruneSpots(r.spots, time.Now())
-	b, err := json.Marshal(resumeFile{From: r.from, Spots: r.spots})
+	b, err := json.Marshal(resumeFile{Spots: r.spots})
 	if err != nil || string(b) == r.saved {
 		return
 	}
@@ -142,6 +138,10 @@ func pruneSpots(spots map[int64]listSpot, now time.Time) {
 // queue plays, and notes where in it playback is.
 func (a *app) followResume() {
 	r := &a.resume
+	if a.pl.Current() == nil {
+		r.from, r.songs = 0, nil
+		return
+	}
 	if gen := a.pl.RadioGeneration(); gen != r.gen {
 		r.gen = gen
 		a.findResumeList()
@@ -158,7 +158,9 @@ func (a *app) findResumeList() {
 		return
 	}
 	if a.route.page == pagePlaylist {
-		if pl := a.playlists[a.route.id]; pl != nil && len(pl.Tracks) > 0 && a.queueIs(pl.Tracks) {
+		pl := a.playlists[a.route.id]
+		sameSong := func(x, y netease.Track) bool { return x.ID == y.ID }
+		if pl != nil && slices.EqualFunc(a.pl.Queue(), pl.Tracks, sameSong) {
 			r.from, r.songs = pl.ID, songIDs(pl.Tracks)
 			return
 		}
@@ -197,7 +199,7 @@ func songIDs(tracks []netease.Track) map[int64]bool {
 func (a *app) noteSpot() {
 	r := &a.resume
 	cur := a.pl.Current()
-	if r.from == 0 || cur == nil || !r.songs[cur.ID] {
+	if r.from == 0 || r.gen != a.pl.RadioGeneration() || cur == nil || !r.songs[cur.ID] {
 		return
 	}
 	a.loadResume()
