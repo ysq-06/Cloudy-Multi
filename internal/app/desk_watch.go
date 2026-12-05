@@ -45,6 +45,10 @@ type deskState struct {
 	moreShut  time.Time
 	more      deskMore
 	swap      deskSwap // the lying line changing (desk_options.go)
+
+	// gpu is whether the lyrics paint on the GPU, as last painted, once
+	// gpuKnown: a line sliding fades as one there (deskFadeAsOne).
+	gpu, gpuKnown bool
 }
 
 // watchDesk follows, while the desktop lyrics are open, the pointer over

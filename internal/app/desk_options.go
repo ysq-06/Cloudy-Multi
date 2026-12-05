@@ -56,6 +56,7 @@ type deskSwap struct {
 	at       time.Time
 	old      deskMain // the line before, going, and what showed under it
 	oldNext  string
+	oldOff   float32  // how far it had slid, too long for the room (deskScrollStill)
 	lastMain deskMain // the line showing, and under it, for the next swap
 	lastNext string
 }
@@ -81,6 +82,10 @@ func (a *app) deskSwapping(c *ui.Context, m deskMain, next string, flying bool) 
 	if key != s.key {
 		if s.key != "" && !a.settings.DeskStill && a.motion != motionOff && !flying && s.lastMain.text != "" {
 			s.old, s.oldNext, s.at = s.lastMain, s.lastNext, now
+			s.oldOff = 0
+			if sl := &a.deskSlider; sl.line == s.old.text {
+				s.oldOff = sl.off
+			}
 		} else {
 			s.at = time.Time{}
 		}
@@ -140,7 +145,11 @@ func (a *app) deskSwapOld(c *ui.Context, look deskLook, scale float32, align ui.
 		if m.reading != "" {
 			a.deskLine(c, "reading", m.reading, nil, sung, a.deskNextSize(m.reading, deskReadingSize*scale), look, false, false)
 		}
-		a.deskLine(c, "main", m.text, m.words, sung, m.size, look, true, false)
+		if m.scroll {
+			a.deskScrollStill(c, m, s.oldOff, look)
+		} else {
+			a.deskLine(c, "main", m.text, m.words, sung, m.size, look, true, false)
+		}
 		if s.oldNext != "" {
 			a.deskLine(c, "next", s.oldNext, nil, sung, a.deskNextSize(s.oldNext, 19*scale), look, false, false)
 		}
