@@ -406,7 +406,8 @@ type settings struct {
 	PowerSaver  bool          `json:"powerSaver,omitempty"`
 	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
 
-	path string // where they were loaded from, and are saved to
+	path    string // where they were loaded from, and are saved to
+	pathErr error  // startup could not locate the profile, unlike deliberately unsaved defaults
 	// loaded is whether they came from a file: the app ran here before.
 	loaded bool
 	// opaque is the desktop asking for opaque surfaces (Windows's
@@ -614,6 +615,9 @@ func loadSettings() settings {
 	s := defaultSettings()
 	if path, err := settingsPath(); err == nil {
 		s = loadSettingsFrom(path)
+	} else {
+		log.Println("settings:", err)
+		s.pathErr = err
 	}
 	return s
 }
@@ -641,7 +645,7 @@ func loadSettingsFrom(path string) settings {
 func (s settings) save() error {
 	path := s.path
 	if path == "" {
-		return nil
+		return s.pathErr
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
