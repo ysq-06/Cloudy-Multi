@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,12 +100,10 @@ type anView struct {
 	// greyed.
 	paused float32
 
-	// The tempo: the low end of the chunks played lately, its estimates,
-	// and a beat, fading.
-	lows    [420]float32
-	bpmHist []float32
+	// The tempo the beat follower hears, how clearly, and the beat the dot
+	// lights on, fading.
 	bpm     float32
-	tempoAt time.Time
+	bpmConf float32
 	beat    float32
 	beatAt  time.Time
 	flux    float32 // the low end's rises, on average
@@ -300,8 +297,9 @@ func (v *anView) step(now time.Time, pl *player.Player) {
 		v.peakBand = topI
 		v.peakHz = pl.AnalysisBandHz(topI)
 	}
-	// A beat: the low end rising well beyond how it has been rising.
-	if ok {
+	// A beat where no tempo is heard: the low end rising well beyond how it
+	// has been rising.
+	if ok && v.bpm == 0 {
 		rise := max(0, an.Low-v.lastLow)
 		v.lastLow = an.Low
 		v.flux += (rise - v.flux) * 0.05
@@ -338,20 +336,16 @@ func (v *anView) step(now time.Time, pl *player.Player) {
 		v.loudN = min(v.loudN+1, len(v.loud))
 		v.dr = dynamicRange(v.loudLin[:], v.loudI, v.loudN)
 	}
-	if now.Sub(v.tempoAt) >= time.Second {
-		v.tempoAt = now
-		n, per := pl.AnalysisLows(v.lows[:])
-		if bpm, ok := tempoOf(v.lows[len(v.lows)-n:], per); ok {
-			v.bpmHist = append(v.bpmHist, bpm)
-			if len(v.bpmHist) > 7 {
-				v.bpmHist = v.bpmHist[1:]
-			}
-			sorted := slices.Clone(v.bpmHist)
-			slices.Sort(sorted)
-			v.bpm = sorted[len(sorted)/2]
-		} else if !v.live && now.Sub(v.liveAt) > 20*time.Second {
-			v.bpmHist, v.bpm = v.bpmHist[:0], 0
-		}
+	// The tempo the beat follower hears, held as its vote holds it.
+	if bpm, conf, ok := pl.AnalysisBPM(); ok {
+		v.bpm, v.bpmConf = float32(bpm), float32(conf)
+	} else if !v.live && now.Sub(v.liveAt) > 20*time.Second {
+		v.bpm, v.bpmConf = 0, 0
+	}
+	// The dot lights on the beats the follower heard, as they are heard: they
+	// are found where the sound is decoded, about a second ahead.
+	if since, ok := pl.AnalysisSinceBeat(); ok && v.bpm > 0 {
+		v.beat = max(v.beat, 1-float32(since.Seconds())*4)
 	}
 }
 
@@ -442,64 +436,6 @@ func dynamicRange(ring []float32, i, n int) float32 {
 		return 0
 	}
 	return 20 * float32(math.Log10(float64(peak/mean)))
-}
-
-// tempoOf finds the tempo of lows, the low end of what played, per
-// chunks a second, oldest first: the lag at which its rises repeat most,
-// leaning to tempos near 120. False with too little, or no beat.
-func tempoOf(lows []float32, per float64) (float32, bool) {
-	n := len(lows)
-	if per <= 0 || float64(n) < per*5 {
-		return 0, false
-	}
-	x := make([]float64, n)
-	var mean float64
-	for i := 1; i < n; i++ {
-		x[i] = math.Max(0, float64(lows[i]-lows[i-1]))
-		mean += x[i]
-	}
-	mean /= float64(n)
-	var r0 float64
-	for i := range x {
-		x[i] -= mean
-		r0 += x[i] * x[i]
-	}
-	if r0 < 1e-6 {
-		return 0, false
-	}
-	r0 /= float64(n)
-	lagMin := max(2, int(per*60/200))
-	lagMax := min(n-20, int(math.Ceil(per*60/60)))
-	if lagMax <= lagMin+1 {
-		return 0, false
-	}
-	r := make([]float64, lagMax+2)
-	for lag := lagMin - 1; lag <= lagMax+1; lag++ {
-		var s float64
-		for i := lag; i < n; i++ {
-			s += x[i] * x[i-lag]
-		}
-		r[lag] = s / float64(n-lag)
-	}
-	best, bestScore := -1, -1.0
-	for lag := lagMin; lag <= lagMax; lag++ {
-		if r[lag] < r[lag-1] || r[lag] < r[lag+1] {
-			continue
-		}
-		o := math.Log2(per * 60 / float64(lag) / 120)
-		if score := r[lag] / r0 * math.Exp(-0.5*(o/0.8)*(o/0.8)); score > bestScore {
-			best, bestScore = lag, score
-		}
-	}
-	if best < 0 || r[best]/r0 < 0.1 {
-		return 0, false
-	}
-	a, b, c := r[best-1], r[best], r[best+1]
-	off := 0.0
-	if den := a - 2*b + c; den != 0 {
-		off = math.Max(-0.5, math.Min(0.5, 0.5*(a-c)/den))
-	}
-	return float32(per * 60 / (float64(best) + off)), true
 }
 
 // anTightH is how tall the composition is without the line being sung
@@ -971,6 +907,15 @@ func (a *app) anDraw(p *ui.Painter, r ui.Rect, s, W float32, accent ui.Color, no
 		bw, _ := p.MeasureText(S(300), bp)
 		p.RichText(r.X+S(anRC), r.Y+S(52), S(300), bp)
 		p.RichText(r.X+S(anRC)+bw+S(6), r.Y+S(76), S(80), ui.Span{Text: "BPM", Size: small(11.5), Weight: 600, Color: white.Alpha(0.5), LetterSpacing: S(1)})
+		// How sure, as the key says it: at the top of its column.
+		sure := "把握低"
+		switch {
+		case v.bpmConf > 0.5:
+			sure = "把握高"
+		case v.bpmConf > 0.25:
+			sure = "把握中"
+		}
+		note(anRC+165-24, 34, sure)
 	} else {
 		p.RichText(r.X+S(anRC), r.Y+S(66), S(300), measuring)
 	}
@@ -1158,7 +1103,7 @@ func anHints(c *ui.Context, s, W float32) {
 	box("an-h-spec", anLX, 26, lw, 168, "立体声频谱：每根柱子是一段频率，向上是左声道、向下是右声道，横线是刚才的峰值，左边低音、右边高音")
 	box("an-h-gram", anLX, 204, lw, 84, "频谱瀑布：最近 6 秒的频谱从右往左流过，越亮越响，下面低音、上面高音")
 	box("an-h-loud", anLX, 294, lw, 100, "响度：最近 30 秒的短期响度（LUFS），虚线是整首歌的响度")
-	box("an-h-bpm", rc, 26, 150, 80, "速度：每分钟多少拍，从低音的节奏里估出来，圆点随拍子闪")
+	box("an-h-bpm", rc, 26, 150, 80, "速度：每分钟多少拍，从各个频段的节奏里听出来，圆点随拍子闪")
 	box("an-h-key", rc+165, 26, 150, 80, "调性：从各个音出现得多少推测的调；转调、无调性或鼓为主的音乐会不准")
 	for i, m := range anMeters {
 		box("an-h-m"+m.name, rc, float32(anMeterY+anMeterGap*i)-14, W-41-rc, 24, m.hint)
