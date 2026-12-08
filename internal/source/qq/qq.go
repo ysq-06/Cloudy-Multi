@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,27 +46,58 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 	if limit <= 0 {
 		limit = 10
 	}
-	// comm 里的 uin 与 authst 决定服务端把这次搜索当成谁。匿名请求
-	// 会被按 IP 限流（返回 2001），带登录态才稳。
+	// 带登录态时走桌面版搜索；匿名时改用 Lite 客户端 + search_type=7。
+	// Rhine 插件实测：匿名搜歌用桌面版常被 2001 拦，Lite 的 7 能绕过。
+	// 注意匿名与登录的响应结构不同（song.list vs item_song），下面分别解析。
+	uin, key, haveLogin := c.credentials()
+	method := "DoSearchForQQMusicDesktop"
 	comm := map[string]any{"ct": "19", "cv": "1859", "uin": "0"}
-	if uin, key, ok := c.credentials(); ok {
+	searchType := 0
+	param := map[string]any{
+		"grp": 1, "num_per_page": fmt.Sprint(limit), "page_num": "1",
+		"query": query, "search_type": 0,
+	}
+	if haveLogin {
 		comm["uin"] = uin
 		comm["authst"] = key
+	} else {
+		method = "DoSearchForQQMusicLite"
+		searchType = 7
+		comm = map[string]any{
+			"ct": 11, "cv": "1003006", "v": "1003006",
+			"tmeAppID": "qqmusiclight", "nettype": "NETWORK_WIFI",
+			"udid": "0", "uid": "0",
+		}
+		param = map[string]any{
+			"search_id": searchID(), "remoteplace": "search.android.keyboard",
+			"query": query, "search_type": searchType,
+			"num_per_page": limit, "page_num": 1,
+			"highlight": 0, "nqc_flag": 0, "page_id": 1, "grp": 1,
+		}
 	}
 	body := map[string]any{
 		"comm": comm,
 		"req": map[string]any{
-			"method": "DoSearchForQQMusicDesktop",
+			"method": method,
 			"module": "music.search.SearchCgiService",
-			"param": map[string]any{
-				"grp": 1, "num_per_page": fmt.Sprint(limit), "page_num": "1",
-				"query": query, "search_type": 0,
-			},
+			"param":  param,
 		},
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
+	}
+	type songItem struct {
+		Mid      string `json:"mid"`
+		Title    string `json:"title"`
+		Interval int    `json:"interval"`
+		Singer   []struct {
+			Name string `json:"name"`
+		} `json:"singer"`
+		Album struct {
+			Name string `json:"name"`
+			Mid  string `json:"mid"`
+		} `json:"album"`
 	}
 	type searchReply struct {
 		Req struct {
@@ -73,19 +105,10 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			Data struct {
 				Body struct {
 					Song struct {
-						List []struct {
-							Mid      string `json:"mid"`
-							Title    string `json:"title"`
-							Interval int    `json:"interval"`
-							Singer   []struct {
-								Name string `json:"name"`
-							} `json:"singer"`
-						Album struct {
-							Name string `json:"name"`
-							Mid  string `json:"mid"`
-						} `json:"album"`
-						} `json:"list"`
+						List []songItem `json:"list"`
 					} `json:"song"`
+					// Lite 搜索的结果在 item_song，桌面版在 song.list。
+					ItemSong []songItem `json:"item_song"`
 				} `json:"body"`
 			} `json:"data"`
 		} `json:"req"`
@@ -101,10 +124,16 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Referer", "https://y.qq.com/n/ryqq/search")
-		req.Header.Set("User-Agent", userAgent)
-		if c.Cookie != "" {
-			req.Header.Set("Cookie", c.Cookie)
+		if haveLogin {
+			req.Header.Set("Referer", "https://y.qq.com/n/ryqq/search")
+			req.Header.Set("User-Agent", userAgent)
+			if c.Cookie != "" {
+				req.Header.Set("Cookie", c.Cookie)
+			}
+		} else {
+			// Lite 客户端的标识，Rhine 插件同款。
+			req.Header.Set("User-Agent", "okhttp/3.14.9")
+			req.Header.Set("Cookie", "tmeLoginType=-1")
 		}
 		resp, err := c.http().Do(req)
 		if err != nil {
@@ -137,6 +166,9 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 	}
 
 	list := out.Req.Data.Body.Song.List
+	if len(list) == 0 {
+		list = out.Req.Data.Body.ItemSong
+	}
 	tracks := make([]music.Track, 0, len(list))
 	for _, s := range list {
 		if s.Mid == "" {
@@ -173,9 +205,15 @@ func (c *Client) Stream(ctx context.Context, t music.Track, q music.Quality) (*m
 	// 无损要 .mflac 加密容器，本项目不碰（见 SDD 技术约束），
 	// 所以按从高到低依次尝试，能拿到哪档就用哪档。
 	// 这一条很关键：设置里选「无损」时不能直接报错，否则所有 QQ 曲目都放不了。
+	// filename 要用两段：前缀 + songmid + media_mid。Rhine 插件注释说只送一段
+	// 虽能拿到 purl，但 CDN 会 403；media_mid 缺失时用 songmid 补位。
+	mediaID := t.ID
+	if v := t.Extra["media_mid"]; v != "" {
+		mediaID = v
+	}
 	var lastErr error
 	for _, c := range candidates(q) {
-		returned, sip, err := c.fetch(ctx, uin, key, t.ID, c.prefix)
+		returned, sip, err := c.fetch(ctx, uin, key, t.ID, mediaID, c.prefix)
 		if err != nil {
 			lastErr = err
 			continue
@@ -222,7 +260,7 @@ func candidates(q music.Quality) []qualityTry {
 }
 
 // fetch 用指定前缀取一次播放地址。purl 为空表示这一档没权限。
-func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, prefix string) (purl, sip string, err error) {
+func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, mediaID, prefix string) (purl, sip string, err error) {
 	payload := map[string]any{
 		"comm": map[string]any{
 			"uin": uin, "format": "json", "ct": 24, "cv": 0, "authst": key,
@@ -233,7 +271,9 @@ func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, prefix string) (p
 			"param": map[string]any{
 				"guid": guid(), "songmid": []string{mid}, "songtype": []int{0},
 				"uin": uin, "loginflag": 1, "platform": "20",
-				"filename": []string{prefix + mid + ".mp3"},
+				// 两段识别值：前缀 + songmid + media_mid + 扩展名。
+				// 只送一段在 vkey 仍能拿到 purl，但 CDN 会 403。
+				"filename": []string{prefix + mid + mediaID + ".mp3"},
 			},
 		},
 	}
@@ -259,7 +299,8 @@ func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, prefix string) (p
 	}
 	req.Header.Set("Referer", "https://y.qq.com/")
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Cookie", fmt.Sprintf("uin=o%s; qm_keyst=%s; qqmusic_key=%s", uin, key, key))
+	// Rhine 的 credentialCookieHeader 同时带这四个键，服务端据此认账号。
+	req.Header.Set("Cookie", fmt.Sprintf("uin=o%s; qqmusic_uin=o%s; qm_keyst=%s; qqmusic_key=%s", uin, uin, key, key))
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -321,6 +362,16 @@ const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 
 // searchRetryDelay 是 2001 限流后的退避时间，做成变量便于测试调小。
 var searchRetryDelay = 1500 * time.Millisecond
+
+// searchID 造一个 18 位的搜索 ID，Lite 搜索要带。Rhine 插件同款。
+func searchID() string {
+	var b strings.Builder
+	b.WriteByte(byte('1' + rand.Intn(9)))
+	for i := 0; i < 17; i++ {
+		b.WriteByte(byte('0' + rand.Intn(10)))
+	}
+	return b.String()
+}
 
 // albumCover 用 QQ 的专辑 mid 拼出封面地址。搜索结果自带 mid，
 // 不必再问一个接口；没有 mid 时留空，界面会画占位图。

@@ -2,6 +2,7 @@ package qq
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -72,6 +73,47 @@ func TestAlbumCoverEmpty(t *testing.T) {
 	}
 }
 
+// 匿名搜索走 Lite + search_type=7，并解析 item_song（REQ-027）。
+func TestSearchAnonymousUsesLite(t *testing.T) {
+	var method, ua, cookie string
+	var gotType int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Comm struct {
+				App string `json:"tmeAppID"`
+			} `json:"comm"`
+			Req struct {
+				Method string `json:"method"`
+				Param  struct {
+					SearchType int `json:"search_type"`
+				} `json:"param"`
+			} `json:"req"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		method, gotType = body.Req.Method, body.Req.Param.SearchType
+		ua, cookie = r.Header.Get("User-Agent"), r.Header.Get("Cookie")
+		_, _ = w.Write([]byte(`{"req":{"code":0,"data":{"body":{"item_song":[{"mid":"abc","title":"晴天","interval":269,"singer":[{"name":"周杰伦"}],"album":{"name":"叶惠美","mid":"AMID"}}]}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	old := searchURL
+	searchURL = srv.URL
+	t.Cleanup(func() { searchURL = old })
+
+	tracks, err := New("").Search(context.Background(), "晴天", music.KindSong, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != "DoSearchForQQMusicLite" || gotType != 7 {
+		t.Errorf("匿名应走 Lite + type=7，得到 %s / %d", method, gotType)
+	}
+	if ua != "okhttp/3.14.9" || cookie != "tmeLoginType=-1" {
+		t.Errorf("匿名请求头不对：UA=%q Cookie=%q", ua, cookie)
+	}
+	if len(tracks) != 1 || tracks[0].Name != "晴天" {
+		t.Fatalf("没解析到 item_song：%+v", tracks)
+	}
+}
+
 // 2001 是短时限流，退避重试后应拿到结果，而不是让整个 QQ 源消失（REQ-022 AC-2）。
 func TestSearchRetriesOnRateLimit(t *testing.T) {
 	oldURL, oldDelay := searchURL, searchRetryDelay
@@ -138,6 +180,70 @@ func TestStreamNoPermission(t *testing.T) {
 	_, err := c.Stream(context.Background(), music.Track{Source: "qq", ID: "x"}, music.QualityStandard)
 	if !errors.Is(err, music.ErrNoPermission) {
 		t.Fatalf("想要 ErrNoPermission，得到 %v", err)
+	}
+}
+
+// 取流 filename 要两段：前缀 + songmid + media_mid（REQ-027）。
+// 只送一段虽能拿到 purl，但 CDN 会 403。
+func TestStreamFilenameHasMediaID(t *testing.T) {
+	var gotFilename, gotCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Req0 struct {
+				Param struct {
+					Filename []string `json:"filename"`
+				} `json:"param"`
+			} `json:"req_0"`
+		}
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("data")), &payload)
+		gotFilename = strings.Join(payload.Req0.Param.Filename, ",")
+		gotCookie = r.Header.Get("Cookie")
+		_, _ = w.Write([]byte(`{"req_0":{"code":0,"data":{"midurlinfo":[{"purl":"M500abc.mp3"}],"sip":["https://cdn/"]}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	old := streamURL
+	streamURL = srv.URL
+	t.Cleanup(func() { streamURL = old })
+
+	c := New("uin=o123456; qm_keyst=ABCDEFGH1234")
+	tr := music.Track{Source: "qq", ID: "abc", Extra: map[string]string{"media_mid": "MEDIA123"}}
+	if _, err := c.Stream(context.Background(), tr, music.QualityStandard); err != nil {
+		t.Fatal(err)
+	}
+	if gotFilename != "M500abcMEDIA123.mp3" {
+		t.Errorf("filename 应是两段，得到 %q", gotFilename)
+	}
+	if !strings.Contains(gotCookie, "qqmusic_uin=o123456") {
+		t.Errorf("cookie 应带 qqmusic_uin，得到 %q", gotCookie)
+	}
+}
+
+// media_mid 缺失时用 songmid 补位，不能拼出空的一段。
+func TestStreamFilenameFallback(t *testing.T) {
+	var gotFilename string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Req0 struct {
+				Param struct {
+					Filename []string `json:"filename"`
+				} `json:"param"`
+			} `json:"req_0"`
+		}
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("data")), &payload)
+		gotFilename = strings.Join(payload.Req0.Param.Filename, ",")
+		_, _ = w.Write([]byte(`{"req_0":{"code":0,"data":{"midurlinfo":[{"purl":"M500abc.mp3"}],"sip":["https://cdn/"]}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	old := streamURL
+	streamURL = srv.URL
+	t.Cleanup(func() { streamURL = old })
+
+	c := New("uin=o123456; qm_keyst=ABCDEFGH1234")
+	if _, err := c.Stream(context.Background(), music.Track{Source: "qq", ID: "abc"}, music.QualityStandard); err != nil {
+		t.Fatal(err)
+	}
+	if gotFilename != "M500abcabc.mp3" {
+		t.Errorf("缺失 media_mid 应用 songmid 补位，得到 %q", gotFilename)
 	}
 }
 
