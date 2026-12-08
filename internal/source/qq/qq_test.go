@@ -16,7 +16,8 @@ import (
 const searchFixture = `{
  "req":{"code":0,"data":{"body":{"song":{"list":[
    {"mid":"0039MnYb0qxYhV","title":"晴天","interval":269,
-    "singer":[{"name":"周杰伦"}],"album":{"name":"叶惠美","mid":"0024bjiL2aocxT"}},
+    "singer":[{"name":"周杰伦"}],"album":{"name":"叶惠美","mid":"0024bjiL2aocxT"},
+    "file":{"media_mid":"002A6j2q1tdUUP"}},
    {"mid":"","title":"没有 mid 的应被跳过","interval":0,"singer":[],"album":{"name":""}}
  ]}}}}
 }`
@@ -53,8 +54,9 @@ func TestSearchParsesFixture(t *testing.T) {
 	if len(got.Artists) != 1 || got.Artists[0] != "周杰伦" {
 		t.Errorf("歌手不对: %v", got.Artists)
 	}
-	if got.Extra["media_mid"] != "0039MnYb0qxYhV" {
-		t.Errorf("Extra 丢了源私有字段: %v", got.Extra)
+	// media_mid 要用响应里的真实值，不是 songmid（REQ-028）。
+	if got.Extra["media_mid"] != "002A6j2q1tdUUP" {
+		t.Errorf("Extra 的 media_mid 不是真实值: %v", got.Extra)
 	}
 	// 封面用专辑 mid 拼出，界面各行共用这个地址（REQ-026）。
 	wantCover := "https://y.qq.com/music/photo_new/T002R300x300M0000024bjiL2aocxT.jpg"
@@ -180,6 +182,16 @@ func TestStreamNoPermission(t *testing.T) {
 	_, err := c.Stream(context.Background(), music.Track{Source: "qq", ID: "x"}, music.QualityStandard)
 	if !errors.Is(err, music.ErrNoPermission) {
 		t.Fatalf("想要 ErrNoPermission，得到 %v", err)
+	}
+}
+
+// media_mid 缺失时回退到 songmid，保证 filename 两段不空（REQ-028）。
+func TestMediaMidOf(t *testing.T) {
+	if got := mediaMidOf("REAL123", "SONGMID"); got != "REAL123" {
+		t.Errorf("有真实 media_mid 应优先，得到 %q", got)
+	}
+	if got := mediaMidOf("", "SONGMID"); got != "SONGMID" {
+		t.Errorf("缺失应回退 songmid，得到 %q", got)
 	}
 }
 

@@ -98,6 +98,9 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			Name string `json:"name"`
 			Mid  string `json:"mid"`
 		} `json:"album"`
+		File struct {
+			MediaMid string `json:"media_mid"`
+		} `json:"file"`
 	}
 	type searchReply struct {
 		Req struct {
@@ -188,7 +191,7 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			Album:    s.Album.Name,
 			Duration: time.Duration(s.Interval) * time.Second,
 			Cover:    albumCover(s.Album.Mid),
-			Extra:    map[string]string{"media_mid": s.Mid, "album_mid": s.Album.Mid},
+			Extra:    map[string]string{"media_mid": mediaMidOf(s.File.MediaMid, s.Mid), "album_mid": s.Album.Mid},
 		})
 	}
 	return tracks, nil
@@ -371,6 +374,15 @@ func searchID() string {
 		b.WriteByte(byte('0' + rand.Intn(10)))
 	}
 	return b.String()
+}
+
+// mediaMidOf 取真实的 media_mid，缺失时回退 songmid。
+// 取流的 filename 要用这个值，只有 songmid 时 CDN 会 403（REQ-028）。
+func mediaMidOf(real, songMID string) string {
+	if real != "" {
+		return real
+	}
+	return songMID
 }
 
 // albumCover 用 QQ 的专辑 mid 拼出封面地址。搜索结果自带 mid，
