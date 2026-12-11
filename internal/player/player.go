@@ -37,10 +37,14 @@ type Player struct {
 	// Normalize reports whether to even out the loudness of tracks, as
 	// the settings say.
 	Normalize func() bool
+	// WantCurve reports whether to measure the loudness along a track when it loads.
+	WantCurve func() bool
 	// Cache keeps the songs played, if set.
 	Cache *Cache
 	// Loud keeps how loud tracks were measured to be, if set.
 	Loud *Loudness
+	// Curves keeps the short-term loudness of tracks, if set.
+	Curves *Curves
 	// LocalFile, if set, returns the listener's file of a song, or "": a
 	// song downloaded, or a file found to be it, plays from it wherever it
 	// was started from, not from the network. It is called off the
@@ -104,6 +108,8 @@ type Player struct {
 	// NetEase, or as the player measured it.
 	loud      loudness
 	loudKnown bool
+	loudKeys  [2]string
+	curve     []float32
 	// measureStop stops measuring the loudness of the track, if it is.
 	measureStop context.CancelFunc
 	// The waveforms measured (waveform.go), by track; the one being
@@ -844,24 +850,18 @@ func (p *Player) applyGain() {
 // loudness of ReplayGain, nearer to how loud music plays elsewhere.
 const normPreamp = 4
 
-// startGain is the normalizing gain track t starts playing at, opened as
-// info says, of the loudness NetEase measured, or the player did before.
-// Not known yet, it plays at the gain of most songs meanwhile, and s is
-// measured, for the gain to glide to its own once it is: the load of gen.
-func (p *Player) startGain(gen int, t netease.Track, info *netease.Stream, s stream) float64 {
-	var fileKey string
-	if info != nil && info.Path != "" {
-		fileKey = loudKey(t, info.Path)
-	}
-	idKey := loudKey(netease.Track{ID: t.ID, ProgramID: t.ProgramID}, "")
+// startGain is the normalizing gain a track starts at, from its stream
+// or a measurement kept before. An unmeasured track starts at the gain
+// of most songs.
+func (p *Player) startGain(info *netease.Stream, keys [2]string) float64 {
 	p.loud, p.loudKnown = loudness{}, false
 	if l, ok := streamLoudness(info); ok {
 		// Kept by the song's id too, for its file once downloaded.
-		p.Loud.put(idKey, l)
+		p.Loud.put(keys[1], l)
 		p.loud, p.loudKnown = l, true
 		return loudGain(l)
 	}
-	for _, k := range []string{fileKey, idKey} {
+	for _, k := range keys {
 		if l, ok := p.Loud.get(k); ok {
 			p.loud, p.loudKnown = l, true
 			return loudGain(l)
@@ -871,24 +871,24 @@ func (p *Player) startGain(gen int, t netease.Track, info *netease.Stream, s str
 	if info != nil {
 		peak = info.Peak
 	}
-	if p.Normalize != nil && p.Normalize() {
-		p.measureLater(gen, s, t.Duration, fileKey, idKey)
-	}
 	return loudGain(loudness{Gain: unknownGain, Peak: peak})
 }
 
-// measureLater measures how loud the track s plays is, on a goroutine,
-// from a second stream of the same download, which waits for what has not
-// come in; keeps it under keys; and glides the gain to it, if the track
-// still plays. Another load stops it.
-func (p *Player) measureLater(gen int, s stream, durationMs int64, keys ...string) {
-	dl, _ := s.source()
+// measureLater measures the playing track from a second stream of the
+// same download. Another load stops it.
+func (p *Player) measureLater() {
+	if p.measureStop != nil || p.stream == nil || p.track == nil {
+		return
+	}
+	dl, _ := p.stream.source()
 	if dl == nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.measureStop = cancel
-	loud := p.Loud
+	gen, durationMs, keys := p.gen, p.track.Duration, p.loudKeys
+	loud, curves := p.Loud, p.Curves
+	needGain, needCurve := !p.loudKnown, len(p.curve) == 0
 	go func() {
 		defer cancel()
 		// Let playback fill its initial decode buffer before a second
@@ -901,28 +901,62 @@ func (p *Player) measureLater(gen int, s stream, durationMs int64, keys ...strin
 			return
 		}
 		ms, err := openSharedContext(ctx, dl, durationMs)
-		if err != nil {
+		var got loudMeasurement
+		if err == nil {
+			got, err = measure(ctx, ms)
+			ms.Close()
+		}
+		if ctx.Err() != nil {
 			return
 		}
-		l, err := measure(ctx, ms)
-		ms.Close()
-		if err != nil {
-			return
-		}
-		for _, k := range keys {
-			loud.put(k, l)
+		if err == nil {
+			for _, k := range keys {
+				if needGain && got.loudKnown {
+					loud.put(k, got.loud)
+				}
+				if needCurve {
+					curves.put(k, got.curve)
+				}
+			}
 		}
 		p.post(func() {
 			if gen != p.gen {
 				return
 			}
-			p.gain = loudGain(l)
-			p.loud, p.loudKnown = l, true
-			if p.Normalize != nil && p.Normalize() {
-				p.fade.glideGain(p.volume*p.volume*p.gain, loudGlide)
+			p.measureStop = nil
+			if err != nil {
+				return
+			}
+			if needCurve {
+				p.curve = got.curve
+			}
+			if needGain && got.loudKnown {
+				p.gain = loudGain(got.loud)
+				p.loud, p.loudKnown = got.loud, true
+				if p.Normalize != nil && p.Normalize() {
+					p.fade.glideGain(p.volume*p.volume*p.gain, loudGlide)
+				}
 			}
 		})
 	}()
+}
+
+// EnsureCurve starts measuring the playing track if its curve is missing.
+func (p *Player) EnsureCurve() {
+	if len(p.curve) == 0 {
+		p.measureLater()
+	}
+}
+
+// LoudnessCurve returns the playing track's short-term loudness in LUFS,
+// starting with the window ending at one second. It returns false until
+// the curve is known. The slice is read-only and can be read every frame
+// without allocating.
+func (p *Player) LoudnessCurve() ([]float32, bool) {
+	if len(p.curve) == 0 {
+		return nil, false
+	}
+	return p.curve, true
 }
 
 // TrackLoudness returns how loud the track playing is as a whole, its
@@ -979,6 +1013,7 @@ func (p *Player) stop() {
 		p.measureStop()
 		p.measureStop = nil
 	}
+	p.curve = nil
 	if p.ending != nil {
 		p.ending.stop()
 		p.ending = nil
@@ -1197,7 +1232,21 @@ func (p *Player) opened(gen int, t netease.Track, info *netease.Stream, s stream
 	}
 	checked := &checkedStream{stream: s}
 	p.stream, p.info = checked, info
-	p.gain = p.startGain(gen, t, info, s)
+	p.loudKeys = [2]string{"", loudKey(t, "")}
+	if path := p.infoPath(); path != "" {
+		p.loudKeys[0] = loudKey(t, path)
+	}
+	p.gain = p.startGain(info, p.loudKeys)
+	for _, k := range p.loudKeys {
+		if curve := p.Curves.get(k); len(curve) > 0 {
+			p.curve = curve
+			break
+		}
+	}
+	if (!p.loudKnown && p.Normalize != nil && p.Normalize()) ||
+		(len(p.curve) == 0 && p.WantCurve != nil && p.WantCurve()) {
+		p.measureLater()
+	}
 	p.layer = newStemLayer(checked)
 	p.stretcher = newStretch(p.layer, p.speedOf(&t))
 	p.curSpeed = p.stretcher.speed

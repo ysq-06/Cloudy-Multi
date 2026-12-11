@@ -194,7 +194,12 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	}
 	a.npDrawer = root.AnimateTo("comments", b2f(a.npCommentsOut()), npDrawerMove)
 	root.Children(func() {
-		a.backdrop(c, shown, tint, artOpacity)
+		// 换景 draws a set of its own over the whole view.
+		if lines, _ := a.shownLyrics(); a.sceneOn(lines) {
+			a.sceneStage(c, tr, art, shown, accent)
+		} else {
+			a.backdrop(c, shown, tint, artOpacity)
+		}
 
 		// Over the backdrop, which is positioned too: positioned elements
 		// paint over those in the flow.

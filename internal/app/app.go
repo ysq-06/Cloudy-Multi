@@ -251,8 +251,10 @@ type app struct {
 	// of their own.
 	lyricClock lyricClock
 	// chisu is the page 尺素 last laid out, and chisuCam its camera.
-	chisu     *chisuPage
-	chisuCam  chisuCam
+	chisu    *chisuPage
+	chisuCam chisuCam
+	// scene is what 换景 keeps between frames.
+	scene     sceneState
 	sweepLaid [4]*sweepLayout
 	deskClock lyricClock
 	// deskLit is how many characters of the line sung standing on the
@@ -559,6 +561,9 @@ func Run() error {
 		a.useAutomix()
 		a.pl.Cache = newSongCache(a.settings.CacheFolder, a.settings.CacheMB)
 		a.pl.Loud = openLoudness()
+		a.pl.Curves = openCurves()
+		// 换景 sets each part of a song by how loud it is.
+		a.pl.WantCurve = func() bool { return a.settings.StageStyle == "scene" }
 		go player.DropStreamSpools()
 		a.pl.LocalFile = a.localFileFor
 		a.noteDownloadsAtStart()
