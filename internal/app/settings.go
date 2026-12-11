@@ -156,6 +156,9 @@ type settings struct {
 	// TryNoticed is set once the listener was told, at the first launch
 	// after an update, of the liquid glass to try and the analysis pane.
 	TryNoticed bool `json:"tryNoticed,omitempty"`
+	// WallHall is the hall of the thanks wall the support page last showed;
+	// a later one, opened since, is shown arriving once.
+	WallHall int `json:"wallHall,omitempty"`
 	// AlbumSort is how the albums the listener saved are listed: by time,
 	// name or artist; empty for the time.
 	AlbumSort string `json:"albumSort,omitempty"`
