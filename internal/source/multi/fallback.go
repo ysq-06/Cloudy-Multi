@@ -15,11 +15,12 @@ import (
 // SourcePolicy describes the unified source priority order (including
 // "netease", "qq", and LX entry IDs) together with enabled LX entries.
 type SourcePolicy struct {
-	Order        []string
-	LXEnabled    bool
-	LXSources    []lx.Entry
-	Unavailable  map[string]bool
-	ResolvedURLs map[string]string
+	Order              []string
+	LXEnabled          bool
+	LXQualityBestMatch bool
+	LXSources          []lx.Entry
+	Unavailable        map[string]bool
+	ResolvedURLs       map[string]string
 }
 
 // SetCrossSourceFallback lets the app control whether unplayable/trial tracks
@@ -139,15 +140,28 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		return cachedMeta, cachedFrom, metaOK
 	}
 
-	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
+	eligibleLXCandidate := func(entry lx.Entry) (lx.Candidate, bool) {
 		if !policy.LXEnabled || !entry.Enabled || policy.Unavailable[entry.ID] {
-			return nil, false
+			return lx.Candidate{}, false
 		}
 		baseURL := strings.TrimSpace(entry.BaseURL)
 		if resolved := strings.TrimSpace(policy.ResolvedURLs[entry.ID]); resolved != "" {
 			baseURL = resolved
 		}
 		if baseURL == "" {
+			return lx.Candidate{}, false
+		}
+		return lx.Candidate{
+			ID:      entry.ID,
+			Name:    entry.Name,
+			BaseURL: baseURL,
+			APIKey:  entry.APIKey,
+		}, true
+	}
+
+	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
+		cand, ok := eligibleLXCandidate(entry)
+		if !ok {
 			return nil, false
 		}
 		tr, fromSrc, haveTrack := resolveMeta()
@@ -157,10 +171,33 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		}
 		res, lxErr := lx.New(lx.Config{
 			Enabled:    true,
-			BaseURL:    baseURL,
-			APIKey:     entry.APIKey,
-			ScriptName: entry.Name,
+			BaseURL:    cand.BaseURL,
+			APIKey:     cand.APIKey,
+			ScriptName: cand.Name,
 		}).StreamURL(ctx, string(src), songID, b.levelFor(src, level))
+		if lxErr != nil || res == nil {
+			return nil, false
+		}
+		b.notifyFallback(src, "lx", meta)
+		return &ncm.Stream{URL: res.URL, Type: res.Format, Source: "lx", Level: res.Level}, true
+	}
+
+	tryLXBestMatch := func(entries []lx.Entry) (*ncm.Stream, bool) {
+		cands := make([]lx.Candidate, 0, len(entries))
+		for _, entry := range entries {
+			if cand, ok := eligibleLXCandidate(entry); ok {
+				cands = append(cands, cand)
+			}
+		}
+		if len(cands) == 0 {
+			return nil, false
+		}
+		tr, fromSrc, haveTrack := resolveMeta()
+		src, songID, meta, ok := b.lxTrackIdentity(id, tr, fromSrc, haveTrack)
+		if !ok {
+			return nil, false
+		}
+		res, _, lxErr := lx.SelectBestStream(ctx, cands, string(src), songID, b.levelFor(src, level))
 		if lxErr != nil || res == nil {
 			return nil, false
 		}
@@ -171,11 +208,24 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	// If the user dragged any enabled LX custom source ahead of the track's own
 	// official source, try those LX entries first.
 	if policy.LXEnabled && ownIdx > 0 {
-		for _, item := range order[:ownIdx] {
-			if entry, ok := lxByID[item]; ok {
-				tried[item] = true
-				if st, ok := tryLX(entry); ok {
-					return st, nil
+		if policy.LXQualityBestMatch {
+			var preLX []lx.Entry
+			for _, item := range order[:ownIdx] {
+				if entry, ok := lxByID[item]; ok {
+					tried[item] = true
+					preLX = append(preLX, entry)
+				}
+			}
+			if st, ok := tryLXBestMatch(preLX); ok {
+				return st, nil
+			}
+		} else {
+			for _, item := range order[:ownIdx] {
+				if entry, ok := lxByID[item]; ok {
+					tried[item] = true
+					if st, ok := tryLX(entry); ok {
+						return st, nil
+					}
 				}
 			}
 		}
@@ -187,7 +237,8 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	}
 
 	// Walk all remaining sources in the user's configured priority order.
-	for _, item := range order {
+	for i := 0; i < len(order); i++ {
+		item := order[i]
 		if tried[item] {
 			continue
 		}
@@ -211,7 +262,25 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			}
 		default:
 			if entry, ok := lxByID[item]; ok {
-				if st, ok := tryLX(entry); ok {
+				if policy.LXQualityBestMatch {
+					run := []lx.Entry{entry}
+					for i+1 < len(order) {
+						nextItem := order[i+1]
+						if nextItem == lx.SourceNetease || nextItem == lx.SourceQQ || tried[nextItem] {
+							break
+						}
+						nextEntry, ok := lxByID[nextItem]
+						if !ok {
+							break
+						}
+						i++
+						tried[nextItem] = true
+						run = append(run, nextEntry)
+					}
+					if st, ok := tryLXBestMatch(run); ok {
+						return st, nil
+					}
+				} else if st, ok := tryLX(entry); ok {
 					return st, nil
 				}
 			}

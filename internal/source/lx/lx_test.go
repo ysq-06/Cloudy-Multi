@@ -245,3 +245,73 @@ func TestCheckHealthWithMirrors(t *testing.T) {
 		t.Fatalf("expected mirror-assisted health pass, got %+v", res)
 	}
 }
+
+func TestSelectBestStreamExactAndClosest(t *testing.T) {
+	// Scenario 1: Exact match beats a faster source that returns a downgraded format.
+	fastLower := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/downgraded.mp3"})
+	}))
+	defer fastLower.Close()
+
+	slowExact := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(30 * time.Millisecond)
+		if strings.HasSuffix(r.URL.Path, "/flac") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/exact.flac"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer slowExact.Close()
+
+	cands := []Candidate{
+		{ID: "fast-lower", Name: "FastLower", BaseURL: fastLower.URL},
+		{ID: "slow-exact", Name: "SlowExact", BaseURL: slowExact.URL},
+	}
+	res, chosen, err := SelectBestStream(context.Background(), cands, "netease", "1001", "lossless")
+	if err != nil {
+		t.Fatalf("SelectBestStream exact failed: %v", err)
+	}
+	if chosen.ID != "slow-exact" || res.Quality != "flac" || res.Level != "lossless" {
+		t.Fatalf("expected slow-exact flac, got chosen=%+v res=%+v", chosen, res)
+	}
+
+	// Scenario 2: When target ("hires" -> flac24bit) is unavailable, closest tier ("flac") beats "128k".
+	only128 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/128k") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/128.mp3"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer only128.Close()
+
+	onlyFlac := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/flac") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/16bit.flac"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer onlyFlac.Close()
+
+	cands2 := []Candidate{
+		{ID: "c128", Name: "C128", BaseURL: only128.URL},
+		{ID: "cflac", Name: "CFlac", BaseURL: onlyFlac.URL},
+	}
+	res2, chosen2, err := SelectBestStream(context.Background(), cands2, "qq", "002", "hires")
+	if err != nil {
+		t.Fatalf("SelectBestStream closest failed: %v", err)
+	}
+	if chosen2.ID != "cflac" || res2.Quality != "flac" {
+		t.Fatalf("expected closest flac for hires, got chosen=%+v res=%+v", chosen2, res2)
+	}
+
+	// Scenario 3: On equal tier distance around "exhigh" (320k), higher quality ("flac") beats "128k".
+	res3, chosen3, err := SelectBestStream(context.Background(), cands2, "qq", "002", "exhigh")
+	if err != nil {
+		t.Fatalf("SelectBestStream tie-break failed: %v", err)
+	}
+	if chosen3.ID != "cflac" || res3.Quality != "flac" {
+		t.Fatalf("expected flac preferred on equal distance to 320k, got chosen=%+v res=%+v", chosen3, res3)
+	}
+}

@@ -75,6 +75,7 @@ func (a *app) syncLXSource() {
 	order := slices.Clone(a.settings.SourceOrder)
 	entries := slices.Clone(a.settings.LXSources)
 	enabled := a.settings.LXSourceEnabled
+	bestMatch := a.settings.LXQualityBestMatch
 	unavailable := make(map[string]bool)
 	resolved := make(map[string]string)
 	for id, st := range a.lxHealth {
@@ -89,11 +90,12 @@ func (a *app) syncLXSource() {
 	}
 	multiBridge.SetSourcePolicy(func() multi.SourcePolicy {
 		return multi.SourcePolicy{
-			Order:        order,
-			LXEnabled:    enabled,
-			LXSources:    entries,
-			Unavailable:  unavailable,
-			ResolvedURLs: resolved,
+			Order:              order,
+			LXEnabled:          enabled,
+			LXQualityBestMatch: bestMatch,
+			LXSources:          entries,
+			Unavailable:        unavailable,
+			ResolvedURLs:       resolved,
 		}
 	})
 }

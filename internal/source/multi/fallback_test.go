@@ -254,3 +254,68 @@ func TestStreamOrderedMultiSourcePolicy(t *testing.T) {
 		t.Fatalf("expected unavailable lx-a skipped and resolved lx-b used: st=%+v err=%v calls=%v", st, err, calls)
 	}
 }
+
+func TestStreamWithFallbackLXBestMatch(t *testing.T) {
+	srvLower := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Always returns a downgraded mp3 even when flac is requested.
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/lower.mp3"})
+	}))
+	defer srvLower.Close()
+
+	srvLossless := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/flac") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/lossless.flac"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srvLossless.Close()
+
+	ne := &fakeProvider{
+		name:      "netease",
+		tracks:    []music.Track{{Source: "netease", ID: "66842", Name: "十年", Artists: []string{"陈奕迅"}}},
+		streamErr: music.ErrNoPermission,
+	}
+	qqP := &fakeProvider{
+		name:      "qq",
+		tracks:    []music.Track{{Source: "qq", ID: "001qq10", Name: "十年", Artists: []string{"陈奕迅"}}},
+		streamErr: music.ErrNoPermission,
+	}
+	b := New(ne, qqP)
+	if _, err := b.SearchPage("十年", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []lx.Entry{
+		{ID: "lx-lower", Name: "Lower", BaseURL: srvLower.URL, Enabled: true},
+		{ID: "lx-flac", Name: "Flac", BaseURL: srvLossless.URL, Enabled: true},
+	}
+
+	// Sequential mode uses the first LX entry in order (lx-lower).
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:              []string{"netease", "qq", "lx-lower", "lx-flac"},
+			LXEnabled:          true,
+			LXQualityBestMatch: false,
+			LXSources:          entries,
+		}
+	})
+	stSeq, err := b.Stream(context.Background(), 66842, "lossless")
+	if err != nil || stSeq.URL != "https://cdn.example/lower.mp3" {
+		t.Fatalf("expected sequential lx-lower first: st=%+v err=%v", stSeq, err)
+	}
+
+	// Best-match mode probes concurrently and prefers lx-flac matching "lossless".
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:              []string{"netease", "qq", "lx-lower", "lx-flac"},
+			LXEnabled:          true,
+			LXQualityBestMatch: true,
+			LXSources:          entries,
+		}
+	})
+	stBest, err := b.Stream(context.Background(), 66842, "lossless")
+	if err != nil || stBest.URL != "https://cdn.example/lossless.flac" || stBest.Level != "lossless" {
+		t.Fatalf("expected best-match lx-flac selected: st=%+v err=%v", stBest, err)
+	}
+}

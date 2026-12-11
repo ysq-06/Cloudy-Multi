@@ -49,6 +49,7 @@ type settings struct {
 	// 洛雪自定义音源实验开关与多音源/统一排序配置（默认关闭）。
 	LXSourceEnabled     bool       `json:"lxSourceEnabled,omitempty"`
 	LXManualHealthCheck bool       `json:"lxManualHealthCheck,omitempty"`
+	LXQualityBestMatch  bool       `json:"lxQualityBestMatch,omitempty"`
 	LXMirrorURL         string     `json:"lxMirrorURL,omitempty"`
 	SourceOrder         []string   `json:"sourceOrder,omitempty"`
 	LXSources           []lx.Entry `json:"lxSources,omitempty"`

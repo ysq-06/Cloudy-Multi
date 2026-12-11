@@ -26,9 +26,10 @@ type Config struct {
 
 // StreamResult describes a resolved playable stream URL from an LX endpoint.
 type StreamResult struct {
-	URL    string
-	Format string
-	Level  string
+	URL     string
+	Format  string
+	Level   string
+	Quality string
 }
 
 // Client queries an LX-compatible HTTP endpoint for stream URLs.
@@ -96,11 +97,13 @@ func (c *Client) StreamURL(ctx context.Context, source, songID, level string) (*
 	if err != nil {
 		return nil, c.redactErr(err)
 	}
-	format := inferFormat(resolved, lxQuality)
+	actualQuality := inferActualQuality(resolved, lxQuality)
+	format := inferFormat(resolved, actualQuality)
 	return &StreamResult{
-		URL:    resolved,
-		Format: format,
-		Level:  inferAppLevel(lxQuality, format),
+		URL:     resolved,
+		Format:  format,
+		Level:   inferAppLevel(actualQuality, format),
+		Quality: actualQuality,
 	}, nil
 }
 
@@ -190,6 +193,24 @@ func parseStreamResponse(body []byte) (string, error) {
 	return streamURL, nil
 }
 
+func inferActualQuality(streamURL, requestedQuality string) string {
+	lower := strings.ToLower(streamURL)
+	if strings.Contains(lower, ".flac") || strings.Contains(lower, "type=flac") {
+		if requestedQuality == "flac24bit" || strings.Contains(lower, "flac24bit") ||
+			strings.Contains(lower, "24bit") || strings.Contains(lower, "hires") {
+			return "flac24bit"
+		}
+		return "flac"
+	}
+	if strings.Contains(lower, ".mp3") || strings.Contains(lower, ".m4a") {
+		if requestedQuality == "128k" || strings.Contains(lower, "128k") || strings.Contains(lower, "m500") {
+			return "128k"
+		}
+		return "320k"
+	}
+	return requestedQuality
+}
+
 func inferFormat(streamURL, lxQuality string) string {
 	lower := strings.ToLower(streamURL)
 	if strings.Contains(lower, ".flac") || strings.Contains(lower, "type=flac") ||
@@ -199,11 +220,14 @@ func inferFormat(streamURL, lxQuality string) string {
 	return "mp3"
 }
 
-func inferAppLevel(lxQuality, format string) string {
-	if format == "flac" || strings.HasPrefix(lxQuality, "flac") {
+func inferAppLevel(actualQuality, format string) string {
+	if actualQuality == "flac24bit" {
+		return "hires"
+	}
+	if format == "flac" || strings.HasPrefix(actualQuality, "flac") {
 		return "lossless"
 	}
-	if lxQuality == "128k" {
+	if actualQuality == "128k" {
 		return "standard"
 	}
 	return "exhigh"
