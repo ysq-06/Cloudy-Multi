@@ -11,8 +11,9 @@
 [![Stars](https://img.shields.io/github/stars/nya-owo/cloudy?label=Stars&color=e0606a)](https://github.com/nya-owo/cloudy/stargazers)
 ![平台](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-555)
 [![许可证](https://img.shields.io/badge/license-AGPL--3.0-555)](LICENSE)
+[![QQ 交流群](https://img.shields.io/badge/QQ%20%E4%BA%A4%E6%B5%81%E7%BE%A4-573579446-12b7f5)](#交流与反馈)
 
-[下载](#下载) · [界面一览](#界面一览) · [功能](#功能) · [构建](#构建) · [更新日志](CHANGELOG.md)
+[下载](#下载) · [界面一览](#界面一览) · [功能](#功能) · [交流与反馈](#交流与反馈) · [构建](#构建) · [更新日志](CHANGELOG.md)
 
 <img src="docs/media/demo-nowplaying.webp" width="860" alt="正在播放页：丝绸背景随封面变色，歌词逐字点亮">
 
@@ -194,7 +195,11 @@ curl -fsSL https://github.com/nya-owo/cloudy/releases/latest/download/install.sh
 
 </details>
 
-遇到问题欢迎到 [Issues](https://github.com/nya-owo/cloudy/issues) 反馈。
+## 交流与反馈
+
+- **QQ 交流群：573579446**，聊使用、问题和新功能
+- 遇到 bug 或有功能建议，欢迎到 [Issues](https://github.com/nya-owo/cloudy/issues) 反馈
+- 下一个版本起，软件里的「设置 › 关于 › 交流与反馈」可以复制群号，也可以直接写反馈：去 GitHub 会自动带上软件和系统版本，没有 GitHub 账号可以发到 B 站私信
 
 ## 构建
 
