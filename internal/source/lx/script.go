@@ -6,14 +6,16 @@ import (
 	"strings"
 )
 
-// ParsedScript holds metadata and HTTP endpoint details extracted from a
-// plain LX Music (.js) custom source script.
+// ParsedScript holds metadata and HTTP endpoint or JS runtime script
+// details extracted from an LX Music (.js) custom source script.
 type ParsedScript struct {
-	Name    string
-	Version string
-	Author  string
-	BaseURL string
-	APIKey  string
+	Name       string
+	Version    string
+	Author     string
+	BaseURL    string
+	APIKey     string
+	RawScript  string
+	IsJSBridge bool
 }
 
 var (
@@ -25,8 +27,19 @@ var (
 	jsInterpRe     = regexp.MustCompile(`\$\{[^}]+\}`)
 )
 
+// HasJSBridge reports whether content implements the standard LX Music
+// globalThis.lx / EVENT_NAMES JS runtime bridge.
+func HasJSBridge(content string) bool {
+	return strings.Contains(content, "globalThis.lx") ||
+		strings.Contains(content, "window.lx") ||
+		strings.Contains(content, "lx.EVENT_NAMES") ||
+		strings.Contains(content, "lx.on(") ||
+		strings.Contains(content, "EVENT_NAMES.request")
+}
+
 // ParseScript inspects a custom LX .js script and extracts its metadata,
-// plaintext HTTP(S) endpoint, and optional request key without running JS.
+// plaintext HTTP(S) endpoint, and optional request key, or flags it for
+// pure-Go JS sandbox execution when it uses the globalThis.lx bridge.
 func ParseScript(content string) (ParsedScript, error) {
 	var out ParsedScript
 	for _, m := range metaTagRe.FindAllStringSubmatch(content, -1) {
@@ -45,6 +58,12 @@ func ParseScript(content string) (ParsedScript, error) {
 				out.Author = val
 			}
 		}
+	}
+
+	if HasJSBridge(content) {
+		out.IsJSBridge = true
+		out.RawScript = content
+		return out, nil
 	}
 
 	if m := namedURLRe.FindStringSubmatch(content); len(m) > 1 {

@@ -139,7 +139,15 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 		}
 	}
 	for i := range a.settings.LXSources {
-		if a.settings.LXSources[i].BaseURL == entry.BaseURL && a.settings.LXSources[i].APIKey == entry.APIKey {
+		if entry.Script != "" && a.settings.LXSources[i].Script != "" && a.settings.LXSources[i].Name == entry.Name {
+			a.settings.LXSources[i].Script = entry.Script
+			a.settings.LXSources[i].BaseURL = entry.BaseURL
+			a.settings.LXSources[i].APIKey = entry.APIKey
+			a.settings.LXSources[i].Enabled = entry.Enabled
+			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
+			return
+		}
+		if entry.BaseURL != "" && a.settings.LXSources[i].BaseURL == entry.BaseURL && a.settings.LXSources[i].APIKey == entry.APIKey {
 			a.settings.LXSources[i].Name = entry.Name
 			a.settings.LXSources[i].Enabled = entry.Enabled
 			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
@@ -200,11 +208,18 @@ func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []st
 		if parsed.Version != "" {
 			name += " v" + parsed.Version
 		}
+		baseURL := parsed.BaseURL
+		scriptContent := ""
+		if parsed.IsJSBridge {
+			baseURL = ""
+			scriptContent = parsed.RawScript
+		}
 		a.upsertLXEntry(lx.Entry{
 			ID:      a.nextLXEntryID(name),
 			Name:    name,
-			BaseURL: parsed.BaseURL,
+			BaseURL: baseURL,
 			APIKey:  parsed.APIKey,
+			Script:  scriptContent,
 			Enabled: true,
 		})
 		imported++
@@ -570,9 +585,12 @@ func (a *app) sourceDisplayInfo(id string) (title, sub string, entry *lx.Entry) 
 		return "QQ 音乐", "官方音源", nil
 	default:
 		for i := range a.settings.LXSources {
-			if a.settings.LXSources[i].ID == id {
-				e := &a.settings.LXSources[i]
-				return e.Name, e.BaseURL, e
+			if e := &a.settings.LXSources[i]; e.ID == id {
+				sub := e.BaseURL
+				if sub == "" && strings.TrimSpace(e.Script) != "" {
+					sub = "JS 音源脚本"
+				}
+				return e.Name, sub, e
 			}
 		}
 		return id, "洛雪音源", nil

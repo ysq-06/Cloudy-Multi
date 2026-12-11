@@ -16,12 +16,13 @@ import (
 	"netease-music-mygo/internal/music"
 )
 
-// Config configures the experimental LX custom source fallback.
+// Config configures an LX custom source endpoint or JS script runtime.
 type Config struct {
 	Enabled    bool
 	BaseURL    string
 	APIKey     string
 	ScriptName string
+	Script     string
 }
 
 // StreamResult describes a resolved playable stream URL from an LX endpoint.
@@ -48,12 +49,14 @@ func New(cfg Config) *Client {
 
 // StreamURL resolves a stream URL for source ("netease" or "qq"), songID, and quality level.
 func (c *Client) StreamURL(ctx context.Context, source, songID, level string) (*StreamResult, error) {
+	return c.StreamURLWithMeta(ctx, source, songID, level, TrackMeta{})
+}
+
+// StreamURLWithMeta resolves a stream URL while passing optional track
+// metadata (song name, artist, album) for JS custom source scripts.
+func (c *Client) StreamURLWithMeta(ctx context.Context, source, songID, level string, meta TrackMeta) (*StreamResult, error) {
 	if !c.cfg.Enabled {
 		return nil, music.ErrNotSupported
-	}
-	base := strings.TrimSpace(c.cfg.BaseURL)
-	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
-		return nil, errors.New("lx: 未配置有效的 HTTP(S) 接口地址")
 	}
 	lxSource, ok := mapSource(source)
 	if !ok {
@@ -64,6 +67,19 @@ func (c *Client) StreamURL(ctx context.Context, source, songID, level string) (*
 		return nil, music.ErrNoPermission
 	}
 	lxQuality := mapQuality(level)
+
+	if script := strings.TrimSpace(c.cfg.Script); script != "" {
+		res, err := ExecuteScriptStream(ctx, script, c.cfg.ScriptName, lxSource, songID, lxQuality, meta)
+		if err != nil {
+			return nil, c.redactErr(err)
+		}
+		return res, nil
+	}
+
+	base := strings.TrimSpace(c.cfg.BaseURL)
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		return nil, errors.New("lx: 未配置有效的 HTTP(S) 接口地址或 JS 脚本")
+	}
 	reqURL := buildRequestURL(base, lxSource, songID, lxQuality)
 
 	if ctx == nil {

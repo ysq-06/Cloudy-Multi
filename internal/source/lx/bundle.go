@@ -19,8 +19,9 @@ const (
 type Entry struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
-	BaseURL string `json:"baseURL"`
+	BaseURL string `json:"baseURL,omitempty"`
 	APIKey  string `json:"apiKey,omitempty"`
+	Script  string `json:"script,omitempty"`
 	Enabled bool   `json:"enabled"`
 }
 
@@ -77,7 +78,7 @@ func MarshalBundle(order []string, entries []Entry) ([]byte, error) {
 		e.Name = strings.TrimSpace(e.Name)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.APIKey = strings.TrimSpace(e.APIKey)
-		if e.ID == "" || e.BaseURL == "" {
+		if e.ID == "" || (e.BaseURL == "" && strings.TrimSpace(e.Script) == "") {
 			continue
 		}
 		cleaned = append(cleaned, e)
@@ -106,7 +107,8 @@ func ParseBundle(data []byte) (ExportBundle, error) {
 		e.Name = strings.TrimSpace(e.Name)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.APIKey = strings.TrimSpace(e.APIKey)
-		if !strings.HasPrefix(e.BaseURL, "http://") && !strings.HasPrefix(e.BaseURL, "https://") {
+		hasHTTP := strings.HasPrefix(e.BaseURL, "http://") || strings.HasPrefix(e.BaseURL, "https://")
+		if !hasHTTP && strings.TrimSpace(e.Script) == "" {
 			continue
 		}
 		if e.ID == "" {

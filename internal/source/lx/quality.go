@@ -13,13 +13,14 @@ import (
 
 var qualityOrder = []string{"128k", "320k", "flac", "flac24bit"}
 
-// Candidate represents an enabled, healthy LX source endpoint considered during
-// concurrent quality selection.
+// Candidate represents an enabled, healthy LX source endpoint or JS script
+// considered during concurrent quality selection.
 type Candidate struct {
 	ID      string
 	Name    string
 	BaseURL string
 	APIKey  string
+	Script  string
 }
 
 // QualityIndex returns the ordered tier index for an LX quality string
@@ -97,7 +98,7 @@ func isTimeoutErr(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-func probeConcurrent(ctx context.Context, candidates []Candidate, indices []int, source, songID, quality string, timeout time.Duration) <-chan probeAttempt {
+func probeConcurrent(ctx context.Context, candidates []Candidate, indices []int, source, songID, quality string, meta TrackMeta, timeout time.Duration) <-chan probeAttempt {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -115,7 +116,8 @@ func probeConcurrent(ctx context.Context, candidates []Candidate, indices []int,
 				BaseURL:    cand.BaseURL,
 				APIKey:     cand.APIKey,
 				ScriptName: cand.Name,
-			}).StreamURL(probeCtx, source, songID, quality)
+				Script:     cand.Script,
+			}).StreamURLWithMeta(probeCtx, source, songID, quality, meta)
 			ch <- probeAttempt{
 				idx:      idx,
 				res:      res,
@@ -136,6 +138,12 @@ func probeConcurrent(ctx context.Context, candidates []Candidate, indices []int,
 // quality and returns an exact match immediately if found, or the playable
 // stream whose actual quality is closest to target.
 func SelectBestStream(ctx context.Context, candidates []Candidate, source, songID, targetLevel string) (*StreamResult, Candidate, error) {
+	return SelectBestStreamWithMeta(ctx, candidates, source, songID, targetLevel, TrackMeta{})
+}
+
+// SelectBestStreamWithMeta concurrently probes available LX candidates with
+// optional track metadata for JS bridge scripts.
+func SelectBestStreamWithMeta(ctx context.Context, candidates []Candidate, source, songID, targetLevel string, meta TrackMeta) (*StreamResult, Candidate, error) {
 	if len(candidates) == 0 {
 		return nil, Candidate{}, music.ErrNotSupported
 	}
@@ -173,7 +181,7 @@ func SelectBestStream(ctx context.Context, candidates []Candidate, source, songI
 
 	// Phase 1: probe all candidates concurrently for the exact target quality.
 	p1Ctx, p1Cancel := context.WithCancel(ctx)
-	ch1 := probeConcurrent(p1Ctx, candidates, allIndices, source, songID, target, 3*time.Second)
+	ch1 := probeConcurrent(p1Ctx, candidates, allIndices, source, songID, target, meta, 3*time.Second)
 	for att := range ch1 {
 		if att.err == nil && att.res != nil {
 			if att.res.Quality == target {
@@ -215,7 +223,7 @@ func SelectBestStream(ctx context.Context, candidates []Candidate, source, songI
 			return best, candidates[bestIdx], nil
 		}
 		p2Ctx, p2Cancel := context.WithCancel(ctx)
-		ch2 := probeConcurrent(p2Ctx, candidates, responsive, source, songID, q, 2500*time.Millisecond)
+		ch2 := probeConcurrent(p2Ctx, candidates, responsive, source, songID, q, meta, 2500*time.Millisecond)
 		matchedTier := false
 		for att := range ch2 {
 			if att.err == nil && att.res != nil {

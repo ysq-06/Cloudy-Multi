@@ -315,3 +315,66 @@ func TestSelectBestStreamExactAndClosest(t *testing.T) {
 		t.Fatalf("expected flac preferred on equal distance to 320k, got chosen=%+v res=%+v", chosen3, res3)
 	}
 }
+
+func TestParseScriptJSBridgeAndExecute(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/resolve" && r.URL.Query().Get("id") == "186016" && r.URL.Query().Get("br") == "flac" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]string{"url": "https://cdn.example/qingtian.flac"},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	jsScript := `/*!
+ * @name 测试JS桥接源
+ * @version 1.0.0
+ */
+const { EVENT_NAMES, request, on, send, utils } = globalThis.lx
+
+on(EVENT_NAMES.request, ({ source, action, info }) => {
+  if (action !== 'musicUrl') return Promise.reject(new Error('unsupported'))
+  return new Promise((resolve, reject) => {
+    const id = info.musicInfo.songmid || info.musicInfo.id
+    const encoded = utils.buffer.bufToString(utils.buffer.from(id, 'utf8'), 'utf8')
+    const url = '` + srv.URL + `/resolve?src=' + source + '&id=' + encoded + '&br=' + info.type
+    setTimeout(() => {
+      request(url, { method: 'GET', headers: { 'X-Demo': '1' } }, (err, resp, body) => {
+        if (err) return reject(err)
+        if (resp && resp.statusCode === 200 && body && body.data && body.data.url) {
+          return resolve(body.data.url)
+        }
+        reject(new Error('no url'))
+      })
+    }, 5)
+  })
+})
+send(EVENT_NAMES.inited, { status: true })
+`
+	parsed, err := ParseScript(jsScript)
+	if err != nil {
+		t.Fatalf("ParseScript JS bridge failed: %v", err)
+	}
+	if !parsed.IsJSBridge || parsed.RawScript == "" || parsed.Name != "测试JS桥接源" {
+		t.Fatalf("unexpected parsed JS metadata: %+v", parsed)
+	}
+
+	res, err := New(Config{
+		Enabled:    true,
+		ScriptName: parsed.Name,
+		Script:     parsed.RawScript,
+	}).StreamURLWithMeta(context.Background(), "netease", "186016", "lossless", TrackMeta{
+		Name:   "晴天",
+		Artist: "周杰伦",
+		Album:  "叶惠美",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScriptStream failed: %v", err)
+	}
+	if res.URL != "https://cdn.example/qingtian.flac" || res.Format != "flac" || res.Level != "lossless" || res.Quality != "flac" {
+		t.Fatalf("unexpected JS stream result: %+v", res)
+	}
+}

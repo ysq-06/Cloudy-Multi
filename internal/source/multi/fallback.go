@@ -144,11 +144,12 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if !policy.LXEnabled || !entry.Enabled || policy.Unavailable[entry.ID] {
 			return lx.Candidate{}, false
 		}
+		script := strings.TrimSpace(entry.Script)
 		baseURL := strings.TrimSpace(entry.BaseURL)
 		if resolved := strings.TrimSpace(policy.ResolvedURLs[entry.ID]); resolved != "" {
 			baseURL = resolved
 		}
-		if baseURL == "" {
+		if script == "" && baseURL == "" {
 			return lx.Candidate{}, false
 		}
 		return lx.Candidate{
@@ -156,7 +157,22 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			Name:    entry.Name,
 			BaseURL: baseURL,
 			APIKey:  entry.APIKey,
+			Script:  script,
 		}, true
+	}
+
+	toLXMeta := func(tr ncm.Track) lx.TrackMeta {
+		artists := make([]string, 0, len(tr.Artists))
+		for _, ar := range tr.Artists {
+			if s := strings.TrimSpace(ar.Name); s != "" {
+				artists = append(artists, s)
+			}
+		}
+		return lx.TrackMeta{
+			Name:   tr.Name,
+			Artist: strings.Join(artists, " / "),
+			Album:  tr.Album.Name,
+		}
 	}
 
 	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
@@ -174,7 +190,8 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			BaseURL:    cand.BaseURL,
 			APIKey:     cand.APIKey,
 			ScriptName: cand.Name,
-		}).StreamURL(ctx, string(src), songID, b.levelFor(src, level))
+			Script:     cand.Script,
+		}).StreamURLWithMeta(ctx, string(src), songID, b.levelFor(src, level), toLXMeta(meta))
 		if lxErr != nil || res == nil {
 			return nil, false
 		}
@@ -197,7 +214,7 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if !ok {
 			return nil, false
 		}
-		res, _, lxErr := lx.SelectBestStream(ctx, cands, string(src), songID, b.levelFor(src, level))
+		res, _, lxErr := lx.SelectBestStreamWithMeta(ctx, cands, string(src), songID, b.levelFor(src, level), toLXMeta(meta))
 		if lxErr != nil || res == nil {
 			return nil, false
 		}

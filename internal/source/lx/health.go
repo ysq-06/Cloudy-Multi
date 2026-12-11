@@ -3,6 +3,7 @@ package lx
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -27,6 +28,39 @@ func CheckHealth(ctx context.Context, entry Entry) HealthResult {
 func CheckHealthWithMirrors(ctx context.Context, entry Entry, customMirror string) HealthResult {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if strings.TrimSpace(entry.Script) != "" {
+		probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		start := time.Now()
+		res, err := New(Config{
+			Enabled:    true,
+			ScriptName: entry.Name,
+			Script:     entry.Script,
+		}).StreamURLWithMeta(probeCtx, SourceNetease, "186016", "standard", TrackMeta{
+			Name:   "晴天",
+			Artist: "周杰伦",
+			Album:  "叶惠美",
+		})
+		elapsed := time.Since(start)
+		cancel()
+		if err == nil && res != nil && res.URL != "" {
+			ms := max(int64(1), elapsed.Milliseconds())
+			return HealthResult{
+				OK:      true,
+				Latency: elapsed,
+				Label:   fmt.Sprintf("畅通 %dms", ms),
+			}
+		}
+		errMsg := "无返回地址"
+		if err != nil {
+			errMsg = err.Error()
+		}
+		return HealthResult{
+			OK:      false,
+			Latency: elapsed,
+			Label:   "不可用",
+			Err:     errMsg,
+		}
 	}
 	candidates := CandidateImportURLs(entry.BaseURL, customMirror)
 	if len(candidates) == 0 {

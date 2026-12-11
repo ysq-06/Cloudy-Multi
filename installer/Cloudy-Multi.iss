@@ -28,8 +28,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
-CloseApplicationsFilter=Cloudy-Multi.exe,Cloudy-multi.exe
+CloseApplications=no
 RestartApplications=no
 OutputDir=build
 OutputBaseFilename=Cloudy-Multi-Setup-1.02-261211
@@ -231,10 +230,32 @@ begin
     InstallModePage.SelectedValueIndex := 1;
 end;
 
+procedure StopRunningCloudyMulti();
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill.exe', '/F /T /IM Cloudy-Multi.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /T /IM Cloudy-multi.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningCloudyMulti();
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    StopRunningCloudyMulti();
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
   begin
+    StopRunningCloudyMulti();
     if InstallModePage.SelectedValueIndex = 1 then
     begin
       if HasOldVersion then
