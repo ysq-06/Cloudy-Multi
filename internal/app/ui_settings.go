@@ -1410,22 +1410,7 @@ func cacheAmount(n int64) string {
 
 func (a *app) settingsSystemPage(k *settingsKit) {
 	s := &a.settings
-	k.group("快捷键", func() {
-		// Some taken by other programs is how it stands: the row's value.
-		keysRow, keys := k.row, "在其他软件里也能用"
-		if s.GlobalKeys && a.keys.taken > 0 {
-			keysRow, keys = k.stateRow, fmt.Sprintf("有 %d 组被其他软件占用", a.keys.taken)
-		}
-		keysRow("全局快捷键", keys, func() {
-			k.toggle("global-keys", "全局快捷键", &s.GlobalKeys, false, a.applyGlobalKeys)
-		})
-		k.sub("自定义快捷键", "", s.GlobalKeys, func() {
-			if b := k.button("shortcut-custom", "自定义…", nil, false, false); b.Clicked() {
-				a.growFrom("shortcut-editor", b, 14)
-				a.openShortcutEditor()
-			}
-		})
-	})
+	a.shortcutsGroup(k)
 	k.group("启动", func() {
 		login := a.openAtLogin()
 		k.row("开机时启动", onSystem("登录", "后自动打开 Cloudy"), func() {

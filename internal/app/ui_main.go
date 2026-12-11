@@ -163,7 +163,7 @@ func (a *app) view(c *ui.Context) {
 	a.whatsNewDialog(c)
 	a.supportCodeDialog(c)
 	a.supportWallDialog(c)
-	a.shortcutEditorDialog(c)
+	a.shortcutRecording(c)
 	a.fontPickerDialog(c)
 	a.effectsDialog(c)
 	a.lyricDownloadDialog(c)

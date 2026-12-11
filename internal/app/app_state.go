@@ -64,7 +64,8 @@ type sleepState struct {
 type shortcutState struct {
 	bound  map[string]string // the global key registered for each action
 	held   []string          // the global keys held, to let them go
-	taken  int               // how many global keys other apps hold
+	taken  map[string]bool   // the actions all of whose keys other apps hold
+	holder string            // who holds them, as said to the listener, or "" when it is not known
 	setup  shortcutEditor
 	paused bool             // the global keys and menu keys are let go, for a recording
 	items  []*mygo.MenuItem // the menu items with keys of their own
