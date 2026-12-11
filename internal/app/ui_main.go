@@ -161,6 +161,7 @@ func (a *app) view(c *ui.Context) {
 	a.updateDialog(c)
 	a.channelDialog(c)
 	a.whatsNewDialog(c)
+	a.groupNoticeDialog(c)
 	a.supportCodeDialog(c)
 	a.supportWallDialog(c)
 	a.shortcutRecording(c)

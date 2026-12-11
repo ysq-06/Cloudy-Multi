@@ -160,6 +160,9 @@ type settings struct {
 	// TryNoticed is set once the listener was told, at the first launch
 	// after an update, of the liquid glass to try and the analysis pane.
 	TryNoticed bool `json:"tryNoticed,omitempty"`
+	// GroupNoticed is set once the listener was told, at the first launch
+	// after an update, of the QQ group.
+	GroupNoticed bool `json:"groupNoticed,omitempty"`
 	// WallHall is the hall of the thanks wall the support page last showed;
 	// a later one, opened since, is shown arriving once.
 	WallHall int `json:"wallHall,omitempty"`
