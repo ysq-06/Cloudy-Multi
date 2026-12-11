@@ -420,7 +420,7 @@ type settings struct {
 	// empty for the system's default, which it follows.
 	OutputDevice string `json:"outputDevice,omitempty"`
 	// Exclusive has music play through the output alone, at each track's
-	// rate (WASAPI's exclusive mode), on Windows.
+	// rate: WASAPI's exclusive mode on Windows, hog mode on macOS.
 	Exclusive bool `json:"exclusive,omitempty"`
 	// SidebarWidth is how wide the listener dragged the sidebar, 0 for its
 	// own width; SidebarSize how large its rows are: "", large or huge.
