@@ -5,8 +5,6 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -27,25 +25,23 @@ func (g *sceneG) doodle(kind int, x, y, size, q float64, c ui.Color) {
 	switch kind {
 	case 0:
 		p.MoveTo(0, f32(-size))
-		for i := 1; float64(i) <= 10*q; i++ {
-			a, r := -math.Pi/2+float64(i)*math.Pi*0.8, size
+		for i := 1; i <= 10; i++ {
+			a, r := -math.Pi/2+float64(i)*math.Pi*0.2, size
 			if i%2 != 0 {
 				r *= 0.4
 			}
 			p.LineTo(f32(math.Cos(a)*r), f32(math.Sin(a)*r))
 		}
 	case 1:
-		p.MoveTo(f32(-size), 0).LineTo(f32(-size+size*2*q), 0)
-		if q > 0.7 {
-			p.MoveTo(f32(size), 0).LineTo(f32(size*0.55), f32(-size*0.4))
-			p.MoveTo(f32(size), 0).LineTo(f32(size*0.55), f32(size*0.4))
-		}
+		p.MoveTo(f32(-size), 0).LineTo(f32(size), 0)
+		p.MoveTo(f32(size), 0).LineTo(f32(size*0.55), f32(-size*0.4))
+		p.MoveTo(f32(size), 0).LineTo(f32(size*0.55), f32(size*0.4))
 	default:
-		ellipseArc(&p, size*1.3, size*0.7, math.Pi*2*q)
-		g.in(sim{x: x, y: y, r: -0.2, s: 1}, func() { g.p.StrokePath(&p, 2.2, g.col(c)) })
+		ellipseArc(&p, size*1.3, size*0.7, math.Pi*2)
+		g.in(sim{x: x, y: y, r: -0.2, s: 1}, func() { g.p.StrokePath(p.Trim(0, f32(q)), 2.2, g.col(c)) })
 		return
 	}
-	g.in(simT(x, y), func() { g.p.StrokePath(&p, 2.2, g.col(c)) })
+	g.in(simT(x, y), func() { g.p.StrokePath(p.Trim(0, f32(q)), 2.2, g.col(c)) })
 }
 
 // drawNote is 横线纸: ruled paper with pen marks and a strip of tape.
@@ -53,25 +49,27 @@ func (g *sceneG) drawNote(si int) {
 	W, H, t := g.W, g.H, g.t
 	txt, inv, tape := ui.Hex("#1f2a5a"), ui.Hex("#fffaf0"), g.pal.b.Mix(white, 0.12)
 	g.fillBg(ui.Hex("#f6f3ea"))
+	pt := g.paperTime(si)
+	offset := g.ruledPaper(pt)
+	g.paperLight(pt)
 	g.grain(0.05)
 	g.drawShots(si, func(s *sceneShot, L *sceneLayout, xf shotXf, _ [2]float64) []scenePan {
 		flow := g.fl(s, 1, xf)
+		g.impression(s, L, txt)
 		g.in(flow, func() {
-			rh, e := max(28, H*0.075), g.stag(s, 0, 0.5)
-			for y := -H * 0.2; y < H*1.2; y += rh {
-				g.rect(-W*0.2, y, W*1.4*e, 1.2, ui.Hex("#8fa9d6").Alpha(0.55))
-			}
-			g.rect(W*0.12, -H*0.2, 1.5, H*1.4*e, ui.Hex("#d9534f").Alpha(0.6))
 			for i := range 3 {
-				g.circle(W*0.05, H*(0.22+float64(i)*0.28), max(7, H*0.018), ui.Hex("#ddd7c8"))
-				q := g.stag(s, 0.15+float64(i)*0.12, 0.3)
+				q := g.paperCue(s, 0.06+float64(i)*0.29, 0.29)
 				if q > 0 {
 					r := func(o float64) float64 { return rnd(s.seed*3+float64(i), o) }
-					g.doodle((s.idx+i)%3, W*(0.18+r(1)*0.72), H*(0.12+r(2)*0.76), min(W, H)*(0.035+r(3)*0.03), q, ui.Hex("#2f4ea8").Alpha(0.8))
+					y := H * (0.12 + r(2)*0.16)
+					if i%2 == 0 {
+						y = H - y
+					}
+					g.doodle((s.idx+i)%3, W*(0.2+(float64(i)+r(1))*0.24), y, min(W, H)*(0.035+r(3)*0.03), q, ui.Hex("#2f4ea8").Alpha(0.8))
 				}
 			}
 			m := min(W, H)
-			q := g.stag(s, 0.2, 0.4)
+			q := g.paperCue(s, 0.11, 0.65)
 			g.withAlpha(clamp(q*3, 0, 1), func() {
 				if s.idx%2 == 0 {
 					x, y := g.aside(L, s, 60)
@@ -79,12 +77,11 @@ func (g *sceneG) drawNote(si int) {
 				}
 				switch s.idx % 3 {
 				case 1:
-					g.paperclip(W*(0.7+rnd(s.seed, 62)*0.15), m*0.07, m*0.22, (rnd(s.seed, 63)-0.5)*0.3)
+					g.paperclip(W*(0.7+rnd(s.seed, 62)*0.15), m*(0.07-0.21*(1-eoc(q))*g.amp()), m*0.22, (rnd(s.seed, 63)-0.5)*0.3)
 				case 2:
 					x, y := g.aside(L, s, 64)
 					g.correction(x, y, m*0.32, (rnd(s.seed, 66)-0.5)*0.12, q)
 				}
-				g.margin(W*0.9, H*0.08)
 			})
 		})
 		e := g.stag(s, 0.03, 0.35)
@@ -139,8 +136,12 @@ func (g *sceneG) drawNote(si int) {
 		// again over the first marks.
 		g.penMarks(s, L)
 	}, txt)
-	g.curl(min(W, H)*0.09, ui.Hex("#f6f3ea"))
-	g.paperWear(0.35, 0.12)
+	g.margin(W*0.9, H*0.08, si)
+	// Scale the same folded corner about its tip, keeping its path cached.
+	g.in(simT(W, H).of(sim{s: 1 + 0.16*math.Sin(pt*1.3)}).of(simT(-W, -H)), func() {
+		g.curl(min(W, H)*0.09, ui.Hex("#f6f3ea"))
+	})
+	g.paperWear(0.35, 0.12, offset)
 	g.vignette(0.24, ui.Hex("#3a2a14"))
 }
 
@@ -170,10 +171,11 @@ func (g *sceneG) makeStrands(seed float64) *[10]sceneStrand {
 	return a
 }
 
-func (g *sceneG) strandField(s *sceneShot, ink ui.Color) {
+func (g *sceneG) strandField(s *sceneShot, ink ui.Color, inverse bool) {
 	a := g.strands(s.seed)
-	speed := clamp(pace(s)*0.45, 0.5, 1.6)
+	speed := clamp(pace(s)*0.55, 0.65, 2.2)
 	k := min(0.6, pace(s)*0.4) / float64(len(a))
+	travel := g.drift() * g.amp() * (g.t - s.t0)
 	for i, ln := range a {
 		p := 1.0
 		if !g.still {
@@ -183,15 +185,25 @@ func (g *sceneG) strandField(s *sceneShot, ink ui.Color) {
 			continue
 		}
 		length := ln.length * p
-		x0, y0 := ln.x, ln.y
+		// The lines slide across one another, not back and forth on a beat.
+		shift := min(g.W, g.H) * 0.14 * math.Sin(travel*(0.36+float64(i%4)*0.08)+float64(i)*2.4)
+		x0, y0 := ln.x-ln.dy*shift, ln.y+ln.dx*shift
 		c, w := ink, ln.width
 		if i < 2 {
-			c, w = g.pal.b, 1.6
+			w = 1.6
+			if !inverse {
+				c = g.pal.b.Alpha(0.82)
+			}
 		}
 		g.segment(x0, y0, x0+ln.dx*length, y0+ln.dy*length, w, c)
-		if i < 2 {
-			for d := 14.0; d < length; d += 30 {
+		if i < 2 && !inverse {
+			step := max(30, min(g.W, g.H)*0.052)
+			for d := math.Mod(14+travel*step*1.45, step); d < length; d += step {
 				x, y := x0+ln.dx*d, y0+ln.dy*d
+				sx, sy := g.at().apply(x, y)
+				if sx < -8 || sx > g.W+8 || sy < -8 || sy > g.H+8 {
+					continue
+				}
 				g.segment(x-4.5, y-4.5, x+4.5, y+4.5, w, c)
 				g.segment(x+4.5, y-4.5, x-4.5, y+4.5, w, c)
 			}
@@ -204,30 +216,21 @@ func (g *sceneG) drawStrands(si int) {
 	W, H, t := g.W, g.H, g.t
 	txt, inv, ink := ui.Hex("#221e1a"), ui.Hex("#efe8d6"), ui.Hex("#2a2520")
 	g.fillBg(ui.Hex("#ebe4d3"))
+	pt := g.paperTime(si)
+	g.paperLight(pt)
 	g.grain(0.07)
 	g.drawShots(si, func(s *sceneShot, L *sceneLayout, xf shotXf, _ [2]float64) []scenePan {
-		if e := g.stag(s, 0, 0.6); e > 0 {
-			text := s.wm
-			if L != nil {
-				text = strings.TrimSpace(s.words[s.hero].text)
-			}
-			r, _ := utf8.DecodeRuneInString(text)
-			if text == "" {
-				r = '信'
-			}
-			g.in(g.fl(s, e, xf), func() {
-				g.word(g.plan.text(string(r)), H*1.15, W*(0.25+rnd(s.seed, 8)*0.5)+(t-s.t0)*6*g.drift(), H*0.5, 0, 1, ink.Alpha(f32(0.075*e)))
-			})
-		}
+		g.impression(s, L, ink)
 		flow := g.fl(s, 1, xf)
 		g.in(flow, func() {
-			g.strandField(s, ink)
-			m, q := min(W, H), g.stag(s, 0.2, 0.4)
+			g.strandField(s, ink.Alpha(0.64), false)
+			m, q := min(W, H), g.paperCue(s, 0.12, 0.72)
 			x, y := g.aside(L, s, 70)
 			g.withAlpha(clamp(q*3, 0, 1), func() {
 				switch s.idx % 3 {
 				case 0:
-					g.polaroid(x, y, m*0.3, (rnd(s.seed, 72)-0.5)*0.3, q)
+					drop := (1 - eoc(q)) * g.amp()
+					g.polaroid(x, y-m*0.23*drop, m*0.3, (rnd(s.seed, 72)-0.5)*0.3-s.lean*0.26*drop, eoc(q))
 				case 2:
 					g.sticky(x, y, m*0.2, (rnd(s.seed, 73)-0.5)*0.25, q)
 				}
@@ -260,6 +263,9 @@ func (g *sceneG) drawStrands(si int) {
 			p = pan(f, L.bcx()+math.Sin(t*0.5+ph)*L.f*0.25*dr, L.bcy(), W*e, H*e, 0)
 		}
 		g.fillPan(p, ink)
+		// The same lines show through the ink in pale relief. Keep the
+		// panel cut separate from the one the words will use.
+		g.clipIn(p.f, p.r, 0, func() { g.in(flow, func() { g.strandField(s, inv.Alpha(0.17), true) }) })
 		return []scenePan{p}
 	}, func(s *sceneShot, L *sceneLayout, inverse bool, par [2]float64) {
 		c, hero := txt, g.pal.b
@@ -272,7 +278,7 @@ func (g *sceneG) drawStrands(si int) {
 		g.misreg = ui.Color{}
 		g.pinned(s, L)
 	}, txt)
-	g.paperWear(0.32, 0.18)
+	g.paperWear(0.32, 0.18, -pt*H*0.05)
 	g.vignette(0.4, ui.Hex("#3a2a14"))
 }
 
@@ -293,8 +299,11 @@ func (g *sceneG) makeNewsprint() *ui.Bitmap {
 	cols := max(3, int(math.Round(W/220)))
 	cw := W / float64(cols)
 	for col := range cols {
+		x := float64(col)*cw + 12
+		headline := true
 		for y, i := H*0.06, 0; y < H*0.96; y, i = y+9, i+1 {
 			if rnd(float64(col*97+i), 1) < 0.06 {
+				headline = true
 				y += 14
 				continue
 			}
@@ -302,7 +311,18 @@ func (g *sceneG) makeNewsprint() *ui.Bitmap {
 			if rnd(float64(col*97+i), 2) < 0.15 {
 				w *= rnd(float64(col), float64(i))*0.8 + 0.1
 			}
-			draw.Draw(img, box(float64(col)*cw+12, y, w, 3), ink, image.Point{}, draw.Over)
+			if headline {
+				draw.Draw(img, box(x, y, w*0.8, 6), rule, image.Point{}, draw.Over)
+				headline = false
+				y += 3
+				continue
+			}
+			// Broken lines of type, printed once into the scrolling page.
+			for d := 0.0; d < w; {
+				run := 8 + math.Mod(d*13+float64(i*7+col), 23)
+				draw.Draw(img, box(x+d, y, min(run, w-d), 3), ink, image.Point{}, draw.Over)
+				d += run + 3
+			}
 		}
 	}
 	for col := 1; col < cols; col++ {
@@ -351,24 +371,45 @@ func (g *sceneG) torn(w, h, seed float64) *ui.Path {
 func (g *sceneG) scraps(s *sceneShot, flow sim) {
 	W, H := g.W, g.H
 	cols := [5]ui.Color{white, ui.Hex("#cdb48a"), g.pal.a, white, ui.Hex("#efe8d8")}
+	ride := math.Tanh((g.t-s.t0)*0.5) * g.drift() * g.amp()
 	for i, c := range cols {
-		q := g.stag(s, float64(i)*0.1, 0.12)
+		q := g.paperCue(s, float64(i)*0.145, 0.39)
 		if q <= 0 {
 			continue
 		}
 		r := func(o float64) float64 { return rnd(s.seed*7+float64(i), o) }
 		w := min(W, H) * mix(0.22, 0.42, r(1))
 		h := w * mix(0.45, 0.9, r(2))
+		// A loose clipping falls in on an arc. The shadow closes up as
+		// it meets the page, then the cutout rides the moving paper.
+		lift := (1 - q) * (1 - q) * g.amp()
+		side := float64(1 - 2*(i%2))
 		f := flow.of(sim{
-			x: W * (0.08 + r(3)*0.84), y: H * (0.1 + r(4)*0.8),
-			r: (r(5) - 0.5) * 0.5, s: mix(1.25, 1, eoc(q*1.6)),
+			x: W*(0.08+r(3)*0.84) + side*w*(lift*0.51+ride*0.18),
+			y: H * (0.1 + r(4)*0.8 - lift*(0.28+r(6)*0.24) - ride*(0.045+r(7)*0.1)),
+			r: (r(5)-0.5)*0.5 + side*(lift*0.58+ride*0.12), s: 1 + 0.2*lift,
 		})
 		p := g.torn(w, h, s.seed+float64(i))
 		g.withAlpha(clamp(q*6, 0, 1), func() {
 			g.in(f, func() {
-				g.in(simT(5, 7), func() { g.p.FillPath(p, g.col(black.Alpha(0.22))) })
+				g.in(simT(4+lift*w*0.06, 6+lift*w*0.13), func() { g.p.FillPath(p, g.col(black.Alpha(f32(0.21-0.08*lift)))) })
 				g.p.FillPath(p, g.col(c))
-				if i%2 == 0 {
+				switch i {
+				case 1:
+					// A ticket stub with a perforated counterfoil.
+					c := ui.Hex("#734832").Alpha(0.56)
+					for j := range 7 {
+						g.rect(w*0.22, h*(-0.39+float64(j)*0.12), 1.5, h*0.06, c)
+					}
+					g.ring(-w*0.12, 0, h*0.29, 1.8, c)
+					g.ring(-w*0.12, 0, h*0.23, 1, c)
+					g.rect(-w*0.38, -h*0.045, w*0.51, h*0.09, c)
+				case 3:
+					// The printer's colour strip left on a proof.
+					for j, ink := range []ui.Color{g.pal.a, penRed, ui.Hex("#e8b923"), black} {
+						g.rect(w*(-0.36+float64(j)*0.18), -h*0.18, w*0.16, h*0.36, ink.Alpha(0.68))
+					}
+				default:
 					ink := ui.Hex("#00000030")
 					g.rect(-w*0.38, -h*0.3, w*0.76, h*0.1, ink)
 					for j := 1; j < 4; j++ {
@@ -384,18 +425,28 @@ func (g *sceneG) scraps(s *sceneShot, flow sim) {
 func (g *sceneG) drawClip(si int) {
 	W, H, t := g.W, g.H, g.t
 	ink := ui.Hex("#141414")
-	g.image(g.newsprint(), ui.Rect{}, 0, 0, W, H, false, white)
+	pt := g.paperTime(si)
+	scroll := -math.Mod(pt*0.085, 1) * H
+	if scroll > 0 {
+		scroll -= H
+	}
+
+	page := g.newsprint()
+	for y := scroll; y < H; y += H {
+		g.image(page, ui.Rect{}, 0, y, W, H, false, white)
+	}
+	g.paperLight(pt)
 	g.grain(0.1)
 	g.drawShots(si, func(s *sceneShot, L *sceneLayout, xf shotXf, _ [2]float64) []scenePan {
 		flow := g.fl(s, 1, xf)
 		g.scraps(s, flow)
 		if s.idx%3 != 0 {
-			m, q := min(W, H), g.stag(s, 0.25, 0.3)
+			m, q := min(W, H), eoc(g.paperCue(s, 0.32, 0.32))
 			x, y := g.aside(L, s, 80)
 			g.in(flow, func() {
 				g.withAlpha(clamp(q*3, 0, 1), func() {
 					if s.idx%3 == 1 {
-						g.halftone(x, y, m*0.42, m*0.32, (rnd(s.seed, 82)-0.5)*0.2, q)
+						g.halftone(x+s.lean*m*0.25*(1-q)*g.amp(), y, m*0.42, m*0.32, (rnd(s.seed, 82)-0.5)*0.2, q)
 					} else {
 						g.stamp(x, y, m*0.2, (rnd(s.seed, 83)-0.5)*0.3, q, ui.Hex("#e7e3da"))
 					}
@@ -443,6 +494,6 @@ func (g *sceneG) drawClip(si int) {
 			g.rubberStamp(s, L)
 		}
 	}, ink)
-	g.paperWear(0.3, 0.3)
+	g.paperWear(0.3, 0.3, -pt*0.085*H)
 	g.vignette(0.32, ui.Hex("#2a1e10"))
 }

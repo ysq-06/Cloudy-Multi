@@ -5,8 +5,8 @@ import (
 	"image/color"
 	"math"
 	"math/rand/v2"
+	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -79,32 +79,49 @@ func (g *sceneG) specks() *ui.Bitmap {
 	})
 }
 
-// tiled lays b, n square, over the stage and a margin, moved by (ox, oy).
-func (g *sceneG) tiled(b *ui.Bitmap, n, ox, oy float64, c ui.Color) {
-	ox, oy = math.Mod(ox, n)-n*1.5, math.Mod(oy, n)-n*1.5
-	for y := oy; y < g.H+n*0.5; y += n {
-		for x := ox; x < g.W+n*0.5; x += n {
+// Only the visible rows of the sheet need tiles, even in a transition:
+// the pull-away card is itself cut to the size of the stage.
+func (g *sceneG) tiled(b *ui.Bitmap, n, offset float64, c ui.Color) {
+	start := math.Mod(offset, n)
+	if start > 0 {
+		start -= n
+	}
+	for y := start; y < g.H; y += n {
+		for x := 0.0; x < g.W; x += n {
 			g.image(b, ui.Rect{}, x, y, n, n, false, c)
 		}
 	}
 }
 
 // paperWear lays fibres over the stage, and a copier's specks.
-func (g *sceneG) paperWear(fibres, specks float64) {
-	g.tiled(g.fibres(), 384, 0, 0, white.Alpha(f32(fibres)))
+func (g *sceneG) paperWear(fibres, specks, y float64) {
+	g.tiled(g.fibres(), 384, y, white.Alpha(f32(fibres)))
 	if specks > 0 {
-		g.tiled(g.specks(), 256, 0, 0, white.Alpha(f32(specks)))
+		g.tiled(g.specks(), 256, y, white.Alpha(f32(specks)))
 	}
 }
 
-// aside is where a shot's odds and ends go: across the stage from its
-// words, somewhere up or down it, o telling one from another.
-func (g *sceneG) aside(L *sceneLayout, s *sceneShot, o float64) (x, y float64) {
-	side := 0.78
-	if L != nil && L.cx > g.W/2 {
-		side = 0.22
+// Place the side notes outside the lyrics' bounding box where possible.
+// A column leaves a side free; a wide line leaves room above or below.
+func (g *sceneG) aside(L *sceneLayout, s *sceneShot, o float64) (float64, float64) {
+	x, y := g.W*(0.78+(rnd(s.seed, o)-0.5)*0.1), g.H*(0.2+rnd(s.seed, o+1)*0.6)
+	if L == nil {
+		return x, y
 	}
-	return g.W * (side + (rnd(s.seed, o)-0.5)*0.1), g.H * (0.2 + rnd(s.seed, o+1)*0.6)
+	box := g.panBox(L.frame(), ui.Rect{X: f32(L.x0), Y: f32(L.y0), W: f32(L.bw()), H: f32(L.bh())})
+	left, right, top, bottom := box[0], g.W-box[2], box[1], g.H-box[3]
+	if max(left, right) >= max(top, bottom) {
+		x = clamp(max(left, right)*0.48, g.W*0.13, g.W*0.26)
+		if right > left {
+			x = g.W - x
+		}
+	} else {
+		y = clamp(max(top, bottom)*0.5, g.H*0.13, g.H*0.26)
+		if bottom > top {
+			y = g.H - y
+		}
+	}
+	return x, y
 }
 
 // halfTurn adds half a circle about (cx, cy) to p, from its left over
@@ -224,11 +241,12 @@ func (g *sceneG) correction(x, y, w, rot, q float64) {
 		var under, over ui.Path
 		cursive(&under, -w*0.62, 0, w*1.2, h*0.5, 7)
 		g.p.StrokePath(&under, 1.8, g.col(penBlue.Alpha(0.75)))
-		g.rect(-w/2+2, -h/2+3, w, h, black.Alpha(0.12))
-		g.rect(-w/2, -h/2, w, h, ui.Hex("#c9c6bd"))
-		g.rect(-w/2+1, -h/2+1, w-2, h-2, white)
+		tape := w * eoc(q/0.65)
+		g.rect(-w/2+2, -h/2+3, tape, h, black.Alpha(0.12))
+		g.rect(-w/2, -h/2, tape, h, ui.Hex("#c9c6bd"))
+		g.rect(-w/2+1, -h/2+1, max(0, tape-2), h-2, white)
 		cursive(&over, -w*0.38, -h*0.05, w*0.72, h*0.55, 5)
-		g.p.StrokePath(over.Trim(0, f32(q)), 1.8, g.col(penBlue))
+		g.p.StrokePath(over.Trim(0, f32(eio((q-0.42)/0.58))), 1.8, g.col(penBlue))
 	})
 }
 
@@ -245,9 +263,10 @@ func (g *sceneG) curl(size float64, paper ui.Color) {
 	g.p.FillPath(&flap, g.col(paper.Mix(black, 0.1)))
 }
 
-// margin writes today's date small in the page's top corner.
-func (g *sceneG) margin(x, y float64) {
-	g.word(g.plan.text(time.Now().Format("1/2")), g.H*0.04, x, y, -0.1, 1, penBlue.Alpha(0.7))
+// The folio belongs to the section, not the shot (or the wall clock).
+func (g *sceneG) margin(x, y float64, si int) {
+	page := strconv.Itoa(si+1) + "/" + strconv.Itoa(len(g.plan.secs))
+	g.word(g.plan.text(page), g.H*0.04, x, y, -0.1, 1, penBlue.Alpha(0.7))
 }
 
 // pin is a push pin's round head, r across, pressed in by press, 0 to 1.
@@ -328,7 +347,7 @@ func (g *sceneG) sticky(x, y, size, rot, q float64) {
 		for i := range 3 {
 			var p ui.Path
 			cursive(&p, -size*0.36, -size*0.12+float64(i)*size*0.2, size*(0.66-float64(i)*0.14), size*0.08, 4-i)
-			g.p.StrokePath(p.Trim(0, f32(q)), 1.6, g.col(penBlue))
+			g.p.StrokePath(p.Trim(0, f32(clamp(q*3-float64(i), 0, 1))), 1.6, g.col(penBlue))
 		}
 	})
 }
@@ -337,6 +356,10 @@ func (g *sceneG) sticky(x, y, size, rot, q float64) {
 // scrap, at its own size and slant.
 func (g *sceneG) ransom(it *sceneItem, x, y, rot, k float64, c ui.Color) {
 	papers := [5]ui.Color{white, ui.Hex("#e8e2d4"), g.pal.a, ui.Hex("#161616"), ui.Hex("#cdb48a")}
+	// The clipping stays white even when it crosses the black panel.
+	if c == white {
+		c = penRed
+	}
 	inks := [5]ui.Color{c, ui.Hex("#161616"), white, white, ui.Hex("#161616")}
 	rs := []rune(strings.TrimSpace(it.t.s))
 	type letter struct {
@@ -467,7 +490,7 @@ func (g *sceneG) rubberStamp(s *sceneShot, L *sceneLayout) {
 	e := eoc(u / 0.16)
 	sh, sw := L.f*0.85, L.f*0.85*1.9
 	g.in(L.frame(), func() {
-		g.in(sim{x: x + w - sw*0.25, y: y - sh*0.15, r: -0.22 * s.lean, s: 1 + (1-e)*0.9 + g.pulse()*0.04}, func() {
+		g.in(sim{x: x + w - sw*0.25, y: y - sh*0.15, r: -0.22 * s.lean, s: 1 + (1-e)*0.9}, func() {
 			g.withAlpha(0.85*clamp(e*2, 0, 1), func() {
 				g.p.Stroke(ui.Rect{X: f32(-sw / 2), Y: f32(-sh / 2), W: f32(sw), H: f32(sh)}, g.col(stampRed), f32(sh*0.12), f32(max(2, sh*0.07)))
 				g.p.Stroke(ui.Rect{X: f32(-sw/2 + sh*0.12), Y: f32(-sh/2 + sh*0.12), W: f32(sw - sh*0.24), H: f32(sh * 0.76)}, g.col(stampRed), f32(sh*0.06), 1.2)
