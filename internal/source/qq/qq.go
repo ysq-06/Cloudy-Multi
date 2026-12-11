@@ -225,8 +225,9 @@ func (c *Client) Stream(ctx context.Context, t music.Track, q music.Quality) (*m
 			lastErr = err
 			continue
 		}
-		if returned == "" {
-			continue // 这一档没权限，往下一档试
+		upperRet := strings.ToUpper(returned)
+		if returned == "" || strings.Contains(upperRet, "RS02") || strings.Contains(upperRet, "RS01") {
+			continue // 这一档没权限或仅返回试听片段，往下一档试
 		}
 		return &music.Stream{
 			URL:     sip + returned,

@@ -410,24 +410,64 @@ func TestVerifyStreamURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/521"); err == nil {
+	if _, _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/521"); err == nil {
 		t.Fatal("expected HTTP 521 to fail stream verification")
 	}
-	if _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/html"); err == nil {
+	if _, _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/html"); err == nil {
 		t.Fatal("expected HTML payload to fail stream verification")
 	}
-	if _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/json"); err == nil {
+	if _, _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/json"); err == nil {
 		t.Fatal("expected JSON payload to fail stream verification")
 	}
 
-	if _, fmtName, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/flac"); err != nil || fmtName != "flac" {
+	if _, fmtName, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/flac"); err != nil || fmtName != "flac" {
 		t.Fatalf("expected flac verification pass, fmt=%q err=%v", fmtName, err)
 	}
-	if _, fmtName, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/mp3"); err != nil || fmtName != "mp3" {
+	if _, fmtName, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/mp3"); err != nil || fmtName != "mp3" {
 		t.Fatalf("expected mp3 verification pass, fmt=%q err=%v", fmtName, err)
 	}
-	if _, fmtName, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/ogg"); err != nil || fmtName != "ogg" {
+	if _, fmtName, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/ogg"); err != nil || fmtName != "ogg" {
 		t.Fatalf("expected ogg verification pass, fmt=%q err=%v", fmtName, err)
+	}
+}
+
+func TestTrialStreamDetection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/trial-30s":
+			w.Header().Set("Content-Range", "bytes 0-63/480000")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(append([]byte("ID3\x04\x00"), make([]byte, 32)...))
+		case "/full":
+			w.Header().Set("Content-Range", "bytes 0-63/3500000")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(append([]byte("ID3\x04\x00"), make([]byte, 32)...))
+		}
+	}))
+	defer srv.Close()
+
+	// RS02 trial URL must be rejected even without HTTP probe.
+	if _, err := finalizeStreamResult(context.Background(), "http://ws.stream.qqmusic.qq.com/RS0200123.mp3", "320k", 208_000); !errors.Is(err, music.ErrNoPermission) {
+		t.Fatalf("expected RS02 trial URL rejected with ErrNoPermission, got %v", err)
+	}
+
+	oldVerify := VerifyStreamURL
+	VerifyStreamURL = defaultVerifyStreamURL
+	t.Cleanup(func() { VerifyStreamURL = oldVerify })
+
+	// 480KB clip on a 3:28 (208s) track must be flagged as trial clip.
+	if _, err := finalizeStreamResult(context.Background(), srv.URL+"/trial-30s", "320k", 208_000); !errors.Is(err, music.ErrNoPermission) {
+		t.Fatalf("expected 30s 480KB clip on 208s track rejected as trial, got %v", err)
+	}
+
+	// 3.5MB full track on a 3:28 track must pass.
+	if res, err := finalizeStreamResult(context.Background(), srv.URL+"/full", "320k", 208_000); err != nil || res == nil {
+		t.Fatalf("expected 3.5MB full track accepted, res=%+v err=%v", res, err)
+	}
+
+	// 480KB audio on a short 35s interlude must NOT trigger trial rejection.
+	if res, err := finalizeStreamResult(context.Background(), srv.URL+"/trial-30s", "320k", 35_000); err != nil || res == nil {
+		t.Fatalf("expected short 35s interlude accepted without false positive, res=%+v err=%v", res, err)
 	}
 }
 

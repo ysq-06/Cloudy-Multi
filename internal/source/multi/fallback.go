@@ -171,9 +171,10 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			}
 		}
 		return lx.TrackMeta{
-			Name:   tr.Name,
-			Artist: strings.Join(artists, " / "),
-			Album:  tr.Album.Name,
+			Name:       tr.Name,
+			Artist:     strings.Join(artists, " / "),
+			Album:      tr.Album.Name,
+			DurationMs: tr.Duration,
 		}
 	}
 

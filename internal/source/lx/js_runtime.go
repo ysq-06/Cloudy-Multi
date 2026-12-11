@@ -32,9 +32,10 @@ import (
 // TrackMeta supplies optional track metadata passed to LX JS scripts alongside
 // source, songID, and requested quality.
 type TrackMeta struct {
-	Name   string
-	Artist string
-	Album  string
+	Name       string
+	Artist     string
+	Album      string
+	DurationMs int64
 }
 
 type jsResult struct {
@@ -195,7 +196,7 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 	if !strings.HasPrefix(streamURL, "http://") && !strings.HasPrefix(streamURL, "https://") {
 		return nil, music.ErrNoPermission
 	}
-	return finalizeStreamResult(ctx, streamURL, lxQuality)
+	return finalizeStreamResult(ctx, streamURL, lxQuality, meta.DurationMs)
 }
 
 func handleJSReturn(vm *goja.Runtime, ret goja.Value, finish func(string, error)) {

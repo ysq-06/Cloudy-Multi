@@ -113,24 +113,31 @@ func (c *Client) StreamURLWithMeta(ctx context.Context, source, songID, level st
 	if err != nil {
 		return nil, c.redactErr(err)
 	}
-	res, err := finalizeStreamResult(ctx, resolved, lxQuality)
+	res, err := finalizeStreamResult(ctx, resolved, lxQuality, meta.DurationMs)
 	if err != nil {
 		return nil, c.redactErr(err)
 	}
 	return res, nil
 }
 
-func finalizeStreamResult(ctx context.Context, resolved, requestedQuality string) (*StreamResult, error) {
+func finalizeStreamResult(ctx context.Context, resolved, requestedQuality string, durationMs int64) (*StreamResult, error) {
+	if isTrialURL(resolved) {
+		return nil, fmt.Errorf("lx: 检测到试听片段，已跳过 (%w)", music.ErrNoPermission)
+	}
+	totalSize := int64(-1)
+	actualQuality := inferActualQuality(resolved, requestedQuality)
+	format := inferFormat(resolved, actualQuality)
 	if VerifyStreamURL != nil {
-		finalURL, detectedFmt, err := VerifyStreamURL(ctx, resolved)
+		finalURL, detectedFmt, sz, err := VerifyStreamURL(ctx, resolved)
 		if err != nil {
 			return nil, err
 		}
 		if finalURL != "" {
 			resolved = finalURL
 		}
-		actualQuality := inferActualQuality(resolved, requestedQuality)
-		format := inferFormat(resolved, actualQuality)
+		totalSize = sz
+		actualQuality = inferActualQuality(resolved, requestedQuality)
+		format = inferFormat(resolved, actualQuality)
 		if detectedFmt != "" {
 			format = detectedFmt
 			if detectedFmt == "flac" && !strings.HasPrefix(actualQuality, "flac") {
@@ -139,15 +146,10 @@ func finalizeStreamResult(ctx context.Context, resolved, requestedQuality string
 				actualQuality = "320k"
 			}
 		}
-		return &StreamResult{
-			URL:     resolved,
-			Format:  format,
-			Level:   inferAppLevel(actualQuality, format),
-			Quality: actualQuality,
-		}, nil
 	}
-	actualQuality := inferActualQuality(resolved, requestedQuality)
-	format := inferFormat(resolved, actualQuality)
+	if isTrialStream(resolved, format, actualQuality, totalSize, durationMs) {
+		return nil, fmt.Errorf("lx: 检测到试听片段，已跳过 (%w)", music.ErrNoPermission)
+	}
 	return &StreamResult{
 		URL:     resolved,
 		Format:  format,
