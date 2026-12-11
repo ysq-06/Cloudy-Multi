@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,12 +18,46 @@ const (
 
 // Entry describes one imported or manually configured LX custom source.
 type Entry struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	BaseURL string `json:"baseURL,omitempty"`
-	APIKey  string `json:"apiKey,omitempty"`
-	Script  string `json:"script,omitempty"`
-	Enabled bool   `json:"enabled"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	BaseURL   string   `json:"baseURL,omitempty"`
+	APIKey    string   `json:"apiKey,omitempty"`
+	Script    string   `json:"script,omitempty"`
+	Platforms []string `json:"platforms,omitempty"`
+	Enabled   bool     `json:"enabled"`
+}
+
+// NormalizePlatforms deduplicates platform IDs and returns them in canonical
+// order ("netease", "qq"), ignoring unknown values.
+func NormalizePlatforms(platforms []string) []string {
+	var hasNE, hasQQ bool
+	for _, p := range platforms {
+		switch strings.ToLower(strings.TrimSpace(p)) {
+		case SourceNetease, "wy":
+			hasNE = true
+		case SourceQQ, "tx":
+			hasQQ = true
+		}
+	}
+	var out []string
+	if hasNE {
+		out = append(out, SourceNetease)
+	}
+	if hasQQ {
+		out = append(out, SourceQQ)
+	}
+	return out
+}
+
+// SupportsPlatform reports whether a source with platforms classification
+// supports source ("netease" or "qq"). Empty platforms means unchecked/unknown
+// and remains eligible for backward compatibility.
+func SupportsPlatform(platforms []string, source string) bool {
+	norm := NormalizePlatforms(platforms)
+	if len(norm) == 0 {
+		return true
+	}
+	return slices.Contains(norm, source)
 }
 
 // ExportBundle is the portable JSON format used when batch exporting or
@@ -78,6 +113,7 @@ func MarshalBundle(order []string, entries []Entry) ([]byte, error) {
 		e.Name = strings.TrimSpace(e.Name)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.APIKey = strings.TrimSpace(e.APIKey)
+		e.Platforms = NormalizePlatforms(e.Platforms)
 		if e.ID == "" || (e.BaseURL == "" && strings.TrimSpace(e.Script) == "") {
 			continue
 		}
@@ -107,6 +143,7 @@ func ParseBundle(data []byte) (ExportBundle, error) {
 		e.Name = strings.TrimSpace(e.Name)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.APIKey = strings.TrimSpace(e.APIKey)
+		e.Platforms = NormalizePlatforms(e.Platforms)
 		hasHTTP := strings.HasPrefix(e.BaseURL, "http://") || strings.HasPrefix(e.BaseURL, "https://")
 		if !hasHTTP && strings.TrimSpace(e.Script) == "" {
 			continue

@@ -216,7 +216,7 @@ func TestCheckHealth(t *testing.T) {
 	defer srv.Close()
 
 	good := CheckHealth(context.Background(), Entry{ID: "1", Name: "好源", BaseURL: srv.URL + "/ok/url/{source}/{id}/{quality}", Enabled: true})
-	if !good.OK || !strings.HasPrefix(good.Label, "畅通 ") || good.Latency < 0 {
+	if !good.OK || !strings.HasPrefix(good.Label, "畅通(网易/QQ)") || !slices.Equal(good.Platforms, []string{SourceNetease, SourceQQ}) || good.Latency < 0 {
 		t.Fatalf("expected healthy check, got %+v", good)
 	}
 
@@ -248,7 +248,7 @@ func TestCheckHealthWithMirrors(t *testing.T) {
 		Enabled: true,
 	}
 	res := CheckHealthWithMirrors(context.Background(), entry, "")
-	if !res.OK || !strings.HasPrefix(res.Label, "畅通(加速)") || !strings.HasPrefix(res.ResolvedURL, okSrv.URL) {
+	if !res.OK || !strings.HasPrefix(res.Label, "畅通(网易/QQ·加速)") || !slices.Equal(res.Platforms, []string{SourceNetease, SourceQQ}) || !strings.HasPrefix(res.ResolvedURL, okSrv.URL) {
 		t.Fatalf("expected mirror-assisted health pass, got %+v", res)
 	}
 }
@@ -518,7 +518,38 @@ on(EVENT_NAMES.request, ({ source, action, info }) => {
 		Script:  script,
 		Enabled: true,
 	}, "")
-	if !res.OK || !strings.HasPrefix(res.Label, "畅通(QQ)") {
+	if !res.OK || !strings.HasPrefix(res.Label, "畅通(QQ)") || !slices.Equal(res.Platforms, []string{SourceQQ}) {
 		t.Fatalf("expected dual-platform health check pass via QQ, got %+v", res)
+	}
+}
+
+func TestPlatformNormalizationAndDualHealthClassification(t *testing.T) {
+	if got := NormalizePlatforms([]string{"tx", "qq", "wy", "unknown", "netease"}); !slices.Equal(got, []string{SourceNetease, SourceQQ}) {
+		t.Fatalf("NormalizePlatforms mismatch: %v", got)
+	}
+	if !SupportsPlatform(nil, SourceNetease) || !SupportsPlatform([]string{SourceQQ}, SourceQQ) || SupportsPlatform([]string{SourceQQ}, SourceNetease) {
+		t.Fatal("SupportsPlatform returned unexpected result")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/both/url/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/both.mp3"})
+		case strings.HasPrefix(r.URL.Path, "/ne/url/wy/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/wy.mp3"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	resBoth := CheckHealthWithMirrors(context.Background(), Entry{ID: "both", Name: "双源", BaseURL: srv.URL + "/both", Enabled: true}, "")
+	if !resBoth.OK || !slices.Equal(resBoth.Platforms, []string{SourceNetease, SourceQQ}) || !strings.HasPrefix(resBoth.Label, "畅通(网易/QQ)") {
+		t.Fatalf("expected dual platform result, got %+v", resBoth)
+	}
+
+	resNE := CheckHealthWithMirrors(context.Background(), Entry{ID: "ne", Name: "网易源", BaseURL: srv.URL + "/ne", Enabled: true}, "")
+	if !resNE.OK || !slices.Equal(resNE.Platforms, []string{SourceNetease}) || !strings.HasPrefix(resNE.Label, "畅通(网易)") {
+		t.Fatalf("expected NetEase-only result, got %+v", resNE)
 	}
 }

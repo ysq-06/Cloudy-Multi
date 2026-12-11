@@ -404,6 +404,7 @@ type app struct {
 	sideSort      sideSort                 // an item dragged to a new place in it
 	sourceDrawer  bool                     // the settings' drawer of unified source priority order is open
 	sourceSort    sideSort                 // a source dragged to a new place in it
+	sourceFilter  string                   // active category filter in sourceOrderManager ("", "all", "netease", "qq", "other")
 	lxDraftName   string                   // manual LX entry draft name
 	lxDraftURL    string                   // manual LX entry draft URL
 	lxDraftKey    string                   // manual LX entry draft optional key

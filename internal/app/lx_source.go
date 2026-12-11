@@ -30,6 +30,7 @@ type lxHealthState struct {
 	ok          bool
 	label       string
 	resolvedURL string
+	platforms   []string
 	detail      string
 }
 
@@ -68,8 +69,32 @@ func (a *app) normalizedSourceOrder() []string {
 	return a.settings.SourceOrder
 }
 
+// lxEntryPlatforms returns the detected or persisted platforms for entry.
+func (a *app) lxEntryPlatforms(entry lx.Entry) []string {
+	if st, ok := a.lxHealth[entry.ID]; ok && st.checked && st.ok && len(st.platforms) > 0 {
+		return lx.NormalizePlatforms(st.platforms)
+	}
+	return lx.NormalizePlatforms(entry.Platforms)
+}
+
+func lxPlatformBadge(platforms []string) string {
+	norm := lx.NormalizePlatforms(platforms)
+	switch len(norm) {
+	case 2:
+		return "网易云 + QQ"
+	case 1:
+		if norm[0] == lx.SourceNetease {
+			return "仅网易云"
+		}
+		return "仅 QQ"
+	default:
+		return "待检测分类"
+	}
+}
+
 // syncLXSource pushes the current unified source order and multi-LX entries
-// (including unavailable markers and mirror-resolved URLs) to Bridge.
+// (including unavailable markers, mirror-resolved URLs, and platform classification)
+// to Bridge.
 func (a *app) syncLXSource() {
 	a.ensureLXSourcesMigrated()
 	order := slices.Clone(a.settings.SourceOrder)
@@ -78,6 +103,12 @@ func (a *app) syncLXSource() {
 	bestMatch := a.settings.LXQualityBestMatch
 	unavailable := make(map[string]bool)
 	resolved := make(map[string]string)
+	supported := make(map[string][]string, len(entries))
+	for _, entry := range entries {
+		if ps := a.lxEntryPlatforms(entry); len(ps) > 0 {
+			supported[entry.ID] = ps
+		}
+	}
 	for id, st := range a.lxHealth {
 		if !st.checked {
 			continue
@@ -96,6 +127,7 @@ func (a *app) syncLXSource() {
 			LXSources:          entries,
 			Unavailable:        unavailable,
 			ResolvedURLs:       resolved,
+			SupportedPlatforms: supported,
 		}
 	})
 }
@@ -131,8 +163,12 @@ func (a *app) nextLXEntryID(baseName string) string {
 
 func (a *app) upsertLXEntry(entry lx.Entry) {
 	a.ensureLXSourcesMigrated()
+	entry.Platforms = lx.NormalizePlatforms(entry.Platforms)
 	for i := range a.settings.LXSources {
 		if a.settings.LXSources[i].ID == entry.ID {
+			if len(entry.Platforms) == 0 {
+				entry.Platforms = a.settings.LXSources[i].Platforms
+			}
 			a.settings.LXSources[i] = entry
 			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
 			return
@@ -143,12 +179,18 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 			a.settings.LXSources[i].Script = entry.Script
 			a.settings.LXSources[i].BaseURL = entry.BaseURL
 			a.settings.LXSources[i].APIKey = entry.APIKey
+			if len(entry.Platforms) > 0 {
+				a.settings.LXSources[i].Platforms = entry.Platforms
+			}
 			a.settings.LXSources[i].Enabled = entry.Enabled
 			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
 			return
 		}
 		if entry.BaseURL != "" && a.settings.LXSources[i].BaseURL == entry.BaseURL && a.settings.LXSources[i].APIKey == entry.APIKey {
 			a.settings.LXSources[i].Name = entry.Name
+			if len(entry.Platforms) > 0 {
+				a.settings.LXSources[i].Platforms = entry.Platforms
+			}
 			a.settings.LXSources[i].Enabled = entry.Enabled
 			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
 			return
@@ -292,12 +334,34 @@ func (a *app) importLXFromURL() {
 					a.toast = "已通过加速站点导入音源"
 				}
 			}
+			if n > 0 && a.win != nil && !a.settings.LXManualHealthCheck {
+				a.checkAllLXHealth(true)
+			}
 		})
 	}()
 }
 
+// applyLXPlatforms updates persisted Platforms for id when the probe reports
+// newly detected platforms, returning whether settings changed.
+func (a *app) applyLXPlatforms(id string, platforms []string) bool {
+	norm := lx.NormalizePlatforms(platforms)
+	if len(norm) == 0 {
+		return false
+	}
+	for i := range a.settings.LXSources {
+		if a.settings.LXSources[i].ID == id {
+			if slices.Equal(lx.NormalizePlatforms(a.settings.LXSources[i].Platforms), norm) {
+				return false
+			}
+			a.settings.LXSources[i].Platforms = norm
+			return true
+		}
+	}
+	return false
+}
+
 // checkOneLXHealth probes a single LX entry (with mirror fallback) and updates
-// its UI health state and Bridge routing policy.
+// its UI health state, platform classification, and Bridge routing policy.
 func (a *app) checkOneLXHealth(id string) {
 	a.ensureLXSourcesMigrated()
 	var target *lx.Entry
@@ -314,7 +378,7 @@ func (a *app) checkOneLXHealth(id string) {
 	if a.lxHealth == nil {
 		a.lxHealth = make(map[string]lxHealthState)
 	}
-	a.lxHealth[id] = lxHealthState{checking: true, label: "检测中…"}
+	a.lxHealth[id] = lxHealthState{checking: true, label: "检测中…", platforms: target.Platforms}
 	a.redraw()
 
 	entry := *target
@@ -326,12 +390,17 @@ func (a *app) checkOneLXHealth(id string) {
 			if a.lxHealth == nil {
 				a.lxHealth = make(map[string]lxHealthState)
 			}
+			platforms := lx.NormalizePlatforms(res.Platforms)
 			a.lxHealth[id] = lxHealthState{
 				checked:     true,
 				ok:          res.OK,
 				label:       res.Label,
 				resolvedURL: res.ResolvedURL,
+				platforms:   platforms,
 				detail:      res.Err,
+			}
+			if res.OK && a.applyLXPlatforms(id, platforms) {
+				a.settings.save()
 			}
 			a.syncLXSource()
 			if res.OK {
@@ -347,7 +416,8 @@ func (a *app) checkOneLXHealth(id string) {
 }
 
 // checkAllLXHealth probes every configured LX entry concurrently using mirror
-// fallback and updates Bridge so unavailable entries are skipped at playback.
+// fallback and updates Bridge so unavailable entries are skipped at playback
+// and each source is classified by supported platform (NetEase / QQ).
 func (a *app) checkAllLXHealth(silent bool) {
 	a.ensureLXSourcesMigrated()
 	entries := slices.Clone(a.settings.LXSources)
@@ -391,12 +461,17 @@ func (a *app) checkAllLXHealth(silent bool) {
 					if a.lxHealth == nil {
 						a.lxHealth = make(map[string]lxHealthState)
 					}
+					platforms := lx.NormalizePlatforms(res.Platforms)
 					a.lxHealth[e.ID] = lxHealthState{
 						checked:     true,
 						ok:          res.OK,
 						label:       res.Label,
 						resolvedURL: res.ResolvedURL,
+						platforms:   platforms,
 						detail:      res.Err,
+					}
+					if res.OK && a.applyLXPlatforms(e.ID, platforms) {
+						a.settings.save()
 					}
 					a.syncLXSource()
 					a.redraw()
@@ -463,6 +538,9 @@ func (a *app) addManualLXSource() bool {
 	a.settings.save()
 	a.toast = "已添加洛雪音源：" + name
 	a.redraw()
+	if a.win != nil && !a.settings.LXManualHealthCheck {
+		a.checkAllLXHealth(true)
+	}
 	return true
 }
 
@@ -535,7 +613,10 @@ func (a *app) chooseLXScripts() {
 			return
 		}
 		a.post(func() {
-			_, _ = a.importLXFilesContent(inputs)
+			imported, _ := a.importLXFilesContent(inputs)
+			if imported > 0 && a.win != nil && !a.settings.LXManualHealthCheck {
+				a.checkAllLXHealth(true)
+			}
 		})
 	}()
 }
@@ -586,15 +667,73 @@ func (a *app) sourceDisplayInfo(id string) (title, sub string, entry *lx.Entry) 
 	default:
 		for i := range a.settings.LXSources {
 			if e := &a.settings.LXSources[i]; e.ID == id {
-				sub := e.BaseURL
-				if sub == "" && strings.TrimSpace(e.Script) != "" {
-					sub = "JS 音源脚本"
+				rawSub := e.BaseURL
+				if rawSub == "" && strings.TrimSpace(e.Script) != "" {
+					rawSub = "JS 音源脚本"
 				}
-				return e.Name, sub, e
+				badge := lxPlatformBadge(a.lxEntryPlatforms(*e))
+				if rawSub != "" {
+					return e.Name, badge + " · " + rawSub, e
+				}
+				return e.Name, badge, e
 			}
 		}
 		return id, "洛雪音源", nil
 	}
+}
+
+func (a *app) sourceMatchesCategory(id, filter string) bool {
+	if filter == "" || filter == "all" {
+		return true
+	}
+	if id == lx.SourceNetease {
+		return filter == lx.SourceNetease
+	}
+	if id == lx.SourceQQ {
+		return filter == lx.SourceQQ
+	}
+	for _, e := range a.settings.LXSources {
+		if e.ID != id {
+			continue
+		}
+		st, hasHealth := a.lxHealth[e.ID]
+		unavailable := hasHealth && st.checked && !st.ok
+		ps := a.lxEntryPlatforms(e)
+		switch filter {
+		case lx.SourceNetease, lx.SourceQQ:
+			return !unavailable && len(ps) > 0 && slices.Contains(ps, filter)
+		case "other":
+			return unavailable || len(ps) == 0
+		}
+		return false
+	}
+	return filter == "other"
+}
+
+// reorderSubset reorders visibleOrder[from] to index to and writes the updated
+// visible items back into the slots they occupied in fullOrder.
+func reorderSubset(fullOrder, visibleOrder []string, from, to int) []string {
+	if from < 0 || from >= len(visibleOrder) || to < 0 || to >= len(visibleOrder) || from == to {
+		return slices.Clone(fullOrder)
+	}
+	movedVisible := slices.Clone(visibleOrder)
+	item := movedVisible[from]
+	movedVisible = slices.Delete(movedVisible, from, from+1)
+	movedVisible = slices.Insert(movedVisible, to, item)
+
+	visSet := make(map[string]bool, len(visibleOrder))
+	for _, id := range visibleOrder {
+		visSet[id] = true
+	}
+	out := slices.Clone(fullOrder)
+	vi := 0
+	for i, id := range out {
+		if visSet[id] && vi < len(movedVisible) {
+			out[i] = movedVisible[vi]
+			vi++
+		}
+	}
+	return out
 }
 
 func (a *app) sourceOrderSummary() string {
@@ -614,7 +753,7 @@ func (a *app) sourceOrderSettings(k *settingsKit) {
 	if open {
 		label = "收起"
 	}
-	k.opens("source-order-manage", label+"排序列表", "音源优先级（网易云 / QQ / 洛雪）", a.sourceOrderSummary(), open, func() { a.sourceDrawer = !open })
+	k.opens("source-order-manage", label+"排序列表", "音源优先级与平台分类（网易云 / QQ / 洛雪）", a.sourceOrderSummary(), open, func() { a.sourceDrawer = !open })
 	if k.probe {
 		return
 	}
@@ -624,7 +763,32 @@ func (a *app) sourceOrderSettings(k *settingsKit) {
 }
 
 func (a *app) sourceOrderManager(c *ui.Context, ink paneInk) {
-	order := slices.Clone(a.normalizedSourceOrder())
+	fullOrder := slices.Clone(a.normalizedSourceOrder())
+	filter := a.sourceFilter
+	if filter == "" {
+		filter = "all"
+	}
+
+	var countNE, countQQ, countOther int
+	for _, id := range fullOrder {
+		if a.sourceMatchesCategory(id, lx.SourceNetease) {
+			countNE++
+		}
+		if a.sourceMatchesCategory(id, lx.SourceQQ) {
+			countQQ++
+		}
+		if a.sourceMatchesCategory(id, "other") {
+			countOther++
+		}
+	}
+
+	order := make([]string, 0, len(fullOrder))
+	for _, id := range fullOrder {
+		if a.sourceMatchesCategory(id, filter) {
+			order = append(order, id)
+		}
+	}
+
 	const rowH, rowGap = float32(54), float32(6)
 	const step = rowH + rowGap
 
@@ -664,9 +828,7 @@ func (a *app) sourceOrderManager(c *ui.Context, ink paneInk) {
 		}
 		if _, _, ok := r.DragEnded(); ok && d.dragging && d.id == id {
 			if from >= 0 && to != from {
-				moved := slices.Delete(slices.Clone(order), from, from+1)
-				moved = slices.Insert(moved, to, id)
-				a.reorderSources(moved)
+				a.reorderSources(reorderSubset(fullOrder, order, from, to))
 			}
 			d.dragging, dragged = false, false
 		}
@@ -723,9 +885,52 @@ func (a *app) sourceOrderManager(c *ui.Context, ink paneInk) {
 		})
 	}
 
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, "拖动调整优先级（越靠前越优先；若把洛雪拖到官方源之前则会优先使用该洛雪音源）").FontSize(12).FontWeight(600).TextColor(ink.muted).Margin(4, 0, 4, 4)
-		ui.Box(c.Key("source-order-list")).Height(float32(len(order))*step - rowGap).Children(func() {
+	type filterTab struct {
+		id    string
+		label string
+	}
+	tabs := []filterTab{
+		{id: "all", label: fmt.Sprintf("全部 (%d)", len(fullOrder))},
+		{id: lx.SourceNetease, label: fmt.Sprintf("网易云 (%d)", countNE)},
+		{id: lx.SourceQQ, label: fmt.Sprintf("QQ 音乐 (%d)", countQQ)},
+	}
+	if countOther > 0 || filter == "other" {
+		tabs = append(tabs, filterTab{id: "other", label: fmt.Sprintf("待分类/不可用 (%d)", countOther)})
+	}
+
+	ui.Column(c).Gap(8).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			for _, tab := range tabs {
+				tab := tab
+				active := filter == tab.id
+				btn := ui.ButtonBase(c.Key("src-filter-"+tab.id)).Height(28).PaddingX(12).Radius(999).AlignItems(ui.Center).Shrink(0).
+					FocusRing(false).Label(tab.label)
+				bg, fg := ink.hover, ink.muted
+				edge := ink.line
+				if active {
+					bg = a.pal.accent.Alpha(0.16)
+					fg = a.pal.accent
+					edge = a.pal.accent.Alpha(0.45)
+				} else if btn.Hovered() {
+					bg = ink.press
+					fg = ink.text
+				}
+				btn.Background(bg).Border(0.5, edge).TextColor(fg)
+				btn.Children(func() {
+					ui.Text(c, tab.label).FontSize(12).FontWeight(600).SingleLine()
+				})
+				if btn.Clicked() {
+					a.sourceFilter = tab.id
+					a.sourceSort.dragging = false
+				}
+			}
+		})
+		ui.Text(c, "拖动调整优先级（越靠前越优先；测速后自动识别并按网易云 / QQ 音乐分类）").FontSize(12).FontWeight(600).TextColor(ink.muted).Margin(2, 0, 2, 4)
+		if len(order) == 0 {
+			ui.Text(c, "暂无归类到此平台的音源，可点击“检测全部畅通性”自动识别分类").FontSize(12.5).TextColor(ink.muted).Margin(8, 0, 8, 4)
+			return
+		}
+		ui.Box(c.Key("source-order-list-"+filter)).Height(float32(len(order))*step - rowGap).Children(func() {
 			for i, id := range order {
 				if !(d.dragging && d.id == id) {
 					row(i, id)

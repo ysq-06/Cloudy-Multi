@@ -23,6 +23,7 @@ type SourcePolicy struct {
 	LXSources          []lx.Entry
 	Unavailable        map[string]bool
 	ResolvedURLs       map[string]string
+	SupportedPlatforms map[string][]string
 }
 
 // SetCrossSourceFallback lets the app control whether unplayable/trial tracks
@@ -249,6 +250,26 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		return nil, lastErr
 	}
 
+	entryPlatforms := func(entry lx.Entry) []string {
+		if ps := lx.NormalizePlatforms(policy.SupportedPlatforms[entry.ID]); len(ps) > 0 {
+			return ps
+		}
+		return lx.NormalizePlatforms(entry.Platforms)
+	}
+	entrySupports := func(entry lx.Entry, s music.Source) bool {
+		return lx.SupportsPlatform(entryPlatforms(entry), string(s))
+	}
+	oppositeSource := func(s music.Source) music.Source {
+		switch s {
+		case music.Source(lx.SourceNetease):
+			return music.Source(lx.SourceQQ)
+		case music.Source(lx.SourceQQ):
+			return music.Source(lx.SourceNetease)
+		default:
+			return ""
+		}
+	}
+
 	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
 		cand, ok := eligibleLXCandidate(entry)
 		if !ok {
@@ -259,6 +280,12 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if !ok {
 			return nil, false
 		}
+		allowPrimary := entrySupports(entry, src)
+		altTarget := oppositeSource(src)
+		allowAlt := altTarget != "" && entrySupports(entry, altTarget)
+		if !allowPrimary && !allowAlt {
+			return nil, false
+		}
 		lxMeta := toLXMeta(meta)
 		client := lx.New(lx.Config{
 			Enabled:    true,
@@ -267,9 +294,25 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			ScriptName: cand.Name,
 			Script:     cand.Script,
 		})
-		res, lxErr := raceLXPlatforms(src, songID, meta, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
+		query := func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
 			return client.StreamURLWithMeta(qCtx, string(s), sID, b.levelFor(s, level), lxMeta)
-		})
+		}
+		var (
+			res   *lx.StreamResult
+			lxErr error
+		)
+		switch {
+		case allowPrimary && allowAlt:
+			res, lxErr = raceLXPlatforms(src, songID, meta, query)
+		case allowPrimary:
+			res, lxErr = query(ctx, src, songID)
+		default:
+			altSrc, altSongID, found := resolveAltLXIdentity(src, meta)
+			if !found || !entrySupports(entry, altSrc) {
+				return nil, false
+			}
+			res, lxErr = query(ctx, altSrc, altSongID)
+		}
 		if lxErr != nil || res == nil {
 			return nil, false
 		}
@@ -278,25 +321,52 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	}
 
 	tryLXBestMatch := func(entries []lx.Entry) (*ncm.Stream, bool) {
-		cands := make([]lx.Candidate, 0, len(entries))
-		for _, entry := range entries {
-			if cand, ok := eligibleLXCandidate(entry); ok {
-				cands = append(cands, cand)
-			}
-		}
-		if len(cands) == 0 {
-			return nil, false
-		}
 		tr, fromSrc, haveTrack := resolveMeta()
 		src, songID, meta, ok := b.lxTrackIdentity(id, tr, fromSrc, haveTrack)
 		if !ok {
 			return nil, false
 		}
+		altTarget := oppositeSource(src)
+		var primaryCands, altCands []lx.Candidate
+		for _, entry := range entries {
+			cand, ok := eligibleLXCandidate(entry)
+			if !ok {
+				continue
+			}
+			if entrySupports(entry, src) {
+				primaryCands = append(primaryCands, cand)
+			}
+			if altTarget != "" && entrySupports(entry, altTarget) {
+				altCands = append(altCands, cand)
+			}
+		}
+		if len(primaryCands) == 0 && len(altCands) == 0 {
+			return nil, false
+		}
 		lxMeta := toLXMeta(meta)
-		res, lxErr := raceLXPlatforms(src, songID, meta, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
-			r, _, err := lx.SelectBestStreamWithMeta(qCtx, cands, string(s), sID, b.levelFor(s, level), lxMeta)
-			return r, err
-		})
+		var (
+			res   *lx.StreamResult
+			lxErr error
+		)
+		switch {
+		case len(primaryCands) > 0 && len(altCands) > 0:
+			res, lxErr = raceLXPlatforms(src, songID, meta, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
+				cands := altCands
+				if s == src {
+					cands = primaryCands
+				}
+				r, _, err := lx.SelectBestStreamWithMeta(qCtx, cands, string(s), sID, b.levelFor(s, level), lxMeta)
+				return r, err
+			})
+		case len(primaryCands) > 0:
+			res, _, lxErr = lx.SelectBestStreamWithMeta(ctx, primaryCands, string(src), songID, b.levelFor(src, level), lxMeta)
+		default:
+			altSrc, altSongID, found := resolveAltLXIdentity(src, meta)
+			if !found {
+				return nil, false
+			}
+			res, _, lxErr = lx.SelectBestStreamWithMeta(ctx, altCands, string(altSrc), altSongID, b.levelFor(altSrc, level), lxMeta)
+		}
 		if lxErr != nil || res == nil {
 			return nil, false
 		}

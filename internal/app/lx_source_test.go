@@ -177,3 +177,43 @@ func TestPlayGreyAllowsVIPWhenLXEnabled(t *testing.T) {
 		t.Fatal("expected hasAlternatePlaybackSource false when only LX source is unavailable")
 	}
 }
+
+func TestLXPlatformClassificationPersistenceAndSubsetReorder(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settings.LXSources = []lx.Entry{
+		{ID: "lx-ne", Name: "网易源", BaseURL: "https://ne.test", Enabled: true},
+		{ID: "lx-qq", Name: "QQ源", BaseURL: "https://qq.test", Enabled: true},
+		{ID: "lx-both", Name: "双平台源", BaseURL: "https://both.test", Enabled: true},
+	}
+	a.ensureLXSourcesMigrated()
+	a.lxHealth = map[string]lxHealthState{
+		"lx-ne":   {checked: true, ok: true, platforms: []string{lx.SourceNetease}},
+		"lx-qq":   {checked: true, ok: true, platforms: []string{lx.SourceQQ}},
+		"lx-both": {checked: true, ok: true, platforms: []string{lx.SourceNetease, lx.SourceQQ}},
+	}
+	if !a.applyLXPlatforms("lx-ne", []string{lx.SourceNetease}) {
+		t.Fatal("expected applyLXPlatforms to report change on first classification")
+	}
+	if !a.applyLXPlatforms("lx-qq", []string{lx.SourceQQ}) {
+		t.Fatal("expected applyLXPlatforms to report change for QQ")
+	}
+	if a.applyLXPlatforms("lx-qq", []string{lx.SourceQQ}) {
+		t.Fatal("expected applyLXPlatforms idempotent when classification unchanged")
+	}
+	if lxPlatformBadge(a.lxEntryPlatforms(a.settings.LXSources[0])) != "仅网易云" ||
+		lxPlatformBadge(a.lxEntryPlatforms(a.settings.LXSources[1])) != "仅 QQ" ||
+		lxPlatformBadge(a.lxEntryPlatforms(a.settings.LXSources[2])) != "网易云 + QQ" ||
+		lxPlatformBadge(nil) != "待检测分类" {
+		t.Fatal("unexpected lxPlatformBadge outputs")
+	}
+
+	full := []string{lx.SourceNetease, "lx-ne", lx.SourceQQ, "lx-qq", "lx-both"}
+	qqVisible := []string{lx.SourceQQ, "lx-qq", "lx-both"}
+	got := reorderSubset(full, qqVisible, 2, 0)
+	want := []string{lx.SourceNetease, "lx-ne", "lx-both", lx.SourceQQ, "lx-qq"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("reorderSubset mismatch: got %v, want %v", got, want)
+	}
+}

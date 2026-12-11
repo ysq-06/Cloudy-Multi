@@ -373,3 +373,64 @@ func TestStreamWithFallbackLXCrossPlatformID(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamWithFallbackLXPlatformClassificationRouting(t *testing.T) {
+	var neHits, qqHits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/url/wy/"):
+			neHits = append(neHits, r.URL.Path)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/wy-ok.mp3"})
+		case strings.HasPrefix(r.URL.Path, "/url/tx/"):
+			qqHits = append(qqHits, r.URL.Path)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/tx-ok.mp3"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ne := &fakeProvider{
+		name:      "netease",
+		tracks:    []music.Track{{Source: "netease", ID: "66842", Name: "十年", Artists: []string{"陈奕迅"}, Duration: 205 * time.Second}},
+		streamErr: music.ErrNoPermission,
+	}
+	qqP := &fakeProvider{
+		name:      "qq",
+		tracks:    []music.Track{{Source: "qq", ID: "001qq10", Name: "十年", Artists: []string{"陈奕迅"}, Duration: 205 * time.Second}},
+		streamErr: music.ErrNoPermission,
+	}
+	b := New(ne, qqP)
+	if _, err := b.SearchPage("十年", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. QQ-only classified LX on a NetEase track goes straight to tx/001qq10 without querying wy.
+	neHits, qqHits = nil, nil
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:     []string{"netease", "qq", "lx-qq"},
+			LXEnabled: true,
+			LXSources: []lx.Entry{{ID: "lx-qq", Name: "QQSource", BaseURL: srv.URL, Platforms: []string{lx.SourceQQ}, Enabled: true}},
+		}
+	})
+	st, err := b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "https://cdn.example/tx-ok.mp3" || len(neHits) != 0 || len(qqHits) != 1 {
+		t.Fatalf("QQ-only routing mismatch: st=%+v err=%v neHits=%v qqHits=%v", st, err, neHits, qqHits)
+	}
+
+	// 2. NetEase-only classified LX on a NetEase track queries wy directly without hedging tx.
+	neHits, qqHits = nil, nil
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:              []string{"netease", "qq", "lx-ne"},
+			LXEnabled:          true,
+			LXQualityBestMatch: true,
+			LXSources:          []lx.Entry{{ID: "lx-ne", Name: "NESource", BaseURL: srv.URL, Platforms: []string{lx.SourceNetease}, Enabled: true}},
+		}
+	})
+	st, err = b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "https://cdn.example/wy-ok.mp3" || len(qqHits) != 0 || len(neHits) != 1 {
+		t.Fatalf("NetEase-only bestMatch routing mismatch: st=%+v err=%v neHits=%v qqHits=%v", st, err, neHits, qqHits)
+	}
+}
