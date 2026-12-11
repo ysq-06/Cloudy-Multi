@@ -2,6 +2,7 @@ package app
 
 import (
 	"netease-music-mygo/internal/download"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/multi"
@@ -40,6 +41,26 @@ func (a *app) syncQQQuality() {
 		level = "exhigh"
 	}
 	multiBridge.SetQQLevel(func() string { return level })
+}
+
+// syncCrossSourceFallback 同步跨源无版权自动换源开关。
+func (a *app) syncCrossSourceFallback() {
+	enabled := a.settings.CrossSourceFallback
+	multiBridge.SetCrossSourceFallback(func() bool { return enabled })
+}
+
+// bindMultiFallback 在自动切换音源播放时给用户温和提示。
+func (a *app) bindMultiFallback() {
+	multiBridge.SetOnFallback(func(_, to music.Source, _ netease.Track) {
+		msg := "已自动切换至网易云完整版"
+		if to == "qq" {
+			msg = "已自动切换至 QQ 音乐完整版"
+		}
+		a.post(func() {
+			a.toast = msg
+			a.redraw()
+		})
+	})
 }
 
 // searchSources 是搜索页提供的源选项，顺序就是分段控件的显示顺序。

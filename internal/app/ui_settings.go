@@ -973,6 +973,9 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				a.setQQQuality(options[i].level)
 			})
 		})
+		k.row("无版权自动换源", "当前源无版权或仅限试听时，自动用另一源同名完整版播放", func() {
+			k.toggle("cross-source-fallback", "无版权自动换源", &s.CrossSourceFallback, false, a.syncCrossSourceFallback)
+		})
 	})
 	k.group("声音", func() {
 		k.row("音量均衡", "按网易云测得的响度调整音量，让每首歌听起来一样响", func() {

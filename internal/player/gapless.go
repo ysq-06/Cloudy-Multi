@@ -262,14 +262,17 @@ var MoreWords func(t netease.Track) []lyrics.Line
 // wantsMoreWords reports whether lines of t are timed only by line, their
 // words running at one pace, and so worth looking for elsewhere.
 func wantsMoreWords(t netease.Track, lines []lyrics.Line) bool {
-	return MoreWords != nil && t.ID > 0 && t.ProgramID == 0 && len(lines) > 0 && !lyrics.IsPlain(lines) && !anyTimed(lines) && len(ownLyrics(t)) == 0
+	return MoreWords != nil && (t.ID > 0 || isQQTrack(t.ID)) && t.ProgramID == 0 && len(lines) > 0 && !lyrics.IsPlain(lines) && !anyTimed(lines) && len(ownLyrics(t)) == 0
 }
 
 // wantsFoundLyrics reports whether t, a song of the listener's cloud drive
-// with no lyrics on NetEase, neither in the catalog nor in the drive, is
-// worth looking for elsewhere by its name, artists and length.
+// or a QQ track with no lyrics yet, is worth looking for elsewhere by its
+// name, artists and length.
 func wantsFoundLyrics(t netease.Track, lines []lyrics.Line) bool {
-	return MoreWords != nil && t.ID > 0 && t.ProgramID == 0 && len(lines) == 0 && t.Privilege != nil && t.Privilege.Cs
+	if MoreWords == nil || t.ProgramID != 0 || len(lines) != 0 || len(ownLyrics(t)) != 0 {
+		return false
+	}
+	return isQQTrack(t.ID) || (t.ID > 0 && t.Privilege != nil && t.Privilege.Cs)
 }
 
 func anyTimed(lines []lyrics.Line) bool {

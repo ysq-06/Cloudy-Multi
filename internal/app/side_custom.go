@@ -183,6 +183,9 @@ func (a *app) sideList(c *ui.Context) {
 			a.myAlbumsSection(c)
 		}
 	}
+	if pls := multiBridge.LocalPlaylists(); len(pls) > 0 {
+		a.myPlaylists(c, "聚合歌单", pls, false, &a.localPlCollapsed)
+	}
 	search()
 }
 

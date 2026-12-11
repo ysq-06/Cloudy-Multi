@@ -205,10 +205,10 @@ type app struct {
 	navScroll  ui.ScrollState
 	scrolled   route // the page trackList and pageScroll are of
 
-	mineCollapsed, savedCollapsed bool
-	mineSidebar                   mineSidebar
-	albumsCollapsed               bool
-	mineView                      mineView // the search on the listener's page, and the kinds opened on it
+	mineCollapsed, savedCollapsed, localPlCollapsed bool
+	mineSidebar                                     mineSidebar
+	albumsCollapsed                                 bool
+	mineView                                        mineView // the search on the listener's page, and the kinds opened on it
 
 	query        string
 	searchBox    ui.Handle
@@ -558,6 +558,8 @@ func Run() error {
 		a.pl.Quality = func() string { return a.settings.Quality }
 		// QQ 的档位和网易云不是一回事，交给桥按源分流。
 		a.syncQQQuality()
+		a.syncCrossSourceFallback()
+		a.bindMultiFallback()
 		a.useMoreWords()
 		a.useOwnLyrics()
 		a.useMediaCover(false)

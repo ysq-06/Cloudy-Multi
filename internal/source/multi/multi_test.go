@@ -22,6 +22,8 @@ type fakeProvider struct {
 
 	streamErr     error
 	streamURL     string
+	streamFn      func(context.Context, music.Track, music.Quality) (*music.Stream, error)
+	searchFn      func(string) []music.Track
 	lastQuality   music.Quality
 	servedQuality music.Quality
 	lyrics        *music.Lyrics
@@ -29,13 +31,19 @@ type fakeProvider struct {
 
 func (f *fakeProvider) Name() music.Source { return f.name }
 
-func (f *fakeProvider) Search(context.Context, string, music.Kind, int) ([]music.Track, error) {
+func (f *fakeProvider) Search(_ context.Context, query string, _ music.Kind, _ int) ([]music.Track, error) {
 	f.calls++
+	if f.searchFn != nil {
+		return f.searchFn(query), f.err
+	}
 	return f.tracks, f.err
 }
 
-func (f *fakeProvider) Stream(_ context.Context, _ music.Track, q music.Quality) (*music.Stream, error) {
+func (f *fakeProvider) Stream(ctx context.Context, t music.Track, q music.Quality) (*music.Stream, error) {
 	f.lastQuality = q
+	if f.streamFn != nil {
+		return f.streamFn(ctx, t, q)
+	}
 	if f.streamErr != nil {
 		return nil, f.streamErr
 	}

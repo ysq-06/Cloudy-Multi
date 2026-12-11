@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -49,9 +50,12 @@ func (a *app) useMoreWords() {
 		defer cancel()
 		var artists []string
 		for _, ar := range t.Artists {
-			artists = append(artists, ar.Name)
+			name := strings.TrimSpace(strings.TrimSuffix(ar.Name, " · QQ"))
+			if name != "" {
+				artists = append(artists, name)
+			}
 		}
-		lines, _ := findMoreWords(ctx, wordlyrics.Song{ID: t.ID, Name: t.Name, Artists: artists, Length: t.Length()})
+		lines, _ := findMoreWords(ctx, wordlyrics.Song{ID: t.ID, Name: strings.TrimSpace(t.Name), Artists: artists, Length: t.Length()})
 		return lines
 	}
 }

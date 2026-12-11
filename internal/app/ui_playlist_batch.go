@@ -453,7 +453,7 @@ func (a *app) songsBar(c *ui.Context, tracks []netease.Track, liked bool, foregr
 	chosenN := len(a.chosenOf(tracks))
 	all := len(tracks) > 0 && chosenN == len(tracks)
 	pid := a.route.id
-	canRemove := a.batchActive(pid) && a.profile != nil && a.editable(pid) != nil
+	canRemove := a.batchActive(pid) && a.editable(pid) != nil && (a.profile != nil || multiBridge.IsLocalPlaylist(pid))
 	w, _ := c.Size()
 	page := w - a.sideWidth(w)
 	compact, narrow := canRemove && page < 960, canRemove && page < 740

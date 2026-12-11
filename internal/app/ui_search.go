@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/source/multi"
 )
 
 // searchResults and searchSuggest search NetEase; tests replace them.
@@ -89,11 +90,12 @@ func (a *app) moreResults(r route, d *searchData) {
 	}
 	d.page.loading, d.page.err = true, ""
 	offset := d.res.Len() - d.extra
+	sourceMode := a.settings.SearchSource
 	go func() {
 		res, err := searchResults(r.query, r.kind, searchLimit, offset)
 		n := res.Len()
 		var original int64
-		if err == nil && offset == 0 && r.kind == netease.SearchSongs {
+		if err == nil && offset == 0 && r.kind == netease.SearchSongs && sourceMode != multi.ModeQQ {
 			res.Songs, original = originalFirst(res.Songs)
 		}
 		a.post(func() {
@@ -124,7 +126,8 @@ func (a *app) moreResults(r route, d *searchData) {
 func originalFirst(songs []netease.Track) (_ []netease.Track, original int64) {
 	covers := map[int64]int{}
 	for _, tr := range songs {
-		if tr.Origin == nil || tr.Origin.ID == 0 {
+		// 跳过负数合成 ID（QQ 曲目）与无效 Origin ID，避免污染原唱投票或反查网易云接口。
+		if tr.ID <= 0 || tr.Origin == nil || tr.Origin.ID <= 0 {
 			continue
 		}
 		id := tr.Origin.ID
@@ -133,7 +136,7 @@ func originalFirst(songs []netease.Track) (_ []netease.Track, original int64) {
 			original = id
 		}
 	}
-	if original == 0 {
+	if original <= 0 {
 		return songs, 0
 	}
 	if i := slices.IndexFunc(songs, func(t netease.Track) bool { return t.ID == original }); i >= 0 {
@@ -143,7 +146,7 @@ func originalFirst(songs []netease.Track) (_ []netease.Track, original int64) {
 		return songs, original
 	}
 	found, err := trackDetails([]int64{original})
-	if err != nil || len(found) == 0 {
+	if err != nil || len(found) == 0 || found[0].ID <= 0 {
 		return songs, 0
 	}
 	return append(found[:1], songs...), original

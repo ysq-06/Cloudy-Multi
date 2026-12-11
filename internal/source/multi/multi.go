@@ -14,6 +14,7 @@ import (
 	"hash/fnv"
 	"maps"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ type Bridge struct {
 
 	mu               sync.RWMutex
 	tracks           map[int64]music.Track
+	neteaseTracks    map[int64]ncm.Track
 	playlists        map[int64]music.Playlist
 	searchCache      map[searchKey]cachedSearch
 	searchGeneration uint64
@@ -42,7 +44,10 @@ type Bridge struct {
 	// qqLevel 读界面的「QQ 音乐音质」，nil 时用 defaultQQLevel。
 	qqLevel func() string
 	// searchMode 决定搜索时问哪些源：all / netease / qq。
-	searchMode string
+	searchMode      string
+	fallbackEnabled func() bool
+	onFallback      func(from, to music.Source, tr ncm.Track)
+	localPlaylists  *localPlaylistStore
 }
 
 // SearchMode 是搜索页的源开关：聚合、只看网易云、只看 QQ。
@@ -84,12 +89,13 @@ func Default() *Bridge {
 // 第一个源被当作"主源"：其它类型的搜索（专辑、歌手等）只问它。
 func New(providers ...music.Provider) *Bridge {
 	return &Bridge{
-		providers:   providers,
-		tracks:      make(map[int64]music.Track),
-		playlists:   make(map[int64]music.Playlist),
-		searchCache: make(map[searchKey]cachedSearch),
-		countSlots:  make(chan struct{}, searchCountConcurrency),
-		searchMode:  ModeAll,
+		providers:     providers,
+		tracks:        make(map[int64]music.Track),
+		neteaseTracks: make(map[int64]ncm.Track),
+		playlists:     make(map[int64]music.Playlist),
+		searchCache:   make(map[searchKey]cachedSearch),
+		countSlots:    make(chan struct{}, searchCountConcurrency),
+		searchMode:    ModeAll,
 	}
 }
 
@@ -187,11 +193,25 @@ func copySearchResult(result ncm.SearchResult) ncm.SearchResult {
 }
 
 // Stream 取播放地址。登记过的曲目走它原来的源，其余交给网易云。
-// QQ 的常规路径只负责 MP3（含 SQ 验证失败时的回退）；SQ 走 SQStream 并由播放器校验。
+// 开启跨源兜底时，无版权/试听受限会自动尝试另一源同名完整曲目。
 func (b *Bridge) Stream(ctx context.Context, id int64, level string) (*ncm.Stream, error) {
+	return b.streamWithFallback(ctx, id, level)
+}
+
+func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm.Stream, error) {
 	t, ok := b.lookup(id)
 	if !ok {
-		return ncm.SongURLContext(ctx, id, level)
+		if p := b.providerOf("netease"); p != nil {
+			if _, realNetease := p.(*netease.Client); !realNetease {
+				mt := music.Track{Source: "netease", ID: strconv.FormatInt(id, 10)}
+				s, err := p.Stream(ctx, mt, qualityOf(level))
+				if err != nil {
+					return nil, mapErr(err)
+				}
+				return &ncm.Stream{URL: s.URL, Type: s.Format, Level: level}, nil
+			}
+		}
+		return nativeSongURL(ctx, id, level)
 	}
 	p := b.providerOf(t.Source)
 	if p == nil {
@@ -356,22 +376,31 @@ func (b *Bridge) Lyrics(id int64) (ncm.LyricTexts, error) {
 	}, nil
 }
 
-// 这两个做成变量，测试可以不碰网络。
+// 这几个做成变量，测试可以不碰网络。
 var (
-	nativeCharts   = ncm.Charts
-	nativePlaylist = ncm.PlaylistDetail
+	nativeCharts      = ncm.Charts
+	nativePlaylist    = ncm.PlaylistDetail
+	nativeSongURL     = ncm.SongURLContext
+	nativeSongDetails = ncm.SongDetails
 )
 
 // playlistTrackLimit 是一个歌单最多取多少首。Cloudy 自己也是取前若干首，
 // 超出的部分它同样拿不到。
 const playlistTrackLimit = 500
 
-// PlaylistDetail 打开一个歌单。QQ 的歌单走它自己的接口，
+// PlaylistDetail 打开一个歌单。本地聚合歌单与 QQ 的歌单走各自接口，
 // 其余交给网易云。
 func (b *Bridge) PlaylistDetail(id int64) (*ncm.Playlist, error) {
+	if pl, ok := b.localPlaylistDetail(id); ok {
+		return pl, nil
+	}
 	p, ok := b.playlist(id)
 	if !ok {
-		return nativePlaylist(id)
+		pl, err := nativePlaylist(id)
+		if err == nil && pl != nil {
+			b.RememberTracks(pl.Tracks...)
+		}
+		return pl, err
 	}
 	src := b.providerOf(p.Source)
 	ps, capable := src.(music.PlaylistSource)
@@ -490,7 +519,7 @@ func (b *Bridge) convert(t music.Track) ncm.Track {
 			album += " · " + strings.ToUpper(string(t.Source))
 		}
 	}
-	return ncm.Track{
+	nt := ncm.Track{
 		ID:       id,
 		Name:     t.Name,
 		Artists:  artists,
@@ -500,6 +529,42 @@ func (b *Bridge) convert(t music.Track) ncm.Track {
 		// 真播不了时 Stream 会返回 ErrUnavailable。
 		Fee: 0,
 	}
+	if t.Source == "netease" && id > 0 {
+		b.rememberNeteaseTrack(nt)
+	}
+	return nt
+}
+
+// RememberTracks caches NetEase track metadata so cross-source fallback and
+// songmatch can resolve tracks seen outside Bridge.SearchPage.
+func (b *Bridge) RememberTracks(tracks ...ncm.Track) {
+	for _, tr := range tracks {
+		if tr.ID > 0 {
+			b.rememberNeteaseTrack(tr)
+		}
+	}
+}
+
+func (b *Bridge) rememberNeteaseTrack(tr ncm.Track) {
+	if tr.ID <= 0 || strings.TrimSpace(tr.Name) == "" {
+		return
+	}
+	b.mu.Lock()
+	if b.neteaseTracks == nil {
+		b.neteaseTracks = make(map[int64]ncm.Track)
+	}
+	b.neteaseTracks[tr.ID] = tr
+	b.mu.Unlock()
+}
+
+func (b *Bridge) lookupNeteaseTrack(id int64) (ncm.Track, bool) {
+	if id <= 0 {
+		return ncm.Track{}, false
+	}
+	b.mu.RLock()
+	tr, ok := b.neteaseTracks[id]
+	b.mu.RUnlock()
+	return tr, ok
 }
 
 // idOf 给曲目一个稳定的 ID，并登记反向映射。
