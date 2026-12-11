@@ -392,20 +392,28 @@ type app struct {
 	sessionDue   bool        // a save of the session is due
 	resume       resumeState // where playlists were left (#145)
 
-	style         styleState   // the day's songs in the styles picked
-	deck          deckState    // the home page's calendar of the daily and style cards
-	week          weekState    // what 听歌周报 shows: its tab, and the past week picked
-	listen        listenState  // 听歌账本: every play, by week (listen_log.go)
-	hist          historyDaily // the past daily recommendations NetEase keeps
-	deckDrawer    bool         // the settings' drawer of what the calendar holds is open
-	deckSort      deckSort     // a page dragged to a new place in that drawer
-	deckSwap      deckSwap     // a page on its way between its lists there
-	sideDrawer    bool         // the settings' drawer of what the sidebar shows is open
-	sideSort      sideSort     // an item dragged to a new place in it
-	homeDrawer    bool         // the settings' drawer of the home page's sections is open
-	homeSort      sideSort     // a section dragged to a new place in it
-	queueAdding   bool         // the queue's drawer of playlists to add it to is open
-	radar         radarState   // NetEase's radars on the home page
+	style         styleState               // the day's songs in the styles picked
+	deck          deckState                // the home page's calendar of the daily and style cards
+	week          weekState                // what 听歌周报 shows: its tab, and the past week picked
+	listen        listenState              // 听歌账本: every play, by week (listen_log.go)
+	hist          historyDaily             // the past daily recommendations NetEase keeps
+	deckDrawer    bool                     // the settings' drawer of what the calendar holds is open
+	deckSort      deckSort                 // a page dragged to a new place in that drawer
+	deckSwap      deckSwap                 // a page on its way between its lists there
+	sideDrawer    bool                     // the settings' drawer of what the sidebar shows is open
+	sideSort      sideSort                 // an item dragged to a new place in it
+	sourceDrawer  bool                     // the settings' drawer of unified source priority order is open
+	sourceSort    sideSort                 // a source dragged to a new place in it
+	lxDraftName   string                   // manual LX entry draft name
+	lxDraftURL    string                   // manual LX entry draft URL
+	lxDraftKey    string                   // manual LX entry draft optional key
+	lxImportURL   string                   // online LX script/bundle import URL
+	lxImportBusy  bool                     // online LX import in flight
+	lxHealth      map[string]lxHealthState // per-LX connectivity check state
+	homeDrawer    bool                     // the settings' drawer of the home page's sections is open
+	homeSort      sideSort                 // a section dragged to a new place in it
+	queueAdding   bool                     // the queue's drawer of playlists to add it to is open
+	radar         radarState               // NetEase's radars on the home page
 	lyricDownload lyricDownloadState
 	progressAt    progressShown // what the taskbar button last showed of the song
 }
@@ -560,6 +568,7 @@ func Run() error {
 		a.syncQQQuality()
 		a.syncCrossSourceFallback()
 		a.syncLXSource()
+		a.startLXHealthMonitor()
 		a.bindMultiFallback()
 		a.useMoreWords()
 		a.useOwnLyrics()

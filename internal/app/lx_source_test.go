@@ -1,11 +1,19 @@
 package app
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"netease-music-mygo/internal/source/lx"
 )
 
-func TestLXSourceDefaultsAndImportScript(t *testing.T) {
+func TestLXSourceMultiImportReorderExportAndMigration(t *testing.T) {
 	def := defaultSettings()
 	if def.LXSourceEnabled {
 		t.Fatal("experimental LX source must be disabled by default")
@@ -15,26 +23,134 @@ func TestLXSourceDefaultsAndImportScript(t *testing.T) {
 	a.settings = def
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 
-	script := `/*!
- * @name 测试实验音源
- * @version 0.9.1
+	script1 := `/*!
+ * @name 洛雪甲
+ * @version 1.0.0
  */
-const API_URL = 'https://lx.test.invalid/api'
-const API_KEY = 'secret-demo-key'
+const API_URL = 'https://lx-a.test.invalid/api'
+const API_KEY = 'key-a'
 `
-	if err := a.importLXScriptContent(script); err != nil {
-		t.Fatalf("importLXScriptContent failed: %v", err)
+	script2 := `/*!
+ * @name 洛雪乙
+ * @version 2.0.0
+ */
+const API_URL = 'https://lx-b.test.invalid/api'
+`
+	imported, errs := a.importLXFilesContent([]lxFileInput{
+		{Name: "a.js", Content: script1},
+		{Name: "b.js", Content: script2},
+	})
+	if imported != 2 || len(errs) != 0 {
+		t.Fatalf("expected 2 imported without errors, got imported=%d errs=%v", imported, errs)
 	}
-	if !a.settings.LXSourceEnabled || a.settings.LXSourceURL != "https://lx.test.invalid/api" ||
-		a.settings.LXSourceKey != "secret-demo-key" || a.settings.LXSourceName != "测试实验音源 v0.9.1" {
-		t.Fatalf("unexpected LX settings after import: %+v", a.settings)
+	if len(a.settings.LXSources) != 2 || !a.settings.LXSourceEnabled {
+		t.Fatalf("unexpected LXSources after multi-import: %+v", a.settings.LXSources)
 	}
 
-	// Unparseable/obfuscated script should preserve previous valid URL and return error.
-	if err := a.importLXScriptContent("eval(function(p,a,c,k,e,d){return p}())"); err == nil {
-		t.Fatal("expected error for obfuscated script")
+	idA, idB := a.settings.LXSources[0].ID, a.settings.LXSources[1].ID
+	wantOrder := []string{idB, lx.SourceQQ, lx.SourceNetease, idA}
+	a.reorderSources(wantOrder)
+	if !slices.Equal(a.normalizedSourceOrder(), wantOrder) {
+		t.Fatalf("reordered list mismatch: got %v, want %v", a.normalizedSourceOrder(), wantOrder)
 	}
-	if a.settings.LXSourceURL != "https://lx.test.invalid/api" {
-		t.Fatalf("previous valid LXSourceURL was overwritten: %q", a.settings.LXSourceURL)
+
+	// Toggle one entry off and verify export + re-import into a fresh app preserves exact order and state.
+	a.toggleLXSource(idA, false)
+	exported, err := a.exportLXBundleBytes()
+	if err != nil {
+		t.Fatalf("exportLXBundleBytes failed: %v", err)
+	}
+
+	a2 := newTestApp()
+	a2.settings = defaultSettings()
+	a2.settings.path = filepath.Join(t.TempDir(), "settings2.json")
+	n2, errs2 := a2.importLXFilesContent([]lxFileInput{{Name: "bundle.json", Content: string(exported)}})
+	if n2 != 2 || len(errs2) != 0 {
+		t.Fatalf("bundle re-import failed: n=%d errs=%v", n2, errs2)
+	}
+	if !slices.Equal(a2.normalizedSourceOrder(), wantOrder) {
+		t.Fatalf("re-imported order mismatch: got %v, want %v", a2.normalizedSourceOrder(), wantOrder)
+	}
+	if a2.settings.LXSources[0].Enabled || !a2.settings.LXSources[1].Enabled {
+		t.Fatalf("re-imported enabled flags mismatch: %+v", a2.settings.LXSources)
+	}
+
+	// Remove one LX source and confirm order shrinks cleanly while keeping netease + qq.
+	a2.removeLXSource(idA)
+	if !slices.Equal(a2.normalizedSourceOrder(), []string{idB, lx.SourceQQ, lx.SourceNetease}) {
+		t.Fatalf("order after remove mismatch: %v", a2.normalizedSourceOrder())
+	}
+
+	// Legacy single-source settings migration.
+	a3 := newTestApp()
+	a3.settings = defaultSettings()
+	a3.settings.LXSourceName = "旧版单源"
+	a3.settings.LXSourceURL = "https://legacy.test.invalid"
+	a3.settings.LXSourceKey = "legacy-k"
+	a3.ensureLXSourcesMigrated()
+	if len(a3.settings.LXSources) != 1 || a3.settings.LXSources[0].BaseURL != "https://legacy.test.invalid" || a3.settings.LXSources[0].APIKey != "legacy-k" {
+		t.Fatalf("legacy migration failed: %+v", a3.settings.LXSources)
+	}
+}
+
+func TestLXOnlineImportAndHealthCheck(t *testing.T) {
+	oldPost := postLXUpdate
+	t.Cleanup(func() { postLXUpdate = oldPost })
+	posted := make(chan func(), 16)
+	postLXUpdate = func(_ *app, fn func()) { posted <- fn }
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "good.js"):
+			_, _ = w.Write([]byte("// @name 在线洛雪\nconst API_URL = '" + "http://" + r.Host + "/api/ok'\n"))
+		case strings.Contains(r.URL.Path, "/api/ok/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/186016.mp3"})
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	if a.settings.LXManualHealthCheck {
+		t.Fatal("periodic health check should be enabled (manual=false) by default")
+	}
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settings.LXMirrorURL = srv.URL + "/"
+	a.lxImportURL = "https://ghproxy.net/https://raw.githubusercontent.com/demo/good.js"
+	a.importLXFromURL()
+
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for online import")
+	}
+	if len(a.settings.LXSources) != 1 || a.settings.LXSources[0].Name != "在线洛雪" {
+		t.Fatalf("expected online LX source imported via mirror, got %+v toast=%q", a.settings.LXSources, a.toast)
+	}
+
+	// Add one broken source and run batch health check.
+	a.upsertLXEntry(lx.Entry{ID: "lx-bad", Name: "坏源", BaseURL: srv.URL + "/bad", Enabled: true})
+	a.checkAllLXHealth(false)
+	// 2 per-entry updates + 1 summary update = 3 posted callbacks.
+	for range 3 {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for health check callbacks")
+		}
+	}
+	goodID := a.settings.LXSources[0].ID
+	if !a.lxHealth[goodID].checked || !a.lxHealth[goodID].ok || a.lxHealth[goodID].resolvedURL == "" {
+		t.Fatalf("expected good LX source healthy with resolvedURL, got %+v", a.lxHealth[goodID])
+	}
+	if !a.lxHealth["lx-bad"].checked || a.lxHealth["lx-bad"].ok {
+		t.Fatalf("expected bad LX source unhealthy, got %+v", a.lxHealth["lx-bad"])
+	}
+	if a.toast != "畅通性检测完成：1/2 个可用" {
+		t.Fatalf("unexpected health summary toast: %q", a.toast)
 	}
 }

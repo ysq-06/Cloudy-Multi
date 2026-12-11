@@ -3,6 +3,7 @@ package multi
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -10,6 +11,16 @@ import (
 	ncm "netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/lx"
 )
+
+// SourcePolicy describes the unified source priority order (including
+// "netease", "qq", and LX entry IDs) together with enabled LX entries.
+type SourcePolicy struct {
+	Order        []string
+	LXEnabled    bool
+	LXSources    []lx.Entry
+	Unavailable  map[string]bool
+	ResolvedURLs map[string]string
+}
 
 // SetCrossSourceFallback lets the app control whether unplayable/trial tracks
 // quietly fall back to the opposite music source. Nil defaults to enabled.
@@ -27,19 +38,46 @@ func (b *Bridge) SetOnFallback(fn func(from, to music.Source, tr ncm.Track)) {
 	b.mu.Unlock()
 }
 
-// SetLXConfig registers a snapshot reader for the experimental LX custom source.
-func (b *Bridge) SetLXConfig(fn func() lx.Config) {
+// SetSourcePolicy registers a snapshot reader for unified source priority and
+// multi-LX configuration.
+func (b *Bridge) SetSourcePolicy(fn func() SourcePolicy) {
 	b.mu.Lock()
-	b.lxConfig = fn
+	b.sourcePolicy = fn
 	b.mu.Unlock()
 }
 
-func (b *Bridge) getLXConfig() lx.Config {
+// SetLXConfig registers a single-source LX config snapshot (compatibility helper).
+func (b *Bridge) SetLXConfig(fn func() lx.Config) {
+	if fn == nil {
+		b.SetSourcePolicy(nil)
+		return
+	}
+	b.SetSourcePolicy(func() SourcePolicy {
+		cfg := fn()
+		if strings.TrimSpace(cfg.BaseURL) == "" {
+			return SourcePolicy{LXEnabled: cfg.Enabled}
+		}
+		entry := lx.Entry{
+			ID:      "lx-default",
+			Name:    cfg.ScriptName,
+			BaseURL: cfg.BaseURL,
+			APIKey:  cfg.APIKey,
+			Enabled: true,
+		}
+		return SourcePolicy{
+			Order:     []string{lx.SourceNetease, lx.SourceQQ, entry.ID},
+			LXEnabled: cfg.Enabled,
+			LXSources: []lx.Entry{entry},
+		}
+	})
+}
+
+func (b *Bridge) getSourcePolicy() SourcePolicy {
 	b.mu.RLock()
-	fn := b.lxConfig
+	fn := b.sourcePolicy
 	b.mu.RUnlock()
 	if fn == nil {
-		return lx.Config{}
+		return SourcePolicy{}
 	}
 	return fn()
 }
@@ -77,24 +115,105 @@ func isFallbackEligible(err error) bool {
 }
 
 func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string) (*ncm.Stream, error) {
+	ownSrc := b.trackSource(id)
+	policy := b.getSourcePolicy()
+	order := lx.NormalizeSourceOrder(policy.Order, policy.LXSources)
+	ownIdx := slices.Index(order, string(ownSrc))
+
+	lxByID := make(map[string]lx.Entry, len(policy.LXSources))
+	for _, entry := range policy.LXSources {
+		if entry.ID != "" {
+			lxByID[entry.ID] = entry
+		}
+	}
+
+	tried := map[string]bool{string(ownSrc): true}
+	var cachedMeta ncm.Track
+	var cachedFrom music.Source
+	var metaResolved, metaOK bool
+	resolveMeta := func() (ncm.Track, music.Source, bool) {
+		if !metaResolved {
+			cachedMeta, cachedFrom, metaOK = b.trackForFallback(ctx, id)
+			metaResolved = true
+		}
+		return cachedMeta, cachedFrom, metaOK
+	}
+
+	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
+		if !policy.LXEnabled || !entry.Enabled || policy.Unavailable[entry.ID] {
+			return nil, false
+		}
+		baseURL := strings.TrimSpace(entry.BaseURL)
+		if resolved := strings.TrimSpace(policy.ResolvedURLs[entry.ID]); resolved != "" {
+			baseURL = resolved
+		}
+		if baseURL == "" {
+			return nil, false
+		}
+		tr, fromSrc, haveTrack := resolveMeta()
+		src, songID, meta, ok := b.lxTrackIdentity(id, tr, fromSrc, haveTrack)
+		if !ok {
+			return nil, false
+		}
+		res, lxErr := lx.New(lx.Config{
+			Enabled:    true,
+			BaseURL:    baseURL,
+			APIKey:     entry.APIKey,
+			ScriptName: entry.Name,
+		}).StreamURL(ctx, string(src), songID, b.levelFor(src, level))
+		if lxErr != nil || res == nil {
+			return nil, false
+		}
+		b.notifyFallback(src, "lx", meta)
+		return &ncm.Stream{URL: res.URL, Type: res.Format, Source: "lx", Level: res.Level}, true
+	}
+
+	// If the user dragged any enabled LX custom source ahead of the track's own
+	// official source, try those LX entries first.
+	if policy.LXEnabled && ownIdx > 0 {
+		for _, item := range order[:ownIdx] {
+			if entry, ok := lxByID[item]; ok {
+				tried[item] = true
+				if st, ok := tryLX(entry); ok {
+					return st, nil
+				}
+			}
+		}
+	}
+
 	st, err := b.streamDirect(ctx, id, level)
 	if err == nil || !isFallbackEligible(err) {
 		return st, err
 	}
-	tr, fromSrc, ok := b.trackForFallback(ctx, id)
-	if ok && b.isFallbackEnabled() {
-		if alt, found := b.FindAlternative(ctx, tr); found {
+
+	// Walk all remaining sources in the user's configured priority order.
+	for _, item := range order {
+		if tried[item] {
+			continue
+		}
+		tried[item] = true
+		switch item {
+		case lx.SourceNetease, lx.SourceQQ:
+			if !b.isFallbackEnabled() {
+				continue
+			}
+			tr, fromSrc, ok := resolveMeta()
+			if !ok {
+				continue
+			}
+			alt, found := b.FindAlternative(ctx, tr)
+			if !found || b.trackSource(alt.ID) != music.Source(item) {
+				continue
+			}
 			if altSt, altErr := b.streamDirect(ctx, alt.ID, level); altErr == nil {
-				b.notifyFallback(fromSrc, b.trackSource(alt.ID), tr)
+				b.notifyFallback(fromSrc, music.Source(item), tr)
 				return altSt, nil
 			}
-		}
-	}
-	if lxCfg := b.getLXConfig(); lxCfg.Enabled && strings.TrimSpace(lxCfg.BaseURL) != "" {
-		if src, songID, meta, resolved := b.lxTrackIdentity(id, tr, fromSrc, ok); resolved {
-			if res, lxErr := lx.New(lxCfg).StreamURL(ctx, string(src), songID, b.levelFor(src, level)); lxErr == nil && res != nil {
-				b.notifyFallback(src, "lx", meta)
-				return &ncm.Stream{URL: res.URL, Type: res.Format, Source: "lx", Level: res.Level}, nil
+		default:
+			if entry, ok := lxByID[item]; ok {
+				if st, ok := tryLX(entry); ok {
+					return st, nil
+				}
 			}
 		}
 	}

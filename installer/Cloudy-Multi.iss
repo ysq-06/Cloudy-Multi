@@ -1,10 +1,10 @@
-﻿; Cloudy Multi Inno Setup 打包脚本
+﻿; Cloudy Multi Inno Setup 打包脚本（简体中文）
 ; 说明：
-;   1. 固定 AppId 后，新版安装包会自动识别上次 Inno Setup 安装路径并覆盖升级。
-;   2. 同时兼容从早期 MSI 版（v1.4.35 等）平滑升级：自动探测旧安装位置并在安装前静默卸载旧 MSI 登记，
-;      避免「已安装的应用」里重复出现两条 Cloudy Multi。
-;   3. 用户配置、网易云/QQ 登录态与「聚合收藏」歌单保存在 %LOCALAPPDATA%\Cloudy-Installed，
-;      覆盖安装、卸载旧 MSI 或卸载新版均不会删除用户数据。
+;   1. 固定 AppId 后，新版安装包会自动识别上次 Inno Setup 安装路径。
+;   2. 支持「覆盖安装 / 全新安装」可选：
+;      - 检测到旧版时默认「覆盖安装」（保留 %LOCALAPPDATA%\Cloudy-Installed 全部配置、登录态与聚合歌单）；
+;      - 首次安装时默认「全新安装」；若选择「全新安装」且存在旧版，会先静默卸载旧版并清理旧配置再安装。
+;   3. 本脚本保持版本号为 1.01/261211。
 
 #define MyAppName "Cloudy Multi"
 #define MyAppVersion "1.01/261211"
@@ -40,9 +40,7 @@ SetupIconFile=Cloudy-Multi.ico
 UninstallDisplayIcon={app}\Cloudy-Multi.ico
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
-; 如本机 Inno Setup 安装了官方简体中文语言包，可取消下一行注释：
-; Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
@@ -60,6 +58,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  InstallModePage: TInputOptionWizardPage;
+  HasOldVersion: Boolean;
+
 function FindExistingInstallDirInRoot(const RootKey: Integer): String;
 var
   Names: TArrayOfString;
@@ -71,12 +73,19 @@ begin
     Exit;
   for I := 0 to GetArrayLength(Names) - 1 do
   begin
-    if Pos('B7F4E2A1-8C3D-4A9E-9F6B-5D2A1E8C4F30', Uppercase(Names[I])) > 0 then
-      Continue;
     SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Names[I];
     if RegQueryStringValue(RootKey, SubKey, 'DisplayName', DisplayName) and
        (Trim(DisplayName) = 'Cloudy Multi') then
     begin
+      if RegQueryStringValue(RootKey, SubKey, 'Inno Setup: App Path', InstLoc) then
+      begin
+        InstLoc := Trim(InstLoc);
+        if (InstLoc <> '') and DirExists(InstLoc) then
+        begin
+          Result := InstLoc;
+          Exit;
+        end;
+      end;
       if RegQueryStringValue(RootKey, SubKey, 'InstallLocation', InstLoc) then
       begin
         InstLoc := Trim(InstLoc);
@@ -99,6 +108,35 @@ begin
       end;
     end;
   end;
+end;
+
+function HasCloudyMultiUninstallInRoot(const RootKey: Integer): Boolean;
+var
+  Names: TArrayOfString;
+  I: Integer;
+  SubKey, DisplayName: String;
+begin
+  Result := False;
+  if not RegGetSubkeyNames(RootKey, 'Software\Microsoft\Windows\CurrentVersion\Uninstall', Names) then
+    Exit;
+  for I := 0 to GetArrayLength(Names) - 1 do
+  begin
+    SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Names[I];
+    if RegQueryStringValue(RootKey, SubKey, 'DisplayName', DisplayName) and
+       (Trim(DisplayName) = 'Cloudy Multi') then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function HasExistingCloudyMulti(): Boolean;
+begin
+  Result := HasCloudyMultiUninstallInRoot(HKCU) or
+            HasCloudyMultiUninstallInRoot(HKLM) or
+            FileExists(ExpandConstant('{localappdata}\Cloudy-Multi\Cloudy-Multi.exe')) or
+            FileExists(ExpandConstant('{localappdata}\Cloudy-Multi\Cloudy-multi.exe'));
 end;
 
 function GetDefaultInstallDir(Param: String): String;
@@ -136,11 +174,82 @@ begin
   end;
 end;
 
+procedure CleanupOldInnoInRoot(const RootKey: Integer);
+var
+  SubKey, UninstStr, ExePath: String;
+  ResultCode, QEnd: Integer;
+begin
+  SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7F4E2A1-8C3D-4A9E-9F6B-5D2A1E8C4F30}_is1';
+  if not RegQueryStringValue(RootKey, SubKey, 'UninstallString', UninstStr) then
+    Exit;
+  UninstStr := Trim(UninstStr);
+  if UninstStr = '' then
+    Exit;
+  if UninstStr[1] = '"' then
+  begin
+    Delete(UninstStr, 1, 1);
+    QEnd := Pos('"', UninstStr);
+    if QEnd > 0 then
+      ExePath := Copy(UninstStr, 1, QEnd - 1)
+    else
+      ExePath := UninstStr;
+  end
+  else
+  begin
+    ExePath := UninstStr;
+  end;
+  if FileExists(ExePath) then
+  begin
+    Exec(ExePath, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;
+
+procedure InitializeWizard;
+var
+  DescText: String;
+begin
+  HasOldVersion := HasExistingCloudyMulti();
+  if HasOldVersion then
+    DescText := '检测到当前电脑已安装 Cloudy Multi，默认选择「覆盖安装」以保留您的配置、登录态与聚合歌单。'
+  else
+    DescText := '未检测到旧版 Cloudy Multi，默认选择「全新安装」直接安装到本机。';
+
+  InstallModePage := CreateInputOptionPage(
+    wpWelcome,
+    '选择安装方式',
+    '请选择本次安装模式',
+    DescText,
+    True,
+    False
+  );
+  InstallModePage.Add('覆盖安装（保留旧版配置、登录态与聚合歌单）');
+  InstallModePage.Add('全新安装（若有旧版，先卸载旧版并清理旧配置后再安装；无旧版则直接安装）');
+
+  if HasOldVersion then
+    InstallModePage.SelectedValueIndex := 0
+  else
+    InstallModePage.SelectedValueIndex := 1;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
   begin
-    CleanupOldMsiInRoot(HKCU);
-    CleanupOldMsiInRoot(HKLM);
+    if InstallModePage.SelectedValueIndex = 1 then
+    begin
+      if HasOldVersion then
+      begin
+        CleanupOldMsiInRoot(HKCU);
+        CleanupOldMsiInRoot(HKLM);
+        CleanupOldInnoInRoot(HKCU);
+        CleanupOldInnoInRoot(HKLM);
+        DelTree(ExpandConstant('{localappdata}\Cloudy-Installed'), True, True, True);
+      end;
+    end
+    else
+    begin
+      CleanupOldMsiInRoot(HKCU);
+      CleanupOldMsiInRoot(HKLM);
+    end;
   end;
 end;

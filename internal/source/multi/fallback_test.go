@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,5 +141,116 @@ func TestStreamLXLastResortFallback(t *testing.T) {
 	b.SetLXConfig(func() lx.Config { return lx.Config{Enabled: false, BaseURL: srv.URL} })
 	if _, err := b.Stream(context.Background(), 66842, "exhigh"); !errors.Is(err, ncm.ErrUnavailable) || lxHits != 1 {
 		t.Fatalf("expected ErrUnavailable when lx disabled: err=%v lxHits=%d", err, lxHits)
+	}
+}
+
+func TestStreamOrderedMultiSourcePolicy(t *testing.T) {
+	var calls []string
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "lx-a")
+		if strings.Contains(r.URL.Path, "fail") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/a.mp3"})
+	}))
+	defer srvA.Close()
+
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "lx-b")
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/b.mp3"})
+	}))
+	defer srvB.Close()
+
+	ne := &fakeProvider{
+		name:      "netease",
+		tracks:    []music.Track{{Source: "netease", ID: "66842", Name: "十年", Artists: []string{"陈奕迅"}}},
+		streamErr: music.ErrNoPermission,
+	}
+	qqP := &fakeProvider{
+		name:      "qq",
+		tracks:    []music.Track{{Source: "qq", ID: "001qq10", Name: "十年", Artists: []string{"陈奕迅"}}},
+		streamErr: music.ErrNoPermission,
+	}
+
+	b := New(ne, qqP)
+	if _, err := b.SearchPage("十年", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []lx.Entry{
+		{ID: "lx-a", Name: "A", BaseURL: srvA.URL, Enabled: true},
+		{ID: "lx-b", Name: "B", BaseURL: srvB.URL, Enabled: true},
+	}
+
+	// Order: netease -> qq -> lx-b -> lx-a (B before A)
+	calls = nil
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:     []string{"netease", "qq", "lx-b", "lx-a"},
+			LXEnabled: true,
+			LXSources: entries,
+		}
+	})
+	st, err := b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "https://cdn.example/b.mp3" || len(calls) != 1 || calls[0] != "lx-b" {
+		t.Fatalf("expected lx-b first per order: st=%+v err=%v calls=%v", st, err, calls)
+	}
+
+	// Reorder: lx-a placed ahead of netease should win even if netease itself is playable.
+	ne.streamErr = nil
+	ne.streamURL = "http://cdn/ne-official.mp3"
+	calls = nil
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:     []string{"lx-a", "netease", "qq", "lx-b"},
+			LXEnabled: true,
+			LXSources: entries,
+		}
+	})
+	st, err = b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "https://cdn.example/a.mp3" || len(calls) != 1 || calls[0] != "lx-a" {
+		t.Fatalf("expected lx-a ahead of netease: st=%+v err=%v calls=%v", st, err, calls)
+	}
+
+	// Disable lx-a individually: skips lx-a and plays official netease.
+	entries[0].Enabled = false
+	calls = nil
+	st, err = b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "http://cdn/ne-official.mp3" || len(calls) != 0 {
+		t.Fatalf("expected disabled lx-a skipped for official netease: st=%+v err=%v calls=%v", st, err, calls)
+	}
+
+	// ErrNotSignedIn must never fall back even if lx-b is enabled after netease.
+	entries[0].Enabled = true
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:     []string{"netease", "qq", "lx-b"},
+			LXEnabled: true,
+			LXSources: entries,
+		}
+	})
+	ne.streamErr = music.ErrNeedLogin
+	calls = nil
+	if _, err := b.Stream(context.Background(), 66842, "exhigh"); !errors.Is(err, ncm.ErrNotSignedIn) || len(calls) != 0 {
+		t.Fatalf("expected ErrNotSignedIn preserved without lx calls: err=%v calls=%v", err, calls)
+	}
+
+	// Unavailable LX entry must be skipped completely without making any HTTP request,
+	// and ResolvedURLs overrides the failing default URL.
+	ne.streamErr = music.ErrNoPermission
+	calls = nil
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:        []string{"netease", "qq", "lx-a", "lx-b"},
+			LXEnabled:    true,
+			LXSources:    []lx.Entry{{ID: "lx-a", Name: "A", BaseURL: "http://127.0.0.1:1/dead", Enabled: true}, {ID: "lx-b", Name: "B", BaseURL: "http://127.0.0.1:1/dead-too", Enabled: true}},
+			Unavailable:  map[string]bool{"lx-a": true},
+			ResolvedURLs: map[string]string{"lx-b": srvB.URL},
+		}
+	})
+	st, err = b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "https://cdn.example/b.mp3" || len(calls) != 1 || calls[0] != "lx-b" {
+		t.Fatalf("expected unavailable lx-a skipped and resolved lx-b used: st=%+v err=%v calls=%v", st, err, calls)
 	}
 }

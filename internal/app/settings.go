@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/source/lx"
 )
 
 // settings are the listener's choices, kept in settings.json in the user
@@ -45,11 +46,16 @@ type settings struct {
 	SearchSource string `json:"searchSource,omitempty"`
 	// CrossSourceFallback 在某源无版权或仅限 30s 试听时自动切换另一源同名完整版。
 	CrossSourceFallback bool `json:"crossSourceFallback"`
-	// 洛雪自定义音源实验开关与配置（默认关闭，仅作官方源失败后的最后一级兜底）。
-	LXSourceEnabled bool   `json:"lxSourceEnabled,omitempty"`
-	LXSourceURL     string `json:"lxSourceURL,omitempty"`
-	LXSourceKey     string `json:"lxSourceKey,omitempty"`
-	LXSourceName    string `json:"lxSourceName,omitempty"`
+	// 洛雪自定义音源实验开关与多音源/统一排序配置（默认关闭）。
+	LXSourceEnabled     bool       `json:"lxSourceEnabled,omitempty"`
+	LXManualHealthCheck bool       `json:"lxManualHealthCheck,omitempty"`
+	LXMirrorURL         string     `json:"lxMirrorURL,omitempty"`
+	SourceOrder         []string   `json:"sourceOrder,omitempty"`
+	LXSources           []lx.Entry `json:"lxSources,omitempty"`
+	// 旧版单音源字段，仅用于向 LXSources 自动迁移。
+	LXSourceURL  string `json:"lxSourceURL,omitempty"`
+	LXSourceKey  string `json:"lxSourceKey,omitempty"`
+	LXSourceName string `json:"lxSourceName,omitempty"`
 	// Appearance is light, dark, or system to follow the system.
 	Appearance string `json:"appearance"`
 	// Font is the font of the app's text (uiFonts): empty for the default.

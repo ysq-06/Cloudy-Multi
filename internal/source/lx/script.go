@@ -17,7 +17,7 @@ type ParsedScript struct {
 }
 
 var (
-	metaTagRe      = regexp.MustCompile(`(?m)^\s*\*?\s*@(name|version|author)\s+(.+?)\s*$`)
+	metaTagRe      = regexp.MustCompile(`(?m)^\s*(?://|\*+)?\s*@(name|version|author)\s+(.+?)\s*$`)
 	namedURLRe     = regexp.MustCompile(`(?i)\b(?:API_URL|api_url|apiUrl|BASE_URL|base_url|baseUrl|URL)\b\s*[:=]\s*['"` + "`" + `](https?://[^'"` + "`" + `\s]+)['"` + "`" + `]`)
 	namedKeyRe     = regexp.MustCompile(`(?i)\b(?:API_KEY|api_key|apiKey|REQUEST_KEY|request_key|requestKey|X-Request-Key)\b\s*[:=]\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)
 	headerKeyRe    = regexp.MustCompile(`(?i)['"]X-Request-Key['"]\s*:\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)

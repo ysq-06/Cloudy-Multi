@@ -977,37 +977,72 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 			k.toggle("cross-source-fallback", "无版权自动换源", &s.CrossSourceFallback, false, a.syncCrossSourceFallback)
 		})
 	})
-	k.group("实验性音源（洛雪）", func() {
-		k.row("启用洛雪自定义音源（实验）", "仅作最后一级兜底：当网易云与 QQ 官方源都无法播放完整版时尝试", func() {
+	k.group("音源排序与洛雪音源", func() {
+		k.row("启用洛雪自定义音源（实验）", "开启后将按下方排序列表中的启停顺序参与取流或兜底", func() {
 			k.toggle("lx-source-enabled", "启用洛雪自定义音源（实验）", &s.LXSourceEnabled, false, a.syncLXSource)
 		})
-		k.sub("音源接口地址", "支持基址（自动拼接 /url/{源}/{id}/{音质}）或含 {source}/{id}/{quality} 模板", s.LXSourceEnabled, func() {
-			in := ui.TextInput(c.Key("lx-url"), &s.LXSourceURL).Placeholder("https://.../").Label("音源接口地址").FontSize(13).Width(240)
-			if in.Changed() {
-				a.syncLXSource()
+		k.row("手动连通性检测", "关闭时每 10 分钟自动检测已加入洛雪音源并自动跳过不可用音源；开启后仅在手动点击检测时执行", func() {
+			k.toggle("lx-manual-health", "手动连通性检测", &s.LXManualHealthCheck, false, nil)
+		})
+		k.row("导入与批量导出", fmt.Sprintf("已导入 %d 个洛雪音源；支持一次多选 .js 脚本、导入/导出含排序的 .json 配置或检测畅通性", len(s.LXSources)), func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if settingButton(c.Key("lx-import"), k.ink, "导入音源 (.js / .json)…", iconFolder, false, false).Clicked() {
+					a.chooseLXScripts()
+				}
+				if settingButton(c.Key("lx-export"), k.ink, "批量导出配置…", nil, len(s.LXSources) == 0, false).Clicked() {
+					a.exportLXSources()
+				}
+				if settingButton(c.Key("lx-health-all"), k.ink, "检测全部畅通性", nil, len(s.LXSources) == 0, false).Clicked() {
+					a.checkAllLXHealth(false)
+				}
+			})
+		})
+		k.row("在线导入音源", "支持直链或 https://ghproxy.net/ 开头的 GitHub 链接；无法访问时自动替换下方加速站点重试", func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("lx-online-url"), &a.lxImportURL).Placeholder("https://.../source.js 或 .json").Label("在线导入链接").FontSize(12.5).Width(240)
+				if in.Submitted() {
+					a.importLXFromURL()
+				}
+				label := "在线导入"
+				if a.lxImportBusy {
+					label = "导入中…"
+				}
+				if settingButton(c.Key("lx-online-btn"), k.ink, label, nil, a.lxImportBusy, false).Clicked() {
+					a.importLXFromURL()
+				}
+			})
+		})
+		mirrorLabels, mirrorValues, mirrorChosen := a.lxMirrorChoices()
+		k.row("GitHub 加速站点", "在线导入链接无法访问时，替换 ghproxy.net 等前缀依次重试", func() {
+			k.choose("lx-mirror", "GitHub 加速站点", mirrorChosen, mirrorLabels, func(i int) {
+				v := mirrorValues[i]
+				if v == "__custom__" {
+					if strings.TrimSpace(s.LXMirrorURL) == "" {
+						s.LXMirrorURL = "https://"
+					}
+				} else {
+					s.LXMirrorURL = v
+				}
 				a.settings.save()
-			}
-			if in.Submitted() {
-				a.syncLXSource()
+				a.redraw()
+			})
+		})
+		k.sub("自定义加速站点地址", "填写任意反代前缀（例如 https://gh.llkk.cc/）", mirrorChosen == "自定义", func() {
+			in := ui.TextInput(c.Key("lx-mirror-custom"), &s.LXMirrorURL).Placeholder("https://.../").Label("自定义加速站点").FontSize(12.5).Width(240)
+			if in.Changed() || in.Submitted() {
 				a.settings.save()
-				a.toast = "已保存洛雪接口地址"
 			}
 		})
-		k.sub("请求密钥（可选）", "部分洛雪接口需要 X-Request-Key 请求头，留空则不发送", s.LXSourceEnabled, func() {
-			in := ui.TextInput(c.Key("lx-key"), &s.LXSourceKey).Placeholder("可选").Label("请求密钥").Password().FontSize(13).Width(240)
-			if in.Changed() {
-				a.syncLXSource()
-				a.settings.save()
-			}
-		})
-		importDesc := "从明文 .js 脚本自动提取接口地址与密钥；高度混淆脚本请直接填写上方地址"
-		if s.LXSourceName != "" {
-			importDesc = "当前脚本：" + s.LXSourceName
-		}
-		k.sub("导入 .js 音源脚本", importDesc, s.LXSourceEnabled, func() {
-			if settingButton(c.Key("lx-import"), k.ink, "选择 .js 脚本…", iconFolder, false, false).Clicked() {
-				a.chooseLXScript()
-			}
+		a.sourceOrderSettings(k)
+		k.sub("手动添加 HTTP 音源", "填写名称、接口地址（支持 {source}/{id}/{quality} 模板）与可选请求密钥", s.LXSourceEnabled, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("lx-draft-name"), &a.lxDraftName).Placeholder("名称").Label("音源名称").FontSize(12.5).Width(96)
+				ui.TextInput(c.Key("lx-draft-url"), &a.lxDraftURL).Placeholder("https://.../").Label("音源接口地址").FontSize(12.5).Width(170)
+				ui.TextInput(c.Key("lx-draft-key"), &a.lxDraftKey).Placeholder("密钥(可选)").Label("请求密钥").Password().FontSize(12.5).Width(86)
+				if settingButton(c.Key("lx-add"), k.ink, "添加", iconPlus, false, false).Clicked() {
+					a.addManualLXSource()
+				}
+			})
 		})
 	})
 	k.group("声音", func() {

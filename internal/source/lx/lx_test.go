@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"netease-music-mygo/internal/music"
 )
@@ -120,5 +122,126 @@ const requestUrl = ` + "`https://api.example.org/v2/${source}/${musicInfo.songmi
 	obfuscated := `eval(function(p,a,c,k,e,d){return p}('0 1=2',3,3,'var|x|1'.split('|'),0,{}))`
 	if _, err := ParseScript(obfuscated); err == nil {
 		t.Fatal("expected error for obfuscated script without plain URL")
+	}
+}
+
+func TestNormalizeSourceOrderAndBundleRoundTrip(t *testing.T) {
+	entries := []Entry{
+		{ID: "lx-a", Name: "音源A", BaseURL: "https://a.example.com", APIKey: "k1", Enabled: true},
+		{ID: "lx-b", Name: "音源B", BaseURL: "https://b.example.com", Enabled: false},
+	}
+	order := NormalizeSourceOrder([]string{"lx-b", "qq", "stale-id", "qq"}, entries)
+	want := []string{"lx-b", "qq", "netease", "lx-a"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("NormalizeSourceOrder got %v, want %v", order, want)
+	}
+
+	raw, err := MarshalBundle(order, entries)
+	if err != nil {
+		t.Fatalf("MarshalBundle error: %v", err)
+	}
+	parsed, err := ParseBundle(raw)
+	if err != nil {
+		t.Fatalf("ParseBundle error: %v", err)
+	}
+	if !slices.Equal(parsed.SourceOrder, want) {
+		t.Fatalf("round-trip order got %v, want %v", parsed.SourceOrder, want)
+	}
+	if len(parsed.LXSources) != 2 || parsed.LXSources[0].APIKey != "k1" || parsed.LXSources[1].Enabled {
+		t.Fatalf("round-trip entries mismatch: %+v", parsed.LXSources)
+	}
+}
+
+func TestCandidateImportURLsAndFetchFallback(t *testing.T) {
+	raw := "https://ghproxy.net/https://raw.githubusercontent.com/demo/repo/main/src.js"
+	cands := CandidateImportURLs(raw, "https://custom.mirror.example")
+	if len(cands) < 3 {
+		t.Fatalf("expected expanded mirror candidates, got %v", cands)
+	}
+	if cands[0] != "https://custom.mirror.example/https://raw.githubusercontent.com/demo/repo/main/src.js" {
+		t.Fatalf("expected custom mirror first, got %q", cands[0])
+	}
+	if cands[1] != raw {
+		t.Fatalf("expected original URL second, got %q", cands[1])
+	}
+	if !slices.Contains(cands, "https://gh.llkk.cc/https://raw.githubusercontent.com/demo/repo/main/src.js") ||
+		!slices.Contains(cands, "https://gh-proxy.org/https://raw.githubusercontent.com/demo/repo/main/src.js") {
+		t.Fatalf("missing default mirrors in %v", cands)
+	}
+
+	// Non-GitHub URL stays direct.
+	if direct := CandidateImportURLs("https://example.com/lx.js", "https://custom.mirror.example"); !slices.Equal(direct, []string{"https://example.com/lx.js"}) {
+		t.Fatalf("unexpected direct candidates: %v", direct)
+	}
+
+	// FetchImportContent falls back from failing primary server to custom mirror.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("const API_URL = 'https://lx.ok.example'"))
+	}))
+	defer okSrv.Close()
+
+	oldMirrors := DefaultMirrors
+	DefaultMirrors = []string{failSrv.URL + "/", okSrv.URL + "/"}
+	t.Cleanup(func() { DefaultMirrors = oldMirrors })
+
+	body, used, err := FetchImportContent(context.Background(), failSrv.URL+"/https://raw.githubusercontent.com/a/b/c.js", "")
+	if err != nil {
+		t.Fatalf("FetchImportContent fallback failed: %v", err)
+	}
+	if !strings.Contains(body, "https://lx.ok.example") || !strings.HasPrefix(used, okSrv.URL) {
+		t.Fatalf("unexpected fetch result: body=%q used=%q", body, used)
+	}
+}
+
+func TestCheckHealth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/ok/") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/ok.mp3"})
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	good := CheckHealth(context.Background(), Entry{ID: "1", Name: "好源", BaseURL: srv.URL + "/ok/url/{source}/{id}/{quality}", Enabled: true})
+	if !good.OK || !strings.HasPrefix(good.Label, "畅通 ") || good.Latency < 0 {
+		t.Fatalf("expected healthy check, got %+v", good)
+	}
+
+	bad := CheckHealth(context.Background(), Entry{ID: "2", Name: "坏源", BaseURL: srv.URL + "/bad", APIKey: "secret-k", Enabled: true})
+	if bad.OK || bad.Label != "不可用" || strings.Contains(bad.Err, "secret-k") || bad.Latency < 0*time.Second {
+		t.Fatalf("expected failed redacted check, got %+v", bad)
+	}
+}
+
+func TestCheckHealthWithMirrors(t *testing.T) {
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/mirrored.mp3"})
+	}))
+	defer okSrv.Close()
+
+	oldMirrors := DefaultMirrors
+	DefaultMirrors = []string{failSrv.URL + "/", okSrv.URL + "/"}
+	t.Cleanup(func() { DefaultMirrors = oldMirrors })
+
+	entry := Entry{
+		ID:      "gh-1",
+		Name:    "镜像接口",
+		BaseURL: failSrv.URL + "/https://raw.githubusercontent.com/demo/lx/main/api",
+		Enabled: true,
+	}
+	res := CheckHealthWithMirrors(context.Background(), entry, "")
+	if !res.OK || !strings.HasPrefix(res.Label, "畅通(加速)") || !strings.HasPrefix(res.ResolvedURL, okSrv.URL) {
+		t.Fatalf("expected mirror-assisted health pass, got %+v", res)
 	}
 }

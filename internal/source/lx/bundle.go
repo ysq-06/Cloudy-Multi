@@ -1,0 +1,126 @@
+package lx
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	// SourceNetease and SourceQQ identify the two built-in official sources
+	// inside the unified priority order.
+	SourceNetease = "netease"
+	SourceQQ      = "qq"
+)
+
+// Entry describes one imported or manually configured LX custom source.
+type Entry struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"baseURL"`
+	APIKey  string `json:"apiKey,omitempty"`
+	Enabled bool   `json:"enabled"`
+}
+
+// ExportBundle is the portable JSON format used when batch exporting or
+// re-importing LX sources together with the unified source priority order.
+type ExportBundle struct {
+	Version     int      `json:"version"`
+	ExportedAt  string   `json:"exportedAt,omitempty"`
+	SourceOrder []string `json:"sourceOrder"`
+	LXSources   []Entry  `json:"lxSources"`
+}
+
+// NormalizeSourceOrder ensures order always contains "netease", "qq", and
+// every non-empty Entry ID without duplicates, preserving existing order.
+func NormalizeSourceOrder(order []string, entries []Entry) []string {
+	valid := map[string]bool{
+		SourceNetease: true,
+		SourceQQ:      true,
+	}
+	for _, e := range entries {
+		if id := strings.TrimSpace(e.ID); id != "" {
+			valid[id] = true
+		}
+	}
+
+	out := make([]string, 0, len(valid))
+	seen := make(map[string]bool, len(valid))
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || !valid[id] || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+
+	for _, id := range order {
+		add(id)
+	}
+	add(SourceNetease)
+	add(SourceQQ)
+	for _, e := range entries {
+		add(e.ID)
+	}
+	return out
+}
+
+// MarshalBundle encodes the unified source order and imported LX entries as
+// formatted JSON.
+func MarshalBundle(order []string, entries []Entry) ([]byte, error) {
+	cleaned := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		e.ID = strings.TrimSpace(e.ID)
+		e.Name = strings.TrimSpace(e.Name)
+		e.BaseURL = strings.TrimSpace(e.BaseURL)
+		e.APIKey = strings.TrimSpace(e.APIKey)
+		if e.ID == "" || e.BaseURL == "" {
+			continue
+		}
+		cleaned = append(cleaned, e)
+	}
+	bundle := ExportBundle{
+		Version:     1,
+		ExportedAt:  time.Now().Format(time.RFC3339),
+		SourceOrder: NormalizeSourceOrder(order, cleaned),
+		LXSources:   cleaned,
+	}
+	return json.MarshalIndent(bundle, "", "  ")
+}
+
+// ParseBundle decodes a batch-exported LX configuration JSON bundle.
+func ParseBundle(data []byte) (ExportBundle, error) {
+	var b ExportBundle
+	if err := json.Unmarshal(data, &b); err != nil {
+		return ExportBundle{}, fmt.Errorf("解析批量导出配置失败：%w", err)
+	}
+	if len(b.LXSources) == 0 {
+		return ExportBundle{}, errors.New("配置文件中没有有效的洛雪音源")
+	}
+	valid := make([]Entry, 0, len(b.LXSources))
+	for i, e := range b.LXSources {
+		e.ID = strings.TrimSpace(e.ID)
+		e.Name = strings.TrimSpace(e.Name)
+		e.BaseURL = strings.TrimSpace(e.BaseURL)
+		e.APIKey = strings.TrimSpace(e.APIKey)
+		if !strings.HasPrefix(e.BaseURL, "http://") && !strings.HasPrefix(e.BaseURL, "https://") {
+			continue
+		}
+		if e.ID == "" {
+			e.ID = fmt.Sprintf("lx-import-%d", i+1)
+		}
+		if e.Name == "" {
+			e.Name = e.ID
+		}
+		valid = append(valid, e)
+	}
+	if len(valid) == 0 {
+		return ExportBundle{}, errors.New("配置文件中没有有效的 HTTP(S) 洛雪音源")
+	}
+	b.LXSources = valid
+	b.SourceOrder = NormalizeSourceOrder(b.SourceOrder, valid)
+	return b, nil
+}
