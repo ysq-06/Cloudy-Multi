@@ -152,12 +152,12 @@ func SelectBestStreamWithMeta(ctx context.Context, candidates []Candidate, sourc
 		ctx = context.Background()
 	}
 	target := mapQuality(targetLevel)
-	p1Timeout := 3 * time.Second
-	p2Timeout := 2500 * time.Millisecond
+	p1Timeout := 2500 * time.Millisecond
+	p2Timeout := 2000 * time.Millisecond
 	for _, c := range candidates {
 		if strings.TrimSpace(c.Script) != "" {
-			p1Timeout = 8 * time.Second
-			p2Timeout = 6 * time.Second
+			p1Timeout = 3500 * time.Millisecond
+			p2Timeout = 2500 * time.Millisecond
 			break
 		}
 	}

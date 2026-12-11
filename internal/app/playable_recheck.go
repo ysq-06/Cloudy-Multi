@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"time"
 
 	"netease-music-mygo/internal/netease"
@@ -129,10 +130,39 @@ func (a *app) recheckQueue(force bool) {
 	a.recheckPlayable(append([]netease.Track(nil), queue...), nil)
 }
 
+// hasAlternatePlaybackSource reports whether cross-source fallback or at least
+// one healthy enabled LX custom source is configured so VIP/unplayable tracks
+// can resolve through alternate playback routing instead of being blocked upfront.
+func (a *app) hasAlternatePlaybackSource() bool {
+	if a.settings.CrossSourceFallback {
+		return true
+	}
+	if !a.settings.LXSourceEnabled {
+		return false
+	}
+	for _, e := range a.settings.LXSources {
+		if !e.Enabled {
+			continue
+		}
+		if strings.TrimSpace(e.Script) == "" && strings.TrimSpace(e.BaseURL) == "" {
+			continue
+		}
+		if st, ok := a.lxHealth[e.ID]; ok && st.checked && !st.ok {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // playGrey is a press on a song that looks unplayable, at i of tracks: it
 // may have become playable, the membership renewed, so NetEase is asked
 // first, and play runs if it has; otherwise a toast says why it does not.
 func (a *app) playGrey(tracks []netease.Track, i int, play func()) {
+	if a.hasAlternatePlaybackSource() {
+		play()
+		return
+	}
 	// Something chosen while NetEase answers takes its place. It takes the
 	// place of what still loads only if it plays.
 	req := playRequest{a.playGen, a.pl.Choice(), a.accountGen}

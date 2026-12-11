@@ -52,7 +52,7 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	execCtx, cancelExec := context.WithTimeout(ctx, 15*time.Second)
+	execCtx, cancelExec := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelExec()
 
 	tasks := make(chan func(), 256)
@@ -622,7 +622,7 @@ func startHTTPAsync(
 	opts map[string]any,
 	done func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string),
 ) context.CancelFunc {
-	timeout := 8 * time.Second
+	timeout := 4 * time.Second
 	if opts != nil {
 		if tv, ok := opts["timeout"]; ok {
 			switch n := tv.(type) {
@@ -640,8 +640,8 @@ func startHTTPAsync(
 	if timeout < 500*time.Millisecond {
 		timeout = 500 * time.Millisecond
 	}
-	if timeout > 12*time.Second {
-		timeout = 12 * time.Second
+	if timeout > 5*time.Second {
+		timeout = 5 * time.Second
 	}
 
 	reqCtx, cancel := context.WithTimeout(execCtx, timeout)

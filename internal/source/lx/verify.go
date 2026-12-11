@@ -21,7 +21,7 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
@@ -33,7 +33,7 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 
 	redirects := 0
 	client := &http.Client{
-		Timeout: 4 * time.Second,
+		Timeout: 2500 * time.Millisecond,
 		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 			redirects = len(via)
 			if redirects > 5 {

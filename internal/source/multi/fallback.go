@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"netease-music-mygo/internal/music"
 	ncm "netease-music-mygo/internal/netease"
@@ -176,14 +178,13 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	}
 
 	var (
-		altResolved bool
+		altOnce     sync.Once
 		altLXSrc    music.Source
 		altLXSongID string
 		altLXOK     bool
 	)
 	resolveAltLXIdentity := func(baseSrc music.Source, meta ncm.Track) (music.Source, string, bool) {
-		if !altResolved {
-			altResolved = true
+		altOnce.Do(func() {
 			if meta.Name != "" {
 				if alt, found := b.FindAlternative(ctx, meta); found {
 					altSrc, altSongID, _, ok := b.lxTrackIdentity(alt.ID, alt, b.trackSource(alt.ID), true)
@@ -194,8 +195,57 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 					}
 				}
 			}
-		}
+		})
 		return altLXSrc, altLXSongID, altLXOK
+	}
+
+	raceLXPlatforms := func(src music.Source, songID string, meta ncm.Track, query func(qCtx context.Context, s music.Source, id string) (*lx.StreamResult, error)) (*lx.StreamResult, error) {
+		raceCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		type raceRes struct {
+			res *lx.StreamResult
+			err error
+		}
+		ch := make(chan raceRes, 2)
+		primaryFailed := make(chan struct{})
+		go func() {
+			res, err := query(raceCtx, src, songID)
+			if err != nil || res == nil {
+				close(primaryFailed)
+			}
+			ch <- raceRes{res: res, err: err}
+		}()
+		go func() {
+			timer := time.NewTimer(150 * time.Millisecond)
+			select {
+			case <-raceCtx.Done():
+				timer.Stop()
+				ch <- raceRes{err: raceCtx.Err()}
+				return
+			case <-primaryFailed:
+				timer.Stop()
+			case <-timer.C:
+			}
+			altSrc, altSongID, ok := resolveAltLXIdentity(src, meta)
+			if !ok {
+				ch <- raceRes{err: music.ErrNotSupported}
+				return
+			}
+			res, err := query(raceCtx, altSrc, altSongID)
+			ch <- raceRes{res: res, err: err}
+		}()
+		var lastErr error
+		for range 2 {
+			r := <-ch
+			if r.err == nil && r.res != nil {
+				cancel()
+				return r.res, nil
+			}
+			if r.err != nil {
+				lastErr = r.err
+			}
+		}
+		return nil, lastErr
 	}
 
 	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
@@ -216,12 +266,9 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			ScriptName: cand.Name,
 			Script:     cand.Script,
 		})
-		res, lxErr := client.StreamURLWithMeta(ctx, string(src), songID, b.levelFor(src, level), lxMeta)
-		if lxErr != nil || res == nil {
-			if altSrc, altSongID, ok := resolveAltLXIdentity(src, meta); ok {
-				res, lxErr = client.StreamURLWithMeta(ctx, string(altSrc), altSongID, b.levelFor(altSrc, level), lxMeta)
-			}
-		}
+		res, lxErr := raceLXPlatforms(src, songID, meta, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
+			return client.StreamURLWithMeta(qCtx, string(s), sID, b.levelFor(s, level), lxMeta)
+		})
 		if lxErr != nil || res == nil {
 			return nil, false
 		}
@@ -245,12 +292,10 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			return nil, false
 		}
 		lxMeta := toLXMeta(meta)
-		res, _, lxErr := lx.SelectBestStreamWithMeta(ctx, cands, string(src), songID, b.levelFor(src, level), lxMeta)
-		if lxErr != nil || res == nil {
-			if altSrc, altSongID, ok := resolveAltLXIdentity(src, meta); ok {
-				res, _, lxErr = lx.SelectBestStreamWithMeta(ctx, cands, string(altSrc), altSongID, b.levelFor(altSrc, level), lxMeta)
-			}
-		}
+		res, lxErr := raceLXPlatforms(src, songID, meta, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
+			r, _, err := lx.SelectBestStreamWithMeta(qCtx, cands, string(s), sID, b.levelFor(s, level), lxMeta)
+			return r, err
+		})
 		if lxErr != nil || res == nil {
 			return nil, false
 		}

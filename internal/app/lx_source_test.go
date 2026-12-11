@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/lx"
 )
 
@@ -156,5 +157,23 @@ func TestLXOnlineImportAndHealthCheck(t *testing.T) {
 	}
 	if a.toast != "畅通性检测完成：1/2 个可用" {
 		t.Fatalf("unexpected health summary toast: %q", a.toast)
+	}
+}
+
+func TestPlayGreyAllowsVIPWhenLXEnabled(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.CrossSourceFallback = false
+	a.settings.LXSourceEnabled = true
+	a.settings.LXSources = []lx.Entry{{ID: "lx-1", Name: "可用源", BaseURL: "https://lx.test", Enabled: true}}
+	played := false
+	a.playGrey([]netease.Track{{ID: 1, Fee: 1}}, 0, func() { played = true })
+	if !played {
+		t.Fatal("expected playGrey to bypass VIP gate and play directly when enabled LX source exists")
+	}
+
+	a.lxHealth = map[string]lxHealthState{"lx-1": {checked: true, ok: false, label: "不可用"}}
+	if a.hasAlternatePlaybackSource() {
+		t.Fatal("expected hasAlternatePlaybackSource false when only LX source is unavailable")
 	}
 }

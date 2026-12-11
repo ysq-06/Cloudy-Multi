@@ -332,6 +332,7 @@ func TestStreamWithFallbackLXCrossPlatformID(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/tx-alt.mp3"})
 			return
 		}
+		time.Sleep(400 * time.Millisecond)
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
@@ -361,9 +362,14 @@ func TestStreamWithFallbackLXCrossPlatformID(t *testing.T) {
 				LXSources:          entries,
 			}
 		})
+		start := time.Now()
 		st, err := b.Stream(context.Background(), 66842, "exhigh")
+		elapsed := time.Since(start)
 		if err != nil || st.URL != "https://cdn.example/tx-alt.mp3" {
 			t.Fatalf("bestMatch=%v expected LX cross-platform tx/001qq10 fallback: st=%+v err=%v", bestMatch, st, err)
+		}
+		if elapsed > 300*time.Millisecond {
+			t.Fatalf("bestMatch=%v concurrent race took too long (%v), waited for slow primary wy", bestMatch, elapsed)
 		}
 	}
 }
