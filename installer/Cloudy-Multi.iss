@@ -61,6 +61,14 @@ var
   InstallModePage: TInputOptionWizardPage;
   HasOldVersion: Boolean;
 
+function IsCloudyMultiDisplayName(const Name: String): Boolean;
+var
+  S: String;
+begin
+  S := Trim(Name);
+  Result := (S = 'Cloudy Multi') or (Pos('Cloudy Multi ', S) = 1);
+end;
+
 function FindExistingInstallDirInRoot(const RootKey: Integer): String;
 var
   Names: TArrayOfString;
@@ -74,7 +82,7 @@ begin
   begin
     SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Names[I];
     if RegQueryStringValue(RootKey, SubKey, 'DisplayName', DisplayName) and
-       (Trim(DisplayName) = 'Cloudy Multi') then
+       IsCloudyMultiDisplayName(DisplayName) then
     begin
       if RegQueryStringValue(RootKey, SubKey, 'Inno Setup: App Path', InstLoc) then
       begin
@@ -122,7 +130,7 @@ begin
   begin
     SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Names[I];
     if RegQueryStringValue(RootKey, SubKey, 'DisplayName', DisplayName) and
-       (Trim(DisplayName) = 'Cloudy Multi') then
+       IsCloudyMultiDisplayName(DisplayName) then
     begin
       Result := True;
       Exit;
@@ -132,7 +140,9 @@ end;
 
 function HasExistingCloudyMulti(): Boolean;
 begin
-  Result := HasCloudyMultiUninstallInRoot(HKCU) or
+  Result := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7F4E2A1-8C3D-4A9E-9F6B-5D2A1E8C4F30}_is1') or
+            RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7F4E2A1-8C3D-4A9E-9F6B-5D2A1E8C4F30}_is1') or
+            HasCloudyMultiUninstallInRoot(HKCU) or
             HasCloudyMultiUninstallInRoot(HKLM) or
             FileExists(ExpandConstant('{localappdata}\Cloudy-Multi\Cloudy-Multi.exe')) or
             FileExists(ExpandConstant('{localappdata}\Cloudy-Multi\Cloudy-multi.exe'));
@@ -163,7 +173,7 @@ begin
     begin
       SubKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Names[I];
       if RegQueryStringValue(RootKey, SubKey, 'DisplayName', DisplayName) and
-         (Trim(DisplayName) = 'Cloudy Multi') and
+         IsCloudyMultiDisplayName(DisplayName) and
          RegQueryStringValue(RootKey, SubKey, 'UninstallString', UninstStr) and
          (Pos('MSIEXEC', Uppercase(UninstStr)) > 0) then
       begin
