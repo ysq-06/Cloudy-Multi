@@ -325,3 +325,45 @@ func TestStreamWithFallbackLXBestMatch(t *testing.T) {
 		t.Fatalf("expected best-match lx-flac selected: st=%+v err=%v", stBest, err)
 	}
 }
+
+func TestStreamWithFallbackLXCrossPlatformID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/url/tx/001qq10/") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/tx-alt.mp3"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	ne := &fakeProvider{
+		name:      "netease",
+		tracks:    []music.Track{{Source: "netease", ID: "66842", Name: "十年", Artists: []string{"陈奕迅"}, Duration: 205 * time.Second}},
+		streamErr: music.ErrNoPermission,
+	}
+	qqP := &fakeProvider{
+		name:      "qq",
+		tracks:    []music.Track{{Source: "qq", ID: "001qq10", Name: "十年", Artists: []string{"陈奕迅"}, Duration: 205 * time.Second}},
+		streamErr: music.ErrNoPermission,
+	}
+	b := New(ne, qqP)
+	if _, err := b.SearchPage("十年", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []lx.Entry{{ID: "lx-qq-only", Name: "QQOnly", BaseURL: srv.URL, Enabled: true}}
+	for _, bestMatch := range []bool{false, true} {
+		b.SetSourcePolicy(func() SourcePolicy {
+			return SourcePolicy{
+				Order:              []string{"netease", "qq", "lx-qq-only"},
+				LXEnabled:          true,
+				LXQualityBestMatch: bestMatch,
+				LXSources:          entries,
+			}
+		})
+		st, err := b.Stream(context.Background(), 66842, "exhigh")
+		if err != nil || st.URL != "https://cdn.example/tx-alt.mp3" {
+			t.Fatalf("bestMatch=%v expected LX cross-platform tx/001qq10 fallback: st=%+v err=%v", bestMatch, st, err)
+		}
+	}
+}

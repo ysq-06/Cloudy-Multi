@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -151,6 +152,15 @@ func SelectBestStreamWithMeta(ctx context.Context, candidates []Candidate, sourc
 		ctx = context.Background()
 	}
 	target := mapQuality(targetLevel)
+	p1Timeout := 3 * time.Second
+	p2Timeout := 2500 * time.Millisecond
+	for _, c := range candidates {
+		if strings.TrimSpace(c.Script) != "" {
+			p1Timeout = 8 * time.Second
+			p2Timeout = 6 * time.Second
+			break
+		}
+	}
 
 	allIndices := make([]int, len(candidates))
 	for i := range candidates {
@@ -181,7 +191,7 @@ func SelectBestStreamWithMeta(ctx context.Context, candidates []Candidate, sourc
 
 	// Phase 1: probe all candidates concurrently for the exact target quality.
 	p1Ctx, p1Cancel := context.WithCancel(ctx)
-	ch1 := probeConcurrent(p1Ctx, candidates, allIndices, source, songID, target, meta, 3*time.Second)
+	ch1 := probeConcurrent(p1Ctx, candidates, allIndices, source, songID, target, meta, p1Timeout)
 	for att := range ch1 {
 		if att.err == nil && att.res != nil {
 			if att.res.Quality == target {
@@ -223,7 +233,7 @@ func SelectBestStreamWithMeta(ctx context.Context, candidates []Candidate, sourc
 			return best, candidates[bestIdx], nil
 		}
 		p2Ctx, p2Cancel := context.WithCancel(ctx)
-		ch2 := probeConcurrent(p2Ctx, candidates, responsive, source, songID, q, meta, 2500*time.Millisecond)
+		ch2 := probeConcurrent(p2Ctx, candidates, responsive, source, songID, q, meta, p2Timeout)
 		matchedTier := false
 		for att := range ch2 {
 			if att.err == nil && att.res != nil {

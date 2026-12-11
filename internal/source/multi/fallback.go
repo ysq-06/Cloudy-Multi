@@ -175,6 +175,29 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		}
 	}
 
+	var (
+		altResolved bool
+		altLXSrc    music.Source
+		altLXSongID string
+		altLXOK     bool
+	)
+	resolveAltLXIdentity := func(baseSrc music.Source, meta ncm.Track) (music.Source, string, bool) {
+		if !altResolved {
+			altResolved = true
+			if meta.Name != "" {
+				if alt, found := b.FindAlternative(ctx, meta); found {
+					altSrc, altSongID, _, ok := b.lxTrackIdentity(alt.ID, alt, b.trackSource(alt.ID), true)
+					if ok && altSrc != baseSrc && altSongID != "" {
+						altLXSrc = altSrc
+						altLXSongID = altSongID
+						altLXOK = true
+					}
+				}
+			}
+		}
+		return altLXSrc, altLXSongID, altLXOK
+	}
+
 	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
 		cand, ok := eligibleLXCandidate(entry)
 		if !ok {
@@ -185,13 +208,20 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if !ok {
 			return nil, false
 		}
-		res, lxErr := lx.New(lx.Config{
+		lxMeta := toLXMeta(meta)
+		client := lx.New(lx.Config{
 			Enabled:    true,
 			BaseURL:    cand.BaseURL,
 			APIKey:     cand.APIKey,
 			ScriptName: cand.Name,
 			Script:     cand.Script,
-		}).StreamURLWithMeta(ctx, string(src), songID, b.levelFor(src, level), toLXMeta(meta))
+		})
+		res, lxErr := client.StreamURLWithMeta(ctx, string(src), songID, b.levelFor(src, level), lxMeta)
+		if lxErr != nil || res == nil {
+			if altSrc, altSongID, ok := resolveAltLXIdentity(src, meta); ok {
+				res, lxErr = client.StreamURLWithMeta(ctx, string(altSrc), altSongID, b.levelFor(altSrc, level), lxMeta)
+			}
+		}
 		if lxErr != nil || res == nil {
 			return nil, false
 		}
@@ -214,7 +244,13 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if !ok {
 			return nil, false
 		}
-		res, _, lxErr := lx.SelectBestStreamWithMeta(ctx, cands, string(src), songID, b.levelFor(src, level), toLXMeta(meta))
+		lxMeta := toLXMeta(meta)
+		res, _, lxErr := lx.SelectBestStreamWithMeta(ctx, cands, string(src), songID, b.levelFor(src, level), lxMeta)
+		if lxErr != nil || res == nil {
+			if altSrc, altSongID, ok := resolveAltLXIdentity(src, meta); ok {
+				res, _, lxErr = lx.SelectBestStreamWithMeta(ctx, cands, string(altSrc), altSongID, b.levelFor(altSrc, level), lxMeta)
+			}
+		}
 		if lxErr != nil || res == nil {
 			return nil, false
 		}
