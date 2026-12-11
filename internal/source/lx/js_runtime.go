@@ -159,18 +159,21 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 			handleJSReturn(vm, ret, finish)
 		}
 
-		if reqHandler != nil {
-			invokeRequest()
-		} else {
-			// Give async initialization up to 300ms to call lx.on(EVENT_NAMES.request, ...).
-			deadline := time.AfterFunc(300*time.Millisecond, func() {
-				post(invokeRequest)
+		var waitAsync func(attempts int)
+		waitAsync = func(attempts int) {
+			if reqHandler != nil || attempts >= 16 {
+				invokeRequest()
+				return
+			}
+			tm := time.AfterFunc(50*time.Millisecond, func() {
+				post(func() { waitAsync(attempts + 1) })
 			})
 			mu.Lock()
-			timers[nextTimerID] = deadline
+			timers[nextTimerID] = tm
 			nextTimerID++
 			mu.Unlock()
 		}
+		waitAsync(0)
 
 		for {
 			select {
@@ -480,12 +483,17 @@ func installJSGlobals(
 			"rawScript":   script,
 		},
 		"on": func(call goja.FunctionCall) goja.Value {
-			if call.Argument(0).String() == "request" {
+			p, res, rej := vm.NewPromise()
+			ev := call.Argument(0).String()
+			if ev == "request" {
 				if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
 					onRegisterRequest(fn)
 				}
+				_ = res(goja.Undefined())
+			} else {
+				_ = rej(vm.ToValue("The event is not supported: " + ev))
 			}
-			return goja.Undefined()
+			return vm.ToValue(p)
 		},
 		"send": func(call goja.FunctionCall) goja.Value {
 			p, res, _ := vm.NewPromise()
@@ -515,8 +523,9 @@ func installJSGlobals(
 						"statusCode":    status,
 						"statusMessage": statusMsg,
 						"headers":       hdrs,
+						"bytes":         len(rawStr),
 						"body":          bodyAny,
-						"raw":           rawStr,
+						"raw":           makeJSBuffer(vm, []byte(rawStr)),
 					}
 					_, _ = cb(goja.Undefined(), goja.Null(), vm.ToValue(respObj), vm.ToValue(bodyAny))
 				})
@@ -568,22 +577,35 @@ func installJSGlobals(
 			},
 			"zlib": map[string]any{
 				"deflate": func(call goja.FunctionCall) goja.Value {
+					p, resolve, reject := vm.NewPromise()
 					src := extractJSBytes(vm, call.Argument(0))
 					var out bytes.Buffer
 					zw := zlib.NewWriter(&out)
-					_, _ = zw.Write(src)
-					_ = zw.Close()
-					return makeJSBuffer(vm, out.Bytes())
+					if _, err := zw.Write(src); err != nil {
+						_ = reject(vm.ToValue(err.Error()))
+					} else if err := zw.Close(); err != nil {
+						_ = reject(vm.ToValue(err.Error()))
+					} else {
+						_ = resolve(makeJSBuffer(vm, out.Bytes()))
+					}
+					return vm.ToValue(p)
 				},
 				"inflate": func(call goja.FunctionCall) goja.Value {
+					p, resolve, reject := vm.NewPromise()
 					src := extractJSBytes(vm, call.Argument(0))
 					zr, err := zlib.NewReader(bytes.NewReader(src))
 					if err != nil {
-						return makeJSBuffer(vm, nil)
+						_ = reject(vm.ToValue(err.Error()))
+						return vm.ToValue(p)
 					}
 					defer zr.Close()
-					out, _ := io.ReadAll(io.LimitReader(zr, 4<<20))
-					return makeJSBuffer(vm, out)
+					out, err := io.ReadAll(io.LimitReader(zr, 4<<20))
+					if err != nil {
+						_ = reject(vm.ToValue(err.Error()))
+						return vm.ToValue(p)
+					}
+					_ = resolve(makeJSBuffer(vm, out))
+					return vm.ToValue(p)
 				},
 			},
 		},
@@ -660,6 +682,18 @@ func startHTTPAsync(
 					}
 				}
 			} else if f, ok := opts["form"]; ok && f != nil {
+				switch v := f.(type) {
+				case string:
+					bodyReader = strings.NewReader(v)
+				case map[string]any:
+					vals := url.Values{}
+					for fk, fv := range v {
+						vals.Set(fk, fmt.Sprint(fv))
+					}
+					bodyReader = strings.NewReader(vals.Encode())
+				}
+				contentType = "application/x-www-form-urlencoded"
+			} else if f, ok := opts["formData"]; ok && f != nil {
 				switch v := f.(type) {
 				case string:
 					bodyReader = strings.NewReader(v)

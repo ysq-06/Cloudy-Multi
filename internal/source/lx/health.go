@@ -31,35 +31,60 @@ func CheckHealthWithMirrors(ctx context.Context, entry Entry, customMirror strin
 	}
 	if strings.TrimSpace(entry.Script) != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
 		start := time.Now()
-		res, err := New(Config{
-			Enabled:    true,
-			ScriptName: entry.Name,
-			Script:     entry.Script,
-		}).StreamURLWithMeta(probeCtx, SourceNetease, "186016", "standard", TrackMeta{
-			Name:   "晴天",
-			Artist: "周杰伦",
-			Album:  "叶惠美",
-		})
-		elapsed := time.Since(start)
-		cancel()
-		if err == nil && res != nil && res.URL != "" {
-			ms := max(int64(1), elapsed.Milliseconds())
-			return HealthResult{
-				OK:      true,
-				Latency: elapsed,
-				Label:   fmt.Sprintf("畅通 %dms", ms),
+		meta := TrackMeta{Name: "晴天", Artist: "周杰伦", Album: "叶惠美"}
+		type probeRes struct {
+			plat string
+			res  *StreamResult
+			err  error
+		}
+		targets := []struct {
+			src   string
+			id    string
+			label string
+		}{
+			{SourceNetease, "186016", "网易"},
+			{SourceQQ, "0039MnYb0qxYhV", "QQ"},
+		}
+		ch := make(chan probeRes, len(targets))
+		for _, tg := range targets {
+			tg := tg
+			go func() {
+				res, err := New(Config{
+					Enabled:    true,
+					ScriptName: entry.Name,
+					Script:     entry.Script,
+				}).StreamURLWithMeta(probeCtx, tg.src, tg.id, "exhigh", meta)
+				ch <- probeRes{plat: tg.label, res: res, err: err}
+			}()
+		}
+		var lastErr string
+		for range targets {
+			r := <-ch
+			if r.err == nil && r.res != nil && r.res.URL != "" {
+				cancel()
+				elapsed := time.Since(start)
+				ms := max(int64(1), elapsed.Milliseconds())
+				return HealthResult{
+					OK:      true,
+					Latency: elapsed,
+					Label:   fmt.Sprintf("畅通(%s) %dms", r.plat, ms),
+				}
+			}
+			if r.err != nil {
+				lastErr = r.err.Error()
 			}
 		}
-		errMsg := "无返回地址"
-		if err != nil {
-			errMsg = err.Error()
+		elapsed := time.Since(start)
+		if lastErr == "" {
+			lastErr = "无返回地址"
 		}
 		return HealthResult{
 			OK:      false,
 			Latency: elapsed,
 			Label:   "不可用",
-			Err:     errMsg,
+			Err:     lastErr,
 		}
 	}
 	candidates := CandidateImportURLs(entry.BaseURL, customMirror)

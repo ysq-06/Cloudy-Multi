@@ -69,6 +69,11 @@ func ParseScript(content string) (ParsedScript, error) {
 	if m := namedURLRe.FindStringSubmatch(content); len(m) > 1 {
 		out.BaseURL = normalizeExtractedURL(m[1])
 	}
+	if out.BaseURL == "" && out.Name != "" && looksLikeJSScript(content) {
+		out.IsJSBridge = true
+		out.RawScript = content
+		return out, nil
+	}
 	if out.BaseURL == "" {
 		var fallback string
 		for _, m := range anyQuotedURLRe.FindAllStringSubmatch(content, -1) {
@@ -101,6 +106,13 @@ func ParseScript(content string) (ParsedScript, error) {
 		return out, errors.New("无法从脚本提取明文接口地址（该脚本可能经过混淆或仅支持完整 JS 运行时），请直接填写兼容接口地址")
 	}
 	return out, nil
+}
+
+func looksLikeJSScript(content string) bool {
+	return strings.Contains(content, "(function") ||
+		strings.Contains(content, "function(") ||
+		strings.Contains(content, "_0x") ||
+		strings.Contains(content, "=>")
 }
 
 func normalizeExtractedURL(raw string) string {

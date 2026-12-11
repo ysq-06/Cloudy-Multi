@@ -430,3 +430,55 @@ func TestVerifyStreamURL(t *testing.T) {
 		t.Fatalf("expected ogg verification pass, fmt=%q err=%v", fmtName, err)
 	}
 }
+
+func TestOfficialPreloadCompatDualHealthAndObfuscatedParse(t *testing.T) {
+	// 1. Obfuscated JS script with version.json must parse as IsJSBridge, not grab version.json.
+	obf := `/*!
+ * @name fish_music
+ * @version 1.9.0
+ */
+(function(_0xabc){ const u = 'https://m-api.ceseet.me/version.json'; })()`
+	parsed, err := ParseScript(obf)
+	if err != nil {
+		t.Fatalf("expected obfuscated JS to parse: %v", err)
+	}
+	if !parsed.IsJSBridge || parsed.BaseURL != "" || parsed.RawScript == "" {
+		t.Fatalf("expected obfuscated script routed to JS bridge, got %+v", parsed)
+	}
+
+	// 2. lx.on returns a Promise, resp.bytes / resp.raw Buffer exist, and CheckHealthWithMirrors passes when QQ succeeds even if NetEase fails.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("src") == "tx" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"url": "https://cdn.example/qq-ok.mp3"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	script := `/*!
+ * @name 仅QQ可用源
+ */
+const { EVENT_NAMES, request, on, utils } = globalThis.lx
+on(EVENT_NAMES.request, ({ source, action, info }) => {
+  return new Promise((resolve, reject) => {
+    request('` + srv.URL + `/?src=' + source, (err, resp, body) => {
+      if (err || !resp || resp.statusCode !== 200) return reject(new Error('fail'))
+      if (!resp.bytes || !resp.raw || !utils.buffer.bufToString(resp.raw, 'utf8')) {
+        return reject(new Error('missing resp.bytes or resp.raw'))
+      }
+      resolve(body.url)
+    })
+  })
+}).then(() => {})
+`
+	res := CheckHealthWithMirrors(context.Background(), Entry{
+		ID:      "lx-qq-only",
+		Name:    "仅QQ可用源",
+		Script:  script,
+		Enabled: true,
+	}, "")
+	if !res.OK || !strings.HasPrefix(res.Label, "畅通(QQ)") {
+		t.Fatalf("expected dual-platform health check pass via QQ, got %+v", res)
+	}
+}
