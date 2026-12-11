@@ -977,6 +977,39 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 			k.toggle("cross-source-fallback", "无版权自动换源", &s.CrossSourceFallback, false, a.syncCrossSourceFallback)
 		})
 	})
+	k.group("实验性音源（洛雪）", func() {
+		k.row("启用洛雪自定义音源（实验）", "仅作最后一级兜底：当网易云与 QQ 官方源都无法播放完整版时尝试", func() {
+			k.toggle("lx-source-enabled", "启用洛雪自定义音源（实验）", &s.LXSourceEnabled, false, a.syncLXSource)
+		})
+		k.sub("音源接口地址", "支持基址（自动拼接 /url/{源}/{id}/{音质}）或含 {source}/{id}/{quality} 模板", s.LXSourceEnabled, func() {
+			in := ui.TextInput(c.Key("lx-url"), &s.LXSourceURL).Placeholder("https://.../").Label("音源接口地址").FontSize(13).Width(240)
+			if in.Changed() {
+				a.syncLXSource()
+				a.settings.save()
+			}
+			if in.Submitted() {
+				a.syncLXSource()
+				a.settings.save()
+				a.toast = "已保存洛雪接口地址"
+			}
+		})
+		k.sub("请求密钥（可选）", "部分洛雪接口需要 X-Request-Key 请求头，留空则不发送", s.LXSourceEnabled, func() {
+			in := ui.TextInput(c.Key("lx-key"), &s.LXSourceKey).Placeholder("可选").Label("请求密钥").Password().FontSize(13).Width(240)
+			if in.Changed() {
+				a.syncLXSource()
+				a.settings.save()
+			}
+		})
+		importDesc := "从明文 .js 脚本自动提取接口地址与密钥；高度混淆脚本请直接填写上方地址"
+		if s.LXSourceName != "" {
+			importDesc = "当前脚本：" + s.LXSourceName
+		}
+		k.sub("导入 .js 音源脚本", importDesc, s.LXSourceEnabled, func() {
+			if settingButton(c.Key("lx-import"), k.ink, "选择 .js 脚本…", iconFolder, false, false).Clicked() {
+				a.chooseLXScript()
+			}
+		})
+	})
 	k.group("声音", func() {
 		k.row("音量均衡", "按网易云测得的响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })

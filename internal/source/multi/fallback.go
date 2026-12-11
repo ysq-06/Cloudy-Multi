@@ -3,9 +3,12 @@ package multi
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 
 	"netease-music-mygo/internal/music"
 	ncm "netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/source/lx"
 )
 
 // SetCrossSourceFallback lets the app control whether unplayable/trial tracks
@@ -22,6 +25,23 @@ func (b *Bridge) SetOnFallback(fn func(from, to music.Source, tr ncm.Track)) {
 	b.mu.Lock()
 	b.onFallback = fn
 	b.mu.Unlock()
+}
+
+// SetLXConfig registers a snapshot reader for the experimental LX custom source.
+func (b *Bridge) SetLXConfig(fn func() lx.Config) {
+	b.mu.Lock()
+	b.lxConfig = fn
+	b.mu.Unlock()
+}
+
+func (b *Bridge) getLXConfig() lx.Config {
+	b.mu.RLock()
+	fn := b.lxConfig
+	b.mu.RUnlock()
+	if fn == nil {
+		return lx.Config{}
+	}
+	return fn()
 }
 
 func (b *Bridge) isFallbackEnabled() bool {
@@ -58,24 +78,53 @@ func isFallbackEligible(err error) bool {
 
 func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string) (*ncm.Stream, error) {
 	st, err := b.streamDirect(ctx, id, level)
-	if err == nil || !b.isFallbackEnabled() || !isFallbackEligible(err) {
+	if err == nil || !isFallbackEligible(err) {
 		return st, err
 	}
 	tr, fromSrc, ok := b.trackForFallback(ctx, id)
-	if !ok {
-		return nil, err
+	if ok && b.isFallbackEnabled() {
+		if alt, found := b.FindAlternative(ctx, tr); found {
+			if altSt, altErr := b.streamDirect(ctx, alt.ID, level); altErr == nil {
+				b.notifyFallback(fromSrc, b.trackSource(alt.ID), tr)
+				return altSt, nil
+			}
+		}
 	}
-	alt, ok := b.FindAlternative(ctx, tr)
-	if !ok {
-		return nil, err
+	if lxCfg := b.getLXConfig(); lxCfg.Enabled && strings.TrimSpace(lxCfg.BaseURL) != "" {
+		if src, songID, meta, resolved := b.lxTrackIdentity(id, tr, fromSrc, ok); resolved {
+			if res, lxErr := lx.New(lxCfg).StreamURL(ctx, string(src), songID, b.levelFor(src, level)); lxErr == nil && res != nil {
+				b.notifyFallback(src, "lx", meta)
+				return &ncm.Stream{URL: res.URL, Type: res.Format, Source: "lx", Level: res.Level}, nil
+			}
+		}
 	}
-	altSt, altErr := b.streamDirect(ctx, alt.ID, level)
-	if altErr != nil {
-		return nil, err
+	return nil, err
+}
+
+func (b *Bridge) lxTrackIdentity(id int64, tr ncm.Track, fromSrc music.Source, haveTrack bool) (music.Source, string, ncm.Track, bool) {
+	if mt, ok := b.lookup(id); ok {
+		meta := tr
+		if !haveTrack {
+			meta = b.convert(mt)
+			meta.Album.Name = StripSourceSuffix(meta.Album.Name, mt.Source)
+		}
+		return mt.Source, mt.ID, meta, true
 	}
-	toSrc := b.trackSource(alt.ID)
-	b.notifyFallback(fromSrc, toSrc, tr)
-	return altSt, nil
+	if id > 0 {
+		meta := tr
+		if !haveTrack {
+			if cached, ok := b.lookupNeteaseTrack(id); ok {
+				meta = cached
+			} else {
+				meta = ncm.Track{ID: id}
+			}
+		}
+		if fromSrc == "" {
+			fromSrc = "netease"
+		}
+		return fromSrc, strconv.FormatInt(id, 10), meta, true
+	}
+	return "", "", ncm.Track{}, false
 }
 
 func (b *Bridge) trackForFallback(ctx context.Context, id int64) (ncm.Track, music.Source, bool) {

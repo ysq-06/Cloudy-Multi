@@ -53,8 +53,11 @@ func (a *app) syncCrossSourceFallback() {
 func (a *app) bindMultiFallback() {
 	multiBridge.SetOnFallback(func(_, to music.Source, _ netease.Track) {
 		msg := "已自动切换至网易云完整版"
-		if to == "qq" {
+		switch to {
+		case "qq":
 			msg = "已自动切换至 QQ 音乐完整版"
+		case "lx":
+			msg = "已通过洛雪实验音源播放"
 		}
 		a.post(func() {
 			a.toast = msg

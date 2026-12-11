@@ -1,0 +1,115 @@
+package lx
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+)
+
+// ParsedScript holds metadata and HTTP endpoint details extracted from a
+// plain LX Music (.js) custom source script.
+type ParsedScript struct {
+	Name    string
+	Version string
+	Author  string
+	BaseURL string
+	APIKey  string
+}
+
+var (
+	metaTagRe      = regexp.MustCompile(`(?m)^\s*\*?\s*@(name|version|author)\s+(.+?)\s*$`)
+	namedURLRe     = regexp.MustCompile(`(?i)\b(?:API_URL|api_url|apiUrl|BASE_URL|base_url|baseUrl|URL)\b\s*[:=]\s*['"` + "`" + `](https?://[^'"` + "`" + `\s]+)['"` + "`" + `]`)
+	namedKeyRe     = regexp.MustCompile(`(?i)\b(?:API_KEY|api_key|apiKey|REQUEST_KEY|request_key|requestKey|X-Request-Key)\b\s*[:=]\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)
+	headerKeyRe    = regexp.MustCompile(`(?i)['"]X-Request-Key['"]\s*:\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)
+	anyQuotedURLRe = regexp.MustCompile(`['"` + "`" + `](https?://[^'"` + "`" + `\s]+)['"` + "`" + `]`)
+	jsInterpRe     = regexp.MustCompile(`\$\{[^}]+\}`)
+)
+
+// ParseScript inspects a custom LX .js script and extracts its metadata,
+// plaintext HTTP(S) endpoint, and optional request key without running JS.
+func ParseScript(content string) (ParsedScript, error) {
+	var out ParsedScript
+	for _, m := range metaTagRe.FindAllStringSubmatch(content, -1) {
+		val := strings.TrimSpace(m[2])
+		switch m[1] {
+		case "name":
+			if out.Name == "" {
+				out.Name = val
+			}
+		case "version":
+			if out.Version == "" {
+				out.Version = val
+			}
+		case "author":
+			if out.Author == "" {
+				out.Author = val
+			}
+		}
+	}
+
+	if m := namedURLRe.FindStringSubmatch(content); len(m) > 1 {
+		out.BaseURL = normalizeExtractedURL(m[1])
+	}
+	if out.BaseURL == "" {
+		var fallback string
+		for _, m := range anyQuotedURLRe.FindAllStringSubmatch(content, -1) {
+			candidate := m[1]
+			lower := strings.ToLower(candidate)
+			if strings.Contains(lower, "github.com") || strings.Contains(lower, "lxmusic.toside.cn") {
+				continue
+			}
+			norm := normalizeExtractedURL(candidate)
+			if strings.Contains(lower, "/url") || strings.Contains(candidate, "${") {
+				out.BaseURL = norm
+				break
+			}
+			if fallback == "" {
+				fallback = norm
+			}
+		}
+		if out.BaseURL == "" {
+			out.BaseURL = fallback
+		}
+	}
+
+	if m := namedKeyRe.FindStringSubmatch(content); len(m) > 1 {
+		out.APIKey = strings.TrimSpace(m[1])
+	} else if m := headerKeyRe.FindStringSubmatch(content); len(m) > 1 {
+		out.APIKey = strings.TrimSpace(m[1])
+	}
+
+	if out.BaseURL == "" {
+		return out, errors.New("无法从脚本提取明文接口地址（该脚本可能经过混淆或仅支持完整 JS 运行时），请直接填写兼容接口地址")
+	}
+	return out, nil
+}
+
+func normalizeExtractedURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "${") {
+		replaced := jsInterpRe.ReplaceAllStringFunc(raw, func(tok string) string {
+			low := strings.ToLower(tok)
+			switch {
+			case strings.Contains(low, "source") || strings.Contains(low, "site"):
+				return "{source}"
+			case strings.Contains(low, "quality") || strings.Contains(low, "type"):
+				return "{quality}"
+			case strings.Contains(low, "id") || strings.Contains(low, "mid"):
+				return "{id}"
+			default:
+				return ""
+			}
+		})
+		if strings.Contains(replaced, "{id}") {
+			return strings.TrimRight(replaced, "/")
+		}
+		if idx := strings.Index(replaced, "/url/"); idx > 0 {
+			return strings.TrimRight(replaced[:idx], "/")
+		}
+		return strings.TrimRight(replaced, "/")
+	}
+	return strings.TrimRight(raw, "/")
+}

@@ -22,6 +22,7 @@ import (
 	"netease-music-mygo/internal/distprofile"
 	"netease-music-mygo/internal/music"
 	ncm "netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/source/netease"
 	"netease-music-mygo/internal/source/qq"
 )
@@ -47,6 +48,7 @@ type Bridge struct {
 	searchMode      string
 	fallbackEnabled func() bool
 	onFallback      func(from, to music.Source, tr ncm.Track)
+	lxConfig        func() lx.Config
 	localPlaylists  *localPlaylistStore
 }
 

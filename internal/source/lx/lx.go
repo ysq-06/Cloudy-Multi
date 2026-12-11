@@ -1,0 +1,210 @@
+// Package lx implements a lightweight pure-Go client for LX Music
+// (洛雪音乐) compatible custom audio source HTTP endpoints.
+package lx
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"netease-music-mygo/internal/music"
+)
+
+// Config configures the experimental LX custom source fallback.
+type Config struct {
+	Enabled    bool
+	BaseURL    string
+	APIKey     string
+	ScriptName string
+}
+
+// StreamResult describes a resolved playable stream URL from an LX endpoint.
+type StreamResult struct {
+	URL    string
+	Format string
+	Level  string
+}
+
+// Client queries an LX-compatible HTTP endpoint for stream URLs.
+type Client struct {
+	cfg  Config
+	http *http.Client
+}
+
+// New creates an LX custom source client.
+func New(cfg Config) *Client {
+	return &Client{
+		cfg:  cfg,
+		http: &http.Client{Timeout: 8 * time.Second},
+	}
+}
+
+// StreamURL resolves a stream URL for source ("netease" or "qq"), songID, and quality level.
+func (c *Client) StreamURL(ctx context.Context, source, songID, level string) (*StreamResult, error) {
+	if !c.cfg.Enabled {
+		return nil, music.ErrNotSupported
+	}
+	base := strings.TrimSpace(c.cfg.BaseURL)
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		return nil, errors.New("lx: 未配置有效的 HTTP(S) 接口地址")
+	}
+	lxSource, ok := mapSource(source)
+	if !ok {
+		return nil, music.ErrNotSupported
+	}
+	songID = strings.TrimSpace(songID)
+	if songID == "" {
+		return nil, music.ErrNoPermission
+	}
+	lxQuality := mapQuality(level)
+	reqURL := buildRequestURL(base, lxSource, songID, lxQuality)
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, c.redactErr(err)
+	}
+	req.Header.Set("User-Agent", "lx-music-request/2.0.0")
+	req.Header.Set("Accept", "application/json")
+	if key := strings.TrimSpace(c.cfg.APIKey); key != "" {
+		req.Header.Set("X-Request-Key", key)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, c.redactErr(err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, c.redactErr(err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, c.redactErr(fmt.Errorf("lx: HTTP %d", resp.StatusCode))
+	}
+
+	resolved, err := parseStreamResponse(body)
+	if err != nil {
+		return nil, c.redactErr(err)
+	}
+	format := inferFormat(resolved, lxQuality)
+	return &StreamResult{
+		URL:    resolved,
+		Format: format,
+		Level:  inferAppLevel(lxQuality, format),
+	}, nil
+}
+
+func (c *Client) redactErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if key := strings.TrimSpace(c.cfg.APIKey); key != "" {
+		msg = strings.ReplaceAll(msg, key, "***")
+	}
+	return errors.New(msg)
+}
+
+func mapSource(source string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "netease", "wy":
+		return "wy", true
+	case "qq", "tx":
+		return "tx", true
+	default:
+		return "", false
+	}
+}
+
+func mapQuality(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "standard", "128k":
+		return "128k"
+	case "lossless", "sq", "flac":
+		return "flac"
+	case "hires", "flac24bit":
+		return "flac24bit"
+	default:
+		return "320k"
+	}
+}
+
+func buildRequestURL(base, lxSource, songID, lxQuality string) string {
+	escapedID := url.PathEscape(songID)
+	if strings.Contains(base, "{source}") || strings.Contains(base, "{type}") ||
+		strings.Contains(base, "{id}") || strings.Contains(base, "{quality}") {
+		r := strings.NewReplacer(
+			"{source}", lxSource,
+			"{type}", lxSource,
+			"{id}", escapedID,
+			"{quality}", lxQuality,
+		)
+		return r.Replace(base)
+	}
+	return strings.TrimRight(base, "/") + "/url/" + lxSource + "/" + escapedID + "/" + lxQuality
+}
+
+func parseStreamResponse(body []byte) (string, error) {
+	var raw struct {
+		Code *int            `json:"code"`
+		Msg  string          `json:"msg"`
+		URL  string          `json:"url"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return "", fmt.Errorf("lx: 解析响应失败: %w", err)
+	}
+	if raw.Code != nil && *raw.Code != 0 && *raw.Code != 200 {
+		if raw.Msg != "" {
+			return "", fmt.Errorf("lx: 接口返回码 %d (%s)", *raw.Code, raw.Msg)
+		}
+		return "", fmt.Errorf("lx: 接口返回码 %d", *raw.Code)
+	}
+	streamURL := strings.TrimSpace(raw.URL)
+	if streamURL == "" && len(raw.Data) > 0 {
+		var str string
+		if json.Unmarshal(raw.Data, &str) == nil && strings.TrimSpace(str) != "" {
+			streamURL = strings.TrimSpace(str)
+		} else {
+			var obj struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(raw.Data, &obj) == nil {
+				streamURL = strings.TrimSpace(obj.URL)
+			}
+		}
+	}
+	if !strings.HasPrefix(streamURL, "http://") && !strings.HasPrefix(streamURL, "https://") {
+		return "", music.ErrNoPermission
+	}
+	return streamURL, nil
+}
+
+func inferFormat(streamURL, lxQuality string) string {
+	lower := strings.ToLower(streamURL)
+	if strings.Contains(lower, ".flac") || strings.Contains(lower, "type=flac") ||
+		strings.HasPrefix(lxQuality, "flac") && !strings.Contains(lower, ".mp3") {
+		return "flac"
+	}
+	return "mp3"
+}
+
+func inferAppLevel(lxQuality, format string) string {
+	if format == "flac" || strings.HasPrefix(lxQuality, "flac") {
+		return "lossless"
+	}
+	if lxQuality == "128k" {
+		return "standard"
+	}
+	return "exhigh"
+}

@@ -559,6 +559,7 @@ func Run() error {
 		// QQ 的档位和网易云不是一回事，交给桥按源分流。
 		a.syncQQQuality()
 		a.syncCrossSourceFallback()
+		a.syncLXSource()
 		a.bindMultiFallback()
 		a.useMoreWords()
 		a.useOwnLyrics()
