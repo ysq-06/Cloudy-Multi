@@ -94,6 +94,10 @@ const API_URL = 'https://lx-b.test.invalid/api'
 }
 
 func TestLXOnlineImportAndHealthCheck(t *testing.T) {
+	oldVerify := lx.VerifyStreamURL
+	lx.VerifyStreamURL = nil
+	t.Cleanup(func() { lx.VerifyStreamURL = oldVerify })
+
 	oldPost := postLXUpdate
 	t.Cleanup(func() { postLXUpdate = oldPost })
 	posted := make(chan func(), 16)

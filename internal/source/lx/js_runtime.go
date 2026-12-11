@@ -192,14 +192,7 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 	if !strings.HasPrefix(streamURL, "http://") && !strings.HasPrefix(streamURL, "https://") {
 		return nil, music.ErrNoPermission
 	}
-	actualQuality := inferActualQuality(streamURL, lxQuality)
-	format := inferFormat(streamURL, actualQuality)
-	return &StreamResult{
-		URL:     streamURL,
-		Format:  format,
-		Level:   inferAppLevel(actualQuality, format),
-		Quality: actualQuality,
-	}, nil
+	return finalizeStreamResult(ctx, streamURL, lxQuality)
 }
 
 func handleJSReturn(vm *goja.Runtime, ret goja.Value, finish func(string, error)) {

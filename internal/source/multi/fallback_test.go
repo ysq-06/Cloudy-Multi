@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,11 @@ import (
 	ncm "netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/lx"
 )
+
+func TestMain(m *testing.M) {
+	lx.VerifyStreamURL = nil
+	os.Exit(m.Run())
+}
 
 func TestStreamCrossSourceFallback(t *testing.T) {
 	ne := &fakeProvider{

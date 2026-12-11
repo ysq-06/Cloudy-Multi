@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,12 @@ import (
 
 	"netease-music-mygo/internal/music"
 )
+
+func TestMain(m *testing.M) {
+	// Disable live stream probing for offline tests returning mock cdn.example URLs.
+	VerifyStreamURL = nil
+	os.Exit(m.Run())
+}
 
 func TestClientStreamURLVariantsAndRedaction(t *testing.T) {
 	var gotPath, gotKey, gotUA string
@@ -376,5 +383,50 @@ send(EVENT_NAMES.inited, { status: true })
 	}
 	if res.URL != "https://cdn.example/qingtian.flac" || res.Format != "flac" || res.Level != "lossless" || res.Quality != "flac" {
 		t.Fatalf("unexpected JS stream result: %+v", res)
+	}
+}
+
+func TestVerifyStreamURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/521":
+			w.WriteHeader(521)
+		case "/html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html><body>error</body></html>"))
+		case "/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":404,"msg":"not found"}`))
+		case "/flac":
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(append([]byte("fLaC"), make([]byte, 32)...))
+		case "/mp3":
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(append([]byte("ID3\x04\x00"), make([]byte, 32)...))
+		case "/ogg":
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(append([]byte("OggS\x00"), make([]byte, 32)...))
+		}
+	}))
+	defer srv.Close()
+
+	if _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/521"); err == nil {
+		t.Fatal("expected HTTP 521 to fail stream verification")
+	}
+	if _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/html"); err == nil {
+		t.Fatal("expected HTML payload to fail stream verification")
+	}
+	if _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/json"); err == nil {
+		t.Fatal("expected JSON payload to fail stream verification")
+	}
+
+	if _, fmtName, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/flac"); err != nil || fmtName != "flac" {
+		t.Fatalf("expected flac verification pass, fmt=%q err=%v", fmtName, err)
+	}
+	if _, fmtName, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/mp3"); err != nil || fmtName != "mp3" {
+		t.Fatalf("expected mp3 verification pass, fmt=%q err=%v", fmtName, err)
+	}
+	if _, fmtName, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/ogg"); err != nil || fmtName != "ogg" {
+		t.Fatalf("expected ogg verification pass, fmt=%q err=%v", fmtName, err)
 	}
 }

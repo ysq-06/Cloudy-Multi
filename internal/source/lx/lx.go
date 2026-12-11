@@ -113,7 +113,40 @@ func (c *Client) StreamURLWithMeta(ctx context.Context, source, songID, level st
 	if err != nil {
 		return nil, c.redactErr(err)
 	}
-	actualQuality := inferActualQuality(resolved, lxQuality)
+	res, err := finalizeStreamResult(ctx, resolved, lxQuality)
+	if err != nil {
+		return nil, c.redactErr(err)
+	}
+	return res, nil
+}
+
+func finalizeStreamResult(ctx context.Context, resolved, requestedQuality string) (*StreamResult, error) {
+	if VerifyStreamURL != nil {
+		finalURL, detectedFmt, err := VerifyStreamURL(ctx, resolved)
+		if err != nil {
+			return nil, err
+		}
+		if finalURL != "" {
+			resolved = finalURL
+		}
+		actualQuality := inferActualQuality(resolved, requestedQuality)
+		format := inferFormat(resolved, actualQuality)
+		if detectedFmt != "" {
+			format = detectedFmt
+			if detectedFmt == "flac" && !strings.HasPrefix(actualQuality, "flac") {
+				actualQuality = "flac"
+			} else if detectedFmt != "flac" && strings.HasPrefix(actualQuality, "flac") {
+				actualQuality = "320k"
+			}
+		}
+		return &StreamResult{
+			URL:     resolved,
+			Format:  format,
+			Level:   inferAppLevel(actualQuality, format),
+			Quality: actualQuality,
+		}, nil
+	}
+	actualQuality := inferActualQuality(resolved, requestedQuality)
 	format := inferFormat(resolved, actualQuality)
 	return &StreamResult{
 		URL:     resolved,
