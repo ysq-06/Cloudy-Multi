@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"netease-music-mygo/internal/distprofile"
 )
 
 // songTypes are the files Cloudy opens, as mygo.json's fileAssociations
@@ -18,6 +19,9 @@ var songTypes = []struct{ ext, name string }{{"mp3", "MP3 音频"}, {"flac", "FL
 // installer registers, so that the two are one, of the identifier's letters,
 // digits and dots.
 func appProgID() string {
+	if distprofile.Installed() {
+		return distprofile.ID
+	}
 	return strings.Map(func(r rune) rune {
 		if r < 0x80 && (r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
 			return r

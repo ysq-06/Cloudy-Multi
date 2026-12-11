@@ -33,10 +33,10 @@ func TestSearchLiveMergesQQ(t *testing.T) {
 	if qq == 0 {
 		t.Fatal("合并结果里没有 QQ 曲目")
 	}
-	// 2+2：第 3、4 条应该是 QQ。
-	if len(r.Songs) >= 4 {
-		if r.Songs[2].ID >= 0 || r.Songs[3].ID >= 0 {
-			t.Errorf("第 3、4 条应是 QQ（2+2 交错），实际 %v %v", r.Songs[2].ID, r.Songs[3].ID)
+	// 每轮两源各一条；上游评论总数只决定轮内先后。
+	for i := 0; i < 2*min(qq, ne); i += 2 {
+		if (r.Songs[i].ID < 0) == (r.Songs[i+1].ID < 0) {
+			t.Errorf("第 %d 轮应各有一条 QQ 和网易云，实际 %v %v", i/2+1, r.Songs[i].ID, r.Songs[i+1].ID)
 		}
 	}
 }

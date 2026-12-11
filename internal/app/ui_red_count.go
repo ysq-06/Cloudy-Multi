@@ -10,10 +10,13 @@ import (
 
 var fetchRedCount = netease.SongRedCount
 
+const qqLikeCountUnavailable = "暂无数据"
+
 type redCountState struct {
 	value       netease.RedCount
 	known, busy bool
 	failed      bool
+	unavailable bool
 	at          time.Time
 }
 
@@ -26,7 +29,16 @@ func (a *app) redCountChanged(id int64) {
 
 // askRedCount shares the current song's count between the bar and playback
 // page. Ordinary list rows do not fetch counts.
-func (a *app) askRedCount(id int64) *redCountState {
+func (a *app) askRedCount(tr *netease.Track) *redCountState {
+	if multiBridge.IsQQTrack(tr.ID) {
+		// No verified QQ field counts people who like this song. Neither a
+		// comment's likes nor the song's saves answer that question.
+		return &redCountState{unavailable: true}
+	}
+	if tr.ID <= 0 || tr.ProgramID != 0 {
+		return nil
+	}
+	id := tr.ID
 	if a.redCounts == nil {
 		a.redCounts = map[int64]*redCountState{}
 	}
@@ -79,10 +91,13 @@ func (a *app) likeCountButton(c *ui.Context, tr *netease.Track, size float32, co
 func (a *app) countedHeart(c *ui.Context, tr *netease.Track, size float32, color ui.Color, showCount bool) ui.Element {
 	// A downloaded song, or a file found on NetEase, counts as NetEase's
 	// song does: its count is the song's.
-	if heartless(tr) || tr.ProgramID != 0 {
+	s := a.askRedCount(tr)
+	if s == nil {
 		return a.likeButton(c, tr, size, color)
 	}
-	s := a.askRedCount(tr.ID)
+	if s.unavailable {
+		return unavailableHeart(c, size, color, showCount)
+	}
 	red := a.heartRed()
 	shade := color
 	if a.isLiked(tr) {
@@ -107,6 +122,30 @@ func (a *app) countedHeart(c *ui.Context, tr *netease.Track, size float32, color
 				label = count(s.value.Count)
 			}
 			notchCount(c.Key("red-count"), label, size, shade).Label(fmt.Sprintf("%d 人喜欢", s.value.Count))
+		}
+	})
+	return wrap
+}
+
+// unavailableHeart preserves a passive like-count area for QQ, not a
+// button that would mutate a NetEase account.
+func unavailableHeart(c *ui.Context, size float32, color ui.Color, showCount bool) ui.Element {
+	width := countSlot(size, showCount)
+	if showCount {
+		width = max(width, 8+size*countNotchX+4*countFont(size)+2)
+	}
+	wrap := ui.Box(c).Width(width).Height(size + 16).AlignItems(ui.Start).
+		Label("喜欢数：" + qqLikeCountUnavailable).Tooltip("喜欢数：" + qqLikeCountUnavailable)
+	wrap.Children(func() {
+		icon := iconHeart
+		if showCount {
+			icon = iconHeartNotch
+		}
+		ui.Box(c).Size(size+16, size+16).Center().Children(func() {
+			ui.Icon(c, icon).Size(size, size).TextColor(color.Alpha(0.65))
+		})
+		if showCount {
+			notchCount(c.Key("red-count"), qqLikeCountUnavailable, size, color)
 		}
 	})
 	return wrap

@@ -11,6 +11,8 @@ import (
 type qqLoginState struct {
 	running   bool      // 正在等浏览器里完成登录
 	uin       string    // 已登录的 QQ 号，空表示未登录
+	expired   bool      // 登录专用浏览器给出的音乐凭据到期时间已过
+	gen       uint64    // 避免旧登录回调覆盖退出或后续登录
 	err       string    // 上一次登录的失败原因
 	checkedAt time.Time // 上次读盘的时间，见 refreshQQLogin
 }
@@ -25,8 +27,13 @@ func (a *app) refreshQQLogin() {
 	if a.qqLogin.running || time.Since(a.qqLogin.checkedAt) < time.Second {
 		return
 	}
-	a.qqLogin.uin = qq.UIN(qq.LoadCookie())
+	a.qqLogin.observe(qq.LoadSession(), time.Now())
 	a.qqLogin.checkedAt = time.Now()
+}
+
+func (s *qqLoginState) observe(session qq.Session, now time.Time) {
+	s.uin = qq.UIN(session.Cookie)
+	s.expired = s.uin != "" && session.Expired(now)
 }
 
 // startQQLogin 打开浏览器让用户走官方登录，后台轮询登录态。
@@ -39,30 +46,37 @@ func (a *app) startQQLogin() {
 		return
 	}
 	a.qqLogin.running, a.qqLogin.err = true, ""
+	a.qqLogin.gen++
+	gen := a.qqLogin.gen
 	a.qqLogin.checkedAt = time.Time{}
 	a.redraw()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), qqLoginTimeout)
 		defer cancel()
-		cookie, err := qq.LoginWithBrowser(ctx, qqLoginTimeout)
+		old := qq.LoadSession()
+		session, err := qq.LoginSessionWithBrowser(ctx, qqLoginTimeout, old.Cookie)
 
 		a.post(func() {
+			if gen != a.qqLogin.gen {
+				return
+			}
 			a.qqLogin.running = false
 			if err != nil {
 				a.qqLogin.err = qqLoginMessage(err)
 				a.redraw()
 				return
 			}
-			if err := qq.SaveCookie(cookie); err != nil {
+			if err := qq.SaveSession(session); err != nil {
 				a.qqLogin.err = "登录态保存失败：" + err.Error()
 				a.redraw()
 				return
 			}
 			// 换掉源里的 cookie，下一次搜索就用新身份，不用重启。
-			multiBridge.SetQQCookie(cookie)
-			a.qqLogin.uin = qq.UIN(cookie)
-			a.toast = "QQ 音乐已登录"
+			multiBridge.SetQQSession(session)
+			a.resetQQComments()
+			a.qqLogin.observe(session, time.Now())
+			a.toast = "已保存 QQ 音乐登录凭据"
 			a.redraw()
 		})
 	}()
@@ -90,7 +104,11 @@ func (a *app) signOutQQ() {
 		return
 	}
 	multiBridge.SetQQCookie("")
+	a.resetQQComments()
+	a.qqLogin.gen++
+	a.qqLogin.running = false
 	a.qqLogin.uin, a.qqLogin.err = "", ""
+	a.qqLogin.expired = false
 	a.qqLogin.checkedAt = time.Time{}
 	a.toast = "已退出 QQ 音乐"
 	a.redraw()

@@ -22,6 +22,10 @@ type Suggestions struct {
 
 // SearchSuggest returns what a search for query may be after.
 func SearchSuggest(query string) (Suggestions, error) {
+	return SearchSuggestContext(context.Background(), query)
+}
+
+func SearchSuggestContext(ctx context.Context, query string) (Suggestions, error) {
 	var res struct {
 		Result struct {
 			Songs   []legacyTrack `json:"songs"`
@@ -34,7 +38,7 @@ func SearchSuggest(query string) (Suggestions, error) {
 			Order     []string   `json:"order"`
 		} `json:"result"`
 	}
-	if err := get("/api/search/suggest/web", url.Values{"s": {query}}, &res); err != nil {
+	if err := getContext(ctx, "/api/search/suggest/web", url.Values{"s": {query}}, &res); err != nil {
 		return Suggestions{}, err
 	}
 	r := res.Result
@@ -51,7 +55,7 @@ func SearchSuggest(query string) (Suggestions, error) {
 		// The web suggestions can have songs and albums but miss their artist.
 		// A short search for the same query can find the artist without
 		// holding up the other suggestions for a full request timeout.
-		ctx, cancel := context.WithTimeout(context.Background(), suggestArtistTimeout)
+		ctx, cancel := context.WithTimeout(ctx, suggestArtistTimeout)
 		defer cancel()
 		page, err := searchPageContext(ctx, query, SearchArtists, 3, 0)
 		if err == nil {

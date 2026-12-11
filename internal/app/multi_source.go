@@ -23,8 +23,23 @@ func init() {
 	fetchPlaylist = multiBridge.PlaylistDetail
 	chartsOf = multiBridge.Charts
 	player.SetSourceResolvers(multiBridge.Stream, multiBridge.Lyrics)
+	player.IsQQTrack = multiBridge.IsQQTrack
+	player.QQLevel = multiBridge.QQLevel
+	if qqSQEnabled() {
+		player.ResolveSQStream = multiBridge.SQStream
+	}
+	downloadLyricsOf = multiBridge.Lyrics
 	// 下载也走桥：否则 QQ 曲目会用负数 ID 去问网易云，必定失败。
 	download.SetSourceResolver(multiBridge.Stream)
+}
+
+// syncQQQuality 传递设置快照，后台取流不直接读取界面状态。
+func (a *app) syncQQQuality() {
+	level := a.settings.QQQuality
+	if level == player.QualitySQ && !qqSQEnabled() {
+		level = "exhigh"
+	}
+	multiBridge.SetQQLevel(func() string { return level })
 }
 
 // searchSources 是搜索页提供的源选项，顺序就是分段控件的显示顺序。
@@ -40,6 +55,9 @@ var searchSources = []struct {
 
 // setSearchSource 应用搜索源的选择并存盘。
 func (a *app) setSearchSource(value string) {
+	if a.settings.SearchSource != value {
+		a.dismissSuggestions()
+	}
 	a.settings.SearchSource = value
 	a.settings.save()
 	multiBridge.SetSearchMode(value)

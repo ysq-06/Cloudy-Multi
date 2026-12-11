@@ -453,11 +453,9 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	c, ink := k.c, k.ink
 	line := ink.line.Alpha(0.75)
-	// Under its name only a caution, or anything while searching, where it
-	// may be what was found. How things stand is its value, at its end
-	// (keep); what it is, said as the pointer rests on its name.
-	said := r.desc != "" && (r.warn || k.searching)
-	state := r.keep && r.desc != "" && !said
+	// Account status can be long. Stack it beneath the title so neither
+	// the text nor the buttons squeeze the title into a vertical column.
+	said := r.desc != "" && (r.keep || r.warn || k.searching)
 	row := k.rowOpening(r.opens)
 	row.Padding(4, 12, 4, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).
 		Draw(func(p *ui.Painter, b ui.Rect) {
@@ -470,13 +468,16 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					label := ui.Text(c, r.label).FontSize(14).Shrink(1).MinWidth(0)
+					if r.keep {
+						label.SingleLine()
+					}
 					if r.sub {
 						label.TextColor(ink.muted)
 					}
 					// Said as the pointer rests on its name, not anywhere on
 					// the row; its ⓘ's words too, which has no ⓘ any more.
 					tip := r.tip
-					if r.desc != "" && !said && !state {
+					if r.desc != "" && !said {
 						tip = strings.TrimSpace(r.desc + "\n" + r.tip)
 					}
 					if tip != "" {
@@ -496,12 +497,11 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 					ui.Text(c, r.desc).FontSize(12).TextColor(color).LineHeight(1.4)
 				}
 			})
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-				if state {
-					ui.Text(c, r.desc).FontSize(14).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.desc)
-				}
-				control()
-			})
+			actions := ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0)
+			if r.keep {
+				actions.Shrink(0)
+			}
+			actions.Children(control)
 		})
 }
 
@@ -865,6 +865,20 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 				func() {
 					ui.PrimaryButton(c.Key("qq-waiting"), "等待登录…").Disabled(true).Opacity(0.6)
 				})
+		case a.qqLogin.expired:
+			desc := "保存的 QQ 音乐登录凭据已到期，请在浏览器中重新登录"
+			if a.qqLogin.err != "" {
+				desc = a.qqLogin.err
+			}
+			k.stateRow("登录已过期", desc, func() {
+				if ui.PrimaryButton(c.Key("qq-login"), "重新登录").Clicked() {
+					a.startQQLogin()
+				}
+				if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {
+					a.growFrom("sign-out", b, 14)
+					a.signOutQQ()
+				}
+			})
 		case a.qqLogin.uin == "":
 			desc := "登录后可以搜索并播放 QQ 音乐的曲目；不登录也能用，但 QQ 的结果会被服务端限流"
 			if a.qqLogin.err != "" {
@@ -881,8 +895,11 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 				ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 						ui.Text(c, "QQ "+uin).FontSize(16).FontWeight(700).SingleLine()
-						ui.Text(c, "已登录 QQ 音乐").FontSize(12.5).TextColor(ink.muted)
+						ui.Text(c, "已保存 QQ 登录凭据（未验证服务端状态）").FontSize(12.5).TextColor(ink.muted)
 					})
+					if ui.Button(c.Key("qq-relogin"), "重新登录").Clicked() {
+						a.startQQLogin()
+					}
 					if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {
 						a.growFrom("sign-out", b, 14)
 						a.signOutQQ()
@@ -941,22 +958,19 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				a.setQuality(qualityLevels[i].level)
 			})
 		})
-		// QQ 最高只到 320k：无损是 .mflac 加密容器，本项目不碰。
-		// 共用一个「无损」设置会让 QQ 静默降级还看不出来，所以单独一档。
-		k.rowOf(settingRow{label: "QQ 音乐音质", desc: "只影响 QQ 音乐的曲目，最高 320k（需要绿钻）",
-			tip: "QQ 音乐的无损是加密格式，本程序不解析，所以最高到 320k；没有绿钻时会自动退到 128k"}, func() {
-			labels := []string{"标准（128k）", "高（320k）"}
-			chosen := labels[1]
-			if s.QQQuality == "standard" {
-				chosen = labels[0]
+		k.rowOf(settingRow{label: "QQ 音乐音质", desc: "只影响 QQ 音乐曲目；播放页显示实际音质",
+			tip: "SQ 实验仅在当前 QQ 曲目能以未加密 FLAC 播放时生效"}, func() {
+			options := qqQualityOptions()
+			labels := make([]string, 0, len(options))
+			chosen := ""
+			for _, q := range options {
+				labels = append(labels, q.label)
+				if q.level == a.qqChosenQuality() {
+					chosen = q.label
+				}
 			}
 			k.choose("qqquality", "QQ 音乐音质", chosen, labels, func(i int) {
-				if i == 0 {
-					s.QQQuality = "standard"
-				} else {
-					s.QQQuality = "exhigh"
-				}
-				a.changed()
+				a.setQQQuality(options[i].level)
 			})
 		})
 	})

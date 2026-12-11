@@ -257,6 +257,9 @@ func (a *app) songContext(el ui.Element, tr *netease.Track, pid int64) {
 // drive streams as uploaded whatever their membership, so nothing of it is
 // locked or tagged (#253).
 func (a *app) qualityAction(tr *netease.Track) menuAction {
+	if tr != nil && multiBridge.IsQQTrack(tr.ID) {
+		return a.qqQualityAction()
+	}
 	cloud := tr != nil && tr.Privilege != nil && tr.Privilege.Cs
 	var levels []menuAction
 	note := ""
@@ -272,6 +275,39 @@ func (a *app) qualityAction(tr *netease.Track) menuAction {
 		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQuality(q.level) }})
 	}
 	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: [][]menuAction{levels}}
+}
+
+func (a *app) qqQualityAction() menuAction {
+	note := ""
+	var levels []menuAction
+	current := a.qqChosenQuality()
+	for _, q := range qqQualityOptions() {
+		on := current == q.level
+		if on {
+			note = q.label
+		}
+		levels = append(levels, menuAction{label: q.label, checked: on, do: func() { a.setQQQuality(q.level) }})
+	}
+	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: [][]menuAction{levels}}
+}
+
+func (a *app) setQQQuality(level string) {
+	if level == player.QualitySQ {
+		a.tryQQSQ()
+		return
+	}
+	if a.pl != nil {
+		a.pl.CancelSQ()
+	}
+	if level == a.settings.QQQuality {
+		return
+	}
+	a.settings.QQQuality = level
+	a.syncQQQuality()
+	a.changed()
+	if a.pl != nil {
+		a.pl.QQQualityChanged()
+	}
 }
 
 // qualityShort is a level's label without what is in brackets: 极高 for

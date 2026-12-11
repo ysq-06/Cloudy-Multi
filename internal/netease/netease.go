@@ -573,6 +573,8 @@ type Stream struct {
 	Type string `json:"type"`
 	// Level is the level served, which may be below the one asked for.
 	Level string `json:"level"`
+	// Source 标记外部音乐源；留空时沿用网易云和本地流的显示逻辑。
+	Source string `json:"source,omitempty"`
 	// Gain is how many dB to change the track by to sound as loud as
 	// others, and Peak its loudest sample, 1 at full scale, or 0 if
 	// unknown.
@@ -861,6 +863,7 @@ func LyricsWithRoman(id int64) (LyricTexts, error) {
 // marked with the size wanted (LocalSize), which the cover cache makes it
 // down to: a song's embedded cover is often thousands of pixels, decoded
 // whole for a row's 40 (the local music stuttered, a viewer, 1.3.1).
+// QQ cover URLs already select the image variant in the path.
 func Sized(pic string, n int) string {
 	if pic == "" {
 		return ""
@@ -870,6 +873,12 @@ func Sized(pic string, n int) string {
 			return fmt.Sprintf("%s%s%d", pic, localSizeMark, n)
 		}
 		return pic
+	}
+	if u, err := url.Parse(pic); err == nil {
+		switch strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) {
+		case "y.qq.com", "y.gtimg.cn":
+			return pic
+		}
 	}
 	pic = strings.Replace(pic, "http://", "https://", 1)
 	return fmt.Sprintf("%s?param=%dy%d", pic, n, n)

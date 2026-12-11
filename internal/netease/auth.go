@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"netease-music-mygo/internal/distprofile"
 )
 
 // The listener's session is NetEase's login cookie, MUSIC_U, which every
@@ -33,12 +34,26 @@ var useSessionFile = func() bool {
 	return mygo.IsDev() || preferSessionFile()
 }
 
-// sessionSecrets is the keychain; tests swap it.
-var sessionSecrets interface {
+// The installed build uses a separate credential store service, with no
+// lookup or migration from the normal Cloudy service. Tests swap the stores.
+type secretStore interface {
 	Get(key string) ([]byte, error)
 	Set(key string, value []byte) error
 	Delete(key string) error
-} = mygo.Secrets
+}
+
+var sessionSecrets secretStore = mygo.Secrets
+var installedSessionSecrets secretStore = mygo.Secrets.Service(distprofile.ID)
+
+func activeSessionSecrets() secretStore {
+	if distprofile.Installed() {
+		return installedSessionSecrets
+	}
+	if useSessionFile() {
+		return nil
+	}
+	return sessionSecrets
+}
 
 // userDataDir is where the session file goes; tests swap it.
 var userDataDir = func() (string, error) { return mygo.App.Path(mygo.PathUserData) }
@@ -46,6 +61,9 @@ var userDataDir = func() (string, error) { return mygo.App.Path(mygo.PathUserDat
 const sessionSecret = "netease-session"
 
 func sessionFile() (string, error) {
+	if distprofile.Installed() {
+		return distprofile.Path("app", "session")
+	}
 	dir, err := userDataDir()
 	if err != nil {
 		return "", err
@@ -58,8 +76,8 @@ func sessionFile() (string, error) {
 func noKeychain(err error) bool { return errors.Is(err, errors.ErrUnsupported) }
 
 func readSession() ([]byte, error) {
-	if !useSessionFile() {
-		b, err := sessionSecrets.Get(sessionSecret)
+	if store := activeSessionSecrets(); store != nil {
+		b, err := store.Get(sessionSecret)
 		if !noKeychain(err) {
 			return b, err
 		}
@@ -72,8 +90,8 @@ func readSession() ([]byte, error) {
 }
 
 func writeSession(b []byte) error {
-	if !useSessionFile() {
-		err := sessionSecrets.Set(sessionSecret, b)
+	if store := activeSessionSecrets(); store != nil {
+		err := store.Set(sessionSecret, b)
 		if !noKeychain(err) {
 			return err
 		}
@@ -89,7 +107,7 @@ func writeSession(b []byte) error {
 }
 
 func deleteSession() {
-	if !useSessionFile() && !noKeychain(sessionSecrets.Delete(sessionSecret)) {
+	if store := activeSessionSecrets(); store != nil && !noKeychain(store.Delete(sessionSecret)) {
 		return
 	}
 	if path, err := sessionFile(); err == nil {

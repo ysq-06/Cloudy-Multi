@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image/png"
@@ -208,7 +209,7 @@ func TestSearchSongSuggestionChoice(t *testing.T) {
 			tt.Frame()
 			// Finish the debounce without the network; show one suggestion.
 			a.dismissSuggestions()
-			a.suggestions = suggestState{query: query, items: suggestionList(netease.Suggestions{
+			a.suggestions = suggestState{query: query, mode: suggestionMode(a.settings.SearchSource), items: suggestionList(netease.Suggestions{
 				Songs: []netease.Track{{ID: 8, Name: song}},
 			})}
 			settle(tt)
@@ -356,10 +357,14 @@ func TestSearchTabOrder(t *testing.T) {
 // its page, remembering the query.
 func TestSuggestionOpensPage(t *testing.T) {
 	asked := make(chan string, 4)
-	searchSuggest = func(q string) (netease.Suggestions, error) { asked <- q; return netease.Suggestions{}, nil }
-	defer func() { searchSuggest = netease.SearchSuggest }()
+	searchSuggest = func(_ context.Context, q string) (netease.Suggestions, error) {
+		asked <- q
+		return netease.Suggestions{}, nil
+	}
+	defer func() { searchSuggest = netease.SearchSuggestContext }()
 	a := newTestApp()
 	a.settings = defaultSettings()
+	a.settings.SearchSource = "netease"
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	tt.Click("搜索")

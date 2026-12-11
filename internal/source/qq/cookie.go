@@ -1,15 +1,21 @@
 package qq
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"netease-music-mygo/internal/distprofile"
 )
 
-// cookieFile 是登录态的落盘位置。做成变量，测试才能指向临时目录，
-// 否则跑测试会把用户真正的登录态删掉。
+// cookieFile 是登录态的落盘位置。做成变量，测试才能指向临时目录。
 var cookieFile = func() (string, error) {
+	if distprofile.Installed() {
+		return distprofile.Path("qq", "qq-cookie")
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
@@ -17,26 +23,48 @@ var cookieFile = func() (string, error) {
 	return filepath.Join(dir, "music3", "qq-cookie"), nil
 }
 
-// CookieFile 是 QQ 登录态的落盘位置，和 Cloudy 的其它配置放在一起。
+// CookieFile 是 QQ 登录态的落盘位置。
 func CookieFile() (string, error) { return cookieFile() }
 
-// LoadCookie 读取保存的登录态，没有就返回空串。
-func LoadCookie() string {
+// Session stores the selected QQ music key and its browser-reported expiry.
+type Session struct {
+	Cookie    string    `json:"cookie"`
+	ExpiresAt time.Time `json:"expiresAt,omitempty"`
+}
+
+// Expired reports expiry only when the browser supplied a non-zero expiry.
+func (s Session) Expired(now time.Time) bool {
+	return !s.ExpiresAt.IsZero() && !now.Before(s.ExpiresAt)
+}
+
+// LoadSession reads current JSON sessions and legacy plain-cookie files.
+func LoadSession() Session {
 	p, err := cookieFile()
 	if err != nil {
-		return ""
+		return Session{}
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return ""
+		return Session{}
 	}
-	return strings.TrimSpace(string(b))
+	var s Session
+	if json.Unmarshal(b, &s) == nil && s.Cookie != "" {
+		s.Cookie = strings.TrimSpace(s.Cookie)
+		return s
+	}
+	if strings.HasPrefix(strings.TrimSpace(string(b)), "{") {
+		return Session{}
+	}
+	return Session{Cookie: strings.TrimSpace(string(b))}
 }
 
-// SaveCookie 写入登录态。目录 0700、文件 0600：这是账号凭据，不给别人读。
-func SaveCookie(v string) error {
-	v = strings.TrimSpace(v)
-	if v == "" {
+// LoadCookie remains the legacy cookie-only API.
+func LoadCookie() string { return LoadSession().Cookie }
+
+// SaveSession atomically replaces the profile-local session file.
+func SaveSession(s Session) error {
+	s.Cookie = strings.TrimSpace(s.Cookie)
+	if s.Cookie == "" {
 		return errors.New("qq: 登录态为空")
 	}
 	p, err := cookieFile()
@@ -46,10 +74,37 @@ func SaveCookie(v string) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(p, []byte(v), 0o600)
+	var b []byte
+	if s.ExpiresAt.IsZero() {
+		b = []byte(s.Cookie)
+	} else {
+		b, err = json.Marshal(s)
+		if err != nil {
+			return err
+		}
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".qq-cookie-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(b)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
-// ClearCookie 删除登录态，退出登录用。文件本来就不存在不算错。
+// SaveCookie remains compatible with callers that only have a cookie string.
+func SaveCookie(v string) error { return SaveSession(Session{Cookie: v}) }
+
+// ClearCookie 删除登录态，文件本来就不存在不算错。
 func ClearCookie() error {
 	p, err := cookieFile()
 	if err != nil {
@@ -62,13 +117,9 @@ func ClearCookie() error {
 }
 
 // UIN 从 cookie 串里取出 QQ 号；没有就返回空串。
-func UIN(cookie string) string {
-	uin, _, _ := parseCookie(cookie)
-	return uin
-}
+func UIN(cookie string) string { uin, _, _ := parseCookie(cookie); return uin }
 
-// parseCookie 拆 uin 与音乐 key。两种 cookie 名都见得到：
-// 网页端写 qm_keyst，客户端写 qqmusic_key。
+// parseCookie 拆 uin 与音乐 key。
 func parseCookie(cookie string) (uin, key string, ok bool) {
 	for _, part := range strings.Split(cookie, ";") {
 		part = strings.TrimSpace(part)
@@ -78,7 +129,6 @@ func parseCookie(cookie string) (uin, key string, ok bool) {
 		}
 		switch strings.TrimSpace(k) {
 		case "uin":
-			// 网页端写 o123456，带一个 o 前缀。
 			uin = strings.TrimPrefix(strings.TrimSpace(v), "o")
 		case "qm_keyst", "qqmusic_key":
 			if key == "" {

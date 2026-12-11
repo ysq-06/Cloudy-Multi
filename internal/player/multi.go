@@ -6,6 +6,25 @@ import (
 	"netease-music-mygo/internal/netease"
 )
 
+// IsQQTrack 由多源桥接入，避免把任意负数 ID 当作线上歌曲。
+var IsQQTrack func(int64) bool
+
+// QQLevel 是 QQ 请求档位，独立于播放器的网易云默认档位。
+var QQLevel func() string
+
+func isQQTrack(id int64) bool { return IsQQTrack != nil && IsQQTrack(id) }
+
+// QQQualityChanged 丢掉可能按旧档位准备的下一首，并重取当前 QQ 曲目。
+func (p *Player) QQQualityChanged() {
+	if n := p.pre; n != nil && isQQTrack(n.id) {
+		p.pre = nil
+		n.discard()
+	}
+	if tr := p.Current(); tr != nil && isQQTrack(tr.ID) {
+		p.Requality()
+	}
+}
+
 // SetSourceResolvers lets the player take streams and lyrics from sources
 // other than NetEase. A nil argument leaves that resolver as it is.
 //

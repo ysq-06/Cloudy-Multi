@@ -13,7 +13,7 @@ import (
 // searchResults and searchSuggest search NetEase; tests replace them.
 var (
 	searchResults = netease.SearchPage
-	searchSuggest = netease.SearchSuggest
+	searchSuggest = netease.SearchSuggestContext
 )
 
 // searchLimit is how many results load at a time.

@@ -55,15 +55,17 @@ func (a *app) toggleProgramLike(id int64) {
 }
 
 // isLiked reports whether the listener likes tr, a song or an episode.
-// heartless reports whether tr is a file NetEase knows no song of, which
-// has no heart there: one put in a folder by hand. A song downloaded, or a
-// file found on NetEase, is NetEase's song still, and can be liked, as in
-// NetEase's own apps (1.3.9 gave no heart to any file).
+// heartless reports whether tr has no NetEase song or episode to like.
+// A file matched to NetEase can still be liked, unlike a QQ song or a
+// local file with no match.
 func heartless(tr *netease.Track) bool {
-	return tr.LocalPath != "" && tr.ID <= 0
+	return multiBridge.IsQQTrack(tr.ID) || (tr.ProgramID == 0 && tr.ID <= 0)
 }
 
 func (a *app) isLiked(tr *netease.Track) bool {
+	if heartless(tr) {
+		return false
+	}
 	if tr.ProgramID != 0 {
 		return a.likedPrograms[tr.ProgramID]
 	}
@@ -167,7 +169,7 @@ func (a *app) likeButton(c *ui.Context, tr *netease.Track, size float32, color u
 }
 
 func (a *app) heartButton(c *ui.Context, tr *netease.Track, size float32, color, likedColor ui.Color, outline, filled *ui.SVG) ui.Element {
-	// A file NetEase knows nothing of has no heart there.
+	// Only NetEase songs and episodes can be liked here.
 	if heartless(tr) {
 		return ui.Box(c).Size(size+16, size+16)
 	}

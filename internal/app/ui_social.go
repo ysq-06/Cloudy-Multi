@@ -41,13 +41,16 @@ type pageSocial struct {
 	songOn bool
 }
 
-// drawerThread names the comments the drawer over the page holds: a
-// song's, or those of what the page is about.
-func (a *app) drawerThread() string {
+// drawerCommentState identifies the track or page the drawer is about.
+func (a *app) drawerCommentState() commentState {
 	if s := &a.more.social; s.songOn {
-		return s.song.Thread()
+		return trackCommentState(&s.song)
 	}
-	return a.pageThread()
+	return commentState{thread: a.pageThread()}
+}
+
+func (a *app) drawerThread() string {
+	return a.drawerCommentState().thread
 }
 
 // songCommentsOut reports whether the comments of the song id are out over
@@ -73,9 +76,9 @@ func (a *app) toggleSongComments(tr netease.Track) {
 // those loaded, for the login signed in.
 func (a *app) loadDrawerComments() {
 	s := &a.more.social
-	thread := a.drawerThread()
-	if s.cs.thread != thread || s.gen != a.accountGen {
-		s.cs, s.gen = commentState{thread: thread}, a.accountGen
+	next := a.drawerCommentState()
+	if s.cs.track != next.track || s.cs.thread != next.thread || s.cs.qq != next.qq || s.gen != a.accountGen {
+		s.cs, s.gen = next, a.accountGen
 		a.loadComments(&s.cs)
 	}
 }
@@ -98,7 +101,11 @@ func (a *app) pageThread() string {
 // pageCommentsOut reports whether the drawer of comments is out over the
 // page shown: its own, or a song's of it.
 func (a *app) pageCommentsOut() bool {
-	return a.more.social.out && a.more.social.at == a.route && a.drawerThread() != ""
+	s := &a.more.social
+	if !s.out || s.at != a.route {
+		return false
+	}
+	return s.cs.qq || a.drawerThread() != ""
 }
 
 // ownCommentsOut reports whether the comments of the page shown are out,

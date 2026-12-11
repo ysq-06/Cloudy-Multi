@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"netease-music-mygo/internal/music"
@@ -23,8 +24,10 @@ var (
 // Client 是 QQ 音乐源。零值时用默认 HTTP 客户端。
 type Client struct {
 	// Cookie 是网页登录后的 cookie 串，来自 MUSIC3_QQ_COOKIE。
-	Cookie string
-	HTTP   *http.Client
+	Cookie       string
+	HTTP         *http.Client
+	cookieMu     sync.RWMutex
+	cookieExpiry time.Time
 }
 
 // New 用一个 cookie 建源；cookie 可以为空，表示匿名。
@@ -88,9 +91,11 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 		return nil, err
 	}
 	type songItem struct {
-		Mid      string `json:"mid"`
-		Title    string `json:"title"`
-		Interval int    `json:"interval"`
+		ID       songNumber `json:"id"`
+		SongID   songNumber `json:"songid"`
+		Mid      string     `json:"mid"`
+		Title    string     `json:"title"`
+		Interval int        `json:"interval"`
 		Singer   []struct {
 			Name string `json:"name"`
 		} `json:"singer"`
@@ -130,8 +135,8 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 		if haveLogin {
 			req.Header.Set("Referer", "https://y.qq.com/n/ryqq/search")
 			req.Header.Set("User-Agent", userAgent)
-			if c.Cookie != "" {
-				req.Header.Set("Cookie", c.Cookie)
+			if cookie := c.requestCookie(); cookie != "" {
+				req.Header.Set("Cookie", cookie)
 			}
 		} else {
 			// Lite 客户端的标识，Rhine 插件同款。
@@ -191,7 +196,7 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			Album:    s.Album.Name,
 			Duration: time.Duration(s.Interval) * time.Second,
 			Cover:    albumCover(s.Album.Mid),
-			Extra:    map[string]string{"media_mid": mediaMidOf(s.File.MediaMid, s.Mid), "album_mid": s.Album.Mid},
+			Extra:    withSongNumber(map[string]string{"media_mid": mediaMidOf(s.File.MediaMid, s.Mid), "album_mid": s.Album.Mid}, s.ID, s.SongID),
 		})
 	}
 	return tracks, nil
@@ -205,9 +210,8 @@ func (c *Client) Stream(ctx context.Context, t music.Track, q music.Quality) (*m
 	if !ok {
 		return nil, music.ErrNeedLogin
 	}
-	// 无损要 .mflac 加密容器，本项目不碰（见 SDD 技术约束），
-	// 所以按从高到低依次尝试，能拿到哪档就用哪档。
-	// 这一条很关键：设置里选「无损」时不能直接报错，否则所有 QQ 曲目都放不了。
+	// 常规取流只提供 MP3。SQ 要先由播放器实际解码验证，走独立的 SQStream。
+	// 播放器在新曲目无法验证 SQ 时仍可以从这里按从高到低取 MP3。
 	// filename 要用两段：前缀 + songmid + media_mid。Rhine 插件注释说只送一段
 	// 虽能拿到 purl，但 CDN 会 403；media_mid 缺失时用 songmid 补位。
 	mediaID := t.ID
@@ -262,8 +266,8 @@ func candidates(q music.Quality) []qualityTry {
 	}
 }
 
-// fetch 用指定前缀取一次播放地址。purl 为空表示这一档没权限。
-func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, mediaID, prefix string) (purl, sip string, err error) {
+// streamRequest 是正常授权的取流请求，SQ 实验只改变请求文件名。
+func streamRequest(ctx context.Context, uin, key, mid, filename string) (*http.Request, error) {
 	payload := map[string]any{
 		"comm": map[string]any{
 			"uin": uin, "format": "json", "ct": 24, "cv": 0, "authst": key,
@@ -276,17 +280,17 @@ func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, mediaID, prefix s
 				"uin": uin, "loginflag": 1, "platform": "20",
 				// 两段识别值：前缀 + songmid + media_mid + 扩展名。
 				// 只送一段在 vkey 仍能拿到 purl，但 CDN 会 403。
-				"filename": []string{prefix + mid + mediaID + ".mp3"},
+				"filename": []string{filename},
 			},
 		},
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	u, err := url.Parse(streamURL)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	qs := url.Values{}
 	qs.Set("sign", sign(string(raw)))
@@ -298,13 +302,21 @@ func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, mediaID, prefix s
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	req.Header.Set("Referer", "https://y.qq.com/")
 	req.Header.Set("User-Agent", userAgent)
 	// Rhine 的 credentialCookieHeader 同时带这四个键，服务端据此认账号。
 	req.Header.Set("Cookie", fmt.Sprintf("uin=o%s; qqmusic_uin=o%s; qm_keyst=%s; qqmusic_key=%s", uin, uin, key, key))
+	return req, nil
+}
 
+// fetch 用指定前缀取一次播放地址。purl 为空表示这一档没权限。
+func (c *qualityTry) fetch(ctx context.Context, uin, key, mid, mediaID, prefix string) (purl, sip string, err error) {
+	req, err := streamRequest(ctx, uin, key, mid, prefix+mid+mediaID+".mp3")
+	if err != nil {
+		return "", "", err
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", "", err
@@ -354,11 +366,26 @@ func (c *Client) PlaylistTracks(context.Context, music.Playlist) ([]music.Track,
 
 // credentials 从 cookie 串里取出 uin 与 qm_keyst。
 func (c *Client) credentials() (uin, key string, ok bool) {
-	return parseCookie(c.Cookie)
+	return parseCookie(c.requestCookie())
 }
 
 // SetCookie 换掉当前登录态。登录成功后不必重建源。
-func (c *Client) SetCookie(v string) { c.Cookie = v }
+func (c *Client) SetCookie(v string) { c.SetSession(Session{Cookie: v}) }
+
+func (c *Client) SetSession(s Session) {
+	c.cookieMu.Lock()
+	c.Cookie, c.cookieExpiry = s.Cookie, s.ExpiresAt
+	c.cookieMu.Unlock()
+}
+
+func (c *Client) requestCookie() string {
+	c.cookieMu.RLock()
+	defer c.cookieMu.RUnlock()
+	if !c.cookieExpiry.IsZero() && !time.Now().Before(c.cookieExpiry) {
+		return ""
+	}
+	return c.Cookie
+}
 
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
 	"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

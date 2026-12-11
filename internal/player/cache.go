@@ -93,12 +93,24 @@ func keepable(level, ext string) bool {
 // lookup returns a song kept at level or a better one, open to read, with
 // its stream.
 func (c *Cache) lookup(id int64, level string) (*download, *netease.Stream, bool) {
+	return c.lookupLevel(id, level, "")
+}
+
+// QQ 缓存只接受源及实际档位均匹配的记录；旧侧车没有来源且档位可能标错。
+func (c *Cache) lookupLevel(id int64, level, source string) (*download, *netease.Stream, bool) {
 	if c == nil {
 		return nil, nil, false
 	}
 	dir := c.Dir()
 	at := max(slices.Index(netease.Levels, level), 0)
-	for _, lv := range netease.Levels[at:] {
+	levels := netease.Levels[at:]
+	if source == "qq" {
+		if !slices.Contains(netease.Levels, level) {
+			return nil, nil, false
+		}
+		levels = []string{level}
+	}
+	for _, lv := range levels {
 		key := cacheKey(id, lv)
 		meta, err := os.ReadFile(filepath.Join(dir, key+".json"))
 		if err != nil {
@@ -106,6 +118,9 @@ func (c *Cache) lookup(id int64, level string) (*download, *netease.Stream, bool
 		}
 		var st netease.Stream
 		if json.Unmarshal(meta, &st) != nil || !keepable(lv, st.Type) {
+			continue
+		}
+		if source == "qq" && (st.Source != source || st.Level != level) {
 			continue
 		}
 		path := filepath.Join(dir, key+"."+st.Type)

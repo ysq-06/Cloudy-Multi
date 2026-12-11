@@ -12,12 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"netease-music-mygo/internal/distprofile"
 	"netease-music-mygo/internal/music"
 	ncm "netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/netease"
@@ -32,10 +33,12 @@ import (
 type Bridge struct {
 	providers []music.Provider
 
-	mu          sync.RWMutex
-	tracks      map[int64]music.Track
-	playlists   map[int64]music.Playlist
-	searchCache map[string]cachedSearch
+	mu               sync.RWMutex
+	tracks           map[int64]music.Track
+	playlists        map[int64]music.Playlist
+	searchCache      map[searchKey]cachedSearch
+	searchGeneration uint64
+	countSlots       chan struct{}
 	// qqLevel 读界面的「QQ 音乐音质」，nil 时用 defaultQQLevel。
 	qqLevel func() string
 	// searchMode 决定搜索时问哪些源：all / netease / qq。
@@ -52,17 +55,28 @@ const (
 // cachedSearch 是短时间内的搜索结果。QQ 服务端会按 IP 限流，
 // 同一个词反复搜没必要每次都把各源问一遍。
 type cachedSearch struct {
-	at     time.Time
-	result ncm.SearchResult
+	at         time.Time
+	result     ncm.SearchResult
+	perSource  [][]music.Track // only kept while some ranking totals are unresolved
+	totals     [][2]commentTotal
+	retryAfter time.Time
+}
+
+type searchKey struct {
+	query string
+	limit int
 }
 
 const searchCacheTTL = 5 * time.Minute
+const searchCountRetryDelay = 3 * time.Second
 
 // Default 建一个带网易云与 QQ 的桥。
 func Default() *Bridge {
+	q := qq.New("")
+	q.SetSession(qqSession())
 	return New(
 		netease.New(),
-		qq.New(qqCookie()),
+		q,
 	)
 }
 
@@ -73,7 +87,8 @@ func New(providers ...music.Provider) *Bridge {
 		providers:   providers,
 		tracks:      make(map[int64]music.Track),
 		playlists:   make(map[int64]music.Playlist),
-		searchCache: make(map[string]cachedSearch),
+		searchCache: make(map[searchKey]cachedSearch),
+		countSlots:  make(chan struct{}, searchCountConcurrency),
 		searchMode:  ModeAll,
 	}
 }
@@ -95,6 +110,7 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	}
 	b.mu.RLock()
 	mode := b.searchMode
+	generation := b.searchGeneration
 	b.mu.RUnlock()
 	// 只有搜歌、且是第一页时才合并：音乐源的 Search 没有 offset，
 	// 翻页与非歌曲类型继续交给 Cloudy 自己的搜索，避免重复插入结果。
@@ -114,12 +130,17 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 		return b.searchOne(query, mode, limit)
 	}
 
-	// 同一个词短时间内直接给上次的合并结果，省掉一次 QQ 请求。
+	// 同一个词短时间内复用搜索结果；评论数暂时不可用时只重试计数。
+	key := searchKey{query: query, limit: limit}
 	b.mu.RLock()
-	cached, hit := b.searchCache[query]
+	cached, hit := b.searchCache[key]
+	hit = hit && generation == b.searchGeneration
 	b.mu.RUnlock()
 	if hit && time.Since(cached.at) < searchCacheTTL {
-		return cached.result, nil
+		if cached.perSource == nil || time.Now().Before(cached.retryAfter) {
+			return copySearchResult(cached.result), nil
+		}
+		return b.rankSearch(key, generation, cached.at, cached.perSource, cached.totals, true), nil
 	}
 
 	// 各源并发问，顺序按 providers 固定，结果才稳定。
@@ -155,49 +176,18 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	if ok == 0 {
 		return ncm.SearchResult{}, fmt.Errorf("multi: 所有源都失败（%s）", strings.Join(errs, "；"))
 	}
-	merged := ncm.SearchResult{Songs: b.interleave(perSource)}
-	merged.Total = len(merged.Songs)
 	// 只在所有源都成功时缓存。把「QQ 被限流时的单源结果」缓存 5 分钟，
 	// 等于让界面在冷却结束后依然看不到 QQ，这正是聚合最不能接受的。
-	if len(errs) == 0 {
-		b.mu.Lock()
-		b.searchCache[query] = cachedSearch{
-			at:     time.Now(),
-			result: ncm.SearchResult{Songs: append([]ncm.Track(nil), merged.Songs...), Total: merged.Total},
-		}
-		b.mu.Unlock()
-	}
-	return merged, nil
+	return b.rankSearch(key, generation, time.Now(), perSource, nil, len(errs) == 0), nil
 }
 
-// sourceRun 是每个源在交错结果里连排几条。
-const sourceRun = 2
-
-// interleave 把各源的结果交错排列：每个源连排 sourceRun 条。
-//
-// 不分流的话，网易云一次给 60 条、QQ 给 15 条，QQ 的结果会全部落在
-// 第 60 条之后——界面上根本翻不到，等于没合并。
-// 2+2 让 QQ 的原唱（如周杰伦版《晴天》）排到第 3 条，而不是被网易云的
-// 翻唱版挤到更后面。
-func (b *Bridge) interleave(perSource [][]music.Track) []ncm.Track {
-	idx := make([]int, len(perSource))
-	out := make([]ncm.Track, 0, 64)
-	for {
-		progressed := false
-		for i := range perSource {
-			for k := 0; k < sourceRun && idx[i] < len(perSource[i]); k++ {
-				out = append(out, b.convert(perSource[i][idx[i]]))
-				idx[i]++
-				progressed = true
-			}
-		}
-		if !progressed {
-			return out
-		}
-	}
+func copySearchResult(result ncm.SearchResult) ncm.SearchResult {
+	result.Songs = append([]ncm.Track(nil), result.Songs...)
+	return result
 }
 
 // Stream 取播放地址。登记过的曲目走它原来的源，其余交给网易云。
+// QQ 的常规路径只负责 MP3（含 SQ 验证失败时的回退）；SQ 走 SQStream 并由播放器校验。
 func (b *Bridge) Stream(ctx context.Context, id int64, level string) (*ncm.Stream, error) {
 	t, ok := b.lookup(id)
 	if !ok {
@@ -211,24 +201,69 @@ func (b *Bridge) Stream(ctx context.Context, id int64, level string) (*ncm.Strea
 	if err != nil {
 		return nil, mapErr(err)
 	}
+	if t.Source == "qq" {
+		actual := ""
+		switch s.Quality {
+		case music.QualityStandard:
+			actual = "standard"
+		case music.QualityHigh:
+			actual = "exhigh"
+		}
+		return &ncm.Stream{URL: s.URL, Type: s.Format, Source: "qq", Level: actual}, nil
+	}
 	return &ncm.Stream{URL: s.URL, Type: s.Format, Level: level}, nil
+}
+
+// SQStream only resolves a registered QQ track, never making an ordinary
+// playback request or substituting another quality when SQ is not available.
+func (b *Bridge) SQStream(ctx context.Context, id int64) (*ncm.Stream, error) {
+	t, ok := b.lookup(id)
+	if !ok || t.Source != "qq" {
+		return nil, music.ErrNotSupported
+	}
+	p, ok := b.providerOf("qq").(interface {
+		SQStream(context.Context, music.Track) (*music.Stream, error)
+	})
+	if !ok {
+		return nil, music.ErrNotSupported
+	}
+	s, err := p.SQStream(ctx, t)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if s == nil || s.URL == "" || s.Format != "flac" || s.Quality != music.QualityLossless {
+		return nil, qq.ErrSQFormat
+	}
+	return &ncm.Stream{URL: s.URL, Type: s.Format, Source: "qq", Level: "lossless"}, nil
+}
+
+// IsQQTrack 区分已登记的 QQ 曲目和碰巧同为负数 ID 的本地曲目。
+func (b *Bridge) IsQQTrack(id int64) bool {
+	t, ok := b.lookup(id)
+	return ok && t.Source == "qq"
 }
 
 // levelFor 决定某个源实际用哪档音质。
 //
-// 两个源的可选档位不是一回事：网易云有 lossless/hires，QQ 最高只到 320k
-// 的无损是加密容器。共用一个设置会让「无损」在 QQ 侧静默降级却看不出来，
-// 所以 QQ 有自己的一档。
+// 两个源的档位独立。QQ 的「lossless」指独立验证的 SQ 实验档，并不是网易云的无损。
 func (b *Bridge) levelFor(src music.Source, level string) string {
 	if src == "qq" {
-		if b.qqLevel != nil {
-			if v := b.qqLevel(); v != "" {
-				return v
-			}
-		}
-		return defaultQQLevel
+		return b.QQLevel()
 	}
 	return level
+}
+
+// QQLevel 返回 QQ 独立的请求档位，播放器也用它匹配缓存。
+func (b *Bridge) QQLevel() string {
+	b.mu.Lock()
+	qqLevel := b.qqLevel
+	b.mu.Unlock()
+	if qqLevel != nil {
+		if v := qqLevel(); v == "standard" || v == "exhigh" || v == "lossless" {
+			return v
+		}
+	}
+	return defaultQQLevel
 }
 
 // defaultQQLevel 是 QQ 侧的默认音质：320k。没有绿钻时取流会自己退到 128k。
@@ -240,7 +275,7 @@ const defaultQQLevel = "exhigh"
 func (b *Bridge) SetSearchMode(mode string) {
 	b.mu.Lock()
 	b.searchMode = mode
-	b.searchCache = make(map[string]cachedSearch)
+	b.clearSearchCacheLocked()
 	b.mu.Unlock()
 }
 
@@ -270,15 +305,24 @@ func (b *Bridge) searchOne(query, mode string, limit int) (ncm.SearchResult, err
 }
 
 func (b *Bridge) SetQQCookie(cookie string) {
+	b.SetQQSession(qq.Session{Cookie: cookie})
+}
+
+func (b *Bridge) SetQQSession(session qq.Session) {
 	// 登录态变了，之前以匿名身份搜到的结果不能再复用。
-	b.mu.Lock()
-	b.searchCache = make(map[string]cachedSearch)
-	b.mu.Unlock()
 	for _, p := range b.providers {
 		if c, ok := p.(*qq.Client); ok {
-			c.SetCookie(cookie)
+			c.SetSession(session)
 		}
 	}
+	b.mu.Lock()
+	b.clearSearchCacheLocked()
+	b.mu.Unlock()
+}
+
+func (b *Bridge) clearSearchCacheLocked() {
+	b.searchGeneration++
+	b.searchCache = make(map[searchKey]cachedSearch)
 }
 
 // SetQQLevel 让界面把「QQ 音乐音质」这个设置接进来。传 nil 恢复默认。
@@ -471,6 +515,16 @@ func (b *Bridge) idOf(t music.Track) int64 {
 	}
 	id := synth(t.Source, t.ID)
 	b.mu.Lock()
+	// A second result for the same MID can omit the original numeric ID.
+	if old, ok := b.tracks[id]; ok && t.Source == "qq" && old.Source == t.Source && old.ID == t.ID {
+		if n := old.Extra[qq.SongNumberKey]; n != "" && t.Extra[qq.SongNumberKey] == "" {
+			t.Extra = maps.Clone(t.Extra)
+			if t.Extra == nil {
+				t.Extra = make(map[string]string)
+			}
+			t.Extra[qq.SongNumberKey] = n
+		}
+	}
 	b.tracks[id] = t
 	b.mu.Unlock()
 	return id
@@ -553,21 +607,19 @@ func stamp(d time.Duration) string {
 
 func ctx() context.Context { return context.Background() }
 
-// qqCookie 取 QQ 的凭据：先看环境变量，再看本地文件。
+// qqCookie 取 QQ 的凭据：开发构建优先看环境变量，安装版只看独立配置。
 //
 // 没有凭据时就以匿名身份搜索，服务端会按 IP 限流（返回 2001），
 // 此时桥只返回网易云的结果——不会让整个搜索失败。
 func qqCookie() string {
-	if v := strings.TrimSpace(os.Getenv("MUSIC3_QQ_COOKIE")); v != "" {
-		return v
+	return qqSession().Cookie
+}
+
+func qqSession() qq.Session {
+	if !distprofile.Installed() {
+		if v := strings.TrimSpace(os.Getenv("MUSIC3_QQ_COOKIE")); v != "" {
+			return qq.Session{Cookie: v}
+		}
 	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "music3", "qq-cookie"))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
+	return qq.LoadSession()
 }

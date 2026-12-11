@@ -5,17 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"netease-music-mygo/internal/distprofile"
 )
 
 // ErrNoBrowser 表示机器上找不到 Edge 或 Chrome。
@@ -23,6 +24,11 @@ var ErrNoBrowser = errors.New("没有找到 Edge 或 Chrome，无法打开登录
 
 // ErrLoginTimeout 表示等到超时也没读到登录态。
 var ErrLoginTimeout = errors.New("等待登录超时")
+
+var ErrBrowserStartup = errors.New("未能打开 QQ 音乐登录窗口，请确认 Edge 或 Chrome 可以正常启动后重试")
+var ErrLoginWindowClosed = errors.New("QQ 音乐登录窗口已关闭，请重试")
+
+const browserStartupBudget = 6 * time.Second
 
 // browserCandidates 按优先级列出可用的浏览器。都是 Chromium 内核，
 // 只有它们支持 --remote-debugging-port。
@@ -58,20 +64,48 @@ func findBrowser() (string, error) {
 //
 // timeout 到了、或者浏览器起不来，都会返回错误；成功返回 cookie 串。
 func LoginWithBrowser(ctx context.Context, timeout time.Duration) (string, error) {
+	s, err := LoginSessionWithBrowser(ctx, timeout, "")
+	return s.Cookie, err
+}
+
+// LoginSessionWithBrowser reads the expiry from the selected music-key cookie.
+// rejectCookie prevents an explicit re-login from accepting the prior key again.
+func LoginSessionWithBrowser(ctx context.Context, timeout time.Duration, rejectCookie string) (Session, error) {
 	exe, err := findBrowser()
 	if err != nil {
-		return "", err
-	}
-	port, err := freePort()
-	if err != nil {
-		return "", err
+		return Session{}, err
 	}
 	profile, err := loginProfileDir()
 	if err != nil {
-		return "", err
+		return Session{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return loginWithStartupFallback(ctx, exe, profile, func(ctx context.Context, exe, profile string) (Session, error) {
+		return loginBrowserAttempt(ctx, exe, profile, rejectCookie)
+	})
+}
+
+// Retry startup once, in a separate profile; an open or user-closed window
+// must not be followed by a surprise second browser window.
+func loginWithStartupFallback(ctx context.Context, exe, profile string, attempt func(context.Context, string, string) (Session, error)) (Session, error) {
+	s, err := attempt(ctx, exe, profile)
+	if !errors.Is(err, ErrBrowserStartup) || ctx.Err() != nil {
+		return s, err
+	}
+	return attempt(ctx, exe, profile+"-recovery")
+}
+
+func loginBrowserAttempt(ctx context.Context, exe, profile, rejectCookie string) (Session, error) {
+	if err := ctx.Err(); err != nil {
+		return Session{}, err
+	}
+	port, err := freePort()
+	if err != nil {
+		return Session{}, ErrBrowserStartup
 	}
 	if err := os.MkdirAll(profile, 0o700); err != nil {
-		return "", err
+		return Session{}, ErrBrowserStartup
 	}
 
 	cmd := exec.Command(exe,
@@ -84,57 +118,77 @@ func LoginWithBrowser(ctx context.Context, timeout time.Duration) (string, error
 	// 浏览器自己开窗口，别把它挂在我们的控制台上。
 	cmd.Stdout, cmd.Stderr = nil, nil
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("启动浏览器失败：%w", err)
+		return Session{}, ErrBrowserStartup
 	}
-	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
-		close(done)
 	}()
-	defer closeBrowser(cmd)
-
-	deadline := time.Now().Add(timeout)
-	for {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return "", ErrLoginTimeout
-		}
-		select {
-		case <-done:
-			return "", errors.New("登录窗口被关掉了")
-		case <-time.After(1500 * time.Millisecond):
-		}
-
-		cookie, err := readCookies(port)
-		if err != nil {
-			continue // 浏览器可能还没起来，或者页面还在跳转
-		}
-		if cookie != "" {
-			return cookie, nil
-		}
-	}
+	// Cleanup is limited to the process handle we started. Do not spawn a
+	// console or kill arbitrary descendants by PID after a Chromium handoff.
+	defer cmd.Process.Kill()
+	return waitBrowserLogin(ctx, browserStartupBudget, 300*time.Millisecond, 1500*time.Millisecond, rejectCookie,
+		func(ctx context.Context) ([]cdpTarget, error) { return cdpTargetsContext(ctx, port) }, cookieSessionOnPages)
 }
 
-// closeBrowser 关掉登录窗口。Edge 会派生子进程，只杀父进程会留下
-// 一堆后台进程，所以 Windows 上用 taskkill 连整棵树一起关。
-func closeBrowser(cmd *exec.Cmd) {
-	if cmd.Process == nil {
-		return
-	}
-	if runtime.GOOS == "windows" {
-		kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
-		if err := kill.Run(); err == nil {
-			return
+type pageProbe func(context.Context) ([]cdpTarget, error)
+type loginCookieProbe func([]cdpTarget) (string, time.Time, error)
+
+func waitBrowserLogin(ctx context.Context, startup, startupPoll, loginPoll time.Duration, reject string, targets pageProbe, cookies loginCookieProbe) (Session, error) {
+	boot, stop := context.WithTimeout(ctx, startup)
+	defer stop()
+	ready, misses := false, 0
+	for {
+		probeCtx := boot
+		if ready {
+			probeCtx = ctx
+		}
+		pages, err := targets(probeCtx)
+		if ctx.Err() != nil {
+			return Session{}, ctx.Err()
+		}
+		if err == nil {
+			ready, misses = true, 0
+			cookie, expiry, err := cookies(pages)
+			if ctx.Err() != nil {
+				return Session{}, ctx.Err()
+			}
+			s := Session{Cookie: cookie, ExpiresAt: expiry}
+			if err == nil && cookie != "" && !s.Expired(time.Now()) && !sameMusicKey(cookie, reject) {
+				return s, nil
+			}
+		} else if ready {
+			misses++
+			if misses >= 3 {
+				return Session{}, ErrLoginWindowClosed
+			}
+		} else if boot.Err() != nil {
+			return Session{}, ErrBrowserStartup
+		}
+		pause := startupPoll
+		if ready {
+			pause = loginPoll
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-timer.C:
+		case <-probeCtx.Done():
+			timer.Stop()
+			if ctx.Err() != nil {
+				return Session{}, ctx.Err()
+			}
+			if !ready {
+				return Session{}, ErrBrowserStartup
+			}
 		}
 	}
-	_ = cmd.Process.Kill()
 }
 
 // loginProfileDir 是登录专用配置目录，和用户自己的浏览器互不相干。
 // 做成变量是为了测试能指向一个已有登录态的目录。
 var loginProfileDir = func() (string, error) {
+	if distprofile.Installed() {
+		return distprofile.Path("qq", "qq-login")
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
@@ -155,19 +209,35 @@ func freePort() (int, error) {
 // readCookies 通过 CDP 读一次全部 cookie，拼成 QQ 音乐认的串。
 // 还没登录时返回空串和 nil。
 func readCookies(port int) (string, error) {
+	cookie, _, err := readCookieSession(port)
+	return cookie, err
+}
+
+// officialQQPage rejects non-HTTPS and lookalike hostnames.
+func officialQQPage(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "y.qq.com")
+}
+
+func readCookieSession(port int) (string, time.Time, error) {
 	targets, err := cdpTargets(port)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
+	return cookieSessionOnPages(targets)
+}
+
+func cookieSessionOnPages(targets []cdpTarget) (string, time.Time, error) {
 	for _, t := range targets {
-		if t.Type != "page" || !strings.Contains(t.URL, "qq.com") || t.WebSocketDebuggerURL == "" {
+		if t.Type != "page" || !officialQQPage(t.URL) || t.WebSocketDebuggerURL == "" {
 			continue
 		}
 		cookies, err := cdpCookies(t.WebSocketDebuggerURL)
 		if err != nil {
-			return "", err
+			return "", time.Time{}, err
 		}
 		var uin, key string
+		var expires time.Time
 		for _, c := range cookies {
 			switch c.Name {
 			case "uin", "p_uin", "wxuin":
@@ -177,14 +247,32 @@ func readCookies(port int) (string, error) {
 			case "qm_keyst", "qqmusic_key":
 				if key == "" {
 					key = c.Value
+					// CDP represents session cookies with -1; invalid/sentinel values
+					// remain unknown rather than inventing an expiry.
+					expires = sessionExpiryFromCDP(c.Expires)
 				}
 			}
 		}
 		if uin != "" && key != "" {
-			return fmt.Sprintf("uin=o%s; qm_keyst=%s", uin, key), nil
+			return fmt.Sprintf("uin=o%s; qm_keyst=%s", uin, key), expires, nil
 		}
 	}
-	return "", nil
+	return "", time.Time{}, nil
+}
+
+func sameMusicKey(a, b string) bool {
+	_, ka, _ := parseCookie(a)
+	_, kb, _ := parseCookie(b)
+	return ka != "" && kb != "" && ka == kb
+}
+
+func sessionExpiryFromCDP(seconds float64) time.Time {
+	// CDP uses -1 for session cookies; zero, non-finite and unreasonable
+	// timestamps are treated as unknown, never guessed.
+	if seconds <= 0 || seconds >= 253402300799 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return time.Time{}
+	}
+	return time.Unix(int64(seconds), 0)
 }
 
 // cdpTarget 是 /json/list 里的一项，只留用得上的字段。
@@ -195,8 +283,16 @@ type cdpTarget struct {
 }
 
 func cdpTargets(port int) ([]cdpTarget, error) {
+	return cdpTargetsContext(context.Background(), port)
+}
+
+func cdpTargetsContext(ctx context.Context, port int) ([]cdpTarget, error) {
 	client := &http.Client{Timeout: 2 * time.Second}
-	res, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/json/list", port), nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +306,9 @@ func cdpTargets(port int) ([]cdpTarget, error) {
 
 // cdpCookie 是 CDP 返回的 cookie，只取名字和值。
 type cdpCookie struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name    string  `json:"name"`
+	Value   string  `json:"value"`
+	Expires float64 `json:"expires"`
 }
 
 // cdpCookies 连上调试端口，要一次全部 cookie。
@@ -231,7 +328,7 @@ func cdpCookies(wsURL string) ([]cdpCookie, error) {
 	if err := send(1, "Network.enable"); err != nil {
 		return nil, err
 	}
-	if err := send(2, "Network.getAllCookies"); err != nil {
+	if err := conn.WriteJSON(map[string]any{"id": 2, "method": "Network.getCookies", "params": map[string]any{"urls": []string{"https://y.qq.com/"}}}); err != nil {
 		return nil, err
 	}
 

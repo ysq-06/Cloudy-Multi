@@ -221,7 +221,7 @@ func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error))
 		return lines, nil
 	}
 	var err error
-	if t.ID > 0 {
+	if t.ID > 0 || isQQTrack(t.ID) {
 		var got netease.LyricTexts
 		if got, err = of(t.ID); err == nil {
 			if lines := lyrics.AddRoman(lyrics.Build(got.LRC, got.Translation, got.YRC), got.Roman); len(lines) > 0 {

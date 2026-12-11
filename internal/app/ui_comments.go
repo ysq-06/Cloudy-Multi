@@ -20,17 +20,21 @@ var (
 // Playing shows, or those of what a page is about (ui_social.go): the hot
 // ones, and the latest, loaded a page at a time as they scroll.
 type commentState struct {
-	track   int64  // the song, for Now Playing's
-	thread  string // whose comments they are, as NetEase names it
-	hot     []netease.Comment
-	latest  []netease.Comment
-	total   int
-	more    bool
-	loaded  bool
-	loading bool
-	err     string
-	scroll  ui.ScrollState
-	draft   commentDraft // the comment being written
+	track     int64  // the song, for Now Playing's
+	thread    string // whose comments they are, as NetEase names it
+	qq        bool   // read only; never a NetEase thread
+	qqOffset  int
+	qqCursor  string
+	qqRequest *qqCommentRequest
+	hot       []netease.Comment
+	latest    []netease.Comment
+	total     int
+	more      bool
+	loaded    bool
+	loading   bool
+	err       string
+	scroll    ui.ScrollState
+	draft     commentDraft // the comment being written
 	// newest shows the latest comments in place of the best: the
 	// drawer's 精彩 / 最新. A thread with no best ones shows the latest.
 	newest    bool
@@ -57,13 +61,24 @@ func (cs *commentState) showNewest(on bool) {
 // commentPage is how many comments a page loads.
 const commentPage = 30
 
+const qqCommentsUnavailable = "暂不支持查看 QQ 音乐评论"
+
+func trackCommentState(tr *netease.Track) commentState {
+	cs := commentState{track: tr.ID, qq: multiBridge.IsQQTrack(tr.ID)}
+	if !cs.qq && tr.ID > 0 {
+		cs.thread = tr.Thread()
+	}
+	return cs
+}
+
 // commentsFor makes the comments those of tr, loading their first page
 // once it changed: Now Playing does it as it shows, for the count on the
 // pane's tab.
 func (a *app) commentsFor(tr *netease.Track) *commentState {
 	cs := &a.comments
-	if cs.track != tr.ID {
-		*cs = commentState{track: tr.ID, thread: tr.Thread()}
+	next := trackCommentState(tr)
+	if cs.track != next.track || cs.qq != next.qq {
+		*cs = next
 		a.loadComments(cs)
 	}
 	return cs
@@ -71,7 +86,11 @@ func (a *app) commentsFor(tr *netease.Track) *commentState {
 
 // loadComments loads the next page of comments of cs.
 func (a *app) loadComments(cs *commentState) {
-	if cs.loading {
+	if cs.qq {
+		a.loadQQComments(cs)
+		return
+	}
+	if cs.thread == "" || cs.loading {
 		return
 	}
 	thread, offset := cs.thread, len(cs.latest)
@@ -118,6 +137,11 @@ func (a *app) commentsTab() string {
 // while the next one's loads, so that it rolls from one to the other.
 func (a *app) commentCount() int {
 	switch cs := &a.comments; {
+	case cs.qq:
+		if cs.loaded {
+			return max(0, cs.total)
+		}
+		return 0 // 不显示上一首歌的评论数
 	case cs.loaded:
 		return cs.total
 	case cs.err != "":
@@ -202,7 +226,16 @@ type commentKey struct {
 // in the drawer's ink.
 func (a *app) commentsPane(c *ui.Context, cs *commentState) {
 	ink := a.cmInk()
-	a.commentComposer(c, cs)
+	if cs.qq && !qqCommentsEnabled() {
+		ui.Column(c).Grow(1).Center().Gap(14).Children(func() {
+			ui.Icon(c, iconComment).Size(40, 40).TextColor(ink.Alpha(0.3))
+			ui.Text(c, qqCommentsUnavailable).FontSize(15).TextColor(ink.Alpha(0.5))
+		})
+		return
+	}
+	if !cs.qq {
+		a.commentComposer(c, cs)
+	}
 	if len(cs.hot) == 0 && len(cs.latest) == 0 {
 		if cs.loading || !cs.loaded && cs.err == "" {
 			a.mk.comments = time.Now() // what comes in place of the skeleton fades in
@@ -222,7 +255,14 @@ func (a *app) commentsPane(c *ui.Context, cs *commentState) {
 				}
 			default:
 				ui.Icon(c, iconComment).Size(40, 40).TextColor(ink.Alpha(0.3))
-				ui.Text(c, "还没有评论，快来抢沙发").FontSize(17).FontWeight(600).TextColor(ink.Alpha(0.45))
+				label := "还没有评论，快来抢沙发"
+				if cs.qq {
+					label = "没有可显示的 QQ 评论"
+				}
+				ui.Text(c, label).FontSize(17).FontWeight(600).TextColor(ink.Alpha(0.45))
+				if cs.qq && cs.more && pillButton(c.Key("next-page"), iconComment, "加载下一页", ink.Alpha(0.14), ink).Clicked() {
+					a.loadComments(cs)
+				}
 			}
 		})
 		return
@@ -283,12 +323,16 @@ func (a *app) commentsPane(c *ui.Context, cs *commentState) {
 			latest := cs.latest
 			// A comment deleted leaves where it was, those after it
 			// closing up (list_leave.go).
-			list := "comments:" + cs.thread
+			thread := cs.thread
+			if cs.qq {
+				thread = fmt.Sprintf("qq:%d", cs.track)
+			}
+			list := "comments:" + thread
 			keys := make([]any, len(latest))
 			for i := range latest {
 				keys[i] = latest[i].ID
 			}
-			leaving := a.keyedRowsLeaving(c, list, cs.thread, keys, func(i int) any { return latest[i] }, 10)
+			leaving := a.keyedRowsLeaving(c, list, thread, keys, func(i int) any { return latest[i] }, 10)
 			for _, l := range leaving {
 				cm := l.item.(netease.Comment)
 				l.draw = func(c *ui.Context) { a.commentRow(c.Key("row"), cs, &cm, now) }
@@ -366,8 +410,14 @@ func (a *app) commentRow(c *ui.Context, cs *commentState, cm *netease.Comment, n
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, cm.User.Nickname).FontSize(13).FontWeight(600).TextColor(ink.Alpha(0.6)).SingleLine().Shrink(1).MinWidth(0)
 				ui.Spacer(c)
-				a.commentDelete(c, cs, cm)
-				a.commentLike(c.Key("like"), cs, cm)
+				if cs.qq {
+					if cm.LikedCount > 0 {
+						ui.Text(c, count(cm.LikedCount)+" 赞").FontSize(12).TextColor(ink.Alpha(0.55))
+					}
+				} else {
+					a.commentDelete(c, cs, cm)
+					a.commentLike(c.Key("like"), cs, cm)
+				}
 			})
 			ui.Text(c, cm.Content).FontSize(15).LineHeight(1.55).TextColor(ink.Alpha(0.92))
 			if len(cm.BeReplied) > 0 {
@@ -423,6 +473,9 @@ func (a *app) commentLike(c *ui.Context, cs *commentState, cm *netease.Comment) 
 // then with NetEase, which may refuse: it goes back then. Signed out, it
 // asks the listener to sign in.
 func (a *app) toggleCommentLike(cs *commentState, id int64) {
+	if cs.qq {
+		return
+	}
 	if a.profile == nil {
 		a.openLogin()
 		return

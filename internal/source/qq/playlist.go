@@ -53,12 +53,14 @@ func (n *looseInt) UnmarshalJSON(b []byte) error {
 // qqSong 兼容两个接口的字段差异：歌单用 name/mid，
 // 榜单用 songname/songmid 并且多包一层 data。
 type qqSong struct {
-	Mid      string   `json:"mid"`
-	SongMid  string   `json:"songmid"`
-	Name     string   `json:"name"`
-	SongName string   `json:"songname"`
-	Title    string   `json:"title"`
-	Interval looseInt `json:"interval"`
+	ID       songNumber `json:"id"`
+	SongID   songNumber `json:"songid"`
+	Mid      string     `json:"mid"`
+	SongMid  string     `json:"songmid"`
+	Name     string     `json:"name"`
+	SongName string     `json:"songname"`
+	Title    string     `json:"title"`
+	Interval looseInt   `json:"interval"`
 
 	Singer []struct {
 		Name string `json:"name"`
@@ -66,8 +68,10 @@ type qqSong struct {
 
 	Album struct {
 		Name string `json:"name"`
+		Mid  string `json:"mid"`
 	} `json:"album"`
 	AlbumName string `json:"albumname"`
+	AlbumMid  string `json:"albummid"`
 
 	// 榜单把歌曲包在 data 里，歌单是平的。
 	Data *qqSong `json:"data"`
@@ -108,6 +112,11 @@ func (s qqSong) unwrap() qqSong {
 }
 
 func (s qqSong) track() music.Track {
+	// 歌单用 album.mid，旧版榜单用 albummid。
+	albumMid := s.Album.Mid
+	if albumMid == "" {
+		albumMid = s.AlbumMid
+	}
 	artists := make([]string, 0, len(s.Singer))
 	for _, a := range s.Singer {
 		if a.Name != "" {
@@ -121,6 +130,8 @@ func (s qqSong) track() music.Track {
 		Artists:  artists,
 		Album:    s.album(),
 		Duration: time.Duration(s.Interval) * time.Second,
+		Cover:    albumCover(albumMid),
+		Extra:    withSongNumber(nil, s.ID, s.SongID),
 	}
 }
 
@@ -249,8 +260,8 @@ func (c *Client) chartDetail(ctx context.Context, topID, songNum int) (*music.Pl
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Referer", "https://y.qq.com/")
-	if c.Cookie != "" {
-		req.Header.Set("Cookie", c.Cookie)
+	if cookie := c.requestCookie(); cookie != "" {
+		req.Header.Set("Cookie", cookie)
 	}
 	res, err := c.http().Do(req)
 	if err != nil {
@@ -323,8 +334,8 @@ func (c *Client) postJSON(ctx context.Context, rawURL string, body map[string]an
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Referer", "https://y.qq.com/")
 	req.Header.Set("User-Agent", userAgent)
-	if c.Cookie != "" {
-		req.Header.Set("Cookie", c.Cookie)
+	if cookie := c.requestCookie(); cookie != "" {
+		req.Header.Set("Cookie", cookie)
 	}
 	res, err := c.http().Do(req)
 	if err != nil {

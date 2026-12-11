@@ -35,9 +35,10 @@ type commentDraft struct {
 	armedTill time.Time
 }
 
-// commentable reports whether tr is a song with comments at NetEase.
+// commentable reports whether tr can open a comments drawer. A QQ song
+// opens it to the explicit unavailable state, not a NetEase thread.
 func commentable(tr *netease.Track) bool {
-	return tr.ID > 0
+	return tr.ID > 0 || multiBridge.IsQQTrack(tr.ID)
 }
 
 // commentComposer is the field to write a comment in, over the comments,
@@ -95,6 +96,9 @@ func (a *app) commentComposer(c *ui.Context, cs *commentState) {
 // sendComment posts the draft, and puts it first among the latest once
 // NetEase took it.
 func (a *app) sendComment(cs *commentState) {
+	if cs.qq {
+		return
+	}
 	d := &cs.draft
 	thread, text := cs.thread, d.text
 	d.sending = true
@@ -180,6 +184,9 @@ func (a *app) commentDelete(c *ui.Context, cs *commentState, cm *netease.Comment
 // removeComment deletes the listener's comment id, from the list at once,
 // back if NetEase refuses.
 func (a *app) removeComment(cs *commentState, id int64) {
+	if cs.qq {
+		return
+	}
 	thread := cs.thread
 	var kept *netease.Comment
 	for i := range cs.latest {
@@ -287,7 +294,9 @@ func (a *app) barCommentButton(c *ui.Context, tr *netease.Track, size float32, c
 			color = a.pal.text
 		}
 		button := commentIcon(c, size, color, shown > 0)
-		if cs.loaded {
+		if cs.qq && !qqCommentsEnabled() {
+			button.Tooltip(qqCommentsUnavailable)
+		} else if cs.loaded && n >= 0 {
 			button.Tooltip(fmt.Sprintf("%d 条评论", n))
 		}
 		if button.Clicked() {

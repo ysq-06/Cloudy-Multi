@@ -1,9 +1,11 @@
 package qq
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // 测试一律打到临时目录，不许碰真正的登录态。
@@ -64,5 +66,73 @@ func TestUIN(t *testing.T) {
 		if got := UIN(c.cookie); got != c.want {
 			t.Errorf("UIN(%q) = %q，想要 %q", c.cookie, got, c.want)
 		}
+	}
+}
+
+func TestSessionPersistenceAndLegacy(t *testing.T) {
+	p := tempCookieFile(t)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(sampleCookie), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSession(); got.Cookie != sampleCookie || !got.ExpiresAt.IsZero() {
+		t.Fatalf("legacy load: %#v", got)
+	}
+	expires := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	want := Session{Cookie: sampleCookie, ExpiresAt: expires}
+	if err := SaveSession(want); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSession(); got != want {
+		t.Fatalf("round trip: %#v", got)
+	}
+	if got := LoadCookie(); got != sampleCookie {
+		t.Fatalf("legacy wrapper: %q", got)
+	}
+	if err := SaveCookie(sampleCookie); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != sampleCookie {
+		t.Fatalf("expiry-free write should keep legacy format: %q", b)
+	}
+}
+
+func TestSessionExpired(t *testing.T) {
+	now := time.Now()
+	if (Session{}).Expired(now) {
+		t.Fatal("unknown expiry is not expired")
+	}
+	if !(Session{ExpiresAt: now}).Expired(now) {
+		t.Fatal("expiry at now should be expired")
+	}
+	if (Session{ExpiresAt: now.Add(time.Second)}).Expired(now) {
+		t.Fatal("future expiry is valid")
+	}
+}
+
+func TestOfficialQQPageAndCDPExpirySentinels(t *testing.T) {
+	for _, raw := range []string{"https://y.qq.com/", "https://Y.QQ.COM/path"} {
+		if !officialQQPage(raw) {
+			t.Errorf("expected official URL: %q", raw)
+		}
+	}
+	for _, raw := range []string{"http://y.qq.com/", "https://evilqq.com/", "https://y.qq.com.evil.test/", "https://sub.y.qq.com/", "not a url"} {
+		if officialQQPage(raw) {
+			t.Errorf("accepted non-official URL: %q", raw)
+		}
+	}
+	for _, seconds := range []float64{-1, 0, 253402300799, math.NaN(), math.Inf(1)} {
+		if got := sessionExpiryFromCDP(seconds); !got.IsZero() {
+			t.Errorf("sentinel %v produced expiry %v", seconds, got)
+		}
+	}
+	if got := sessionExpiryFromCDP(1700000000); !got.Equal(time.Unix(1700000000, 0)) {
+		t.Fatalf("valid expiry = %v", got)
 	}
 }

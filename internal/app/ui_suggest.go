@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/source/multi"
 )
 
 // suggestDelay is how long typing pauses before suggestions are asked for.
@@ -21,6 +23,9 @@ type suggestState struct {
 	loading bool
 	failed  bool
 	timer   *time.Timer // waiting for typing to pause
+	mode    string
+	cancel  context.CancelFunc
+	cache   cachedSuggestions // one recent query, kept when the popup closes
 }
 
 // suggestion is a page a query may be after: a song's search, or an
@@ -35,15 +40,43 @@ type suggestion struct {
 // suggest asks for suggestions for q, once typing pauses.
 func (a *app) suggest(q string) {
 	s := &a.suggestions
-	if q == s.query {
+	key := suggestQuery{suggestionMode(a.settings.SearchSource), q}
+	if q == s.query && key.mode == s.mode {
 		return
 	}
 	a.dismissSuggestions()
-	s.query, s.loading = q, true
-	gen, fetch := s.gen, searchSuggest
+	s.query, s.mode = q, key.mode
+	if s.cache.key == key && time.Since(s.cache.at) < suggestCacheTTL {
+		s.items = s.cache.items
+		return
+	}
+	s.loading = true
+	gen, fetch, fetchQQ := s.gen, searchSuggest, qqSearchSuggest
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
 	s.timer = time.AfterFunc(suggestDelay, func() {
-		res, err := fetch(q)
-		a.post(func() { s.receive(gen, res, err) })
+		if ctx.Err() != nil {
+			return
+		}
+		budget := ctx
+		if key.mode != multi.ModeNetease {
+			var stop context.CancelFunc
+			budget, stop = context.WithTimeout(ctx, suggestBudget)
+			defer stop()
+		}
+		items, complete, failed := getSourceSuggestions(budget, key, fetch, fetchQQ)
+		if ctx.Err() != nil {
+			return
+		}
+		a.post(func() {
+			if gen != s.gen || key.mode != suggestionMode(a.settings.SearchSource) {
+				return
+			}
+			s.timer, s.loading, s.failed, s.items = nil, false, failed, items
+			if complete {
+				s.cache = cachedSuggestions{key, time.Now(), items}
+			}
+		})
 	})
 }
 
@@ -60,7 +93,10 @@ func (a *app) dismissSuggestions() {
 	if s.timer != nil {
 		s.timer.Stop()
 	}
-	*s = suggestState{gen: s.gen + 1}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	*s = suggestState{gen: s.gen + 1, cache: s.cache}
 }
 
 // suggestionList is the first ten suggestions, the kinds in the order
@@ -84,7 +120,7 @@ func suggestionList(res netease.Suggestions) []suggestion {
 			route{page: pagePlaylist, id: pl.ID}})
 	}
 	var out []suggestion
-	for _, kind := range append(res.Order, "songs", "artists", "albums", "playlists") {
+	for _, kind := range append(append([]string(nil), res.Order...), "songs", "artists", "albums", "playlists") {
 		out = append(out, byKind[kind]...)
 		delete(byKind, kind) // listed once, if also in the order
 	}

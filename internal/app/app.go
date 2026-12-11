@@ -483,7 +483,7 @@ func (a *app) showMain() {
 
 // Run runs the app until it quits.
 func Run() error {
-	if err := prepareIsolatedProfile(); err != nil {
+	if err := prepareProfile(); err != nil {
 		return err
 	}
 	a := &app{
@@ -515,7 +515,7 @@ func Run() error {
 		}
 	})
 	a.listenForOpenedFiles()
-	if !isolatedProfile {
+	if shouldMigrateFormerProfile() {
 		moveOldData()
 		copyFormerData()
 	}
@@ -557,7 +557,7 @@ func Run() error {
 		a.pl.SetEffects(a.currentEffects(), false)
 		a.pl.Quality = func() string { return a.settings.Quality }
 		// QQ 的档位和网易云不是一回事，交给桥按源分流。
-		multiBridge.SetQQLevel(func() string { return a.settings.QQQuality })
+		a.syncQQQuality()
 		a.useMoreWords()
 		a.useOwnLyrics()
 		a.useMediaCover(false)

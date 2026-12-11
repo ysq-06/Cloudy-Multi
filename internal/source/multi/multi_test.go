@@ -20,10 +20,11 @@ type fakeProvider struct {
 	err    error
 	calls  int
 
-	streamErr   error
-	streamURL   string
-	lastQuality music.Quality
-	lyrics      *music.Lyrics
+	streamErr     error
+	streamURL     string
+	lastQuality   music.Quality
+	servedQuality music.Quality
+	lyrics        *music.Lyrics
 }
 
 func (f *fakeProvider) Name() music.Source { return f.name }
@@ -38,7 +39,26 @@ func (f *fakeProvider) Stream(_ context.Context, _ music.Track, q music.Quality)
 	if f.streamErr != nil {
 		return nil, f.streamErr
 	}
-	return &music.Stream{URL: f.streamURL, Format: "mp3"}, nil
+	return &music.Stream{URL: f.streamURL, Format: "mp3", Quality: f.servedQuality}, nil
+}
+
+func TestQQActualStreamQuality(t *testing.T) {
+	p := &fakeProvider{name: "qq", streamURL: "https://audio.example/qq.mp3"}
+	b := New(p)
+	id := b.convert(music.Track{Source: "qq", ID: "test-qq-mid"}).ID
+	if !b.IsQQTrack(id) || b.IsQQTrack(-1) || b.IsQQTrack(42) {
+		t.Fatal("QQ 曲目识别错误")
+	}
+	for _, tc := range []struct {
+		served music.Quality
+		level  string
+	}{{music.QualityHigh, "exhigh"}, {music.QualityStandard, "standard"}, {music.QualityLossless, ""}} {
+		p.servedQuality = tc.served
+		s, err := b.Stream(context.Background(), id, "hires")
+		if err != nil || s.Source != "qq" || s.Level != tc.level || p.lastQuality != music.QualityHigh {
+			t.Fatalf("QQ 实际档位=%+v，err=%v；预期 %q", s, err, tc.level)
+		}
+	}
 }
 
 func (f *fakeProvider) Lyrics(context.Context, music.Track) (*music.Lyrics, error) {
@@ -467,7 +487,7 @@ func TestPlaylistDetailRoutesToSource(t *testing.T) {
 	}
 }
 
-// 合并顺序：每个源连排 2 条（2+2）。
+// 评论总数未知时按原源优先顺序逐轮合并（1+1）。
 // 全排在后面的话，QQ 的结果会落在 60 条之后，界面上翻不到。
 func TestSearchInterleaves(t *testing.T) {
 	mk := func(src music.Source, n int) []music.Track {
@@ -494,8 +514,8 @@ func TestSearchInterleaves(t *testing.T) {
 			got[i] = "QQ"
 		}
 	}
-	// 这个夹具里 QQ 只有 2 条，第一轮就用完了，后面只剩网易云。
-	want := []string{"netease", "netease", "QQ", "QQ",
+	// 这个夹具里 QQ 只有 2 条，第二轮就用完了，后面只剩网易云。
+	want := []string{"netease", "QQ", "netease", "QQ",
 		"netease", "netease", "netease", "netease", "netease"}
 	if len(got) != len(want) {
 		t.Fatalf("条数 %d，想要 %d：%v", len(got), len(want), got)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"netease-music-mygo/internal/distprofile"
 )
 
 // Cloudy listens on a Unix socket in the listener's temporary folder
@@ -78,6 +79,9 @@ func isolatedVolume() float64 {
 
 // automationSocket is where Cloudy listens for the MCP server.
 func automationSocket() (string, error) {
+	if distprofile.Installed() {
+		return filepath.Join(os.TempDir(), "cloudy-multi-installed.sock"), nil
+	}
 	if p := os.Getenv("CLOUDY_AUTOMATION_SOCKET"); p != "" {
 		return p, nil
 	}

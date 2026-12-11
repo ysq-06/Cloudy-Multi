@@ -116,6 +116,7 @@ type Player struct {
 	err        string
 	gen        int                // counts loads, to drop the results of stale ones
 	cancelLoad context.CancelFunc // stops a load that is no longer selected
+	sq         *sqCheck           // an explicit SQ quality choice being validated
 	retryTimer *time.Timer
 	retries    int // reconnections for the current selection
 
@@ -967,6 +968,10 @@ func (p *Player) Levels() ([Bands]float32, bool) {
 
 func (p *Player) stop() {
 	p.gen++
+	if p.sq != nil {
+		// Leave the token in place so its posted result can report staleness.
+		p.sq.cancel()
+	}
 	if p.retryTimer != nil {
 		p.retryTimer.Stop()
 		p.retryTimer = nil
@@ -1320,7 +1325,28 @@ func (p *Player) openContext(ctx context.Context, t netease.Track, level string)
 			}
 		}
 	}
-	dl, info, ok := p.Cache.lookup(t.ID, level)
+	cacheLevel, source := level, ""
+	if isQQTrack(t.ID) {
+		cacheLevel, source = "exhigh", "qq"
+		if QQLevel != nil {
+			cacheLevel = QQLevel()
+		}
+		if cacheLevel == QualitySQ {
+			sqCtx, cancel := context.WithTimeout(ctx, sqTimeout)
+			info, s, err := openSQ(sqCtx, t.ID)
+			cancel()
+			if err == nil {
+				return info, s, nil
+			}
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			// This is a later load, not an explicit SQ selection. The normal
+			// bridge may serve MP3 instead; don't read a cached SQ claim here.
+			cacheLevel = "exhigh"
+		}
+	}
+	dl, info, ok := p.Cache.lookupLevel(t.ID, cacheLevel, source)
 	if ok {
 		s, err := openStream(dl, t.Duration)
 		if err == nil {

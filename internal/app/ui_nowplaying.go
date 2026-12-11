@@ -795,6 +795,21 @@ func qualityTier(st *netease.Stream, rate, bits int) (string, ui.Color) {
 	if st == nil {
 		return "", ui.Color{}
 	}
+	if st.Source == "qq" {
+		switch st.Level {
+		case "standard":
+			return "128 kbps", ui.Hex("#b7d8ff")
+		case "exhigh":
+			return "320 kbps", ui.Hex("#b7d8ff")
+		case "lossless":
+			if st.Type == "flac" {
+				return "SQ FLAC", ui.Hex("#f5d58a")
+			}
+			return "", ui.Color{}
+		default:
+			return "", ui.Color{}
+		}
+	}
 	switch {
 	case st.Level == "jymaster":
 		return "超清母带", ui.Hex("#d8b4ff")
