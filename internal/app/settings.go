@@ -63,6 +63,10 @@ type settings struct {
 	// cover at rest, for the window's own buttons to read over the cover's
 	// colors (#35, PR #40 by mengzi0771). Off, the top shows the cover clear.
 	TopVeil bool `json:"topVeil,omitempty"`
+	// NpGear is which of 播放页 and 歌词 Now Playing's gear opens at:
+	// "nowPlaying" or "lyrics", the one last looked at from there, or ""
+	// for the one of the tab showing (a viewer, 2026-12-10).
+	NpGear string `json:"npGear,omitempty"`
 	// NpLight gives the line sung, the progress bar and the volume a faint
 	// glow in Now Playing (ui_light.go). As for LiquidGlass, off is kept too.
 	NpLight bool `json:"npLight"`

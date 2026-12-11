@@ -78,6 +78,9 @@ type settingsView struct {
 	confirming string
 	confirmAt  time.Time
 	open       bool
+	// fromNp is whether Now Playing's gear opened them, where the category
+	// chosen is kept for the gear (keepNpGear).
+	fromNp bool
 	// drawn is whether the pane was drawn last frame, its exit included:
 	// its switches keep the cover's color until it is gone (#97).
 	drawn  bool

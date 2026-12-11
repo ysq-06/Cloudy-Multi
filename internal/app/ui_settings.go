@@ -68,6 +68,7 @@ func (a *app) openSettings() {
 	a.dl.pathDraft = a.downloadFolder()
 	a.settingsView.query = ""
 	a.settingsView.open = true
+	a.settingsView.fromNp = false
 	a.showMain()
 	a.redraw()
 }
@@ -244,6 +245,7 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		})
 		if button.Clicked() {
 			a.settingsView.tab = settingsCategory(i)
+			a.keepNpGear(a.settingsView.tab)
 			a.settingsView.query = ""
 			a.support.page = false
 		}
