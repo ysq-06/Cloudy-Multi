@@ -508,7 +508,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				a.nowPlayingBars(c)
 				return
 			}
-			a.indexOrPlay(c, row, at+1, hovered && tr.Playable(), p.text, p.faint)
+			a.indexOrPlay(c, row, at+1, hovered && (tr.Playable() || !a.dimUnplayable()), p.text, p.faint)
 		})
 		if covers {
 			grown := float32(1)
@@ -655,7 +655,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			shift += 10 * (1 - shown)
 		}
 		row.Translate(0, shift)
-		if !tr.Playable() {
+		if !tr.Playable() && a.dimUnplayable() {
 			shown *= 0.42
 		}
 		if own != nil {

@@ -273,7 +273,7 @@ func (a *app) miniQueueRow(c *ui.Context, tr *netease.Track, i int, playing bool
 	}
 	row.Background(row.AnimateColor("bg", bg, motionHover))
 	a.pressPose(row, 0.99)
-	if !tr.Playable() {
+	if !tr.Playable() && a.dimUnplayable() {
 		row.Opacity(0.4)
 	}
 	row.Children(func() {

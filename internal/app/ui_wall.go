@@ -378,7 +378,7 @@ func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, look 
 	tile := ui.Box(c.Key(i)).Absolute().Left(x).Top(0).Size(wallTile, wallTile).Radius(14).
 		Label(tr.Name)
 	tile.AnimatePose(ui.Pose{Scale: look.lift}, ui.Animation{Spring: ui.SpringOptions{Duration: 400 * time.Millisecond, Bounce: 0.2}})
-	if !tr.Playable() {
+	if !tr.Playable() && a.dimUnplayable() {
 		tile.Opacity(0.4)
 	}
 	if playing {

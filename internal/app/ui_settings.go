@@ -976,6 +976,9 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		k.row("无版权自动换源", "当前源无版权或仅限试听时，自动用另一源同名完整版播放", func() {
 			k.toggle("cross-source-fallback", "无版权自动换源", &s.CrossSourceFallback, false, a.syncCrossSourceFallback)
 		})
+		k.row("VIP / 不可播曲目置灰", "关闭后，列表中需要 VIP 或无版权的曲目保持正常高亮显示（保留 VIP 角标）", func() {
+			k.toggle("dim-vip-tracks", "VIP / 不可播曲目置灰", &s.DimVIPTracks, false, nil)
+		})
 	})
 	k.group("音源排序与洛雪音源", func() {
 		k.row("启用洛雪自定义音源（实验）", "开启后将按下方排序列表中的启停顺序参与取流或兜底", func() {

@@ -128,7 +128,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		row.Background(row.AnimateColor("bg", bg, motionHover))
 		// In a room, what cannot be shared is skipped there (#185).
 		apart := a.inTogether() && !shareable(tr)
-		if !tr.Playable() || apart {
+		if (!tr.Playable() && a.dimUnplayable()) || apart {
 			row.Opacity(0.4)
 		}
 		row.Children(func() {
