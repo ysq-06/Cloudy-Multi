@@ -10,8 +10,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"netease-music-mygo/internal/netease"
 )
 
 type settingsCategory int
@@ -342,7 +340,11 @@ func (k *settingsKit) group(title string, rows func()) {
 	if k.plain {
 		top = 24
 	}
-	ui.Text(k.c, title).FontSize(12.5).FontWeight(600).TextColor(k.ink.muted).Margin(top, 0, 8, 16)
+	if title == "" {
+		ui.Box(k.c).Height(top - 10) // the about card heads its page, untitled
+	} else {
+		ui.Text(k.c, title).FontSize(12.5).FontWeight(600).TextColor(k.ink.muted).Margin(top, 0, 8, 16)
+	}
 	k.card(rows)
 }
 
@@ -1496,12 +1498,13 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 
 func (a *app) settingsAboutPage(k *settingsKit) {
 	s := &a.settings
-	k.group("软件信息", func() {
-		k.block("软件信息 版本 源码 原项目 开源 "+mygo.App.Version(), func() { a.aboutCard(k) })
+	k.group("", func() {
+		k.block("软件信息 版本 当前版本 检查更新 源码 原项目 开源 "+mygo.App.Version(), func() { a.aboutCard(k) })
 	})
 	k.group("支持作者", func() {
 		k.block(supportWords, func() { a.supportCard(k) })
 	})
+	a.talkGroup(k)
 	if a.updates {
 		k.group("更新", func() {
 			// When it last looked is the row's value; what it does, its
@@ -1535,23 +1538,8 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 					a.changed()
 				})
 			})
-			k.row("当前版本 "+mygo.App.Version(), "新版本来自 GitHub 的 nya-owo/cloudy", func() {
-				if k.button("check-updates", "检查更新", nil, false, false).Clicked() {
-					a.checkForUpdates()
-				}
-			})
 		})
 	}
-	k.group("反馈", func() {
-		k.block("反馈 建议 问题 bug 私信 邮件", func() { a.feedbackCard(k.c, k.ink) })
-		k.row("诊断日志", "netease.log 记录与网易云之间的请求和登录过程，不含 Cookie 原文；crash.log 记录闪退时的错误。遇到登录失效或闪退时，把这两个文件发给作者", func() {
-			if k.button("diag-log", "在文件夹中显示", iconFolder, false, false).Clicked() {
-				if path := netease.DiagLogPath(); path != "" {
-					mygo.Shell.ShowItemInFolder(path)
-				}
-			}
-		})
-	})
 }
 
 // settingSlider is a slider of a setting, from 0 to 1, with how far it is
