@@ -4,10 +4,10 @@
 ;   2. 支持「覆盖安装 / 全新安装」可选：
 ;      - 检测到旧版时默认「覆盖安装」（保留 %LOCALAPPDATA%\Cloudy-Installed 全部配置、登录态与聚合歌单）；
 ;      - 首次安装时默认「全新安装」；若选择「全新安装」且存在旧版，会先静默卸载旧版并清理旧配置再安装。
-;   3. 本脚本保持版本号为 1.01/261211。
+;   3. 本脚本保持版本号为 1.02/261211。
 
 #define MyAppName "Cloudy Multi"
-#define MyAppVersion "1.01/261211"
+#define MyAppVersion "1.02/261211"
 #define MyAppPublisher "Cloudy"
 #define MyAppExeName "Cloudy-Multi.exe"
 
@@ -18,7 +18,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=1.1.2612.11
+VersionInfoVersion=1.2.2612.11
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} Setup
 DefaultDirName={code:GetDefaultInstallDir}
@@ -32,7 +32,7 @@ CloseApplications=yes
 CloseApplicationsFilter=Cloudy-Multi.exe,Cloudy-multi.exe
 RestartApplications=no
 OutputDir=build
-OutputBaseFilename=Cloudy-Multi-Setup-1.01-261211
+OutputBaseFilename=Cloudy-Multi-Setup-1.02-261211
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
