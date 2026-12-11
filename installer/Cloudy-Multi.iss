@@ -6,7 +6,7 @@
 ;   3. 编译方式：用 Inno Setup 6 打开本脚本或执行 ISCC.exe installer\Cloudy-Multi.iss。
 
 #define MyAppName "Cloudy Multi"
-#define MyAppVersion "1.5.0"
+#define MyAppVersion "1.01/261211"
 #define MyAppPublisher "Cloudy"
 #define MyAppExeName "Cloudy-Multi.exe"
 
@@ -17,7 +17,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=1.5.0.0
+VersionInfoVersion=1.1.2612.11
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} Setup
 DefaultDirName={localappdata}\Cloudy-Multi
@@ -31,7 +31,7 @@ CloseApplications=yes
 CloseApplicationsFilter=Cloudy-Multi.exe,Cloudy-multi.exe
 RestartApplications=no
 OutputDir=build
-OutputBaseFilename=Cloudy-Multi-Setup
+OutputBaseFilename=Cloudy-Multi-Setup-1.01-261211
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
