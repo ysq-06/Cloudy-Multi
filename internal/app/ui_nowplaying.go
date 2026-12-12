@@ -463,14 +463,18 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 				// with the pointer, so they sit out of the flow, never over it.
 				b := pane.LayoutBounds()
 				// It stays put as the view calms: the lyrics would slide.
-				if b.H > 0 && coverTop > 0 && calm == 0 {
+				switch {
+				case b.H <= 0 || coverTop <= 0:
+					c.AnimationFrame() // not laid out yet: the next frame places it
+				case calm == 0:
 					if top := max(coverTop-b.Y, npTabsHeight+8); top != a.npPaneTop {
 						a.npPaneTop = top
 						c.AnimationFrame()
 					}
-				} else {
-					c.AnimationFrame() // not laid out yet: the next frame places it
 				}
+				// Calm, it keeps where it was and asks for nothing: it asked
+				// for a frame each frame, at the display's rate for as long as
+				// the view was calm, and every glass over it blurred anew.
 				// Eased: going over to the card or back moves the cover's top,
 				// which the lyrics would follow in one jump.
 				ui.Box(c).Height(pane.AnimateTo("pane-top", a.npPaneTop, ui.Animation{Duration: 300 * time.Millisecond, Ease: motionEase}))
