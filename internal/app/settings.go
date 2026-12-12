@@ -15,6 +15,8 @@ import (
 // settings are the listener's choices, kept in settings.json in the user
 // data directory.
 type settings struct {
+	// SchemaVersion tracks persisted settings format version for safe migrations.
+	SchemaVersion int `json:"schemaVersion,omitempty"`
 	// Notch shows the quick player around the notch: the listener turns
 	// it on.
 	Notch bool `json:"notch"`
@@ -467,8 +469,10 @@ type settings struct {
 	opaque bool
 }
 
+const settingsSchemaVersion = 2
+
 func defaultSettings() settings {
-	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", CrossSourceFallback: true, DimVIPTracks: true, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", CrossSourceFallback: true, DimVIPTracks: true, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
 
 func (a *app) dimUnplayable() bool { return a.settings.DimVIPTracks }
@@ -679,14 +683,26 @@ func loadSettings() settings {
 // the next save, of the defaults, does not lose what it held for good.
 func loadSettingsFrom(path string) settings {
 	s := defaultSettings()
-	if b, err := os.ReadFile(path); err == nil {
-		if err := json.Unmarshal(b, &s); err != nil {
-			log.Println("settings:", err)
-			os.Rename(path, path+".bad")
-			s = defaultSettings()
-		} else {
-			s.loaded = true
+	tryLoad := func(p string, moveBad bool) bool {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return false
 		}
+		tmp := defaultSettings()
+		if err := json.Unmarshal(b, &tmp); err != nil {
+			log.Println("settings:", err)
+			if moveBad {
+				_ = os.Rename(p, p+".bad")
+			}
+			return false
+		}
+		tmp.SchemaVersion = settingsSchemaVersion
+		tmp.loaded = true
+		s = tmp
+		return true
+	}
+	if !tryLoad(path, true) {
+		_ = tryLoad(path+".bak", false)
 	}
 	s.path = path
 	return s
@@ -699,11 +715,12 @@ func (s settings) save() error {
 	if path == "" {
 		return s.pathErr
 	}
+	s.SchemaVersion = settingsSchemaVersion
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(path, b, 0o600); err != nil {
+	if err := writeFileAtomicWithBackup(path, b, 0o600); err != nil {
 		log.Println("settings:", err)
 		return err
 	}

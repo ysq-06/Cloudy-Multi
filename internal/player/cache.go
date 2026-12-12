@@ -96,6 +96,34 @@ func (c *Cache) lookup(id int64, level string) (*download, *netease.Stream, bool
 	return c.lookupLevel(id, level, "")
 }
 
+// DropTrack removes any cached stream files and metadata for id across all levels.
+func (c *Cache) DropTrack(id int64) {
+	if c == nil {
+		return
+	}
+	dir := c.Dir()
+	if dir == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, lv := range netease.Levels {
+		key := cacheKey(id, lv)
+		jsonPath := filepath.Join(dir, key+".json")
+		if meta, err := os.ReadFile(jsonPath); err == nil {
+			var st netease.Stream
+			if json.Unmarshal(meta, &st) == nil && st.Type != "" {
+				c.remove(filepath.Join(dir, key+"."+st.Type))
+			}
+		}
+		matches, _ := filepath.Glob(filepath.Join(dir, key+".*"))
+		for _, m := range matches {
+			c.remove(m)
+		}
+		_ = os.Remove(jsonPath)
+	}
+}
+
 // QQ 缓存只接受源及实际档位均匹配的记录；旧侧车没有来源且档位可能标错。
 func (c *Cache) lookupLevel(id int64, level, source string) (*download, *netease.Stream, bool) {
 	if c == nil {

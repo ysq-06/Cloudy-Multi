@@ -70,6 +70,9 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 	}
 	// 查看评论 beside the first (#245).
 	groups[0] = a.withComments(groups[0], song)
+	if tr.LocalPath == "" {
+		groups[0] = append(groups[0], menuAction{label: "换下一音源播放", icon: iconRefresh, do: func() { a.switchTrackSource(song) }})
+	}
 	if tr.LocalPath != "" {
 		groups = append(groups, []menuAction{
 			{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }},

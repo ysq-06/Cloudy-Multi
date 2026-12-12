@@ -6,20 +6,31 @@ import (
 	"strings"
 )
 
+// ScriptMetadata holds comment header tags parsed from an LX custom source script.
+type ScriptMetadata struct {
+	Name        string
+	Version     string
+	Author      string
+	Description string
+	Homepage    string
+}
+
 // ParsedScript holds metadata and HTTP endpoint or JS runtime script
 // details extracted from an LX Music (.js) custom source script.
 type ParsedScript struct {
-	Name       string
-	Version    string
-	Author     string
-	BaseURL    string
-	APIKey     string
-	RawScript  string
-	IsJSBridge bool
+	Name        string
+	Version     string
+	Author      string
+	Description string
+	Homepage    string
+	BaseURL     string
+	APIKey      string
+	RawScript   string
+	IsJSBridge  bool
 }
 
 var (
-	metaTagRe      = regexp.MustCompile(`(?m)^\s*(?://|\*+)?\s*@(name|version|author)\s+(.+?)\s*$`)
+	metaTagRe      = regexp.MustCompile(`(?m)^\s*(?://|\*+)?\s*@(name|version|author|description|homepage)\s+(.+?)\s*$`)
 	namedURLRe     = regexp.MustCompile(`(?i)\b(?:API_URL|api_url|apiUrl|BASE_URL|base_url|baseUrl|URL)\b\s*[:=]\s*['"` + "`" + `](https?://[^'"` + "`" + `\s]+)['"` + "`" + `]`)
 	namedKeyRe     = regexp.MustCompile(`(?i)\b(?:API_KEY|api_key|apiKey|REQUEST_KEY|request_key|requestKey|X-Request-Key)\b\s*[:=]\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)
 	headerKeyRe    = regexp.MustCompile(`(?i)['"]X-Request-Key['"]\s*:\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)
@@ -37,27 +48,49 @@ func HasJSBridge(content string) bool {
 		strings.Contains(content, "EVENT_NAMES.request")
 }
 
-// ParseScript inspects a custom LX .js script and extracts its metadata,
-// plaintext HTTP(S) endpoint, and optional request key, or flags it for
-// pure-Go JS sandbox execution when it uses the globalThis.lx bridge.
-func ParseScript(content string) (ParsedScript, error) {
-	var out ParsedScript
+// ParseScriptMetadata extracts @name, @version, @author, @description, and
+// @homepage header tags from an LX script without requiring a URL.
+func ParseScriptMetadata(content string) ScriptMetadata {
+	var meta ScriptMetadata
 	for _, m := range metaTagRe.FindAllStringSubmatch(content, -1) {
 		val := strings.TrimSpace(m[2])
 		switch m[1] {
 		case "name":
-			if out.Name == "" {
-				out.Name = val
+			if meta.Name == "" {
+				meta.Name = val
 			}
 		case "version":
-			if out.Version == "" {
-				out.Version = val
+			if meta.Version == "" {
+				meta.Version = val
 			}
 		case "author":
-			if out.Author == "" {
-				out.Author = val
+			if meta.Author == "" {
+				meta.Author = val
+			}
+		case "description":
+			if meta.Description == "" {
+				meta.Description = val
+			}
+		case "homepage":
+			if meta.Homepage == "" {
+				meta.Homepage = val
 			}
 		}
+	}
+	return meta
+}
+
+// ParseScript inspects a custom LX .js script and extracts its metadata,
+// plaintext HTTP(S) endpoint, and optional request key, or flags it for
+// pure-Go JS sandbox execution when it uses the globalThis.lx bridge.
+func ParseScript(content string) (ParsedScript, error) {
+	meta := ParseScriptMetadata(content)
+	out := ParsedScript{
+		Name:        meta.Name,
+		Version:     meta.Version,
+		Author:      meta.Author,
+		Description: meta.Description,
+		Homepage:    meta.Homepage,
 	}
 
 	if HasJSBridge(content) {

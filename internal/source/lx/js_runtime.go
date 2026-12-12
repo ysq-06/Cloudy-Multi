@@ -67,6 +67,7 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 		reqCancels  = make(map[int]context.CancelFunc)
 		nextTimerID = 1
 		nextReqID   = 1
+		reqCount    = 0
 	)
 
 	cleanupAll := func() {
@@ -117,7 +118,7 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 		}()
 
 		var reqHandler goja.Callable
-		installJSGlobals(vm, execCtx, post, &mu, timers, reqCancels, &nextTimerID, &nextReqID, script, scriptName, func(fn goja.Callable) {
+		installJSGlobals(vm, execCtx, post, &mu, timers, reqCancels, &nextTimerID, &nextReqID, &reqCount, script, scriptName, func(fn goja.Callable) {
 			reqHandler = fn
 		})
 
@@ -261,6 +262,8 @@ func extractURLValue(vm *goja.Runtime, val goja.Value) (string, error) {
 	return "", music.ErrNoPermission
 }
 
+const maxJSHTTPRequests = 12
+
 func installJSGlobals(
 	vm *goja.Runtime,
 	execCtx context.Context,
@@ -268,7 +271,7 @@ func installJSGlobals(
 	mu *sync.Mutex,
 	timers map[int]*time.Timer,
 	reqCancels map[int]context.CancelFunc,
-	nextTimerID, nextReqID *int,
+	nextTimerID, nextReqID, reqCount *int,
 	script, scriptName string,
 	onRegisterRequest func(goja.Callable),
 ) {
@@ -276,10 +279,12 @@ func installJSGlobals(
 	_ = g.Set("window", g)
 	_ = g.Set("self", g)
 
-	// No-op console
+	// No-op console with grouping & diagnostics helpers used by community scripts
 	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
 	_ = vm.Set("console", map[string]any{
 		"log": noop, "info": noop, "warn": noop, "error": noop, "debug": noop,
+		"group": noop, "groupEnd": noop, "groupCollapsed": noop,
+		"table": noop, "dir": noop, "time": noop, "timeEnd": noop, "trace": noop,
 	})
 
 	// Timers
@@ -430,7 +435,7 @@ func installJSGlobals(
 		targetURL := strings.TrimSpace(call.Argument(0).String())
 		opts := extractOptionsMap(vm, call.Argument(1))
 		p, resolve, reject := vm.NewPromise()
-		startHTTPAsync(execCtx, mu, reqCancels, nextReqID, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
+		startHTTPAsync(execCtx, mu, reqCancels, nextReqID, reqCount, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
 			post(func() {
 				if err != nil {
 					_ = reject(vm.ToValue(err.Error()))
@@ -467,6 +472,11 @@ func installJSGlobals(
 	})
 
 	// globalThis.lx bridge
+	parsedMeta := ParseScriptMetadata(script)
+	infoName := scriptName
+	if infoName == "" {
+		infoName = parsedMeta.Name
+	}
 	lxObj := map[string]any{
 		"EVENT_NAMES": map[string]any{
 			"request":     "request",
@@ -476,11 +486,11 @@ func installJSGlobals(
 		"env":     "desktop",
 		"version": "2.0.0",
 		"currentScriptInfo": map[string]any{
-			"name":        scriptName,
-			"description": "",
-			"version":     "",
-			"author":      "",
-			"homepage":    "",
+			"name":        infoName,
+			"description": parsedMeta.Description,
+			"version":     parsedMeta.Version,
+			"author":      parsedMeta.Author,
+			"homepage":    parsedMeta.Homepage,
 			"rawScript":   script,
 		},
 		"on": func(call goja.FunctionCall) goja.Value {
@@ -511,7 +521,7 @@ func installJSGlobals(
 			} else if len(call.Arguments) == 2 {
 				cb, _ = goja.AssertFunction(call.Argument(1))
 			}
-			cancel := startHTTPAsync(execCtx, mu, reqCancels, nextReqID, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
+			cancel := startHTTPAsync(execCtx, mu, reqCancels, nextReqID, reqCount, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
 				if cb == nil {
 					return
 				}
@@ -618,11 +628,24 @@ func startHTTPAsync(
 	execCtx context.Context,
 	mu *sync.Mutex,
 	reqCancels map[int]context.CancelFunc,
-	nextReqID *int,
+	nextReqID, reqCount *int,
 	targetURL string,
 	opts map[string]any,
 	done func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string),
 ) context.CancelFunc {
+	mu.Lock()
+	if reqCount != nil && *reqCount >= maxJSHTTPRequests {
+		mu.Unlock()
+		if done != nil {
+			done(errors.New("lx-js: 请求次数超限"), 0, "", nil, nil, "")
+		}
+		return func() {}
+	}
+	if reqCount != nil {
+		*reqCount++
+	}
+	mu.Unlock()
+
 	timeout := 4 * time.Second
 	if opts != nil {
 		if tv, ok := opts["timeout"]; ok {

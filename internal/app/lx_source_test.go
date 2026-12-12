@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -215,5 +217,49 @@ func TestLXPlatformClassificationPersistenceAndSubsetReorder(t *testing.T) {
 	want := []string{lx.SourceNetease, "lx-ne", "lx-both", lx.SourceQQ, "lx-qq"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("reorderSubset mismatch: got %v, want %v", got, want)
+	}
+}
+
+func TestSettingsBackupRecoveryAndGuestHomeDegradation(t *testing.T) {
+	// 1. Corrupt settings.json automatically recovers from settings.json.bak.
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := defaultSettings()
+	s.path = path
+	s.Quality = "lossless"
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	s.Quality = "hires"
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recovered := loadSettingsFrom(path)
+	if !recovered.loaded || recovered.Quality != "lossless" || recovered.SchemaVersion != settingsSchemaVersion {
+		t.Fatalf("expected settings recovered from .bak (lossless, v%d), got %+v", settingsSchemaVersion, recovered)
+	}
+	if _, err := os.Stat(path + ".bad"); err != nil {
+		t.Fatalf("expected broken settings moved to .bad: %v", err)
+	}
+
+	// 2. Guest mode keeps charts alive when NetEase featured playlists fail and emits guestNotice,
+	// while full failure produces clear guest guidance.
+	a := newTestApp()
+	a.loadHome()
+	a.homeAnswered(a.homeGen, time.Now(), homeReply{
+		charts:      []netease.Playlist{{ID: -101, Name: "热歌榜 · QQ"}},
+		guestNotice: "未登录网易云：已展示可用榜单与本地聚合收藏，登录后可加载完整推荐与个人歌单",
+	})
+	if a.homeErr != "" || len(a.charts) != 1 || a.homeNotice == "" {
+		t.Fatalf("expected guest partial charts with notice and no blocking homeErr, got err=%q notice=%q charts=%d", a.homeErr, a.homeNotice, len(a.charts))
+	}
+
+	a2 := newTestApp()
+	a2.loadHome()
+	a2.homeAnswered(a2.homeGen, time.Now(), homeReply{err: errors.New("offline")})
+	if !strings.Contains(a2.homeErr, "未登录状态") {
+		t.Fatalf("expected guest-specific guidance on empty homeErr, got %q", a2.homeErr)
 	}
 }

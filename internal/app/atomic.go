@@ -29,6 +29,20 @@ func writeFileAtomic(path string, b []byte, perm os.FileMode) error {
 	return nil
 }
 
+// writeFileAtomicWithBackup preserves the previous valid file at path+".bak"
+// (best-effort) once the atomic replacement of path succeeds, so a failed write
+// leaves no stray backup files behind.
+func writeFileAtomicWithBackup(path string, b []byte, perm os.FileMode) error {
+	prev, readErr := os.ReadFile(path)
+	if err := writeFileAtomic(path, b, perm); err != nil {
+		return err
+	}
+	if readErr == nil && len(prev) > 0 {
+		_ = writeFileAtomic(path+".bak", prev, perm)
+	}
+	return nil
+}
+
 // renameRetrying renames from over to. On Windows a file open elsewhere,
 // being read, cannot be replaced until it is let go, so for half a second
 // it tries again, waiting longer each time (#320).

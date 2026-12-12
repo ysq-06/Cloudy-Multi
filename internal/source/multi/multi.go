@@ -26,6 +26,22 @@ import (
 	"netease-music-mygo/internal/source/qq"
 )
 
+// PlaybackRoute describes the resolved source, level, and format used to
+// play a track.
+type PlaybackRoute struct {
+	TrackID    int64
+	SourceID   string // "netease", "qq", or LX entry ID
+	SourceName string // "网易云音乐", "QQ 音乐", or LX entry Name
+	Level      string
+	Format     string
+	Alternate  bool
+}
+
+type lxCircuitState struct {
+	consecutive int
+	openUntil   time.Time
+}
+
 // Bridge 持有各源，并把"不是网易云"的曲目登记到一张表里。
 //
 // 登记是必须的：QQ 的曲目 ID 是 14 位字符串（如 0042rlGx2WHBrG），
@@ -47,8 +63,15 @@ type Bridge struct {
 	searchMode      string
 	fallbackEnabled func() bool
 	onFallback      func(from, to music.Source, tr ncm.Track)
+	onRoute         func(PlaybackRoute)
+	lastRoute       map[int64]PlaybackRoute
+	skipTrackID     int64
+	skipSources     map[string]bool
 	sourcePolicy    func() SourcePolicy
 	localPlaylists  *localPlaylistStore
+	lxFailMu        sync.Mutex
+	lxFails         map[string]lxCircuitState
+	nowFunc         func() time.Time
 }
 
 // SearchMode 是搜索页的源开关：聚合、只看网易云、只看 QQ。

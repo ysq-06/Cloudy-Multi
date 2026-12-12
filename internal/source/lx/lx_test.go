@@ -553,3 +553,67 @@ func TestPlatformNormalizationAndDualHealthClassification(t *testing.T) {
 		t.Fatalf("expected NetEase-only result, got %+v", resNE)
 	}
 }
+
+func TestJSSandboxConsoleMetadataAndQuota(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_ = json.NewEncoder(w).Encode(map[string]any{"url": "https://cdn.example/quota-ok.mp3"})
+	}))
+	defer srv.Close()
+
+	// 1. console.group / groupEnd and full currentScriptInfo header fields must work cleanly.
+	scriptOK := `/*!
+ * @name Huibq源
+ * @version 1.2.3
+ * @author Huibq
+ * @description 社区聚合测试脚本
+ * @homepage https://example.org/lx
+ */
+const { EVENT_NAMES, on, request, currentScriptInfo } = globalThis.lx
+console.group('init')
+console.table({ a: 1 })
+console.groupEnd()
+on(EVENT_NAMES.request, ({ action, info }) => {
+  if (currentScriptInfo.author !== 'Huibq' || currentScriptInfo.version !== '1.2.3' || !currentScriptInfo.description || !currentScriptInfo.homepage) {
+    return Promise.reject(new Error('missing currentScriptInfo metadata'))
+  }
+  return new Promise((resolve, reject) => {
+    request('` + srv.URL + `', (err, resp, body) => {
+      if (err) return reject(err)
+      resolve(body.url)
+    })
+  })
+})
+`
+	res, err := New(Config{Enabled: true, ScriptName: "Huibq源", Script: scriptOK}).StreamURL(context.Background(), SourceNetease, "186016", "standard")
+	if err != nil || res == nil || res.URL != "https://cdn.example/quota-ok.mp3" {
+		t.Fatalf("expected JS metadata & console.group test to pass: res=%+v err=%v", res, err)
+	}
+
+	// 2. Exceeding maxJSHTTPRequests (12) in a single run must be rejected without runaway requests.
+	hits = 0
+	scriptLoop := `
+const { EVENT_NAMES, on, request } = globalThis.lx
+on(EVENT_NAMES.request, () => {
+  return new Promise((resolve, reject) => {
+    let n = 0
+    function next() {
+      request('` + srv.URL + `', (err) => {
+        if (err) return reject(err)
+        n++
+        if (n > 20) return resolve('https://cdn.example/never.mp3')
+        next()
+      })
+    }
+    next()
+  })
+})
+`
+	if _, err := New(Config{Enabled: true, ScriptName: "Loop", Script: scriptLoop}).StreamURL(context.Background(), SourceNetease, "186016", "standard"); err == nil || !strings.Contains(err.Error(), "请求次数超限") {
+		t.Fatalf("expected HTTP quota error after 12 requests, got %v (hits=%d)", err, hits)
+	}
+	if hits != maxJSHTTPRequests {
+		t.Fatalf("expected exactly %d HTTP hits before quota trip, got %d", maxJSHTTPRequests, hits)
+	}
+}

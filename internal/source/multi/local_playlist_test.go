@@ -3,6 +3,7 @@ package multi
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -84,5 +85,32 @@ func TestLocalAggregatedPlaylistPersistenceAndPlayback(t *testing.T) {
 	detail2, err := b2.PlaylistDetail(pid)
 	if err != nil || detail2.Name != "我的跨源收藏" || len(detail2.Tracks) != 1 || detail2.Tracks[0].ID != 186016 {
 		t.Fatalf("after rename/remove mismatch: detail=%+v err=%v", detail2, err)
+	}
+}
+
+func TestLocalPlaylistBackupAndRecovery(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "aggregated-playlists.json")
+	qqP := &fakeProvider{name: "qq"}
+	ne := &fakeProvider{name: "netease"}
+
+	b := New(ne, qqP)
+	b.SetLocalPlaylistPath(storePath)
+	pid := b.LocalPlaylists()[0].ID
+	if _, err := b.AddToLocalPlaylist(pid, ncm.Track{ID: 1001, Name: "第一首"}); err != nil {
+		t.Fatal(err)
+	}
+	// Second save writes the previous file (containing 1001) to .bak before updating main file.
+	if _, err := b.AddToLocalPlaylist(pid, ncm.Track{ID: 1002, Name: "第二首"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bRecovered := New(ne, qqP)
+	bRecovered.SetLocalPlaylistPath(storePath)
+	detail, err := bRecovered.PlaylistDetail(pid)
+	if err != nil || len(detail.Tracks) == 0 || detail.Tracks[0].ID != 1001 {
+		t.Fatalf("expected recovery from .bak preserving track 1001, got detail=%+v err=%v", detail, err)
 	}
 }

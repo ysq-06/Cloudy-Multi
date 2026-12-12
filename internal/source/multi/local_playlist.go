@@ -28,8 +28,11 @@ type localPlaylistRecord struct {
 	UpdatedAt time.Time            `json:"updatedAt,omitempty"`
 }
 
+const localPlaylistSchemaVersion = 1
+
 type localPlaylistFile struct {
-	Playlists []localPlaylistRecord `json:"playlists"`
+	SchemaVersion int                   `json:"schemaVersion,omitempty"`
+	Playlists     []localPlaylistRecord `json:"playlists"`
 }
 
 type localPlaylistStore struct {
@@ -81,14 +84,27 @@ func (b *Bridge) ensureLocalPlaylistsLocked() bool {
 	b.localPlaylists.path = path
 	b.localPlaylists.loaded = true
 
-	data, err := os.ReadFile(path)
-	if err == nil {
+	tryRead := func(p string) ([]localPlaylistRecord, bool) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil, false
+		}
 		var file localPlaylistFile
 		if json.Unmarshal(data, &file) == nil && len(file.Playlists) > 0 {
-			b.localPlaylists.playlists = file.Playlists
-			b.rehydrateLocalTracksLocked()
-			return true
+			return file.Playlists, true
 		}
+		return nil, false
+	}
+	if pls, ok := tryRead(path); ok {
+		b.localPlaylists.playlists = pls
+		b.rehydrateLocalTracksLocked()
+		return true
+	}
+	if pls, ok := tryRead(path + ".bak"); ok {
+		b.localPlaylists.playlists = pls
+		b.rehydrateLocalTracksLocked()
+		_ = b.saveLocalPlaylistsLocked()
+		return true
 	}
 
 	b.localPlaylists.playlists = []localPlaylistRecord{{
@@ -130,9 +146,15 @@ func (b *Bridge) saveLocalPlaylistsLocked() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(localPlaylistFile{Playlists: b.localPlaylists.playlists}, "", "  ")
+	raw, err := json.MarshalIndent(localPlaylistFile{
+		SchemaVersion: localPlaylistSchemaVersion,
+		Playlists:     b.localPlaylists.playlists,
+	}, "", "  ")
 	if err != nil {
 		return err
+	}
+	if prev, err := os.ReadFile(path); err == nil && len(prev) > 0 {
+		_ = os.WriteFile(path+".bak", prev, 0o600)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".aggregated-playlists-*")
 	if err != nil {

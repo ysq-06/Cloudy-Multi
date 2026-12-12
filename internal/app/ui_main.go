@@ -848,10 +848,11 @@ func (a *app) loadHome() {
 type homeReply struct {
 	featured, charts, rec []netease.Playlist
 	daily                 []netease.Track
+	guestNotice           string
 	err                   error
 }
 
-// fetchHome asks NetEase for the home page; tests replace it.
+// fetchHome asks NetEase and QQ for the home page; tests replace it.
 var fetchHome = func(signedIn bool) homeReply {
 	var r homeReply
 	var err1, err2 error
@@ -861,8 +862,14 @@ var fetchHome = func(signedIn bool) homeReply {
 	if signedIn {
 		r.rec, _ = netease.RecommendedPlaylists()
 	}
-	if err1 != nil && err2 != nil {
-		r.err = err1
+	if len(r.featured) == 0 && len(r.charts) == 0 {
+		if err1 != nil {
+			r.err = err1
+		} else {
+			r.err = err2
+		}
+	} else if !signedIn && (err1 != nil || len(r.featured) == 0) {
+		r.guestNotice = "未登录网易云：已展示可用榜单与本地聚合收藏，登录后可加载完整推荐与个人歌单"
 	}
 	return r
 }
@@ -878,11 +885,16 @@ func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
 		// Loading the new day's again, what shows stays, to try
 		// once more.
 		if len(a.featured) == 0 && len(a.charts) == 0 {
-			a.homeErr = "无法连接网易云音乐，请检查网络"
+			if a.profile == nil {
+				a.homeErr = "未登录状态下无法拉取网易云首页，请登录后重试或直接使用搜索与本地聚合收藏"
+			} else {
+				a.homeErr = "无法连接网易云音乐，请检查网络"
+			}
 		}
 		return
 	}
 	a.featured, a.charts, a.daily, a.recPlaylists = r.featured, r.charts, r.daily, r.rec
+	a.homeNotice = r.guestNotice
 	a.homeAt = at
 }
 

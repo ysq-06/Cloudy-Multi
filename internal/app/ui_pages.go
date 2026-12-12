@@ -59,6 +59,14 @@ func (a *app) homePage(c *ui.Context) {
 			a.homeSkeleton(c, a.pageShimmer(c))
 			return
 		}
+		if a.homeNotice != "" && a.profile == nil {
+			fill, edge := a.cardColors()
+			ui.Row(c.Key("home-guest-notice")).Margin(0, 0, 16, 0).Padding(10, 14, 10, 14).Radius(12).
+				Gap(8).AlignItems(ui.Center).Background(fill).Border(0.5, edge).Children(func() {
+				ui.Icon(c, iconInfo).Size(15, 15).TextColor(a.pal.accent).Shrink(0)
+				ui.Text(c, a.homeNotice).FontSize(12.5).TextColor(a.pal.muted).LineHeight(1.4)
+			})
+		}
 		a.homeDeck(c, now)
 		// The sections, in the order the listener chose, those hidden
 		// left out (#228).
@@ -74,16 +82,20 @@ func (a *app) homePage(c *ui.Context) {
 			case "radar":
 				a.radarSection(c)
 			case "charts":
-				a.section(c, "官方榜单")
-				official := a.charts[:min(4, len(a.charts))]
-				cols := min(4, max(2, a.columns(c, 260)))
-				ui.Grid(c.Key("home-charts")).Columns(cols).Gap(20).Children(func() {
-					for i := range official {
-						a.chartCard(c.Key(official[i].ID), &official[i])
-					}
-				})
+				if len(a.charts) > 0 {
+					a.section(c, "官方榜单")
+					official := a.charts[:min(4, len(a.charts))]
+					cols := min(4, max(2, a.columns(c, 260)))
+					ui.Grid(c.Key("home-charts")).Columns(cols).Gap(20).Children(func() {
+						for i := range official {
+							a.chartCard(c.Key(official[i].ID), &official[i])
+						}
+					})
+				}
 			case "playlists":
-				a.recommendedPlaylists(c)
+				if len(a.featured) > 0 {
+					a.recommendedPlaylists(c)
+				}
 			}
 		}
 	})

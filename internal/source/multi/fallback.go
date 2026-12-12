@@ -3,6 +3,7 @@ package multi
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,11 @@ import (
 	"netease-music-mygo/internal/music"
 	ncm "netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/lx"
+)
+
+const (
+	lxCircuitThreshold = 3
+	lxCircuitCooldown  = 10 * time.Minute
 )
 
 // SourcePolicy describes the unified source priority order (including
@@ -40,6 +46,151 @@ func (b *Bridge) SetOnFallback(fn func(from, to music.Source, tr ncm.Track)) {
 	b.mu.Lock()
 	b.onFallback = fn
 	b.mu.Unlock()
+}
+
+// SetOnRoute registers an optional callback invoked with the resolved playback
+// source, level, and format after each successful stream resolution.
+func (b *Bridge) SetOnRoute(fn func(PlaybackRoute)) {
+	b.mu.Lock()
+	b.onRoute = fn
+	b.mu.Unlock()
+}
+
+// LastRoute returns the last resolved playback route for trackID, if any.
+func (b *Bridge) LastRoute(trackID int64) (PlaybackRoute, bool) {
+	b.mu.RLock()
+	route, ok := b.lastRoute[trackID]
+	b.mu.RUnlock()
+	return route, ok
+}
+
+func sourceDisplayName(src music.Source) string {
+	switch src {
+	case music.Source(lx.SourceNetease):
+		return "网易云音乐"
+	case music.Source(lx.SourceQQ):
+		return "QQ 音乐"
+	default:
+		return string(src)
+	}
+}
+
+// SkipCurrentSource records the last used source for trackID on its per-track
+// skip list (resetting previous skip state if trackID changed) and returns the
+// skipped source's display name.
+func (b *Bridge) SkipCurrentSource(trackID int64) (skippedName string, reset bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.skipTrackID != trackID || b.skipSources == nil {
+		b.skipTrackID = trackID
+		b.skipSources = make(map[string]bool)
+		reset = true
+	}
+	if route, ok := b.lastRoute[trackID]; ok && route.SourceID != "" {
+		b.skipSources[route.SourceID] = true
+		return route.SourceName, reset
+	}
+	own := b.trackSourceLocked(trackID)
+	if own != "" {
+		b.skipSources[string(own)] = true
+		return sourceDisplayName(own), reset
+	}
+	return "", reset
+}
+
+// ClearSkippedSources clears manual source-skip state for trackID (or all if 0).
+func (b *Bridge) ClearSkippedSources(trackID int64) {
+	b.mu.Lock()
+	if trackID == 0 || b.skipTrackID == trackID {
+		b.skipTrackID = 0
+		b.skipSources = nil
+	}
+	b.mu.Unlock()
+}
+
+func (b *Bridge) trackSourceLocked(id int64) music.Source {
+	if mt, ok := b.tracks[id]; ok {
+		return mt.Source
+	}
+	return music.Source(lx.SourceNetease)
+}
+
+func (b *Bridge) skippedSourcesFor(trackID int64) map[string]bool {
+	b.mu.RLock()
+	var out map[string]bool
+	if b.skipTrackID == trackID && len(b.skipSources) > 0 {
+		out = maps.Clone(b.skipSources)
+	}
+	b.mu.RUnlock()
+	return out
+}
+
+func (b *Bridge) recordRoute(route PlaybackRoute) {
+	b.mu.Lock()
+	if b.lastRoute == nil {
+		b.lastRoute = make(map[int64]PlaybackRoute)
+	}
+	b.lastRoute[route.TrackID] = route
+	fn := b.onRoute
+	b.mu.Unlock()
+	if fn != nil {
+		fn(route)
+	}
+}
+
+func (b *Bridge) now() time.Time {
+	if b.nowFunc != nil {
+		return b.nowFunc()
+	}
+	return time.Now()
+}
+
+func (b *Bridge) isLXCircuitOpen(id string) bool {
+	if id == "" {
+		return false
+	}
+	b.lxFailMu.Lock()
+	st, ok := b.lxFails[id]
+	b.lxFailMu.Unlock()
+	return ok && b.now().Before(st.openUntil)
+}
+
+func (b *Bridge) recordLXSuccess(id string) {
+	if id == "" {
+		return
+	}
+	b.lxFailMu.Lock()
+	delete(b.lxFails, id)
+	b.lxFailMu.Unlock()
+}
+
+func (b *Bridge) recordLXFailure(id string, err error) {
+	if id == "" || errors.Is(err, context.Canceled) {
+		return
+	}
+	b.lxFailMu.Lock()
+	defer b.lxFailMu.Unlock()
+	if b.lxFails == nil {
+		b.lxFails = make(map[string]lxCircuitState)
+	}
+	st := b.lxFails[id]
+	st.consecutive++
+	if st.consecutive >= lxCircuitThreshold {
+		st.openUntil = b.now().Add(lxCircuitCooldown)
+	}
+	b.lxFails[id] = st
+}
+
+// ResetLXCircuit clears runtime failure/circuit-breaker state for id (or all
+// entries when id is empty).
+func (b *Bridge) ResetLXCircuit(id string) {
+	b.lxFailMu.Lock()
+	if id == "" {
+		b.lxFails = nil
+	} else {
+		delete(b.lxFails, id)
+	}
+	b.lxFailMu.Unlock()
 }
 
 // SetSourcePolicy registers a snapshot reader for unified source priority and
@@ -123,6 +274,8 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	policy := b.getSourcePolicy()
 	order := lx.NormalizeSourceOrder(policy.Order, policy.LXSources)
 	ownIdx := slices.Index(order, string(ownSrc))
+	skipped := b.skippedSourcesFor(id)
+	hasSkip := len(skipped) > 0
 
 	lxByID := make(map[string]lx.Entry, len(policy.LXSources))
 	for _, entry := range policy.LXSources {
@@ -144,7 +297,7 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	}
 
 	eligibleLXCandidate := func(entry lx.Entry) (lx.Candidate, bool) {
-		if !policy.LXEnabled || !entry.Enabled || policy.Unavailable[entry.ID] {
+		if !policy.LXEnabled || !entry.Enabled || policy.Unavailable[entry.ID] || skipped[entry.ID] || b.isLXCircuitOpen(entry.ID) {
 			return lx.Candidate{}, false
 		}
 		script := strings.TrimSpace(entry.Script)
@@ -314,8 +467,18 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			res, lxErr = query(ctx, altSrc, altSongID)
 		}
 		if lxErr != nil || res == nil {
+			b.recordLXFailure(entry.ID, lxErr)
 			return nil, false
 		}
+		b.recordLXSuccess(entry.ID)
+		b.recordRoute(PlaybackRoute{
+			TrackID:    id,
+			SourceID:   entry.ID,
+			SourceName: entry.Name,
+			Level:      res.Level,
+			Format:     res.Format,
+			Alternate:  true,
+		})
 		b.notifyFallback(src, "lx", meta)
 		return &ncm.Stream{URL: res.URL, Type: res.Format, Source: "lx", Level: res.Level}, true
 	}
@@ -328,16 +491,22 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		}
 		altTarget := oppositeSource(src)
 		var primaryCands, altCands []lx.Candidate
+		var probedIDs []string
 		for _, entry := range entries {
 			cand, ok := eligibleLXCandidate(entry)
 			if !ok {
 				continue
 			}
-			if entrySupports(entry, src) {
+			supportsP := entrySupports(entry, src)
+			supportsA := altTarget != "" && entrySupports(entry, altTarget)
+			if supportsP {
 				primaryCands = append(primaryCands, cand)
 			}
-			if altTarget != "" && entrySupports(entry, altTarget) {
+			if supportsA {
 				altCands = append(altCands, cand)
+			}
+			if supportsP || supportsA {
+				probedIDs = append(probedIDs, cand.ID)
 			}
 		}
 		if len(primaryCands) == 0 && len(altCands) == 0 {
@@ -345,31 +514,62 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		}
 		lxMeta := toLXMeta(meta)
 		var (
-			res   *lx.StreamResult
-			lxErr error
+			res    *lx.StreamResult
+			winner lx.Candidate
+			lxErr  error
+			probed bool
 		)
 		switch {
 		case len(primaryCands) > 0 && len(altCands) > 0:
+			probed = true
+			var wMu sync.Mutex
 			res, lxErr = raceLXPlatforms(src, songID, meta, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
 				cands := altCands
 				if s == src {
 					cands = primaryCands
 				}
-				r, _, err := lx.SelectBestStreamWithMeta(qCtx, cands, string(s), sID, b.levelFor(s, level), lxMeta)
+				r, w, err := lx.SelectBestStreamWithMeta(qCtx, cands, string(s), sID, b.levelFor(s, level), lxMeta)
+				if err == nil && r != nil {
+					wMu.Lock()
+					if winner.ID == "" {
+						winner = w
+					}
+					wMu.Unlock()
+				}
 				return r, err
 			})
 		case len(primaryCands) > 0:
-			res, _, lxErr = lx.SelectBestStreamWithMeta(ctx, primaryCands, string(src), songID, b.levelFor(src, level), lxMeta)
+			probed = true
+			res, winner, lxErr = lx.SelectBestStreamWithMeta(ctx, primaryCands, string(src), songID, b.levelFor(src, level), lxMeta)
 		default:
 			altSrc, altSongID, found := resolveAltLXIdentity(src, meta)
 			if !found {
 				return nil, false
 			}
-			res, _, lxErr = lx.SelectBestStreamWithMeta(ctx, altCands, string(altSrc), altSongID, b.levelFor(altSrc, level), lxMeta)
+			probed = true
+			res, winner, lxErr = lx.SelectBestStreamWithMeta(ctx, altCands, string(altSrc), altSongID, b.levelFor(altSrc, level), lxMeta)
 		}
 		if lxErr != nil || res == nil {
+			if probed {
+				for _, cid := range probedIDs {
+					b.recordLXFailure(cid, lxErr)
+				}
+			}
 			return nil, false
 		}
+		b.recordLXSuccess(winner.ID)
+		name := winner.Name
+		if name == "" {
+			name = winner.ID
+		}
+		b.recordRoute(PlaybackRoute{
+			TrackID:    id,
+			SourceID:   winner.ID,
+			SourceName: name,
+			Level:      res.Level,
+			Format:     res.Format,
+			Alternate:  true,
+		})
 		b.notifyFallback(src, "lx", meta)
 		return &ncm.Stream{URL: res.URL, Type: res.Format, Source: "lx", Level: res.Level}, true
 	}
@@ -380,6 +580,10 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if policy.LXQualityBestMatch {
 			var preLX []lx.Entry
 			for _, item := range order[:ownIdx] {
+				if skipped[item] {
+					tried[item] = true
+					continue
+				}
 				if entry, ok := lxByID[item]; ok {
 					tried[item] = true
 					preLX = append(preLX, entry)
@@ -390,6 +594,10 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			}
 		} else {
 			for _, item := range order[:ownIdx] {
+				if skipped[item] {
+					tried[item] = true
+					continue
+				}
 				if entry, ok := lxByID[item]; ok {
 					tried[item] = true
 					if st, ok := tryLX(entry); ok {
@@ -400,15 +608,34 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		}
 	}
 
-	st, err := b.streamDirect(ctx, id, level)
-	if err == nil || !isFallbackEligible(err) {
-		return st, err
+	var (
+		st  *ncm.Stream
+		err error
+	)
+	if skipped[string(ownSrc)] {
+		err = music.ErrNoPermission
+	} else {
+		st, err = b.streamDirect(ctx, id, level)
+		if err == nil {
+			b.recordRoute(PlaybackRoute{
+				TrackID:    id,
+				SourceID:   string(ownSrc),
+				SourceName: sourceDisplayName(ownSrc),
+				Level:      st.Level,
+				Format:     st.Type,
+				Alternate:  hasSkip,
+			})
+			return st, nil
+		}
+		if !isFallbackEligible(err) {
+			return st, err
+		}
 	}
 
 	// Walk all remaining sources in the user's configured priority order.
 	for i := 0; i < len(order); i++ {
 		item := order[i]
-		if tried[item] {
+		if tried[item] || skipped[item] {
 			continue
 		}
 		tried[item] = true
@@ -426,6 +653,14 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 				continue
 			}
 			if altSt, altErr := b.streamDirect(ctx, alt.ID, level); altErr == nil {
+				b.recordRoute(PlaybackRoute{
+					TrackID:    id,
+					SourceID:   item,
+					SourceName: sourceDisplayName(music.Source(item)),
+					Level:      altSt.Level,
+					Format:     altSt.Type,
+					Alternate:  true,
+				})
 				b.notifyFallback(fromSrc, music.Source(item), tr)
 				return altSt, nil
 			}
@@ -435,7 +670,7 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 					run := []lx.Entry{entry}
 					for i+1 < len(order) {
 						nextItem := order[i+1]
-						if nextItem == lx.SourceNetease || nextItem == lx.SourceQQ || tried[nextItem] {
+						if nextItem == lx.SourceNetease || nextItem == lx.SourceQQ || tried[nextItem] || skipped[nextItem] {
 							break
 						}
 						nextEntry, ok := lxByID[nextItem]
@@ -454,6 +689,9 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 				}
 			}
 		}
+	}
+	if hasSkip {
+		b.ClearSkippedSources(id)
 	}
 	return nil, err
 }

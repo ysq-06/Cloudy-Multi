@@ -399,8 +399,11 @@ func (a *app) checkOneLXHealth(id string) {
 				platforms:   platforms,
 				detail:      res.Err,
 			}
-			if res.OK && a.applyLXPlatforms(id, platforms) {
-				a.settings.save()
+			if res.OK {
+				multiBridge.ResetLXCircuit(id)
+				if a.applyLXPlatforms(id, platforms) {
+					a.settings.save()
+				}
 			}
 			a.syncLXSource()
 			if res.OK {
@@ -481,6 +484,7 @@ func (a *app) checkAllLXHealth(silent bool) {
 		wg.Wait()
 		n := int(okCount.Load())
 		post(a, func() {
+			multiBridge.ResetLXCircuit("")
 			a.syncLXSource()
 			if !silent {
 				a.toast = fmt.Sprintf("畅通性检测完成：%d/%d 个可用", n, len(entries))

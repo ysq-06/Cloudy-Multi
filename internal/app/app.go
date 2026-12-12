@@ -11,6 +11,7 @@ import (
 	"netease-music-mygo/internal/discord"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/source/multi"
 )
 
 type pageKind int
@@ -411,6 +412,8 @@ type app struct {
 	lxImportURL   string                   // online LX script/bundle import URL
 	lxImportBusy  bool                     // online LX import in flight
 	lxHealth      map[string]lxHealthState // per-LX connectivity check state
+	currentRoute  multi.PlaybackRoute      // last resolved playback source route
+	homeNotice    string                   // guest/partial-load banner shown on homePage
 	homeDrawer    bool                     // the settings' drawer of the home page's sections is open
 	homeSort      sideSort                 // a section dragged to a new place in it
 	queueAdding   bool                     // the queue's drawer of playlists to add it to is open

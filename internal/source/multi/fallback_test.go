@@ -434,3 +434,112 @@ func TestStreamWithFallbackLXPlatformClassificationRouting(t *testing.T) {
 		t.Fatalf("NetEase-only bestMatch routing mismatch: st=%+v err=%v neHits=%v qqHits=%v", st, err, neHits, qqHits)
 	}
 }
+
+func TestCircuitBreakerRouteTransparencyAndPerTrackSkip(t *testing.T) {
+	var failCalls, okCalls int
+	srvFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failCalls++
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srvFail.Close()
+
+	srvOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		okCalls++
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/win.flac"})
+	}))
+	defer srvOK.Close()
+
+	ne := &fakeProvider{
+		name:          "netease",
+		tracks:        []music.Track{{Source: "netease", ID: "66842", Name: "十年", Artists: []string{"陈奕迅"}}},
+		streamURL:     "http://cdn/ne-official.mp3",
+		servedQuality: music.QualityHigh,
+	}
+	qqP := &fakeProvider{
+		name:          "qq",
+		tracks:        []music.Track{{Source: "qq", ID: "001qq10", Name: "十年", Artists: []string{"陈奕迅"}}},
+		streamURL:     "http://cdn/qq-official.mp3",
+		servedQuality: music.QualityHigh,
+	}
+	b := New(ne, qqP)
+	now := time.Unix(1_700_000_000, 0)
+	b.nowFunc = func() time.Time { return now }
+	if _, err := b.SearchPage("十年", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	var routes []PlaybackRoute
+	b.SetOnRoute(func(r PlaybackRoute) { routes = append(routes, r) })
+
+	// 1. Per-track source skipping advances netease -> qq -> lx-ok and records exact route metadata.
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:     []string{"netease", "qq", "lx-fail", "lx-ok"},
+			LXEnabled: true,
+			LXSources: []lx.Entry{
+				{ID: "lx-fail", Name: "坏洛雪", BaseURL: srvFail.URL, Platforms: []string{lx.SourceNetease}, Enabled: true},
+				{ID: "lx-ok", Name: "稳洛雪", BaseURL: srvOK.URL, Platforms: []string{lx.SourceNetease}, Enabled: true},
+			},
+		}
+	})
+
+	st, err := b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "http://cdn/ne-official.mp3" {
+		t.Fatalf("first stream should play netease: st=%+v err=%v", st, err)
+	}
+	if r, ok := b.LastRoute(66842); !ok || r.SourceID != "netease" || r.Alternate {
+		t.Fatalf("expected non-alternate netease route, got ok=%v r=%+v", ok, r)
+	}
+
+	if skipped, _ := b.SkipCurrentSource(66842); skipped != "网易云音乐" {
+		t.Fatalf("expected skipped 网易云音乐, got %q", skipped)
+	}
+	st, err = b.Stream(context.Background(), 66842, "exhigh")
+	if err != nil || st.URL != "http://cdn/qq-official.mp3" {
+		t.Fatalf("second stream should switch to qq: st=%+v err=%v", st, err)
+	}
+
+	// Next skip hits lx-fail 3 times until circuit opens? First run hits lx-fail once and falls through to lx-ok.
+	if skipped, _ := b.SkipCurrentSource(66842); skipped != "QQ 音乐" {
+		t.Fatalf("expected skipped QQ 音乐, got %q", skipped)
+	}
+	st, err = b.Stream(context.Background(), 66842, "lossless")
+	if err != nil || st.URL != "https://cdn.example/win.flac" {
+		t.Fatalf("third stream should switch to lx-ok: st=%+v err=%v", st, err)
+	}
+	if r, ok := b.LastRoute(66842); !ok || r.SourceID != "lx-ok" || r.SourceName != "稳洛雪" || r.Level != "lossless" || !r.Alternate {
+		t.Fatalf("expected detailed lx-ok route, got ok=%v r=%+v", ok, r)
+	}
+
+	// 2. Runtime circuit breaker: after 3 failures, lx-fail is skipped without HTTP calls until ResetLXCircuit or cooldown.
+	b.ClearSkippedSources(0)
+	b.ResetLXCircuit("")
+	ne.streamErr = music.ErrNoPermission
+	qqP.streamErr = music.ErrNoPermission
+	failCalls, okCalls = 0, 0
+	for range 3 {
+		if _, err := b.Stream(context.Background(), 66842, "exhigh"); err != nil {
+			t.Fatalf("expected fallback to lx-ok: %v", err)
+		}
+	}
+	if failCalls != 3 || okCalls != 3 {
+		t.Fatalf("expected 3 initial fail probes before trip, got failCalls=%d okCalls=%d", failCalls, okCalls)
+	}
+	if _, err := b.Stream(context.Background(), 66842, "exhigh"); err != nil {
+		t.Fatal(err)
+	}
+	if failCalls != 3 || okCalls != 4 {
+		t.Fatalf("expected tripped circuit to skip lx-fail (stay 3), got failCalls=%d okCalls=%d", failCalls, okCalls)
+	}
+
+	b.ResetLXCircuit("lx-fail")
+	if _, err := b.Stream(context.Background(), 66842, "exhigh"); err != nil {
+		t.Fatal(err)
+	}
+	if failCalls != 4 {
+		t.Fatalf("expected ResetLXCircuit to restore lx-fail probing, got failCalls=%d", failCalls)
+	}
+	if len(routes) < 7 {
+		t.Fatalf("expected onRoute invoked for every resolved stream, got %d", len(routes))
+	}
+}

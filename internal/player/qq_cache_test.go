@@ -32,4 +32,10 @@ func TestQQQualityCache(t *testing.T) {
 	} else {
 		r.Close()
 	}
+
+	c.DropTrack(id)
+	if r, _, ok := c.lookupLevel(id, "exhigh", "qq"); ok {
+		r.Close()
+		t.Fatal("DropTrack 后不应继续命中旧缓存")
+	}
 }

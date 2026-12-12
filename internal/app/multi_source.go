@@ -1,8 +1,10 @@
 package app
 
 import (
+	"fmt"
+	"strings"
+
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/multi"
@@ -49,21 +51,62 @@ func (a *app) syncCrossSourceFallback() {
 	multiBridge.SetCrossSourceFallback(func() bool { return enabled })
 }
 
-// bindMultiFallback 在自动切换音源播放时给用户温和提示。
-func (a *app) bindMultiFallback() {
-	multiBridge.SetOnFallback(func(_, to music.Source, _ netease.Track) {
-		msg := "已自动切换至网易云完整版"
-		switch to {
-		case "qq":
-			msg = "已自动切换至 QQ 音乐完整版"
-		case "lx":
-			msg = "已通过洛雪实验音源播放"
+func formatLevelBadge(level, format string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "hires":
+		return "Hi-Res"
+	case "jymaster":
+		return "超清母带"
+	case "lossless":
+		return "FLAC"
+	case "exhigh":
+		return "320k"
+	case "higher":
+		return "192k"
+	case "standard":
+		return "128k"
+	default:
+		if f := strings.TrimSpace(format); f != "" {
+			return strings.ToUpper(f)
 		}
+		return "标准"
+	}
+}
+
+// bindMultiFallback 在自动切换音源或手动切源播放时向用户展示明确来源与音质。
+func (a *app) bindMultiFallback() {
+	multiBridge.SetOnRoute(func(route multi.PlaybackRoute) {
+		badge := formatLevelBadge(route.Level, route.Format)
 		a.post(func() {
-			a.toast = msg
-			a.redraw()
+			a.currentRoute = route
+			if route.Alternate {
+				a.toast = fmt.Sprintf("已通过「%s」(%s) 播放", route.SourceName, badge)
+				a.redraw()
+			}
 		})
 	})
+}
+
+// switchTrackSource 将指定曲目当前使用的音源加入跳过名单并立即重新按下一候选源起播。
+func (a *app) switchTrackSource(song netease.Track) {
+	skipped, _ := multiBridge.SkipCurrentSource(song.ID)
+	if a.pl.Cache != nil {
+		a.pl.Cache.DropTrack(song.ID)
+	}
+	if skipped != "" {
+		a.toast = fmt.Sprintf("已跳过「%s」，正在切换下一音源…", skipped)
+	} else {
+		a.toast = "正在切换下一音源…"
+	}
+	a.redraw()
+
+	order, at := a.pl.PlayOrder()
+	q := a.pl.Queue()
+	if at >= 0 && at < len(order) && order[at] >= 0 && order[at] < len(q) && q[order[at]].ID == song.ID {
+		a.pl.Jump(order[at])
+		return
+	}
+	a.pl.PlayNow(song)
 }
 
 // searchSources 是搜索页提供的源选项，顺序就是分段控件的显示顺序。
