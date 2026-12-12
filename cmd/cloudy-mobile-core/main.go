@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
@@ -27,6 +29,7 @@ func main() {
 
 func run() error {
 	net.DefaultResolver = buildDNSResolver(os.Getenv("CLOUDY_DNS_SERVERS"))
+	configureSystemCerts()
 	token := os.Getenv("CLOUDY_AUTH_TOKEN")
 	if token == "" {
 		return errors.New("CLOUDY_AUTH_TOKEN is required")
@@ -78,6 +81,64 @@ func run() error {
 		defer cancel()
 		return server.Shutdown(deadline)
 	}
+}
+
+func configureSystemCerts() {
+	pool := loadCertPoolFromPaths(
+		"/apex/com.android.conscrypt/cacerts",
+		"/system/etc/security/cacerts",
+		"/etc/ssl/certs/ca-certificates.crt",
+	)
+	if pool == nil {
+		return
+	}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := base.Clone()
+		if cloned.TLSClientConfig == nil {
+			cloned.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		} else {
+			cloned.TLSClientConfig = cloned.TLSClientConfig.Clone()
+		}
+		cloned.TLSClientConfig.RootCAs = pool
+		http.DefaultTransport = cloned
+		http.DefaultClient.Transport = cloned
+	}
+}
+
+func loadCertPoolFromPaths(paths ...string) *x509.CertPool {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	loaded := false
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			if raw, err := os.ReadFile(p); err == nil && pool.AppendCertsFromPEM(raw) {
+				loaded = true
+			}
+			continue
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			if raw, err := os.ReadFile(filepath.Join(p, entry.Name())); err == nil && pool.AppendCertsFromPEM(raw) {
+				loaded = true
+			}
+		}
+	}
+	if !loaded {
+		return nil
+	}
+	return pool
 }
 
 func parseDNSServers(raw string) []string {
