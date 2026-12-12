@@ -201,3 +201,25 @@ func TestMobileCoreLocalPlaylistsLXMirrorsAuthAndRouting(t *testing.T) {
 		t.Fatalf("wrong method status = %d, want 405", resp.StatusCode)
 	}
 }
+
+func TestParseDNSServers(t *testing.T) {
+	got := parseDNSServers("172.16.206.116, 223.5.5.5:53, [2001:4860:4860::8888], 172.16.206.116")
+	want := []string{
+		"172.16.206.116:53",
+		"223.5.5.5:53",
+		"[2001:4860:4860::8888]:53",
+		"119.29.29.29:53",
+		"8.8.8.8:53",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("parseDNSServers len = %d (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("parseDNSServers[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if r := buildDNSResolver(""); r == nil || !r.PreferGo || r.Dial == nil {
+		t.Fatalf("buildDNSResolver returned invalid resolver: %#v", r)
+	}
+}

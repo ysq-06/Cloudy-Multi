@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,6 +26,7 @@ func main() {
 }
 
 func run() error {
+	net.DefaultResolver = buildDNSResolver(os.Getenv("CLOUDY_DNS_SERVERS"))
 	token := os.Getenv("CLOUDY_AUTH_TOKEN")
 	if token == "" {
 		return errors.New("CLOUDY_AUTH_TOKEN is required")
@@ -75,5 +77,54 @@ func run() error {
 		deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return server.Shutdown(deadline)
+	}
+}
+
+func parseDNSServers(raw string) []string {
+	defaults := []string{"223.5.5.5:53", "119.29.29.29:53", "8.8.8.8:53"}
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(entry string) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return
+		}
+		if _, _, err := net.SplitHostPort(entry); err != nil {
+			entry = net.JoinHostPort(strings.Trim(entry, "[]"), "53")
+		}
+		if _, exists := seen[entry]; exists {
+			return
+		}
+		seen[entry] = struct{}{}
+		out = append(out, entry)
+	}
+	for _, part := range strings.Split(raw, ",") {
+		add(part)
+	}
+	for _, fallback := range defaults {
+		add(fallback)
+	}
+	return out
+}
+
+func buildDNSResolver(raw string) *net.Resolver {
+	servers := parseDNSServers(raw)
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var lastErr error
+			for _, addr := range servers {
+				conn, err := dialer.DialContext(ctx, network, addr)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr == nil {
+				lastErr = errors.New("no DNS servers configured")
+			}
+			return nil, lastErr
+		},
 	}
 }
