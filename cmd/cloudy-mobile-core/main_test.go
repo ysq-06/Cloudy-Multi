@@ -1,0 +1,203 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func newTestServer(t *testing.T) (*coreState, *httptest.Server, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	s, err := newCoreState(dir)
+	if err != nil {
+		t.Fatalf("newCoreState: %v", err)
+	}
+	const token = "test-mobile-token"
+	srv := httptest.NewServer(s.handler(token))
+	t.Cleanup(srv.Close)
+	return s, srv, dir, token
+}
+
+func doReq(t *testing.T, srv *httptest.Server, method, path, token string, body any) *http.Response {
+	t.Helper()
+	var reader *bytes.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		reader = bytes.NewReader(b)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, srv.URL+path, reader)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	if token != "" {
+		req.Header.Set("X-Auth-Token", token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do %s %s: %v", method, path, err)
+	}
+	return resp
+}
+
+func TestMobileCoreAuthAndHealth(t *testing.T) {
+	_, srv, _, token := newTestServer(t)
+
+	// Missing token -> 401
+	resp := doReq(t, srv, http.MethodGet, "/api/health", "", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing token status = %d, want 401", resp.StatusCode)
+	}
+
+	// Wrong token -> 401
+	resp = doReq(t, srv, http.MethodGet, "/api/health", "wrong-token", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d, want 401", resp.StatusCode)
+	}
+
+	// Valid token -> 200 ok + version
+	resp = doReq(t, srv, http.MethodGet, "/api/health", token, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("health status = %d, want 200", resp.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if payload["ok"] != true || payload["version"] != version {
+		t.Fatalf("unexpected health payload: %#v", payload)
+	}
+}
+
+func TestMobileCoreSettingsPersistenceAndBakRecovery(t *testing.T) {
+	_, srv, dir, token := newTestServer(t)
+
+	// First PUT creates settings.json
+	first := mobileSettings{
+		Quality:             "lossless",
+		QQQuality:           "lossless",
+		SearchSource:        "qq",
+		CrossSourceFallback: false,
+		DimVIPTracks:        false,
+		LXSourceEnabled:     true,
+		LXManualHealthCheck: true,
+		LXQualityBestMatch:  true,
+		LXMirrorURL:         "https://ghfast.top/",
+	}
+	resp := doReq(t, srv, http.MethodPut, "/api/settings", token, first)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("first PUT settings status = %d, want 200", resp.StatusCode)
+	}
+
+	// Second PUT rotates valid settings.json into settings.json.bak
+	second := first
+	second.Quality = "hires"
+	second.SearchSource = "all"
+	resp = doReq(t, srv, http.MethodPut, "/api/settings", token, second)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second PUT settings status = %d, want 200", resp.StatusCode)
+	}
+
+	// Reload from clean disk state
+	reloaded, err := newCoreState(dir)
+	if err != nil {
+		t.Fatalf("reload newCoreState: %v", err)
+	}
+	if reloaded.snapshot().Quality != "hires" {
+		t.Fatalf("reloaded quality = %q, want hires", reloaded.snapshot().Quality)
+	}
+
+	// Corrupt primary settings.json -> should recover from settings.json.bak (which had Quality=lossless)
+	settingsPath := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte("{corrupted json"), 0o600); err != nil {
+		t.Fatalf("corrupt settings.json: %v", err)
+	}
+	recovered, err := newCoreState(dir)
+	if err != nil {
+		t.Fatalf("newCoreState after corruption: %v", err)
+	}
+	if recovered.snapshot().Quality != "lossless" {
+		t.Fatalf("recovered quality = %q, want lossless from .bak", recovered.snapshot().Quality)
+	}
+}
+
+func TestMobileCoreLocalPlaylistsLXMirrorsAuthAndRouting(t *testing.T) {
+	_, srv, _, token := newTestServer(t)
+
+	// Local playlists includes default 聚合收藏
+	resp := doReq(t, srv, http.MethodGet, "/api/local-playlists", token, nil)
+	var pls struct {
+		Playlists []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"playlists"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&pls); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode local-playlists: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(pls.Playlists) == 0 || pls.Playlists[0].Name != "聚合收藏" {
+		t.Fatalf("unexpected local playlists: status=%d %#v", resp.StatusCode, pls.Playlists)
+	}
+
+	// LX sources returns 6 mirrors
+	resp = doReq(t, srv, http.MethodGet, "/api/lx/sources", token, nil)
+	var lxResp struct {
+		SourceOrder []string `json:"sourceOrder"`
+		Mirrors     []any    `json:"mirrors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&lxResp); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode lx/sources: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(lxResp.Mirrors) != 6 || len(lxResp.SourceOrder) == 0 {
+		t.Fatalf("unexpected lx/sources: status=%d mirrors=%d order=%v", resp.StatusCode, len(lxResp.Mirrors), lxResp.SourceOrder)
+	}
+
+	// Auth status returns expected fields
+	resp = doReq(t, srv, http.MethodGet, "/api/auth/status", token, nil)
+	var auth map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&auth); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode auth/status: %v", err)
+	}
+	resp.Body.Close()
+	if _, ok := auth["neteaseSignedIn"]; !ok {
+		t.Fatalf("missing neteaseSignedIn in auth/status: %#v", auth)
+	}
+	if _, ok := auth["qqSignedIn"]; !ok {
+		t.Fatalf("missing qqSignedIn in auth/status: %#v", auth)
+	}
+
+	// Routing 404 / 405
+	resp = doReq(t, srv, http.MethodGet, "/api/does-not-exist", token, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown path status = %d, want 404", resp.StatusCode)
+	}
+
+	resp = doReq(t, srv, http.MethodDelete, "/api/health", token, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("wrong method status = %d, want 405", resp.StatusCode)
+	}
+}

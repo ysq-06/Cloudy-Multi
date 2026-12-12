@@ -15,7 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo"
 	"netease-music-mygo/internal/distprofile"
 )
 
@@ -31,7 +30,7 @@ import (
 // useSessionFile reports whether the session goes to the file from the
 // start; tests swap it.
 var useSessionFile = func() bool {
-	return mygo.IsDev() || preferSessionFile()
+	return runtimeIsDev() || preferSessionFile()
 }
 
 // The installed build uses a separate credential store service, with no
@@ -42,8 +41,8 @@ type secretStore interface {
 	Delete(key string) error
 }
 
-var sessionSecrets secretStore = mygo.Secrets
-var installedSessionSecrets secretStore = mygo.Secrets.Service(distprofile.ID)
+var sessionSecrets = runtimeSessionSecrets()
+var installedSessionSecrets = runtimeInstalledSessionSecrets()
 
 func activeSessionSecrets() secretStore {
 	if distprofile.Installed() {
@@ -56,7 +55,7 @@ func activeSessionSecrets() secretStore {
 }
 
 // userDataDir is where the session file goes; tests swap it.
-var userDataDir = func() (string, error) { return mygo.App.Path(mygo.PathUserData) }
+var userDataDir = runtimeUserDataDir
 
 const sessionSecret = "netease-session"
 

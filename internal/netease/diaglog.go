@@ -10,8 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/egoist/mygo"
 )
 
 // The diagnostic log, netease.log in the user data directory, records each
@@ -35,7 +33,7 @@ var diag struct {
 // StartDiagLog opens the log, after what was kept of the last launch, and
 // notes which version is running.
 func StartDiagLog(version string) {
-	dir, err := mygo.App.Path(mygo.PathUserData)
+	dir, err := runtimeUserDataDir()
 	if err != nil {
 		return
 	}

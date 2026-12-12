@@ -18,8 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/egoist/mygo"
 )
 
 // NetEase's desktop client calls the "eapi": its requests are encrypted and
@@ -57,7 +55,7 @@ var (
 func device() string {
 	deviceOnce.Do(func() {
 		path := ""
-		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+		if dir, err := runtimeUserDataDir(); err == nil {
 			path = filepath.Join(dir, "device-id")
 			if b, err := os.ReadFile(path); err == nil && len(b) == 52 {
 				deviceID = string(b)

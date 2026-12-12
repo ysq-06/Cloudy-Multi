@@ -1,0 +1,638 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"netease-music-mygo/internal/music/lrc"
+	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/source/lx"
+	"netease-music-mygo/internal/source/multi"
+	"netease-music-mygo/internal/source/qq"
+)
+
+type object map[string]any
+
+type apiError struct {
+	status int
+	msg    string
+}
+
+func (e apiError) Error() string { return e.msg }
+
+func badRequest(msg string) error { return apiError{http.StatusBadRequest, msg} }
+
+func writeError(w http.ResponseWriter, err error) {
+	status := http.StatusBadGateway
+	var e apiError
+	var sizeErr *http.MaxBytesError
+	switch {
+	case errors.As(err, &e):
+		status = e.status
+	case errors.As(err, &sizeErr):
+		status = http.StatusRequestEntityTooLarge
+	case errors.Is(err, netease.ErrBadCookie):
+		status = http.StatusBadRequest
+	case errors.Is(err, netease.ErrInPlaylist):
+		status = http.StatusConflict
+	}
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(object{"error": err.Error()})
+}
+
+func decode(r *http.Request, dest any) error {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(data)), "{") || json.Unmarshal(data, dest) != nil {
+		return badRequest("请求体必须是有效的 JSON 对象")
+	}
+	return nil
+}
+
+func (s *coreState) handler(token string) http.Handler {
+	mux := http.NewServeMux()
+	handle := func(pattern string, fn func(*http.Request) (any, error)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			v, err := fn(r)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			if raw, ok := v.([]byte); ok {
+				w.Header().Set("Content-Disposition", `attachment; filename="cloudy-lx.json"`)
+				w.Write(raw)
+				return
+			}
+			json.NewEncoder(w).Encode(v)
+		})
+	}
+	handle("GET /api/health", func(*http.Request) (any, error) {
+		return object{"ok": true, "version": version}, nil
+	})
+	handle("GET /api/search", s.search)
+	handle("GET /api/suggest", s.suggest)
+	handle("GET /api/charts", func(*http.Request) (any, error) {
+		lists, err := s.bridge.Charts()
+		return object{"playlists": s.playlists(lists)}, err
+	})
+	handle("GET /api/featured", func(*http.Request) (any, error) {
+		lists, err := netease.FeaturedPlaylists(30)
+		notice := ""
+		if err != nil {
+			lists = nil
+			notice = "暂时无法获取推荐歌单，请登录网易云音乐或稍后再试。"
+		}
+		return object{"playlists": s.playlists(lists), "guestNotice": notice}, nil
+	})
+	handle("GET /api/playlist", withID(func(_ *http.Request, id int64) (any, error) {
+		pl, err := s.bridge.PlaylistDetail(id)
+		if err != nil {
+			return nil, err
+		}
+		if pl == nil {
+			return nil, apiError{404, "歌单不存在"}
+		}
+		return s.playlist(*pl), nil
+	}))
+	handle("GET /api/stream", withID(s.stream))
+	handle("POST /api/stream/skip", withID(func(_ *http.Request, id int64) (any, error) {
+		name, reset := s.bridge.SkipCurrentSource(id)
+		return object{"skippedName": name, "reset": reset}, nil
+	}))
+	handle("GET /api/lyrics", withID(s.lyrics))
+	handle("GET /api/local-playlists", func(*http.Request) (any, error) {
+		return object{"playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
+	})
+	handle("POST /api/local-playlists/{id}/tracks", s.editPlaylist)
+	handle("DELETE /api/local-playlists/{id}/tracks/{trackId}", s.editPlaylist)
+	handle("GET /api/settings", func(*http.Request) (any, error) { return s.snapshot().mobileSettings, nil })
+	handle("PUT /api/settings", s.putSettings)
+	handle("GET /api/lx/sources", func(*http.Request) (any, error) {
+		order, entries := s.sources()
+		return object{"sourceOrder": order, "entries": entries, "mirrors": lx.DefaultMirrors}, nil
+	})
+	handle("POST /api/lx/import-file", s.importFile)
+	handle("POST /api/lx/import-url", s.importURL)
+	handle("GET /api/lx/export", func(*http.Request) (any, error) {
+		c := s.snapshot()
+		return lx.MarshalBundle(c.SourceOrder, c.Entries)
+	})
+	handle("POST /api/lx/reorder", s.reorder)
+	handle("POST /api/lx/toggle", s.editSource)
+	handle("DELETE /api/lx/sources/{id}", s.editSource)
+	handle("POST /api/lx/health", s.lxHealth)
+	handle("POST /api/lx/health/{id}", s.lxHealth)
+	handle("GET /api/auth/status", func(*http.Request) (any, error) { return s.status(), nil })
+	handle("POST /api/auth/netease/qr", func(*http.Request) (any, error) {
+		key, err := netease.QRKey()
+		return object{"key": key, "url": netease.LoginURL(key)}, err
+	})
+	handle("GET /api/auth/netease/qr/poll", s.qrPoll)
+	handle("POST /api/auth/netease/cookie", s.neteaseCookie)
+	handle("POST /api/auth/netease/logout", func(*http.Request) (any, error) {
+		s.neteaseMu.Lock()
+		defer s.neteaseMu.Unlock()
+		netease.Logout()
+		s.setProfile(nil)
+		return s.status(), nil
+	})
+	handle("POST /api/auth/qq/cookie", s.qqCookie)
+	handle("POST /api/auth/qq/logout", func(*http.Request) (any, error) {
+		s.qqMu.Lock()
+		defer s.qqMu.Unlock()
+		if err := qq.ClearCookie(); err != nil {
+			return nil, err
+		}
+		s.setQQ(qq.Session{})
+		return s.status(), nil
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if token == "" || r.Header.Get("X-Auth-Token") != token {
+			writeError(w, apiError{401, "unauthorized"})
+			return
+		}
+		if _, pattern := mux.Handler(r); pattern == "" {
+			for _, method := range []string{"GET", "POST", "PUT", "DELETE"} {
+				probe := *r
+				probe.Method = method
+				if _, p := mux.Handler(&probe); p != "" {
+					writeError(w, apiError{405, "method not allowed"})
+					return
+				}
+			}
+			writeError(w, apiError{404, "not found"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func parseID(raw string) (int64, error) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id == 0 {
+		return 0, badRequest("无效的 ID")
+	}
+	return id, nil
+}
+
+func withID(fn func(*http.Request, int64) (any, error)) func(*http.Request) (any, error) {
+	return func(r *http.Request) (any, error) {
+		id, err := parseID(r.URL.Query().Get("id"))
+		if err != nil {
+			return nil, err
+		}
+		return fn(r, id)
+	}
+}
+
+type trackView struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Artists    string `json:"artists"`
+	Album      string `json:"album"`
+	PicURL     string `json:"picUrl"`
+	DurationMS int64  `json:"durationMs"`
+	Source     string `json:"source"`
+	Fee        int    `json:"fee"`
+	Playable   bool   `json:"playable"`
+}
+
+func source(id int64) string {
+	if id < 0 {
+		return lx.SourceQQ
+	}
+	return lx.SourceNetease
+}
+
+func tracks(list []netease.Track) []trackView {
+	out := make([]trackView, 0, len(list))
+	for _, t := range list {
+		out = append(out, trackView{
+			ID: t.ID, Name: t.Name, Artists: t.ArtistNames(), Album: t.Album.Name,
+			PicURL: t.Album.PicURL, DurationMS: t.Duration, Source: source(t.ID), Fee: t.Fee, Playable: t.Playable(),
+		})
+	}
+	return out
+}
+
+func (s *coreState) playlist(p netease.Playlist) object {
+	src := source(p.ID)
+	if s.bridge.IsLocalPlaylist(p.ID) {
+		src = "local"
+	}
+	return object{
+		"id": p.ID, "name": p.Name, "coverUrl": p.Cover(), "trackCount": max(p.TrackCount, len(p.Tracks)),
+		"playCount": int64(p.PlayCount), "source": src, "description": p.Description, "tracks": tracks(p.Tracks),
+	}
+}
+
+func (s *coreState) playlists(lists []netease.Playlist) []object {
+	out := make([]object, 0, len(lists))
+	for _, p := range lists {
+		out = append(out, s.playlist(p))
+	}
+	return out
+}
+
+func (s *coreState) editPlaylist(r *http.Request) (any, error) {
+	pid, err := parseID(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if !s.bridge.IsLocalPlaylist(pid) {
+		return nil, apiError{404, "本地歌单不存在"}
+	}
+	if r.Method == http.MethodDelete {
+		id, err := parseID(r.PathValue("trackId"))
+		if err != nil {
+			return nil, err
+		}
+		return object{"ok": true}, s.bridge.RemoveFromLocalPlaylist(pid, id)
+	}
+	var v trackView
+	if err := decode(r, &v); err != nil {
+		return nil, err
+	}
+	if v.ID == 0 || v.Source != "" && v.Source != source(v.ID) {
+		return nil, badRequest("歌曲 ID 与来源不匹配")
+	}
+	t := netease.Track{ID: v.ID, Name: v.Name, Album: netease.Album{Name: v.Album, PicURL: v.PicURL}, Duration: v.DurationMS, Fee: v.Fee}
+	for _, name := range strings.Split(v.Artists, ", ") {
+		t.Artists = append(t.Artists, netease.Artist{Name: name})
+	}
+	if t.Playable() != v.Playable {
+		t.Privilege = &netease.Privilege{ID: v.ID}
+		if v.Playable {
+			t.Privilege.Pl = 1
+		}
+	}
+	n, err := s.bridge.AddToLocalPlaylist(pid, t)
+	return object{"added": n}, err
+}
+
+func (s *coreState) search(r *http.Request) (any, error) {
+	params := r.URL.Query()
+	q := strings.TrimSpace(params.Get("q"))
+	mode := cmp.Or(params.Get("mode"), s.snapshot().SearchSource)
+	limit, err := strconv.Atoi(cmp.Or(params.Get("limit"), "30"))
+	offset, offsetErr := strconv.Atoi(cmp.Or(params.Get("offset"), "0"))
+	if q == "" || !validMode(mode) || err != nil || limit < 1 || limit > 500 || offsetErr != nil || offset < 0 {
+		return nil, badRequest("无效的搜索参数")
+	}
+	s.searchMu.Lock()
+	defer s.searchMu.Unlock()
+	if mode != s.mode {
+		s.bridge.SetSearchMode(mode)
+		s.mode = mode
+	}
+	page, err := s.bridge.SearchPage(q, netease.SearchSongs, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	s.bridge.RememberTracks(page.Songs...)
+	return object{"tracks": tracks(page.Songs), "total": page.Total}, nil
+}
+
+func (s *coreState) suggest(r *http.Request) (any, error) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		return object{"queries": []string{}}, nil
+	}
+	mode := s.snapshot().SearchSource
+	var ne, tx []string
+	var neErr, txErr error
+	var wg sync.WaitGroup
+	if mode != multi.ModeQQ {
+		wg.Go(func() {
+			res, err := netease.SearchSuggestContext(r.Context(), q)
+			neErr = err
+			for _, song := range res.Songs {
+				ne = append(ne, song.Name, song.Name+" "+song.ArtistNames())
+			}
+			for _, artist := range res.Artists {
+				ne = append(ne, artist.Name)
+			}
+			for _, album := range res.Albums {
+				ne = append(ne, album.Name)
+			}
+			for _, pl := range res.Playlists {
+				ne = append(ne, pl.Name)
+			}
+		})
+	}
+	if mode != multi.ModeNetease {
+		wg.Go(func() { tx, txErr = s.bridge.QQSuggestions(r.Context(), q) })
+	}
+	wg.Wait()
+	if (mode == multi.ModeQQ || neErr != nil) && (mode == multi.ModeNetease || txErr != nil) {
+		return nil, errors.Join(neErr, txErr)
+	}
+	queries := []string{}
+	seen := map[string]bool{}
+	for i := range max(len(ne), len(tx)) {
+		for _, list := range [][]string{ne, tx} {
+			if i < len(list) {
+				v := strings.TrimSpace(list[i])
+				if v != "" && !seen[v] {
+					queries = append(queries, v)
+					seen[v] = true
+				}
+			}
+		}
+	}
+	return object{"queries": queries}, nil
+}
+
+func (s *coreState) stream(r *http.Request, id int64) (any, error) {
+	level := cmp.Or(r.URL.Query().Get("level"), s.snapshot().Quality)
+	if !validQuality(level) {
+		return nil, badRequest("无效的音质")
+	}
+	lock := &s.streamMu[uint64(id)%uint64(len(s.streamMu))]
+	lock.Lock()
+	defer lock.Unlock()
+	st, err := s.bridge.Stream(r.Context(), id, level)
+	if err != nil {
+		return nil, err
+	}
+	v, _ := s.routes.LoadAndDelete(id)
+	route, _ := v.(multi.PlaybackRoute)
+	if st == nil || st.URL == "" {
+		return nil, netease.ErrUnavailable
+	}
+	return object{
+		"url": st.URL, "format": cmp.Or(route.Format, st.Type), "level": cmp.Or(route.Level, st.Level, level),
+		"sourceId": route.SourceID, "sourceName": route.SourceName, "alternate": route.Alternate,
+	}, nil
+}
+
+func (s *coreState) lyrics(_ *http.Request, id int64) (any, error) {
+	texts, err := s.bridge.Lyrics(id)
+	if err != nil {
+		return nil, err
+	}
+	ly, err := lrc.Parse(texts.LRC)
+	if err != nil {
+		return nil, err
+	}
+	lrc.AttachTranslation(ly, texts.Translation)
+	lines := make([]object, 0, len(ly.Lines))
+	for _, line := range ly.Lines {
+		lines = append(lines, object{"timeMs": line.At.Milliseconds(), "text": line.Text, "trans": line.Trans})
+	}
+	return object{"lines": lines}, nil
+}
+
+func (s *coreState) putSettings(r *http.Request) (any, error) {
+	var raw json.RawMessage
+	if err := decode(r, &raw); err != nil {
+		return nil, err
+	}
+	c, err := s.update(func(c *config) error {
+		if json.Unmarshal(raw, &c.mobileSettings) != nil || !c.valid() {
+			return badRequest("无效的设置")
+		}
+		c.LXMirrorURL = strings.TrimSpace(c.LXMirrorURL)
+		return nil
+	})
+	return c.mobileSettings, err
+}
+
+func (s *coreState) reorder(r *http.Request) (any, error) {
+	var body struct {
+		SourceOrder []string `json:"sourceOrder"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.SourceOrder == nil {
+		return nil, badRequest("缺少 sourceOrder")
+	}
+	c, err := s.update(func(c *config) error {
+		c.SourceOrder = body.SourceOrder
+		return nil
+	})
+	return object{"sourceOrder": c.SourceOrder}, err
+}
+
+func (s *coreState) editSource(r *http.Request) (any, error) {
+	var body struct {
+		ID      string `json:"id"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if r.Method == http.MethodDelete {
+		body.ID = r.PathValue("id")
+	} else {
+		if err := decode(r, &body); err != nil {
+			return nil, err
+		}
+		if body.ID == "" || body.Enabled == nil {
+			return nil, badRequest("缺少 id 或 enabled")
+		}
+	}
+	_, err := s.update(func(c *config) error {
+		i := c.index(body.ID)
+		if i < 0 {
+			return apiError{404, "音源不存在"}
+		}
+		if body.Enabled == nil {
+			c.Entries = slices.Delete(c.Entries, i, i+1)
+		} else {
+			c.Entries[i].Enabled = *body.Enabled
+		}
+		return nil
+	})
+	return object{"ok": true}, err
+}
+
+func (s *coreState) importFile(r *http.Request) (any, error) {
+	var body struct {
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.importContent(body.Name, body.Content, "")
+}
+
+func (s *coreState) importURL(r *http.Request) (any, error) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(strings.TrimSpace(body.URL))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, badRequest("请输入有效的 HTTP(S) 链接")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	content, used, err := lx.FetchImportContent(ctx, u.String(), s.snapshot().LXMirrorURL)
+	if err != nil {
+		return nil, err
+	}
+	return s.importContent(u.Path, content, used)
+}
+
+func (s *coreState) importContent(name, content, usedURL string) (any, error) {
+	content = strings.TrimPrefix(content, "\ufeff")
+	var bundle lx.ExportBundle
+	if strings.EqualFold(filepath.Ext(name), ".json") || strings.HasPrefix(strings.TrimSpace(content), "{") {
+		b, err := lx.ParseBundle([]byte(content))
+		if err != nil {
+			return nil, badRequest(err.Error())
+		}
+		bundle = b
+	} else {
+		p, err := lx.ParseScript(content)
+		if err != nil {
+			return nil, badRequest(err.Error())
+		}
+		if name != "" {
+			name = strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
+		}
+		name = cmp.Or(p.Name, name, "洛雪脚本")
+		if p.Version != "" {
+			name += " v" + p.Version
+		}
+		bundle.LXSources = []lx.Entry{{Name: name, BaseURL: p.BaseURL, APIKey: p.APIKey, Script: p.RawScript, Enabled: true}}
+	}
+	_, err := s.update(func(c *config) error {
+		ids := make(map[string]string)
+		for _, e := range bundle.LXSources {
+			if e.ID == lx.SourceNetease || e.ID == lx.SourceQQ || e.ID == "." || e.ID == ".." || strings.Contains(e.ID, "/") {
+				return badRequest("无效的音源 ID")
+			}
+			ids[e.ID] = c.upsert(e)
+		}
+		if len(bundle.SourceOrder) > 0 {
+			c.SourceOrder = nil
+			for _, id := range bundle.SourceOrder {
+				c.SourceOrder = append(c.SourceOrder, cmp.Or(ids[id], id))
+			}
+		}
+		c.LXSourceEnabled = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, entries := s.sources()
+	res := object{"imported": len(bundle.LXSources), "entries": entries}
+	if usedURL != "" {
+		res["usedUrl"] = usedURL
+	}
+	return res, nil
+}
+
+func (s *coreState) lxHealth(r *http.Request) (any, error) {
+	id := r.PathValue("id")
+	if err := s.checkHealth(r.Context(), id, false); err != nil {
+		return nil, err
+	}
+	_, entries := s.sources()
+	ok := 0
+	for _, e := range entries {
+		if id == e.ID {
+			return object{"entry": e}, nil
+		}
+		if e.Health.OK {
+			ok++
+		}
+	}
+	if id != "" {
+		return nil, apiError{404, "音源不存在"}
+	}
+	return object{"okCount": ok, "total": len(entries), "entries": entries}, nil
+}
+
+func (s *coreState) qrPoll(r *http.Request) (any, error) {
+	key := strings.TrimSpace(r.URL.Query().Get("key"))
+	if key == "" {
+		return nil, badRequest("缺少二维码 key")
+	}
+	s.neteaseMu.Lock()
+	defer s.neteaseMu.Unlock()
+	code, msg, _, _, err := netease.QRCheck(key)
+	if err != nil {
+		return nil, err
+	}
+	if code == netease.QRConfirmed {
+		p, err := netease.Account()
+		if err != nil {
+			return nil, err
+		}
+		s.setProfile(p)
+		if p == nil {
+			return nil, netease.ErrNotSignedIn
+		}
+		if err := netease.SaveSession(); err != nil {
+			return nil, err
+		}
+	}
+	return object{"code": code, "message": msg, "status": s.status()}, nil
+}
+
+func cookieBody(r *http.Request) (string, error) {
+	var body struct {
+		Cookie string `json:"cookie"`
+	}
+	if err := decode(r, &body); err != nil {
+		return "", err
+	}
+	cookie := strings.TrimSpace(body.Cookie)
+	if cookie == "" {
+		return "", badRequest("Cookie 不能为空")
+	}
+	return cookie, nil
+}
+
+func (s *coreState) neteaseCookie(r *http.Request) (any, error) {
+	cookie, err := cookieBody(r)
+	if err != nil {
+		return nil, err
+	}
+	s.neteaseMu.Lock()
+	defer s.neteaseMu.Unlock()
+	p, err := netease.ImportCookie(cookie)
+	s.setProfile(p)
+	return s.status(), err
+}
+
+func (s *coreState) qqCookie(r *http.Request) (any, error) {
+	cookie, err := cookieBody(r)
+	if err != nil {
+		return nil, err
+	}
+	parts, err := http.ParseCookie(cookie)
+	if err != nil || qq.UIN(cookie) == "" || !slices.ContainsFunc(parts, func(c *http.Cookie) bool {
+		return (c.Name == "qm_keyst" || c.Name == "qqmusic_key") && c.Value != ""
+	}) {
+		return nil, badRequest("QQ Cookie 缺少有效的 uin 或音乐密钥")
+	}
+	s.qqMu.Lock()
+	defer s.qqMu.Unlock()
+	if err := qq.SaveCookie(cookie); err != nil {
+		return nil, err
+	}
+	s.setQQ(qq.Session{Cookie: cookie})
+	return s.status(), nil
+}
