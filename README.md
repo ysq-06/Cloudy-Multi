@@ -199,7 +199,6 @@ curl -fsSL https://github.com/nya-owo/cloudy/releases/latest/download/install.sh
 
 - **QQ 交流群：573579446**，聊使用、问题和新功能
 - 遇到 bug 或有功能建议，欢迎到 [Issues](https://github.com/nya-owo/cloudy/issues) 反馈
-- 下一个版本起，软件里的「设置 › 关于 › 交流与反馈」可以复制群号，也可以直接写反馈：去 GitHub 会自动带上软件和系统版本，没有 GitHub 账号可以发到 B 站私信
 
 ## 构建
 
