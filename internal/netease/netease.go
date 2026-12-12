@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,163 @@ import (
 // an account: what anyone may listen to.
 
 const apiBase = "https://music.163.com"
+
+var (
+	apiFallbackHosts   = []string{"interfacepc.music.163.com", "interface.music.163.com"}
+	apiFailoverTimeout = 5 * time.Second
+
+	apiHostMu          sync.Mutex
+	preferredAPIHost   string
+	preferredHostUntil time.Time
+)
+
+const preferredAPIHostTTL = 5 * time.Minute
+
+func resetPreferredAPIHost() {
+	apiHostMu.Lock()
+	preferredAPIHost = ""
+	preferredHostUntil = time.Time{}
+	apiHostMu.Unlock()
+}
+
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return err
+}
+
+func candidateAPIHosts() []string {
+	apiHostMu.Lock()
+	sticky := preferredAPIHost
+	valid := sticky != "" && time.Now().Before(preferredHostUntil)
+	if !valid {
+		preferredAPIHost = ""
+		preferredHostUntil = time.Time{}
+	}
+	apiHostMu.Unlock()
+
+	out := make([]string, 0, 1+len(apiFallbackHosts))
+	seen := make(map[string]bool, 1+len(apiFallbackHosts))
+	add := func(h string) {
+		if h != "" && !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	if valid {
+		add(sticky)
+	}
+	add("music.163.com")
+	for _, h := range apiFallbackHosts {
+		add(h)
+	}
+	return out
+}
+
+func rememberPreferredAPIHost(host string) {
+	apiHostMu.Lock()
+	if host == "music.163.com" {
+		preferredAPIHost = ""
+		preferredHostUntil = time.Time{}
+	} else if host != "" {
+		preferredAPIHost = host
+		preferredHostUntil = time.Now().Add(preferredAPIHostTTL)
+	}
+	apiHostMu.Unlock()
+}
+
+func doWithFailover(req *http.Request) (*http.Response, error) {
+	if req.URL == nil || req.URL.Host != "music.163.com" || len(apiFallbackHosts) == 0 {
+		return httpClient.Do(req)
+	}
+	var bodyBytes []byte
+	if req.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	hosts := candidateAPIHosts()
+	var lastErr error
+	for i, host := range hosts {
+		if req.Context().Err() != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, req.Context().Err()
+		}
+		attemptCtx := req.Context()
+		var attemptCancel context.CancelFunc
+		if i < len(hosts)-1 && apiFailoverTimeout > 0 {
+			if deadline, ok := attemptCtx.Deadline(); !ok || time.Until(deadline) > apiFailoverTimeout {
+				attemptCtx, attemptCancel = context.WithTimeout(req.Context(), apiFailoverTimeout)
+			}
+		}
+		attempt := req.Clone(attemptCtx)
+		u := *req.URL
+		u.Host = host
+		attempt.URL = &u
+		if bodyBytes != nil {
+			attempt.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			attempt.ContentLength = int64(len(bodyBytes))
+		}
+		if host != "music.163.com" && httpClient.Jar != nil {
+			have := make(map[string]bool)
+			for _, c := range attempt.Cookies() {
+				have[c.Name] = true
+			}
+			for _, c := range httpClient.Jar.Cookies(attempt.URL) {
+				have[c.Name] = true
+			}
+			for _, c := range httpClient.Jar.Cookies(siteURL) {
+				if !have[c.Name] {
+					attempt.AddCookie(c)
+					have[c.Name] = true
+				}
+			}
+		}
+		res, err := httpClient.Do(attempt)
+		if err == nil {
+			if host != "music.163.com" {
+				rememberPreferredAPIHost(host)
+				if httpClient.Jar != nil {
+					if rc := res.Cookies(); len(rc) > 0 {
+						httpClient.Jar.SetCookies(siteURL, rc)
+					}
+				}
+			} else if i == 0 {
+				rememberPreferredAPIHost("music.163.com")
+			}
+			if attemptCancel != nil && res.Body != nil {
+				res.Body = &cancelReadCloser{ReadCloser: res.Body, cancel: attemptCancel}
+			} else if attemptCancel != nil {
+				attemptCancel()
+			}
+			return res, nil
+		}
+		attemptTimedOut := attemptCancel != nil && errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
+		if attemptCancel != nil {
+			attemptCancel()
+		}
+		lastErr = err
+		if req.Context().Err() != nil || errors.Is(err, context.Canceled) {
+			return nil, err
+		}
+		if errors.Is(err, context.DeadlineExceeded) && !attemptTimedOut {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
 
 const UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
@@ -248,7 +406,7 @@ func do(req *http.Request, out any) error {
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Referer", apiBase+"/")
 	start := time.Now()
-	res, err := httpClient.Do(req)
+	res, err := doWithFailover(req)
 	if err != nil {
 		diagReply(req.Method, req.URL.Path, start, nil, nil, err)
 		return err

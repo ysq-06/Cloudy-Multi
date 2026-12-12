@@ -39,7 +39,7 @@ func weapiPost(path string, data map[string]any, out any) error {
 	req.Header.Set("Referer", apiBase+"/")
 	req.Header.Set("Origin", apiBase)
 	start := time.Now()
-	res, err := httpClient.Do(req)
+	res, err := doWithFailover(req)
 	if err != nil {
 		diagReply("WEAPI", path, start, nil, nil, err)
 		return err
