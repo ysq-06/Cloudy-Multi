@@ -255,8 +255,10 @@ type app struct {
 	// of their own.
 	lyricClock lyricClock
 	// chisu is the page 尺素 last laid out, and chisuCam its camera.
-	chisu     *chisuPage
-	chisuCam  chisuCam
+	chisu    *chisuPage
+	chisuCam chisuCam
+	// scene is what 换景 keeps between frames.
+	scene     sceneState
 	sweepLaid [4]*sweepLayout
 	deskClock lyricClock
 	// deskLit is how many characters of the line sung standing on the
@@ -368,17 +370,18 @@ type app struct {
 	quitting              bool
 
 	settings     settings
-	settingsView settingsView    // the settings panel
-	shownLines   shownCache      // the lyrics shown, without credits if hidden
-	update       updateState     // the update pane, and the update it found
-	channel      channelAsk      // which channel updates come from, asked once
-	whatsNew     whatsNewState   // what the version updated to brought, said once
-	support      supportState    // the support page (支持 Cloudy), under 关于
-	cacheUsed    int64           // the bytes the song cache takes, -1 until measured
-	otherUsed    int64           // and the pictures' (art_disk.go)
-	updates      bool            // the update plugin is used (useUpdater)
-	fontList     []uiFont        // the fonts on offer here (fontChoices)
-	fontsLoaded  map[string]bool // the fonts of files registered, by id (loadFont)
+	settingsView settingsView     // the settings panel
+	shownLines   shownCache       // the lyrics shown, without credits if hidden
+	update       updateState      // the update pane, and the update it found
+	channel      channelAsk       // which channel updates come from, asked once
+	whatsNew     whatsNewState    // what the version updated to brought, said once
+	groupNotice  groupNoticeState // the QQ group, said once after an update
+	support      supportState     // the support page (支持 Cloudy), under 关于
+	cacheUsed    int64            // the bytes the song cache takes, -1 until measured
+	otherUsed    int64            // and the pictures' (art_disk.go)
+	updates      bool             // the update plugin is used (useUpdater)
+	fontList     []uiFont         // the fonts on offer here (fontChoices)
+	fontsLoaded  map[string]bool  // the fonts of files registered, by id (loadFont)
 
 	// The songs saved to disk, the ones on their way there, and where both
 	// are kept.
@@ -586,6 +589,9 @@ func Run() error {
 		a.useAutomix()
 		a.pl.Cache = newSongCache(a.settings.CacheFolder, a.settings.CacheMB)
 		a.pl.Loud = openLoudness()
+		a.pl.Curves = openCurves()
+		// 换景 sets each part of a song by how loud it is.
+		a.pl.WantCurve = func() bool { return a.settings.StageStyle == "scene" }
 		go player.DropStreamSpools()
 		a.pl.LocalFile = a.localFileFor
 		a.noteDownloadsAtStart()

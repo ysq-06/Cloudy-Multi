@@ -488,7 +488,7 @@ func (a *app) cadenzaLine(c *ui.Context, l *lyrics.Line, pos time.Duration, room
 	}
 	// The cloud floats up and down, a little above the middle, kept in.
 	cx := room.W / 2
-	cy := room.H*0.44 + float32(math.Sin(float64(t)*2.3))*(3+energy*8)*b2f(!still)
+	cy := room.H*0.44 + float32(math.Sin(float64(t)*2.3))*(3+energy*8)*b2f(!still)*float32(a.stageAmp())
 	cy = min(max(cy, -lay.box.Y+8), room.H-(lay.box.Y+lay.box.H)-8)
 
 	chorus := false
@@ -565,8 +565,10 @@ func (a *app) cadenzaWord(c *ui.Context, word lyrics.Word, p cadenzaPlace, n int
 			drift = 1 - (2-2*q)*(2-2*q)/2
 		}
 	}
-	fx := float32(math.Sin(float64(t*1.2)+float64(n)*0.6)) * energy * 4
-	fy := float32(math.Cos(float64(t*1.5)+float64(n)*0.4)) * energy * 2.5
+	amp := float32(a.stageAmp())
+	drift *= amp
+	fx := float32(math.Sin(float64(t*1.2)+float64(n)*0.6)) * energy * 4 * amp
+	fy := float32(math.Cos(float64(t*1.5)+float64(n)*0.4)) * energy * 2.5 * amp
 
 	// White, taking the accent as it is sung, and back over most of a
 	// second after.

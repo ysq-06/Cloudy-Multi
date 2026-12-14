@@ -634,6 +634,8 @@ func (a *app) paintChisu(p *ui.Painter, r ui.Rect, page *chisuPage, accent ui.Co
 		s := ts
 		if d := float32(math.Hypot(float64(tx-cam.x), float64(ty-cam.y))); !overview && d > 0 {
 			s = min(ts, r.W*0.55/d)
+			// Keep a distant move from drawing back too far.
+			s = max(s*0.75, ts+(s-ts)*float32(a.stageAmp()))
 		}
 		cam.x += (tx - cam.x) * k
 		cam.y += (ty - cam.y) * k
@@ -810,7 +812,7 @@ func (a *app) paintChisuBlock(p *ui.Painter, b *chisuBlock, pos time.Duration, s
 		default:
 			if a.motion != motionOff {
 				e = easeOutCubic(since / 0.16)
-				lift = (1 - e) * b.size * 0.18
+				lift = (1 - e) * b.size * 0.18 * float32(a.stageAmp())
 			}
 		}
 		ink := alpha * e

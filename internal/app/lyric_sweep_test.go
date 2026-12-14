@@ -148,3 +148,29 @@ func TestPaintLineSung(t *testing.T) {
 	}
 	sweepShaderAlways = false
 }
+
+// The line sung is drawn at most 60 times a second, at the display's own
+// rate no longer, and 30 under glass over Now Playing: the comments'
+// drawer, a dialog or a menu, which blur again what changes under them.
+func TestSweepRate(t *testing.T) {
+	a := newTestApp()
+	if got := a.sweepRate(); got != sweepFPS {
+		t.Fatalf("nothing over the lyrics: %v a second, want %v", got, sweepFPS)
+	}
+	for name, cover := range map[string]func(*app){
+		"comments": func(a *app) { a.npComments, a.npPane = true, paneLyrics },
+		"dialog":   func(a *app) { a.dialogsUp = 1 },
+		"menu":     func(a *app) { a.menu.open = true },
+	} {
+		a := newTestApp()
+		cover(a)
+		if got := a.sweepRate(); got != sweepCoveredFPS {
+			t.Errorf("%s over the lyrics: %v a second, want %v", name, got, sweepCoveredFPS)
+		}
+	}
+	// The drawer kept for another pane, away from the lyrics, covers none.
+	a.npComments, a.npPane = true, paneQueue
+	if got := a.sweepRate(); got != sweepFPS {
+		t.Errorf("comments kept beside the queue: %v a second, want %v", got, sweepFPS)
+	}
+}

@@ -486,9 +486,26 @@ func (a *app) sweepLaidIn(p *ui.Painter, r ui.Rect, l lyrics.Line, st linesStyle
 	i, f = lyrics.SungAt(l.Words, pos)
 	row, x = lay.sweepTo(i, f)
 	if a.pl != nil && a.pl.Playing() {
-		p.AnimationFrame()
+		p.AnimationFrameRate(a.sweepRate())
 	}
 	return
+}
+
+// The rates the line sung lights further at, frames a second: as smooth at
+// 60 as at a display's 144 or 240, where each frame of it cost as much
+// again; and lower while glass lies over Now Playing, which blurs again
+// what changes under it each frame (an RX580 at 100%, 1.5.0).
+const (
+	sweepFPS        = 60
+	sweepCoveredFPS = 30
+)
+
+// sweepRate is how often the line sung is drawn again while it plays.
+func (a *app) sweepRate() float32 {
+	if a.npCommentsOut() || a.dialogsUp > 0 || a.menu.open {
+		return sweepCoveredFPS
+	}
+	return sweepFPS
 }
 
 // paintLineSung paints the line sung, l, in r, lit as far as it is sung.

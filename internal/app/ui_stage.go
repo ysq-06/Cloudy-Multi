@@ -109,6 +109,7 @@ func (a *app) stage(c *ui.Context, tr *netease.Track, accent ui.Color) {
 	// In a quiet part a hot comment takes the middle, the lyrics nearly
 	// gone under it (ui_quiet.go).
 	dim, quiet := a.quietShown(c, box, tr, lines, loaded)
+	a.scene.dim = dim
 	if len(lines) == 0 {
 		box.Children(func() {
 			quietUnder(ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center(), dim).Children(func() {
@@ -126,7 +127,7 @@ func (a *app) stage(c *ui.Context, tr *netease.Track, accent ui.Color) {
 	cur := lyrics.Index(lines, pos)
 	// Under a hot comment there is nothing to move: the quiet asks for
 	// the frame where it ends.
-	if pl.Playing() && !(quiet && dim > 0.98) && a.settings.StageStyle != "chisu" {
+	if pl.Playing() && !(quiet && dim > 0.98) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
 		// 倾诉 shows a part of a line a little before it is sung.
 		lead := 80 * time.Millisecond
 		switch a.settings.StageStyle {
@@ -167,6 +168,10 @@ func (a *app) stage(c *ui.Context, tr *netease.Track, accent ui.Color) {
 					a.chisuStage(c, lines, pos, accent)
 					return
 				}
+				// 换景 draws its words with its sets (sceneStage).
+				if a.sceneOn(lines) {
+					return
+				}
 				// The line before goes as the new one comes.
 				if cur > 0 {
 					gone := float32((pos - lines[cur].At).Seconds()) / 0.4
@@ -192,7 +197,7 @@ func (a *app) stage(c *ui.Context, tr *netease.Track, accent ui.Color) {
 					ui.Text(c.Key("roman"), lines[cur].Roman).FontSize(18).FontWeight(600).TextColor(white.Alpha(0.72)).TextAlign(ui.Center)
 				}
 				// 尺素 keeps what is not sung yet unseen.
-				if cur+1 < len(lines) && a.settings.StageStyle != "chisu" {
+				if cur+1 < len(lines) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
 					ui.Text(c.Key("next"), lines[cur+1].Text).FontSize(14).TextColor(white.Alpha(0.32)).TextAlign(ui.Center).SingleLine()
 				}
 			})
@@ -259,7 +264,7 @@ func (a *app) stageLine(c *ui.Context, l *lyrics.Line, pos time.Duration, f, w, 
 		a.partitaLine(c, l, pos, f, h, room, fade, accent)
 		return
 	case "tilt":
-		tiltLine(c, l, pos, w, fade, accent, a.settings.StageSparks)
+		a.tiltLine(c, l, pos, w, fade, accent)
 		return
 	case "cadenza":
 		a.cadenzaLine(c, l, pos, room, fade, accent)
@@ -289,18 +294,20 @@ func (a *app) stageWord(c *ui.Context, word lyrics.Word, s wordShape, pos time.D
 	since := float32((pos - start).Seconds())
 	after := float32((pos - end).Seconds())
 	singing := float32(max(0.08, (end - word.Start).Seconds()))
+	amp := float32(a.stageAmp())
 
 	// Waiting: small, off to the side, turned and unseen.
-	x := s.x + float32(math.Sin(float64(s.y)))*100
-	y := s.y + float32(math.Cos(float64(s.x)))*50
-	scale, rotate, opacity, blur := float32(0.5), s.rotate+20, float32(0), float32(10)
+	// Keep the sideways travel in the room left for a word coming in.
+	x := s.x + clampF(float32(math.Sin(float64(s.y)))*100*amp, -100, 100)
+	y := s.y + float32(math.Cos(float64(s.x)))*50*amp
+	scale, rotate, opacity, blur := float32(0.5), s.rotate+20*amp, float32(0), float32(10)
 	color := white.Alpha(0.5)
 	glow := float32(0)
 	if since > 0 {
 		// Sung: springing to its place, larger, sharp, filling with light.
 		e := springStep(since)
 		x, y = lerp(x, s.x, e), lerp(y, s.y, e)
-		scale, rotate = lerp(0.5, s.scale*1.4, e), lerp(s.rotate+20, s.rotate, e)
+		scale, rotate = lerp(0.5, s.scale*1.4, e), lerp(rotate, s.rotate, e)
 		opacity = clamp01(since / 0.1)
 		blur = 10 * (1 - clamp01(since/0.2))
 		color = white.Alpha(lerp(0.5, 1, clamp01(since/singing)))
@@ -311,7 +318,7 @@ func (a *app) stageWord(c *ui.Context, word lyrics.Word, s wordShape, pos time.D
 		q := easeOutCubic(after / 0.5)
 		scale = lerp(s.scale*1.4, s.scale, q)
 		opacity = lerp(1, 0.82, q)
-		rotate = s.rotate + s.drift*clamp01(after/5)
+		rotate = s.rotate + s.drift*clamp01(after/5)*amp
 		color = white.Alpha(lerp(1, 0.5, easeOutCubic(after/0.8)))
 		glow = 1 - clamp01(after/0.9)
 	}
