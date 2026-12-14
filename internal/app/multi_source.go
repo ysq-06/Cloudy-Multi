@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -22,6 +23,8 @@ var multiBridge = multi.Default()
 var chartsOf = netease.Charts
 
 func init() {
+	multiBridge.SetFastSearch(true)
+	multiBridge.SetMergeDuplicates(true)
 	searchResults = multiBridge.SearchPage
 	fetchPlaylist = multiBridge.PlaylistDetail
 	chartsOf = multiBridge.Charts
@@ -83,8 +86,58 @@ func (a *app) bindMultiFallback() {
 				a.toast = fmt.Sprintf("已通过「%s」(%s) 播放", route.SourceName, badge)
 				a.redraw()
 			}
+			if route.TrackID != 0 {
+				a.ensureTrackQualityProbe(route.TrackID)
+			}
 		})
 	})
+}
+
+func (a *app) ensureTrackQualityProbe(trackID int64) {
+	if trackID == 0 || a.win == nil {
+		return
+	}
+	if _, cached := multiBridge.CachedTrackQualities(trackID); cached {
+		return
+	}
+	if a.probingTracks == nil {
+		a.probingTracks = make(map[int64]bool)
+	}
+	if a.probingTracks[trackID] {
+		return
+	}
+	a.probingTracks[trackID] = true
+	target := a.settings.Quality
+	go func(id int64, lvl string) {
+		multiBridge.ProbeTrackQualities(context.Background(), id, lvl)
+		a.post(func() {
+			delete(a.probingTracks, id)
+			a.redraw()
+		})
+	}(trackID, target)
+}
+
+// selectAggregatedQuality 锁定指定曲目使用聚合菜单选中的音源与音质档位并立即起播。
+func (a *app) selectAggregatedQuality(tr netease.Track, opt multi.SourceQualityOption) {
+	multiBridge.PinTrackSource(tr.ID, opt.SourceID, opt.Level)
+	badge := formatLevelBadge(opt.Level, opt.Format)
+	a.toast = fmt.Sprintf("已切换为「%s」(%s)", opt.SourceName, badge)
+	if a.pl == nil {
+		a.redraw()
+		return
+	}
+	if a.pl.Cache != nil {
+		a.pl.Cache.DropTrack(tr.ID)
+	}
+	a.redraw()
+
+	order, at := a.pl.PlayOrder()
+	q := a.pl.Queue()
+	if at >= 0 && at < len(order) && order[at] >= 0 && order[at] < len(q) && q[order[at]].ID == tr.ID {
+		a.pl.Jump(order[at])
+		return
+	}
+	a.pl.PlayNow(tr)
 }
 
 // switchTrackSource 将指定曲目当前使用的音源加入跳过名单并立即重新按下一候选源起播。

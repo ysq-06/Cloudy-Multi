@@ -413,6 +413,7 @@ type app struct {
 	lxImportBusy  bool                     // online LX import in flight
 	lxHealth      map[string]lxHealthState // per-LX connectivity check state
 	currentRoute  multi.PlaybackRoute      // last resolved playback source route
+	probingTracks map[int64]bool           // tracks with background quality probe in flight
 	homeNotice    string                   // guest/partial-load banner shown on homePage
 	homeDrawer    bool                     // the settings' drawer of the home page's sections is open
 	homeSort      sideSort                 // a section dragged to a new place in it

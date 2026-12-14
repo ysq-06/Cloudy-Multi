@@ -88,11 +88,13 @@ func (b *Bridge) SkipCurrentSource(trackID int64) (skippedName string, reset boo
 	}
 	if route, ok := b.lastRoute[trackID]; ok && route.SourceID != "" {
 		b.skipSources[route.SourceID] = true
+		b.clearProbeCache(trackID)
 		return route.SourceName, reset
 	}
 	own := b.trackSourceLocked(trackID)
 	if own != "" {
 		b.skipSources[string(own)] = true
+		b.clearProbeCache(trackID)
 		return sourceDisplayName(own), reset
 	}
 	return "", reset
@@ -106,6 +108,7 @@ func (b *Bridge) ClearSkippedSources(trackID int64) {
 		b.skipSources = nil
 	}
 	b.mu.Unlock()
+	b.clearProbeCache(trackID)
 }
 
 func (b *Bridge) trackSourceLocked(id int64) music.Source {
@@ -199,6 +202,7 @@ func (b *Bridge) SetSourcePolicy(fn func() SourcePolicy) {
 	b.mu.Lock()
 	b.sourcePolicy = fn
 	b.mu.Unlock()
+	b.clearProbeCache(0)
 }
 
 // SetLXConfig registers a single-source LX config snapshot (compatibility helper).
@@ -269,6 +273,119 @@ func isFallbackEligible(err error) bool {
 	return errors.Is(err, ncm.ErrUnavailable) || errors.Is(err, music.ErrNoPermission) || errors.Is(err, music.ErrNotSupported)
 }
 
+func (b *Bridge) eligibleLXCandidate(policy SourcePolicy, entry lx.Entry, skipped map[string]bool) (lx.Candidate, bool) {
+	if !policy.LXEnabled || !entry.Enabled || policy.Unavailable[entry.ID] || skipped[entry.ID] || b.isLXCircuitOpen(entry.ID) {
+		return lx.Candidate{}, false
+	}
+	script := strings.TrimSpace(entry.Script)
+	baseURL := strings.TrimSpace(entry.BaseURL)
+	if resolved := strings.TrimSpace(policy.ResolvedURLs[entry.ID]); resolved != "" {
+		baseURL = resolved
+	}
+	if script == "" && baseURL == "" {
+		return lx.Candidate{}, false
+	}
+	return lx.Candidate{
+		ID:      entry.ID,
+		Name:    entry.Name,
+		BaseURL: baseURL,
+		APIKey:  entry.APIKey,
+		Script:  script,
+	}, true
+}
+
+func toLXMeta(tr ncm.Track) lx.TrackMeta {
+	artists := make([]string, 0, len(tr.Artists))
+	for _, ar := range tr.Artists {
+		if s := strings.TrimSpace(ar.Name); s != "" {
+			artists = append(artists, s)
+		}
+	}
+	return lx.TrackMeta{
+		Name:       tr.Name,
+		Artist:     strings.Join(artists, " / "),
+		Album:      tr.Album.Name,
+		DurationMs: tr.Duration,
+	}
+}
+
+func entryPlatforms(policy SourcePolicy, entry lx.Entry) []string {
+	if ps := lx.NormalizePlatforms(policy.SupportedPlatforms[entry.ID]); len(ps) > 0 {
+		return ps
+	}
+	return lx.NormalizePlatforms(entry.Platforms)
+}
+
+func entrySupports(policy SourcePolicy, entry lx.Entry, s music.Source) bool {
+	return lx.SupportsPlatform(entryPlatforms(policy, entry), string(s))
+}
+
+func oppositeSource(s music.Source) music.Source {
+	switch s {
+	case music.Source(lx.SourceNetease):
+		return music.Source(lx.SourceQQ)
+	case music.Source(lx.SourceQQ):
+		return music.Source(lx.SourceNetease)
+	default:
+		return ""
+	}
+}
+
+func raceLXPlatforms(
+	ctx context.Context,
+	src music.Source,
+	songID string,
+	resolveAlt func() (music.Source, string, bool),
+	query func(qCtx context.Context, s music.Source, id string) (*lx.StreamResult, error),
+) (*lx.StreamResult, error) {
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type raceRes struct {
+		res *lx.StreamResult
+		err error
+	}
+	ch := make(chan raceRes, 2)
+	primaryFailed := make(chan struct{})
+	go func() {
+		res, err := query(raceCtx, src, songID)
+		if err != nil || res == nil {
+			close(primaryFailed)
+		}
+		ch <- raceRes{res: res, err: err}
+	}()
+	go func() {
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-raceCtx.Done():
+			timer.Stop()
+			ch <- raceRes{err: raceCtx.Err()}
+			return
+		case <-primaryFailed:
+			timer.Stop()
+		case <-timer.C:
+		}
+		altSrc, altSongID, ok := resolveAlt()
+		if !ok {
+			ch <- raceRes{err: music.ErrNotSupported}
+			return
+		}
+		res, err := query(raceCtx, altSrc, altSongID)
+		ch <- raceRes{res: res, err: err}
+	}()
+	var lastErr error
+	for range 2 {
+		r := <-ch
+		if r.err == nil && r.res != nil {
+			cancel()
+			return r.res, nil
+		}
+		if r.err != nil {
+			lastErr = r.err
+		}
+	}
+	return nil, lastErr
+}
+
 func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string) (*ncm.Stream, error) {
 	ownSrc := b.trackSource(id)
 	policy := b.getSourcePolicy()
@@ -296,42 +413,6 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		return cachedMeta, cachedFrom, metaOK
 	}
 
-	eligibleLXCandidate := func(entry lx.Entry) (lx.Candidate, bool) {
-		if !policy.LXEnabled || !entry.Enabled || policy.Unavailable[entry.ID] || skipped[entry.ID] || b.isLXCircuitOpen(entry.ID) {
-			return lx.Candidate{}, false
-		}
-		script := strings.TrimSpace(entry.Script)
-		baseURL := strings.TrimSpace(entry.BaseURL)
-		if resolved := strings.TrimSpace(policy.ResolvedURLs[entry.ID]); resolved != "" {
-			baseURL = resolved
-		}
-		if script == "" && baseURL == "" {
-			return lx.Candidate{}, false
-		}
-		return lx.Candidate{
-			ID:      entry.ID,
-			Name:    entry.Name,
-			BaseURL: baseURL,
-			APIKey:  entry.APIKey,
-			Script:  script,
-		}, true
-	}
-
-	toLXMeta := func(tr ncm.Track) lx.TrackMeta {
-		artists := make([]string, 0, len(tr.Artists))
-		for _, ar := range tr.Artists {
-			if s := strings.TrimSpace(ar.Name); s != "" {
-				artists = append(artists, s)
-			}
-		}
-		return lx.TrackMeta{
-			Name:       tr.Name,
-			Artist:     strings.Join(artists, " / "),
-			Album:      tr.Album.Name,
-			DurationMs: tr.Duration,
-		}
-	}
-
 	var (
 		altOnce     sync.Once
 		altLXSrc    music.Source
@@ -354,77 +435,8 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		return altLXSrc, altLXSongID, altLXOK
 	}
 
-	raceLXPlatforms := func(src music.Source, songID string, meta ncm.Track, query func(qCtx context.Context, s music.Source, id string) (*lx.StreamResult, error)) (*lx.StreamResult, error) {
-		raceCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		type raceRes struct {
-			res *lx.StreamResult
-			err error
-		}
-		ch := make(chan raceRes, 2)
-		primaryFailed := make(chan struct{})
-		go func() {
-			res, err := query(raceCtx, src, songID)
-			if err != nil || res == nil {
-				close(primaryFailed)
-			}
-			ch <- raceRes{res: res, err: err}
-		}()
-		go func() {
-			timer := time.NewTimer(150 * time.Millisecond)
-			select {
-			case <-raceCtx.Done():
-				timer.Stop()
-				ch <- raceRes{err: raceCtx.Err()}
-				return
-			case <-primaryFailed:
-				timer.Stop()
-			case <-timer.C:
-			}
-			altSrc, altSongID, ok := resolveAltLXIdentity(src, meta)
-			if !ok {
-				ch <- raceRes{err: music.ErrNotSupported}
-				return
-			}
-			res, err := query(raceCtx, altSrc, altSongID)
-			ch <- raceRes{res: res, err: err}
-		}()
-		var lastErr error
-		for range 2 {
-			r := <-ch
-			if r.err == nil && r.res != nil {
-				cancel()
-				return r.res, nil
-			}
-			if r.err != nil {
-				lastErr = r.err
-			}
-		}
-		return nil, lastErr
-	}
-
-	entryPlatforms := func(entry lx.Entry) []string {
-		if ps := lx.NormalizePlatforms(policy.SupportedPlatforms[entry.ID]); len(ps) > 0 {
-			return ps
-		}
-		return lx.NormalizePlatforms(entry.Platforms)
-	}
-	entrySupports := func(entry lx.Entry, s music.Source) bool {
-		return lx.SupportsPlatform(entryPlatforms(entry), string(s))
-	}
-	oppositeSource := func(s music.Source) music.Source {
-		switch s {
-		case music.Source(lx.SourceNetease):
-			return music.Source(lx.SourceQQ)
-		case music.Source(lx.SourceQQ):
-			return music.Source(lx.SourceNetease)
-		default:
-			return ""
-		}
-	}
-
-	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
-		cand, ok := eligibleLXCandidate(entry)
+	tryLXAt := func(entry lx.Entry, reqLevel string) (*ncm.Stream, bool) {
+		cand, ok := b.eligibleLXCandidate(policy, entry, skipped)
 		if !ok {
 			return nil, false
 		}
@@ -433,9 +445,9 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if !ok {
 			return nil, false
 		}
-		allowPrimary := entrySupports(entry, src)
+		allowPrimary := entrySupports(policy, entry, src)
 		altTarget := oppositeSource(src)
-		allowAlt := altTarget != "" && entrySupports(entry, altTarget)
+		allowAlt := altTarget != "" && entrySupports(policy, entry, altTarget)
 		if !allowPrimary && !allowAlt {
 			return nil, false
 		}
@@ -448,7 +460,11 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			Script:     cand.Script,
 		})
 		query := func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
-			return client.StreamURLWithMeta(qCtx, string(s), sID, b.levelFor(s, level), lxMeta)
+			qLvl := reqLevel
+			if qLvl == "" {
+				qLvl = b.levelFor(s, level)
+			}
+			return client.StreamURLWithMeta(qCtx, string(s), sID, qLvl, lxMeta)
 		}
 		var (
 			res   *lx.StreamResult
@@ -456,12 +472,14 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		)
 		switch {
 		case allowPrimary && allowAlt:
-			res, lxErr = raceLXPlatforms(src, songID, meta, query)
+			res, lxErr = raceLXPlatforms(ctx, src, songID, func() (music.Source, string, bool) {
+				return resolveAltLXIdentity(src, meta)
+			}, query)
 		case allowPrimary:
 			res, lxErr = query(ctx, src, songID)
 		default:
 			altSrc, altSongID, found := resolveAltLXIdentity(src, meta)
-			if !found || !entrySupports(entry, altSrc) {
+			if !found || !entrySupports(policy, entry, altSrc) {
 				return nil, false
 			}
 			res, lxErr = query(ctx, altSrc, altSongID)
@@ -483,6 +501,94 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		return &ncm.Stream{URL: res.URL, Type: res.Format, Source: "lx", Level: res.Level}, true
 	}
 
+	tryLX := func(entry lx.Entry) (*ncm.Stream, bool) {
+		return tryLXAt(entry, "")
+	}
+
+	// Honor user-pinned (sourceID, level) for this track first unless skipped.
+	if pin, hasPin := b.pinnedRouteFor(id); hasPin && pin.sourceID != "" && !skipped[pin.sourceID] {
+		pinLevel := pin.level
+		if pinLevel == "" {
+			pinLevel = level
+		}
+		switch pin.sourceID {
+		case string(ownSrc):
+			if st, err := b.streamDirect(ctx, id, pinLevel); err == nil && st != nil {
+				b.recordRoute(PlaybackRoute{
+					TrackID:    id,
+					SourceID:   string(ownSrc),
+					SourceName: sourceDisplayName(ownSrc),
+					Level:      st.Level,
+					Format:     st.Type,
+					Alternate:  hasSkip,
+				})
+				return st, nil
+			}
+		case lx.SourceNetease, lx.SourceQQ:
+			if tr, fromSrc, ok := resolveMeta(); ok {
+				if alt, found := b.FindAlternative(ctx, tr); found && b.trackSource(alt.ID) == music.Source(pin.sourceID) {
+					if altSt, altErr := b.streamDirect(ctx, alt.ID, pinLevel); altErr == nil && altSt != nil {
+						b.recordRoute(PlaybackRoute{
+							TrackID:    id,
+							SourceID:   pin.sourceID,
+							SourceName: sourceDisplayName(music.Source(pin.sourceID)),
+							Level:      altSt.Level,
+							Format:     altSt.Type,
+							Alternate:  true,
+						})
+						b.notifyFallback(fromSrc, music.Source(pin.sourceID), tr)
+						return altSt, nil
+					}
+				}
+			}
+		default:
+			if entry, ok := lxByID[pin.sourceID]; ok {
+				if st, ok := tryLXAt(entry, pinLevel); ok {
+					return st, nil
+				}
+			}
+		}
+	}
+
+	// Cross-source quality probing and auto-best selection when enabled.
+	if policy.LXQualityBestMatch {
+		_, merged := b.MergedPeerFor(id, oppositeSource(ownSrc))
+		allowOpposite := merged || b.isFallbackEnabled()
+		probed, meta, _ := b.probeCrossSourceStreams(ctx, id, level, policy, skipped, allowOpposite)
+		if len(probed) > 0 {
+			orderIdx := sourceOrderIndex(order)
+			best := probed[0]
+			for _, cand := range probed[1:] {
+				if compareProbedForTarget(level, cand, best, orderIdx) < 0 {
+					best = cand
+				}
+			}
+			isAlt := best.option.SourceID != string(ownSrc) || hasSkip
+			route := PlaybackRoute{
+				TrackID:    id,
+				SourceID:   best.option.SourceID,
+				SourceName: best.option.SourceName,
+				Level:      best.option.Level,
+				Format:     best.option.Format,
+				Alternate:  isAlt,
+			}
+			b.recordRoute(route)
+			if !hasSkip && allowOpposite {
+				opts := make([]SourceQualityOption, 0, len(probed))
+				for _, p := range probed {
+					opt := p.option
+					opt.Active = opt.SourceID == route.SourceID && strings.EqualFold(opt.Level, route.Level)
+					opts = append(opts, opt)
+				}
+				b.storeProbeCache(id, opts)
+			}
+			if best.option.SourceID != string(ownSrc) {
+				b.notifyFallback(ownSrc, best.notifySource, meta)
+			}
+			return best.stream, nil
+		}
+	}
+
 	tryLXBestMatch := func(entries []lx.Entry) (*ncm.Stream, bool) {
 		tr, fromSrc, haveTrack := resolveMeta()
 		src, songID, meta, ok := b.lxTrackIdentity(id, tr, fromSrc, haveTrack)
@@ -493,12 +599,12 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		var primaryCands, altCands []lx.Candidate
 		var probedIDs []string
 		for _, entry := range entries {
-			cand, ok := eligibleLXCandidate(entry)
+			cand, ok := b.eligibleLXCandidate(policy, entry, skipped)
 			if !ok {
 				continue
 			}
-			supportsP := entrySupports(entry, src)
-			supportsA := altTarget != "" && entrySupports(entry, altTarget)
+			supportsP := entrySupports(policy, entry, src)
+			supportsA := altTarget != "" && entrySupports(policy, entry, altTarget)
 			if supportsP {
 				primaryCands = append(primaryCands, cand)
 			}
@@ -523,7 +629,9 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		case len(primaryCands) > 0 && len(altCands) > 0:
 			probed = true
 			var wMu sync.Mutex
-			res, lxErr = raceLXPlatforms(src, songID, meta, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
+			res, lxErr = raceLXPlatforms(ctx, src, songID, func() (music.Source, string, bool) {
+				return resolveAltLXIdentity(src, meta)
+			}, func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
 				cands := altCands
 				if s == src {
 					cands = primaryCands

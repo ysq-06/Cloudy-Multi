@@ -260,24 +260,99 @@ func (a *app) songContext(el ui.Element, tr *netease.Track, pid int64) {
 // drive streams as uploaded whatever their membership, so nothing of it is
 // locked or tagged (#253).
 func (a *app) qualityAction(tr *netease.Track) menuAction {
-	if tr != nil && multiBridge.IsQQTrack(tr.ID) {
-		return a.qqQualityAction()
-	}
 	cloud := tr != nil && tr.Privilege != nil && tr.Privilege.Cs
-	var levels []menuAction
+	var sub [][]menuAction
 	note := ""
+
+	if tr != nil && tr.ID != 0 {
+		if opts, ok := multiBridge.CachedTrackQualities(tr.ID); ok && len(opts) > 0 {
+			var agg []menuAction
+			route, hasRoute := multiBridge.LastRoute(tr.ID)
+			for _, opt := range opts {
+				if !opt.Available {
+					continue
+				}
+				o := opt
+				badge := formatLevelBadge(o.Level, o.Format)
+				checked := o.Active || (hasRoute && route.SourceID == o.SourceID && strings.EqualFold(route.Level, o.Level))
+				if checked && note == "" {
+					note = badge + " · " + o.SourceName
+				}
+				agg = append(agg, menuAction{
+					label:   badge + " · " + o.SourceName,
+					checked: checked,
+					do:      func() { a.selectAggregatedQuality(*tr, o) },
+				})
+			}
+			if len(agg) > 0 {
+				sub = append(sub, agg)
+			}
+		} else {
+			a.ensureTrackQualityProbe(tr.ID)
+		}
+	}
+
+	var levels []menuAction
 	for _, q := range qualityLevels {
 		on := q.level == a.settings.Quality
-		if on {
+		if on && note == "" {
 			note = qualityShort(q.label)
 		}
 		tag, locked := levelNeeds(q.level), a.levelLocked(q.level)
 		if cloud {
 			tag, locked = "", ""
 		}
-		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQuality(q.level) }})
+		lvl := q.level
+		levels = append(levels, menuAction{
+			label:   q.label,
+			checked: on,
+			tag:     tag,
+			locked:  locked,
+			do:      func() { a.setUnifiedQuality(tr, lvl) },
+		})
 	}
-	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: [][]menuAction{levels}}
+	sub = append(sub, levels)
+	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: sub}
+}
+
+func (a *app) setUnifiedQuality(tr *netease.Track, level string) {
+	if tr != nil && tr.ID != 0 {
+		multiBridge.ClearPinnedSource(tr.ID)
+	} else {
+		multiBridge.ClearPinnedSource(0)
+	}
+	qqLevel := "exhigh"
+	if level == "standard" {
+		qqLevel = "standard"
+	} else if (level == "lossless" || level == "hires" || level == "jymaster") && qqSQEnabled() {
+		qqLevel = player.QualitySQ
+	}
+	qqChanged := a.settings.QQQuality != qqLevel
+	neChanged := a.settings.Quality != level
+	a.settings.Quality = level
+	if qqChanged {
+		a.settings.QQQuality = qqLevel
+		a.syncQQQuality()
+	}
+	if neChanged || qqChanged {
+		a.changed()
+	}
+	if a.pl != nil {
+		if a.pl.Cache != nil && tr != nil && tr.ID != 0 {
+			a.pl.Cache.DropTrack(tr.ID)
+		}
+		if tr != nil && multiBridge.IsQQTrack(tr.ID) && qqChanged {
+			a.pl.QQQualityChanged()
+		} else if neChanged || (tr != nil && tr.ID != 0) {
+			a.pl.Requality()
+		}
+	}
+	for _, q := range qualityLevels {
+		if q.level == level {
+			a.toast = "已切换为" + qualityShort(q.label) + "音质"
+			break
+		}
+	}
 }
 
 func (a *app) qqQualityAction() menuAction {

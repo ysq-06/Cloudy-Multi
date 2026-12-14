@@ -94,9 +94,18 @@ func (a *app) moreResults(r route, d *searchData) {
 	go func() {
 		res, err := searchResults(r.query, r.kind, searchLimit, offset)
 		n := res.Len()
-		var original int64
+		var original, needOriginalFetch int64
 		if err == nil && offset == 0 && r.kind == netease.SearchSongs && sourceMode != multi.ModeQQ {
-			res.Songs, original = originalFirst(res.Songs)
+			if origID := detectOriginalID(res.Songs); origID > 0 {
+				if i := slices.IndexFunc(res.Songs, func(t netease.Track) bool { return t.ID == origID }); i >= 0 {
+					tr := res.Songs[i]
+					copy(res.Songs[1:i+1], res.Songs[:i])
+					res.Songs[0] = tr
+					original = origID
+				} else {
+					needOriginalFetch = origID
+				}
+			}
 		}
 		a.post(func() {
 			d.page.loading = false
@@ -114,16 +123,31 @@ func (a *app) moreResults(r route, d *searchData) {
 			// A server can claim more while sending none.
 			d.page.loaded, d.page.more = true, n > 0 && d.res.Len()-d.extra < d.res.Total
 		})
+		if needOriginalFetch > 0 {
+			found, err := trackDetails([]int64{needOriginalFetch})
+			if err != nil || len(found) == 0 || found[0].ID <= 0 {
+				return
+			}
+			origTrack := found[0]
+			a.post(func() {
+				if a.route != r || a.searches[r] != d || d.original != 0 {
+					return
+				}
+				if slices.ContainsFunc(d.res.Songs, func(t netease.Track) bool { return t.ID == origTrack.ID }) {
+					return
+				}
+				d.res.Songs = append([]netease.Track{origTrack}, d.res.Songs...)
+				d.original = origTrack.ID
+				d.extra++
+				a.redraw()
+			})
+		}
 	}()
 }
 
-// originalFirst puts first among a search's songs the one most of the
-// covers found are of, as NetEase says each is, the first named where
-// as many are of two (#484): Jay Chou's 「晴天」 rather than the covers
-// that fill the search. Not among those found, as his isn't to the signed
-// out, it is added, unless it can't be had. It says which song it put
-// first, if any.
-func originalFirst(songs []netease.Track) (_ []netease.Track, original int64) {
+// detectOriginalID returns the most frequently referenced original song ID
+// among positive-ID NetEase cover tracks in songs, or 0 if none.
+func detectOriginalID(songs []netease.Track) (original int64) {
 	covers := map[int64]int{}
 	for _, tr := range songs {
 		// 跳过负数合成 ID（QQ 曲目）与无效 Origin ID，避免污染原唱投票或反查网易云接口。
@@ -136,6 +160,17 @@ func originalFirst(songs []netease.Track) (_ []netease.Track, original int64) {
 			original = id
 		}
 	}
+	return original
+}
+
+// originalFirst puts first among a search's songs the one most of the
+// covers found are of, as NetEase says each is, the first named where
+// as many are of two (#484): Jay Chou's 「晴天」 rather than the covers
+// that fill the search. Not among those found, as his isn't to the signed
+// out, it is added, unless it can't be had. It says which song it put
+// first, if any.
+func originalFirst(songs []netease.Track) (_ []netease.Track, original int64) {
+	original = detectOriginalID(songs)
 	if original <= 0 {
 		return songs, 0
 	}

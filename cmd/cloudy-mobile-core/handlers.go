@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"netease-music-mygo/internal/music/lrc"
+	"netease-music-mygo/internal/lyrics"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/source/multi"
@@ -71,12 +71,18 @@ func (s *coreState) handler(token string) http.Handler {
 				writeError(w, err)
 				return
 			}
-			if raw, ok := v.([]byte); ok {
-				w.Header().Set("Content-Disposition", `attachment; filename="cloudy-lx.json"`)
-				w.Write(raw)
+			json.NewEncoder(w).Encode(v)
+		})
+	}
+	download := func(pattern, filename string, export func() ([]byte, error)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
+			raw, err := export()
+			if err != nil {
+				writeError(w, err)
 				return
 			}
-			json.NewEncoder(w).Encode(v)
+			w.Header().Set("Content-Disposition", "attachment; filename="+filename)
+			w.Write(raw)
 		})
 	}
 	handle("GET /api/health", func(*http.Request) (any, error) {
@@ -116,6 +122,24 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("GET /api/local-playlists", func(*http.Request) (any, error) {
 		return object{"playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
 	})
+	download("GET /api/local-playlists/export", "cloudy-aggregated-playlists.json", s.bridge.ExportLocalPlaylistsJSON)
+	handle("POST /api/local-playlists/import", func(r *http.Request) (any, error) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		var wrapper struct {
+			Content *string `json:"content"`
+		}
+		if json.Unmarshal(data, &wrapper) == nil && wrapper.Content != nil {
+			data = []byte(*wrapper.Content)
+		}
+		n, tracks, err := s.bridge.ImportLocalPlaylistsJSON(data)
+		if err != nil {
+			return nil, badRequest(err.Error())
+		}
+		return object{"importedPlaylists": n, "importedTracks": tracks, "playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
+	})
 	handle("POST /api/local-playlists/{id}/tracks", s.editPlaylist)
 	handle("DELETE /api/local-playlists/{id}/tracks/{trackId}", s.editPlaylist)
 	handle("GET /api/settings", func(*http.Request) (any, error) { return s.snapshot().mobileSettings, nil })
@@ -126,7 +150,7 @@ func (s *coreState) handler(token string) http.Handler {
 	})
 	handle("POST /api/lx/import-file", s.importFile)
 	handle("POST /api/lx/import-url", s.importURL)
-	handle("GET /api/lx/export", func(*http.Request) (any, error) {
+	download("GET /api/lx/export", `"cloudy-lx.json"`, func() ([]byte, error) {
 		c := s.snapshot()
 		return lx.MarshalBundle(c.SourceOrder, c.Entries)
 	})
@@ -387,14 +411,26 @@ func (s *coreState) lyrics(_ *http.Request, id int64) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ly, err := lrc.Parse(texts.LRC)
-	if err != nil {
-		return nil, err
-	}
-	lrc.AttachTranslation(ly, texts.Translation)
-	lines := make([]object, 0, len(ly.Lines))
-	for _, line := range ly.Lines {
-		lines = append(lines, object{"timeMs": line.At.Milliseconds(), "text": line.Text, "trans": line.Trans})
+	built := lyrics.AddRoman(lyrics.Build(texts.LRC, texts.Translation, texts.YRC), texts.Roman)
+	lines := make([]object, 0, len(built))
+	for _, line := range built {
+		words := make([]object, 0, len(line.Words))
+		for _, w := range line.Words {
+			words = append(words, object{
+				"text":    w.Text,
+				"startMs": w.Start.Milliseconds(),
+				"endMs":   w.End.Milliseconds(),
+			})
+		}
+		lines = append(lines, object{
+			"timeMs": line.At.Milliseconds(),
+			"endMs":  line.End.Milliseconds(),
+			"text":   line.Text,
+			"trans":  line.Translation,
+			"roman":  line.Roman,
+			"timed":  line.Timed,
+			"words":  words,
+		})
 	}
 	return object{"lines": lines}, nil
 }

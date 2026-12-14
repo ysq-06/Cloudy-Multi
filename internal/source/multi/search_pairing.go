@@ -40,7 +40,7 @@ func (b *Bridge) rankSearch(key searchKey, generation uint64, at time.Time, perS
 	}
 	var totals [][2]commentTotal
 	var retry bool
-	if len(pair) == 2 && b.providers[pair[0]].Name() != b.providers[pair[1]].Name() {
+	if len(pair) == 2 && b.providers[pair[0]].Name() != b.providers[pair[1]].Name() && !b.isFastSearch() {
 		left, right := pair[0], pair[1]
 		lc, lok := b.providers[left].(commentCounter)
 		rc, rok := b.providers[right].(commentCounter)
@@ -74,6 +74,9 @@ func (b *Bridge) rankSearch(key searchKey, generation uint64, at time.Time, perS
 				songs = append(songs, b.convert(perSource[i][row]))
 			}
 		}
+	}
+	if b.isMergeDuplicates() {
+		songs = b.mergeSearchSongs(songs)
 	}
 	result := ncm.SearchResult{Songs: songs, Total: len(songs)}
 	if cache {

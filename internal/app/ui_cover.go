@@ -245,7 +245,11 @@ func (a *app) npCover(c *ui.Context, tr *netease.Track, art *artwork, size float
 			box.RotateX(rx).RotateY(ry).Perspective(900)
 		}
 		box.AnimatePose(ui.Pose{Scale: scale}, ui.Animation{Spring: ui.SpringOptions{Duration: 600 * time.Millisecond, Bounce: 0.25}})
-		in := artIn(box, bitmap(art))
+		fgArt := art
+		if hdArt := a.art.get(netease.Sized(tr.Album.PicURL, 1000), false); hdArt != nil && bitmap(hdArt) != nil {
+			fgArt = hdArt
+		}
+		in := artIn(box, bitmap(fgArt))
 		// The bar's holds its place, for the flight to land on, until the
 		// larger one comes in over it.
 		small := bitmap(a.art.peek(netease.Sized(tr.Album.PicURL, 120)))
@@ -256,7 +260,7 @@ func (a *app) npCover(c *ui.Context, tr *netease.Track, art *artwork, size float
 			if in < 1 {
 				artImage(c, small, 14, 1)
 			}
-			artImage(c, bitmap(art), 14, in)
+			artImage(c, bitmap(fgArt), 14, in)
 			if shine > 0.01 {
 				drawCoverGlare(c, gx, gy, 14, shine)
 			}

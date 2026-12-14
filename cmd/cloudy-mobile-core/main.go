@@ -19,7 +19,7 @@ import (
 	"netease-music-mygo/internal/netease"
 )
 
-const version = "1.04"
+const version = "1.05"
 
 func main() {
 	if err := run(); err != nil {

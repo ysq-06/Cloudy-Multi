@@ -104,6 +104,15 @@ func (c *Client) Lyrics(ctx context.Context, t music.Track) (*music.Lyrics, erro
 	return got, nil
 }
 
+// LyricTexts 取完整歌词原文（含 YRC 逐字与罗马音），供多源桥保留逐字时间轴。
+func (c *Client) LyricTexts(_ context.Context, t music.Track) (ncm.LyricTexts, error) {
+	id, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return ncm.LyricTexts{}, fmt.Errorf("netease: 无法解析 ID %q", t.ID)
+	}
+	return ncm.LyricsWithRoman(id)
+}
+
 // Playlists 需要用户 uid，属 M2/P1 范围。
 func (c *Client) Playlists(context.Context) ([]music.Playlist, error) {
 	return nil, music.ErrNotSupported

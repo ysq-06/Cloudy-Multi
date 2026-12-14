@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
@@ -699,7 +702,10 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 // playlistMenu is what can be done with a playlist of the listener's.
 func (a *app) playlistMenu(pl *netease.Playlist) [][]menuAction {
 	if multiBridge.IsLocalPlaylist(pl.ID) {
-		return [][]menuAction{{{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }}}}
+		return [][]menuAction{
+			{{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }}},
+			{{label: "导入聚合歌单…", icon: iconUpload, do: a.importAggregatedPlaylists}, {label: "导出聚合歌单…", icon: iconDownload, do: a.exportAggregatedPlaylists}},
+		}
 	}
 	look := append([]menuAction{{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }}},
 		a.ownCoverActions(ownPlaylistKey(pl.ID), "")...)
@@ -708,4 +714,73 @@ func (a *app) playlistMenu(pl *netease.Playlist) [][]menuAction {
 		{a.shareAction(pl)},
 		{{label: "删除歌单…", icon: iconTrash, danger: true, do: func() { a.confirmDelete(pl) }}},
 	}
+}
+
+// importAggregatedPlaylists reads a JSON backup and refreshes the visible local playlist.
+func (a *app) importAggregatedPlaylists() {
+	win := a.win
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:  win,
+			Title:   "导入聚合歌单",
+			Filters: []mygo.FileFilter{{Name: "JSON 配置文件", Extensions: []string{"json"}}},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		data, err := os.ReadFile(paths[0])
+		if err != nil {
+			a.post(func() { a.toast = "导入失败：" + err.Error(); a.redraw() })
+			return
+		}
+		playlists, tracks, err := multiBridge.ImportLocalPlaylistsJSON(data)
+		a.post(func() {
+			if err != nil {
+				a.toast = "导入失败：" + err.Error()
+			} else {
+				a.toast = fmt.Sprintf("已导入 %d 个聚合歌单、%d 首歌曲", playlists, tracks)
+				if a.route.page == pagePlaylist && multiBridge.IsLocalPlaylist(a.route.id) {
+					delete(a.playlists, a.route.id)
+					a.loadPlaylist(a.route.id, false)
+				}
+			}
+			a.redraw()
+		})
+	}()
+}
+
+// exportAggregatedPlaylists writes all local aggregated playlists as JSON.
+func (a *app) exportAggregatedPlaylists() {
+	data, err := multiBridge.ExportLocalPlaylistsJSON()
+	if err != nil {
+		a.toast = "导出失败：" + err.Error()
+		a.redraw()
+		return
+	}
+	win := a.win
+	go func() {
+		dir, _ := mygo.App.Path(mygo.PathDocuments)
+		if dir == "" {
+			dir, _ = os.UserHomeDir()
+		}
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent: win, Title: "导出聚合歌单", ButtonLabel: "导出",
+			DefaultPath: filepath.Join(dir, "cloudy-aggregated-playlists.json"),
+			Filters:     []mygo.FileFilter{{Name: "JSON 配置文件", Extensions: []string{"json"}}},
+		})
+		if err != nil || path == "" {
+			return
+		}
+		if strings.ToLower(filepath.Ext(path)) != ".json" {
+			path += ".json"
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			a.post(func() { a.toast = "导出失败：" + err.Error(); a.redraw() })
+			return
+		}
+		a.post(func() {
+			a.toast = "已导出聚合歌单"
+			a.redraw()
+		})
+	}()
 }

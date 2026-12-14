@@ -59,6 +59,40 @@ func doReq(t *testing.T, srv *httptest.Server, method, path, token string, body 
 	return resp
 }
 
+// Both mobile import forms merge into the same downloadable JSON playlist.
+func TestMobilePlaylistTransfer(t *testing.T) {
+	_, srv, _, token := newTestServer(t)
+	const raw = `{"playlists":[{"name":"Mix","entries":[{"track":{"id":123,"name":"Song"}}]}]}`
+	for i, body := range []any{json.RawMessage(raw), object{"content": raw}} {
+		resp := doReq(t, srv, "POST", "/api/local-playlists/import", token, body)
+		defer resp.Body.Close()
+		var got struct {
+			ImportedPlaylists, ImportedTracks int
+			Playlists                         []object
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != 200 || got.ImportedPlaylists != 1 || got.ImportedTracks != 1-i || len(got.Playlists) == 0 {
+			t.Fatalf("import %d: %d %+v %v", i, resp.StatusCode, got, err)
+		}
+	}
+	resp := doReq(t, srv, "GET", "/api/local-playlists/export", token, nil)
+	defer resp.Body.Close()
+	var file struct {
+		Playlists []struct {
+			Name    string
+			Entries []object
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&file); err != nil || resp.Header.Get("Content-Disposition") != "attachment; filename=cloudy-aggregated-playlists.json" {
+		t.Fatalf("export: %v %v", resp.Header, err)
+	}
+	for _, pl := range file.Playlists {
+		if pl.Name == "Mix" && len(pl.Entries) == 1 {
+			return
+		}
+	}
+	t.Fatalf("missing imported song: %+v", file)
+}
+
 func TestMobileCoreAuthAndHealth(t *testing.T) {
 	_, srv, _, token := newTestServer(t)
 

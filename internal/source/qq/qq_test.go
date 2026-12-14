@@ -59,7 +59,7 @@ func TestSearchParsesFixture(t *testing.T) {
 		t.Errorf("Extra 的 media_mid 不是真实值: %v", got.Extra)
 	}
 	// 封面用专辑 mid 拼出，界面各行共用这个地址（REQ-026）。
-	wantCover := "https://y.qq.com/music/photo_new/T002R300x300M0000024bjiL2aocxT.jpg"
+	wantCover := "https://y.qq.com/music/photo_new/T002R800x800M0000024bjiL2aocxT.jpg"
 	if got.Cover != wantCover {
 		t.Errorf("封面地址不对：%q，想要 %q", got.Cover, wantCover)
 	}

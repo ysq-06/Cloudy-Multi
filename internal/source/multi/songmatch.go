@@ -117,12 +117,21 @@ func (b *Bridge) MatchCrossSource(ctx context.Context, q songmatch.Query, prefer
 }
 
 // FindAlternative looks up a matching track on the opposite source of tr and
-// returns it only when songmatch reaches Sure confidence.
+// reuses a merged peer before asking songmatch for a Sure match.
 func (b *Bridge) FindAlternative(ctx context.Context, tr ncm.Track) (ncm.Track, bool) {
 	src := b.trackSource(tr.ID)
 	target := music.Source("qq")
 	if src == "qq" {
 		target = "netease"
+	}
+	if id, ok := b.MergedPeerFor(tr.ID, target); ok {
+		if target == "netease" {
+			if peer, found := b.lookupNeteaseTrack(id); found {
+				return peer, true
+			}
+		} else if peer, found := b.lookup(id); found {
+			return b.convert(peer), true
+		}
 	}
 	if b.providerOf(target) == nil {
 		return ncm.Track{}, false

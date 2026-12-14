@@ -636,7 +636,7 @@ func (a *app) barDisc(c *ui.Context, tr *netease.Track, size float32, frame time
 // pageCover fills a page's header with its cover: the card's, which a cover
 // flying here shows, holds its place until the larger one comes in over it.
 func (a *app) pageCover(c *ui.Context, url string) {
-	big, small := bitmap(a.art.get(netease.Sized(url, 600), false)), bitmap(a.art.peek(netease.Sized(url, 400)))
+	big, small := bitmap(a.art.get(netease.Sized(url, 1000), false)), bitmap(a.art.peek(netease.Sized(url, 400)))
 	box := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(14)
 	in := artIn(box, big)
 	if in < 1 && small == nil {

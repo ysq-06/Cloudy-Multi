@@ -116,6 +116,7 @@ func newCoreState(dir string) (*coreState, error) {
 	s.bridge.SetCrossSourceFallback(func() bool { return s.snapshot().CrossSourceFallback })
 	s.bridge.SetQQLevel(func() string { return s.snapshot().QQQuality })
 	s.bridge.SetSourcePolicy(s.sourcePolicy)
+	s.bridge.SetFastSearch(true)
 	s.bridge.SetOnRoute(func(route multi.PlaybackRoute) { s.routes.Store(route.TrackID, route) })
 	return s, nil
 }
@@ -406,7 +407,11 @@ func (s *coreState) checkHealth(ctx context.Context, id string, auto bool) error
 		h.Checking = false
 		if ctx.Err() == nil {
 			r := results[i]
-			h = lxHealth{Checked: true, OK: r.OK, Label: r.Label, ResolvedURL: r.ResolvedURL}
+			label := r.Label
+			if !r.OK && r.Err != "" {
+				label = formatHealthFailureLabel(r.Err)
+			}
+			h = lxHealth{Checked: true, OK: r.OK, Label: label, ResolvedURL: r.ResolvedURL}
 			s.bridge.ResetLXCircuit(e.ID)
 			ps := lx.NormalizePlatforms(r.Platforms)
 			if r.OK && len(ps) > 0 && !slices.Equal(next.Entries[j].Platforms, ps) {
@@ -423,4 +428,28 @@ func (s *coreState) checkHealth(ctx context.Context, id string, auto bool) error
 		return s.saveLocked(next)
 	}
 	return ctx.Err()
+}
+
+func formatHealthFailureLabel(errMsg string) string {
+	lower := strings.ToLower(strings.TrimSpace(errMsg))
+	switch {
+	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timeout"):
+		return "不可用 · 超时"
+	case strings.Contains(lower, "no such host"):
+		return "不可用 · DNS 失败"
+	case strings.Contains(lower, "x509") || strings.Contains(lower, "tls"):
+		return "不可用 · 证书错误"
+	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "eof"):
+		return "不可用 · 连接失败"
+	default:
+		cleaned := strings.TrimSpace(strings.TrimPrefix(errMsg, "lx: "))
+		if cleaned == "" {
+			return "不可用"
+		}
+		runes := []rune(cleaned)
+		if len(runes) > 28 {
+			cleaned = string(runes[:28]) + "…"
+		}
+		return "不可用 · " + cleaned
+	}
 }

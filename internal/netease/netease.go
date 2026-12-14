@@ -1035,6 +1035,10 @@ func Sized(pic string, n int) string {
 	if u, err := url.Parse(pic); err == nil {
 		switch strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) {
 		case "y.qq.com", "y.gtimg.cn":
+			if n >= 400 {
+				pic = strings.ReplaceAll(pic, "T002R300x300M000", "T002R800x800M000")
+				pic = strings.ReplaceAll(pic, "T002R500x500M000", "T002R800x800M000")
+			}
 			return pic
 		}
 	}

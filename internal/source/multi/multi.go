@@ -61,6 +61,9 @@ type Bridge struct {
 	qqLevel func() string
 	// searchMode 决定搜索时问哪些源：all / netease / qq。
 	searchMode      string
+	fastSearch      bool
+	mergeDuplicates bool
+	mergedPeers     map[int64][]int64
 	fallbackEnabled func() bool
 	onFallback      func(from, to music.Source, tr ncm.Track)
 	onRoute         func(PlaybackRoute)
@@ -71,6 +74,9 @@ type Bridge struct {
 	localPlaylists  *localPlaylistStore
 	lxFailMu        sync.Mutex
 	lxFails         map[string]lxCircuitState
+	probeMu         sync.RWMutex
+	probeCache      map[int64]cachedQualityProbe
+	pinnedRoutes    map[int64]pinnedRoute
 	nowFunc         func() time.Time
 }
 
@@ -120,6 +126,8 @@ func New(providers ...music.Provider) *Bridge {
 		searchCache:   make(map[searchKey]cachedSearch),
 		countSlots:    make(chan struct{}, searchCountConcurrency),
 		searchMode:    ModeAll,
+		probeCache:    make(map[int64]cachedQualityProbe),
+		pinnedRoutes:  make(map[int64]pinnedRoute),
 	}
 }
 
@@ -174,6 +182,7 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	}
 
 	// 各源并发问，顺序按 providers 固定，结果才稳定。
+	fast := b.isFastSearch()
 	type outcome struct {
 		tracks []music.Track
 		err    error
@@ -184,7 +193,13 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 		wg.Add(1)
 		go func(i int, p music.Provider) {
 			defer wg.Done()
-			tracks, err := p.Search(ctx(), query, music.KindSong, limit)
+			searchCtx := ctx()
+			if fast {
+				var cancel context.CancelFunc
+				searchCtx, cancel = context.WithTimeout(searchCtx, 4*time.Second)
+				defer cancel()
+			}
+			tracks, err := p.Search(searchCtx, query, music.KindSong, limit)
 			outs[i] = outcome{tracks: tracks, err: err}
 		}(i, p)
 	}
@@ -232,7 +247,20 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 				if err != nil {
 					return nil, mapErr(err)
 				}
-				return &ncm.Stream{URL: s.URL, Type: s.Format, Level: level}, nil
+				actualLevel := level
+				switch s.Quality {
+				case music.QualityStandard:
+					actualLevel = "standard"
+				case music.QualityHigh:
+					if level != "higher" {
+						actualLevel = "exhigh"
+					}
+				case music.QualityLossless:
+					if level != "hires" && level != "jymaster" {
+						actualLevel = "lossless"
+					}
+				}
+				return &ncm.Stream{URL: s.URL, Type: s.Format, Level: actualLevel}, nil
 			}
 		}
 		return nativeSongURL(ctx, id, level)
@@ -314,6 +342,20 @@ func (b *Bridge) QQLevel() string {
 const defaultQQLevel = "exhigh"
 
 // SetQQCookie 换掉 QQ 的登录态，登录成功后调用，不必重建桥或重启程序。
+// SetFastSearch 启用移动端快速并发检索：限时并发并跳过耗时评论数重排。
+func (b *Bridge) SetFastSearch(enabled bool) {
+	b.mu.Lock()
+	b.fastSearch = enabled
+	b.mu.Unlock()
+}
+
+func (b *Bridge) isFastSearch() bool {
+	b.mu.RLock()
+	v := b.fastSearch
+	b.mu.RUnlock()
+	return v
+}
+
 // SetSearchMode 切换搜索页的源：聚合、只看网易云、只看 QQ。
 // 换模式时清掉搜索缓存，免得拿到上一次模式的合并结果。
 func (b *Bridge) SetSearchMode(mode string) {
@@ -335,7 +377,13 @@ func (b *Bridge) searchOne(query, mode string, limit int) (ncm.SearchResult, err
 		if p.Name() != want {
 			continue
 		}
-		tracks, err := p.Search(ctx(), query, music.KindSong, limit)
+		searchCtx := ctx()
+		if b.isFastSearch() {
+			var cancel context.CancelFunc
+			searchCtx, cancel = context.WithTimeout(searchCtx, 4*time.Second)
+			defer cancel()
+		}
+		tracks, err := p.Search(searchCtx, query, music.KindSong, limit)
 		if err != nil {
 			return ncm.SearchResult{}, err
 		}
@@ -362,6 +410,7 @@ func (b *Bridge) SetQQSession(session qq.Session) {
 	b.mu.Lock()
 	b.clearSearchCacheLocked()
 	b.mu.Unlock()
+	b.clearProbeCache(0)
 }
 
 func (b *Bridge) clearSearchCacheLocked() {
@@ -374,10 +423,16 @@ func (b *Bridge) SetQQLevel(fn func() string) {
 	b.mu.Lock()
 	b.qqLevel = fn
 	b.mu.Unlock()
+	b.clearProbeCache(0)
+}
+
+type lyricTextsProvider interface {
+	LyricTexts(context.Context, music.Track) (ncm.LyricTexts, error)
 }
 
 // Lyrics 取歌词。登记过的曲目走它原来的源，其余交给网易云。
-// 播放器要的是 LRC 原文，所以这里把解析过的行重新渲染成 LRC。
+// 实现 lyricTextsProvider 的源可直接返回原文（保留 YRC 逐字与罗马音），
+// 其余源把解析过的行重新渲染成 LRC。
 func (b *Bridge) Lyrics(id int64) (ncm.LyricTexts, error) {
 	t, ok := b.lookup(id)
 	if !ok {
@@ -386,6 +441,13 @@ func (b *Bridge) Lyrics(id int64) (ncm.LyricTexts, error) {
 	p := b.providerOf(t.Source)
 	if p == nil {
 		return ncm.LyricTexts{}, fmt.Errorf("multi: 没有 %s 这个源", t.Source)
+	}
+	if raw, ok := p.(lyricTextsProvider); ok {
+		texts, err := raw.LyricTexts(ctx(), t)
+		if err != nil {
+			return ncm.LyricTexts{}, mapErr(err)
+		}
+		return texts, nil
 	}
 	ly, err := p.Lyrics(ctx(), t)
 	if err != nil {

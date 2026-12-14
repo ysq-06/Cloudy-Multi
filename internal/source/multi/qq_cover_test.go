@@ -20,7 +20,7 @@ func (f coverFixtureTransport) RoundTrip(req *http.Request) (*http.Response, err
 // AC-29.1: exercise QQ's real decoders and the source bridge, up to the
 // album picture and size helper used by the playback page.
 func TestQQTrackCoverSources(t *testing.T) {
-	const wantCover = "https://y.qq.com/music/photo_new/T002R300x300M0000024bjiL2aocxT.jpg"
+	const wantCover = "https://y.qq.com/music/photo_new/T002R800x800M0000024bjiL2aocxT.jpg"
 	for _, tc := range []struct {
 		name, id, cookie, method, path, body string
 	}{

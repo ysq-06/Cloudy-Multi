@@ -1,7 +1,9 @@
 package multi
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -171,13 +173,137 @@ func (b *Bridge) saveLocalPlaylistsLocked() error {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(path)
-		if err2 := os.Rename(tmpPath, path); err2 != nil {
-			os.Remove(tmpPath)
-			return err2
-		}
+		os.Remove(tmpPath)
+		return err
 	}
 	return nil
+}
+
+// ExportLocalPlaylistsJSON returns a portable snapshot including provider IDs.
+func (b *Bridge) ExportLocalPlaylistsJSON() ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureLocalPlaylistsLocked()
+	b.rehydrateLocalTracksLocked()
+	return json.MarshalIndent(localPlaylistFile{SchemaVersion: localPlaylistSchemaVersion, Playlists: b.localPlaylists.playlists}, "", "  ")
+}
+
+func decodeLocalPlaylists(data []byte) ([]localPlaylistRecord, error) {
+	data = bytes.TrimSpace(data)
+	var records []localPlaylistRecord
+	if len(data) > 0 && data[0] == '[' {
+		if err := json.Unmarshal(data, &records); err != nil {
+			return nil, err
+		}
+	} else {
+		var file localPlaylistFile
+		if err := json.Unmarshal(data, &file); err != nil {
+			return nil, err
+		}
+		records = file.Playlists
+		if records == nil {
+			var rec localPlaylistRecord
+			if err := json.Unmarshal(data, &rec); err != nil {
+				return nil, err
+			}
+			records = []localPlaylistRecord{rec}
+		}
+	}
+	if len(records) == 0 {
+		return nil, errors.New("没有可导入的聚合歌单")
+	}
+	for i := range records {
+		records[i].Name = strings.TrimSpace(records[i].Name)
+		if records[i].Name == "" {
+			return nil, errors.New("聚合歌单名称不能为空")
+		}
+	}
+	return records, nil
+}
+
+// ImportLocalPlaylistsJSON counts distinct destination playlists and new tracks.
+func (b *Bridge) ImportLocalPlaylistsJSON(data []byte) (importedPlaylists int, importedTracks int, err error) {
+	records, err := decodeLocalPlaylists(data)
+	if err != nil {
+		return 0, 0, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureLocalPlaylistsLocked()
+	old := b.localPlaylists.playlists
+	next := slices.Clone(old)
+	byName := make(map[string]int)
+	byID := make(map[int64]int)
+	for i, pl := range next {
+		byName[normalizedText(pl.Name)] = i
+		byID[pl.ID] = i
+	}
+	type seenTracks struct {
+		ids  map[int64]bool
+		keys map[string]bool
+	}
+	seen := make(map[int]seenTracks)
+	for _, rec := range records {
+		name := normalizedText(rec.Name)
+		i, found := byID[rec.ID]
+		if !found {
+			i, found = byName[name]
+		}
+		if !found {
+			i = len(next)
+			now := time.Now()
+			id := synthID("localpl", name+"/"+now.Format(time.RFC3339Nano))
+			next = append(next, localPlaylistRecord{ID: id, Name: rec.Name, UpdatedAt: now})
+			byID[id], byName[name] = i, i
+		}
+		pl := &next[i]
+		s, ok := seen[i]
+		if !ok {
+			pl.Entries = slices.Clone(pl.Entries)
+			s = seenTracks{make(map[int64]bool), make(map[string]bool)}
+			for _, e := range pl.Entries {
+				s.ids[e.Track.ID] = true
+				s.keys[CanonicalSongKey(e.Track)] = true
+			}
+			seen[i] = s
+		}
+		for _, e := range rec.Entries {
+			if e.Track.ProgramID != 0 {
+				continue
+			}
+			if mt := e.Music; mt != nil && mt.Source != "" && mt.Source != "netease" {
+				mt.ID = strings.TrimSpace(mt.ID)
+				if mt.ID == "" {
+					continue
+				}
+				e.Track.ID = synth(mt.Source, mt.ID)
+			} else {
+				e.Music = nil
+				if e.Track.ID < 0 {
+					mt, ok := b.tracks[e.Track.ID]
+					if !ok {
+						continue
+					}
+					e.Music = &mt
+				}
+			}
+			key := CanonicalSongKey(e.Track)
+			if e.Track.ID == 0 || s.ids[e.Track.ID] || (key != "" && s.keys[key]) {
+				continue
+			}
+			s.ids[e.Track.ID], s.keys[key] = true, true
+			pl.Entries = append(pl.Entries, e)
+			pl.UpdatedAt = time.Now()
+			importedTracks++
+		}
+	}
+	b.localPlaylists.playlists = next
+	if err := b.saveLocalPlaylistsLocked(); err != nil {
+		b.localPlaylists.playlists = old
+		return 0, 0, err
+	}
+	b.rehydrateLocalTracksLocked()
+	return len(seen), importedTracks, nil
 }
 
 func toNeteasePlaylistSummary(rec localPlaylistRecord) ncm.Playlist {

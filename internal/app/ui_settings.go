@@ -987,8 +987,8 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		k.row("手动连通性检测", "关闭时每 10 分钟自动检测已加入洛雪音源并自动跳过不可用音源；开启后仅在手动点击检测时执行", func() {
 			k.toggle("lx-manual-health", "手动连通性检测", &s.LXManualHealthCheck, false, nil)
 		})
-		k.row("多落雪源音质择优", "多洛雪源可用时并发探测待播曲目音质：优先匹配所设音质，否则选用最接近音质", func() {
-			k.toggle("lx-quality-best-match", "多落雪源音质择优", &s.LXQualityBestMatch, false, a.syncLXSource)
+		k.row("跨源音质探寻与自动择优", "并发探寻 QQ / 网易云 / 落雪音源可用音质并自动择优，且在右键音质菜单聚合展示", func() {
+			k.toggle("lx-quality-best-match", "跨源音质探寻与自动择优", &s.LXQualityBestMatch, false, a.syncLXSource)
 		})
 		k.row("导入与批量导出", fmt.Sprintf("已导入 %d 个洛雪音源；支持一次多选 .js 脚本、导入/导出含排序的 .json 配置或检测畅通性", len(s.LXSources)), func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {

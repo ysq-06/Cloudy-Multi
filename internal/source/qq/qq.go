@@ -419,7 +419,7 @@ func albumCover(mid string) string {
 	if mid == "" {
 		return ""
 	}
-	return "https://y.qq.com/music/photo_new/T002R300x300M000" + mid + ".jpg"
+	return "https://y.qq.com/music/photo_new/T002R800x800M000" + mid + ".jpg"
 }
 
 // guid 是每次请求现造的 10 位设备号，服务端只要它格式对。

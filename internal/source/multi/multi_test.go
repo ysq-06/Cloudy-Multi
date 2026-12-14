@@ -330,6 +330,40 @@ func TestLyricsRendersLRC(t *testing.T) {
 	}
 }
 
+type fakeYRCProvider struct {
+	*fakeProvider
+	texts ncm.LyricTexts
+}
+
+func (f *fakeYRCProvider) LyricTexts(context.Context, music.Track) (ncm.LyricTexts, error) {
+	return f.texts, nil
+}
+
+// SearchPage 登记合成 ID 曲目后，支持原始文本的源仍应保留 YRC 与罗马音。
+func TestLyricsPreservesRawYRC(t *testing.T) {
+	p := &fakeYRCProvider{
+		fakeProvider: qqm(),
+		texts: ncm.LyricTexts{
+			LRC:         "[00:01.00]晴天",
+			Translation: "[00:01.00]Sunny Day",
+			YRC:         "[1000,2000](1000,1000,0)晴(2000,1000,0)天",
+			Roman:       "[00:01.00]Qing Tian",
+		},
+	}
+	b := New(cloudy(), p)
+	res, err := b.SearchPage("晴天", ncm.SearchSongs, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ly, err := b.Lyrics(res.Songs[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ly.YRC != p.texts.YRC || ly.Roman != p.texts.Roman {
+		t.Fatalf("未保留 YRC/Roman：got=%+v wantYRC=%q", ly, p.texts.YRC)
+	}
+}
+
 // 音质档位映射。
 func TestQualityOf(t *testing.T) {
 	cases := map[string]music.Quality{
