@@ -8,8 +8,10 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/lx"
+	"netease-music-mygo/internal/wordlyrics"
 )
 
 // settings are the listener's choices, kept in settings.json in the user
@@ -50,6 +52,8 @@ type settings struct {
 	CrossSourceFallback bool `json:"crossSourceFallback"`
 	// DimVIPTracks 控制列表/队列/迷你栏/歌曲墙中 VIP 或不可播曲目是否置灰显示（默认开启）。
 	DimVIPTracks bool `json:"dimVIPTracks"`
+	// VIPBadgeMode 控制歌曲列表中 VIP 铭牌的显示范围：all / qq / netease / none（默认 all）。
+	VIPBadgeMode string `json:"vipBadgeMode,omitempty"`
 	// 洛雪自定义音源实验开关与多音源/统一排序配置（默认关闭）。
 	LXSourceEnabled     bool       `json:"lxSourceEnabled,omitempty"`
 	LXManualHealthCheck bool       `json:"lxManualHealthCheck,omitempty"`
@@ -219,6 +223,14 @@ type settings struct {
 	// MoreWords looks for word-timed lyrics elsewhere (the AMLL TTML
 	// database, Kugou) for songs NetEase times only by line.
 	MoreWords bool `json:"moreWords"`
+	// LyricPriority 控制多源歌词获取优先级：bilingual-word / bilingual / word / source-only。
+	LyricPriority string `json:"lyricPriority,omitempty"`
+	// LyricAutoTranslateFetch 在外语/粤语歌词缺乏翻译时自动从多源补全双语歌词（默认开启）。
+	LyricAutoTranslateFetch bool `json:"lyricAutoTranslateFetch"`
+	// LyricFurigana 控制是否在日语歌词汉字上方自动标注平假名读音（默认关闭，需下载可选词典）。
+	LyricFurigana bool `json:"lyricFurigana"`
+	// FuriganaDictSource 控制日语分词词典下载源（auto / jsdelivr / ghfast / ghproxy / github）。
+	FuriganaDictSource string `json:"furiganaDictSource,omitempty"`
 	// Zero is meaningful for both sliders, so keep it when saving.
 	LyricTilt   float64 `json:"lyricTilt"`
 	LyricBounce float64 `json:"lyricBounce"`
@@ -494,7 +506,7 @@ type settings struct {
 const settingsSchemaVersion = 2
 
 func defaultSettings() settings {
-	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", ProxyMode: "system", CrossSourceFallback: true, LXQualityBestMatch: true, DimVIPTracks: true, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", ProxyMode: "system", CrossSourceFallback: true, LXQualityBestMatch: true, DimVIPTracks: true, VIPBadgeMode: "all", Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricFurigana: false, FuriganaDictSource: "auto", LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
 
 func (a *app) dimUnplayable() bool { return a.settings.DimVIPTracks }
@@ -719,6 +731,9 @@ func loadSettingsFrom(path string) settings {
 			return false
 		}
 		tmp.SchemaVersion = settingsSchemaVersion
+		tmp.VIPBadgeMode = normalizeVIPBadgeMode(tmp.VIPBadgeMode)
+		tmp.LyricPriority = string(wordlyrics.NormalizePriority(tmp.LyricPriority))
+		tmp.FuriganaDictSource = furigana.NormalizeSource(tmp.FuriganaDictSource)
 		tmp.loaded = true
 		s = tmp
 		return true

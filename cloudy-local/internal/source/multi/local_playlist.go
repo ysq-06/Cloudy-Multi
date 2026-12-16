@@ -16,7 +16,10 @@ import (
 	"netease-music-mygo/internal/source/qq"
 )
 
-const defaultLocalPlaylistName = "聚合收藏"
+const (
+	defaultLocalPlaylistName   = "聚合收藏"
+	DefaultAggregatedCoverURL  = "cloudy://default-aggregated-cover"
+)
 
 type localPlaylistEntry struct {
 	Track ncm.Track    `json:"track"`
@@ -24,11 +27,12 @@ type localPlaylistEntry struct {
 }
 
 type localPlaylistRecord struct {
-	ID        int64                `json:"id"`
-	Name      string               `json:"name"`
-	CoverURL  string               `json:"coverUrl,omitempty"`
-	Entries   []localPlaylistEntry `json:"entries,omitempty"`
-	UpdatedAt time.Time            `json:"updatedAt,omitempty"`
+	ID          int64                `json:"id"`
+	Name        string               `json:"name"`
+	CoverURL    string               `json:"coverUrl,omitempty"`
+	CustomCover bool                 `json:"customCover,omitempty"`
+	Entries     []localPlaylistEntry `json:"entries,omitempty"`
+	UpdatedAt   time.Time            `json:"updatedAt,omitempty"`
 }
 
 const localPlaylistSchemaVersion = 1
@@ -268,6 +272,7 @@ func (b *Bridge) ImportLocalPlaylistsJSON(data []byte) (importedPlaylists int, i
 			}
 			seen[i] = s
 		}
+		firstAddedCover := ""
 		for _, e := range rec.Entries {
 			if e.Track.ProgramID != 0 {
 				continue
@@ -293,9 +298,22 @@ func (b *Bridge) ImportLocalPlaylistsJSON(data []byte) (importedPlaylists int, i
 				continue
 			}
 			s.ids[e.Track.ID], s.keys[key] = true, true
+			if firstAddedCover == "" {
+				if pic := strings.TrimSpace(e.Track.Album.PicURL); pic != "" {
+					firstAddedCover = pic
+				}
+			}
 			pl.Entries = append(pl.Entries, e)
 			pl.UpdatedAt = time.Now()
 			importedTracks++
+		}
+		if !pl.CustomCover && (strings.TrimSpace(pl.CoverURL) == "" || pl.CoverURL == DefaultAggregatedCoverURL) {
+			if c := strings.TrimSpace(rec.CoverURL); c != "" && c != DefaultAggregatedCoverURL {
+				pl.CoverURL = c
+				pl.CustomCover = rec.CustomCover
+			} else if firstAddedCover != "" {
+				pl.CoverURL = firstAddedCover
+			}
 		}
 	}
 	b.localPlaylists.playlists = next
@@ -309,8 +327,17 @@ func (b *Bridge) ImportLocalPlaylistsJSON(data []byte) (importedPlaylists int, i
 
 func toNeteasePlaylistSummary(rec localPlaylistRecord) ncm.Playlist {
 	cover := strings.TrimSpace(rec.CoverURL)
-	if cover == "" && len(rec.Entries) > 0 {
-		cover = rec.Entries[0].Track.Album.PicURL
+	if cover == "" || cover == DefaultAggregatedCoverURL {
+		cover = ""
+		for _, e := range rec.Entries {
+			if pic := strings.TrimSpace(e.Track.Album.PicURL); pic != "" {
+				cover = pic
+				break
+			}
+		}
+	}
+	if cover == "" {
+		cover = DefaultAggregatedCoverURL
 	}
 	return ncm.Playlist{
 		ID:          rec.ID,
@@ -408,6 +435,7 @@ func (b *Bridge) AddToLocalPlaylist(pid int64, tracks ...ncm.Track) (int, error)
 		existing[e.Track.ID] = true
 	}
 	added := 0
+	firstAddedCover := ""
 	for _, tr := range tracks {
 		if tr.ProgramID != 0 || existing[tr.ID] {
 			continue
@@ -422,6 +450,11 @@ func (b *Bridge) AddToLocalPlaylist(pid int64, tracks ...ncm.Track) (int, error)
 			}
 			b.neteaseTracks[tr.ID] = tr
 		}
+		if firstAddedCover == "" {
+			if pic := strings.TrimSpace(tr.Album.PicURL); pic != "" {
+				firstAddedCover = pic
+			}
+		}
 		rec.Entries = append(rec.Entries, entry)
 		existing[tr.ID] = true
 		added++
@@ -431,6 +464,9 @@ func (b *Bridge) AddToLocalPlaylist(pid int64, tracks ...ncm.Track) (int, error)
 			return 0, ncm.ErrInPlaylist
 		}
 		return 0, nil
+	}
+	if !rec.CustomCover && (strings.TrimSpace(rec.CoverURL) == "" || rec.CoverURL == DefaultAggregatedCoverURL) && firstAddedCover != "" {
+		rec.CoverURL = firstAddedCover
 	}
 	rec.UpdatedAt = time.Now()
 	if err := b.saveLocalPlaylistsLocked(); err != nil {
@@ -553,7 +589,12 @@ func (b *Bridge) SetLocalPlaylistCover(pid int64, coverURL string) error {
 	if idx < 0 {
 		return music.ErrNotSupported
 	}
-	b.localPlaylists.playlists[idx].CoverURL = strings.TrimSpace(coverURL)
+	trimmed := strings.TrimSpace(coverURL)
+	if trimmed == DefaultAggregatedCoverURL {
+		trimmed = ""
+	}
+	b.localPlaylists.playlists[idx].CoverURL = trimmed
+	b.localPlaylists.playlists[idx].CustomCover = trimmed != ""
 	b.localPlaylists.playlists[idx].UpdatedAt = time.Now()
 	return b.saveLocalPlaylistsLocked()
 }

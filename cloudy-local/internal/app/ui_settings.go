@@ -985,6 +985,21 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		k.row("VIP / 不可播曲目置灰", "关闭后，列表中需要 VIP 或无版权的曲目保持正常高亮显示（保留 VIP 角标）", func() {
 			k.toggle("dim-vip-tracks", "VIP / 不可播曲目置灰", &s.DimVIPTracks, false, nil)
 		})
+		k.row("曲目 VIP 铭牌显示", "控制歌曲列表中 VIP 铭牌的显示范围", func() {
+			labels := make([]string, 0, len(vipBadgeModes))
+			chosen := vipBadgeModes[0].label
+			mode := a.vipBadgeMode()
+			for _, m := range vipBadgeModes {
+				labels = append(labels, m.label)
+				if m.mode == mode {
+					chosen = m.label
+				}
+			}
+			k.choose("vip-badge-mode", "曲目 VIP 铭牌显示", chosen, labels, func(i int) {
+				s.VIPBadgeMode = vipBadgeModes[i].mode
+				a.changed()
+			})
+		})
 	})
 	k.group("音源排序与洛雪音源", func() {
 		k.row("启用洛雪自定义音源（实验）", "开启后将按下方排序列表中的启停顺序参与取流或兜底", func() {

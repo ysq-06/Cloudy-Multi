@@ -22,6 +22,7 @@ import (
 	"netease-music-mygo/internal/distprofile"
 	"netease-music-mygo/internal/music"
 	ncm "netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/songmatch"
 	"netease-music-mygo/internal/source/netease"
 	"netease-music-mygo/internal/source/qq"
 )
@@ -691,6 +692,70 @@ func (b *Bridge) fallbackNeteaseLyrics(id int64, t music.Track) (ncm.LyricTexts,
 		return ncm.LyricTexts{}, false
 	}
 	return ly, true
+}
+
+// QQMid returns the QQ Music songmid for id if known.
+func (b *Bridge) QQMid(id int64) string {
+	if mt, ok := b.lookup(id); ok && mt.Source == "qq" {
+		return strings.TrimSpace(mt.ID)
+	}
+	return ""
+}
+
+// CrossLyrics finds lyrics from the opposite primary catalog (QQ for NetEase tracks,
+// NetEase for QQ tracks) without rejecting VIP-only audio tracks, and also returns the
+// matched peer NetEase ID or QQ songmid for secondary lyric databases (e.g. AMLL).
+func (b *Bridge) CrossLyrics(ctx context.Context, tr ncm.Track) (texts ncm.LyricTexts, peerNeteaseID int64, peerQQMid string, ok bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	src := b.trackSource(tr.ID)
+	target := music.Source("qq")
+	if src == "qq" {
+		target = "netease"
+	}
+
+	var peerID int64
+	if mergedID, found := b.MergedPeerFor(tr.ID, target); found {
+		peerID = mergedID
+	} else if b.providerOf(target) != nil {
+		if q := QueryFromTrack(tr); q.Title != "" {
+			if m, err := b.MatchOnSource(ctx, q, target); err == nil && m.Track != nil {
+				if m.Confidence == songmatch.Sure || SameSongAcrossSources(tr, *m.Track) {
+					peerID = m.Track.ID
+				}
+			}
+		}
+	}
+	if peerID == 0 {
+		return ncm.LyricTexts{}, 0, "", false
+	}
+	if target == "netease" && peerID > 0 {
+		peerNeteaseID = peerID
+		if ly, err := ncm.LyricsWithRoman(peerID); err == nil && (strings.TrimSpace(ly.LRC) != "" || strings.TrimSpace(ly.YRC) != "" || strings.TrimSpace(ly.Translation) != "") {
+			return ly, peerNeteaseID, "", true
+		}
+		return ncm.LyricTexts{}, peerNeteaseID, "", false
+	}
+	if target == "qq" && peerID < 0 {
+		peerQQMid = b.QQMid(peerID)
+		if mt, exists := b.lookup(peerID); exists {
+			if p := b.providerOf(mt.Source); p != nil {
+				if raw, capable := p.(lyricTextsProvider); capable {
+					if ly, err := raw.LyricTexts(ctx, mt); err == nil && (strings.TrimSpace(ly.LRC) != "" || strings.TrimSpace(ly.YRC) != "" || strings.TrimSpace(ly.Translation) != "") {
+						return ly, 0, peerQQMid, true
+					}
+				} else if parsed, err := p.Lyrics(ctx, mt); err == nil && parsed != nil && len(parsed.Lines) > 0 {
+					return ncm.LyricTexts{
+						LRC:         renderLRC(parsed, false),
+						Translation: renderLRC(parsed, true),
+					}, 0, peerQQMid, true
+				}
+			}
+		}
+		return ncm.LyricTexts{}, 0, peerQQMid, false
+	}
+	return ncm.LyricTexts{}, 0, "", false
 }
 
 // 这几个做成变量，测试可以不碰网络。

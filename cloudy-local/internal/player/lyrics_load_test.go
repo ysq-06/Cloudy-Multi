@@ -12,9 +12,11 @@ import (
 // timed by line on NetEase.
 func lyricsFixture(t *testing.T) (*Player, func()) {
 	t.Helper()
-	own, more, of := OwnLyrics, MoreWords, lyricsOf
-	t.Cleanup(func() { OwnLyrics, MoreWords, lyricsOf = own, more, of })
-	OwnLyrics, MoreWords = nil, nil
+	own, more, enhance, needsBi, of := OwnLyrics, MoreWords, EnhanceLyrics, NeedsBilingualLyrics, lyricsOf
+	t.Cleanup(func() {
+		OwnLyrics, MoreWords, EnhanceLyrics, NeedsBilingualLyrics, lyricsOf = own, more, enhance, needsBi, of
+	})
+	OwnLyrics, MoreWords, EnhanceLyrics, NeedsBilingualLyrics = nil, nil, nil, nil
 	lyricsOf = func(int64) (netease.LyricTexts, error) {
 		return netease.LyricTexts{LRC: "[00:01]line one\n[00:05]line two"}, nil
 	}

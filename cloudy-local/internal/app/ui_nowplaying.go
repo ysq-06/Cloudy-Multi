@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
 )
@@ -965,11 +966,15 @@ func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolS
 		scroll.Effect(scrollEdgeFade{depth: 72, top: easeRange(a.lyricScroll.Y, 0, 16), bottom: 1})
 	}
 	st := linesStyle{size: 30 * a.lyricScale() * npLyricGrow(a.more.npPaneW), weight: 800, lineHeight: 1.25, shift: shift,
+		furigana: a.settings.LyricFurigana && furigana.Ready() && furigana.IsJapaneseLyrics(lines),
 		edges: !a.settings.LyricPerspective || drum, scrolled: a.lyricScroll.Y - beforeY,
 		// Tall, the flat lyrics have the width of the view under the cover:
 		// set from the left, they left its right half empty. The perspective
 		// ones keep to their arc, which turns about their left ends.
 		center: a.more.npPortrait && !a.settings.LyricPerspective}
+	if st.furigana {
+		st.lineHeight = max(st.lineHeight, 1.55)
+	}
 	if a.settings.LyricPerspective {
 		st.tilt = 2 * clamp01(float32(a.settings.LyricTilt))
 		if a.motion != motionOff {
@@ -1036,6 +1041,7 @@ type linesStyle struct {
 	bounce    float32 // the strength of the automatic scroll's overshoot
 	quiet     bool
 	dots      bool          // three dots stand through a long break (#428)
+	furigana  bool
 	shift     time.Duration // how early they run, as a line clicked seeks
 }
 
@@ -1119,7 +1125,12 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				if st.center {
 					align = ui.Center
 				}
-				line := ui.ButtonBase(c.Key(i)).Column().AlignItems(align).Padding(10, 12).Radius(14).Gap(6).FocusRing(false).Label(l.Text)
+				line := ui.ButtonBase(c.Key(i)).Column().AlignItems(align).Radius(14).Gap(6).FocusRing(false).Label(l.Text)
+				if st.furigana && furigana.HasKanji(l.Text) {
+					line.Padding(10+furiganaTopPad(st.size), 12, 10, 12)
+				} else {
+					line.Padding(10, 12)
+				}
 				// Through a break the line before is sung: the dots stand
 				// for the one to come.
 				on := i == cur && !dotsOn
@@ -1198,6 +1209,10 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 								if on {
 									words.Opacity(0)
 									sung.Draw(func(p *ui.Painter, r ui.Rect) { a.paintLineSung(p, r, l, st) })
+								} else if st.furigana && furigana.HasKanji(l.Text) {
+									sung.DrawOver(func(p *ui.Painter, r ui.Rect) {
+										a.paintLineFurigana(p, ui.Point{X: r.X, Y: r.Y}, r.W, l, st, false, -1, 0)
+									})
 								}
 							} else {
 								t := ui.Text(c, l.Text).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(npLyricSpacing).TextColor(white)

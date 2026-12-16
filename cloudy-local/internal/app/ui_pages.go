@@ -546,7 +546,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				if a.route.page == pageSearch && a.isSearchOriginal(tr) {
 					originalBadge(c, p.muted)
 				}
-				if !tr.Playable() {
+				if tr != nil && a.showVIPBadge(*tr) {
 					ui.Text(c, "VIP").FontSize(9).FontWeight(800).TextColor(p.accent).Padding(0, 4).Radius(3).Border(1, p.accent.Alpha(0.6))
 				}
 				if batch {

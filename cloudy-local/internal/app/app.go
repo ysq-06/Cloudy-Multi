@@ -263,9 +263,11 @@ type app struct {
 	chisu    *chisuPage
 	chisuCam chisuCam
 	// scene is what 换景 keeps between frames.
-	scene     sceneState
-	sweepLaid [4]*sweepLayout
-	deskClock lyricClock
+	scene          sceneState
+	sweepLaid      [4]*sweepLayout
+	furiganaState  furiganaDownloadState
+	furiganaCache  map[sweepKey][]furiganaRuby
+	deskClock      lyricClock
 	// deskLit is how many characters of the line sung standing on the
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
 	deskLit float32
@@ -574,6 +576,7 @@ func Run() error {
 		}
 		a.applyUpdateSource()
 		a.applyUpdateChannel()
+		a.initFurigana()
 		a.applyOutput()
 		a.settings.applyAppearance()
 		a.loadFont()

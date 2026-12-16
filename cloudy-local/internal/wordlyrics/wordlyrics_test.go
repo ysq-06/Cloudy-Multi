@@ -96,3 +96,113 @@ func lyricsOf(texts ...string) []lyrics.Line {
 	}
 	return out
 }
+
+func TestNeedsBilingual(t *testing.T) {
+	ja := []lyrics.Line{
+		{Text: "夜に駆ける", Words: []lyrics.Word{{Text: "夜"}}},
+		{Text: "騒がしい日々に笑えない君に"},
+		{Text: "思い付く限り眩しい明日を"},
+	}
+	if !NeedsBilingual(ja) {
+		t.Fatal("Japanese lyrics without translation should need bilingual enhancement")
+	}
+	jaTranslated := []lyrics.Line{
+		{Text: "夜に駆ける", Translation: "向夜晚奔去"},
+		{Text: "騒がしい日々に笑えない君に", Translation: "给在喧嚣日子里笑不出来的你"},
+	}
+	if NeedsBilingual(jaTranslated) {
+		t.Fatal("already-translated Japanese lyrics should not trigger NeedsBilingual")
+	}
+	yue := []lyrics.Line{
+		{Text: "今天我 寒夜里看雪飘过"},
+		{Text: "怀着冷却了的心窝漂远方"},
+		{Text: "原谅我这一生不羁放纵爱自由"},
+		{Text: "也会怕有一天会跌倒嘅唔喺咁"},
+	}
+	if !NeedsBilingual(yue) {
+		t.Fatal("Cantonese lyrics with colloquial markers should need bilingual enhancement")
+	}
+	zhMandarin := []lyrics.Line{
+		{Text: "故事的小黄花"},
+		{Text: "从出生那年就飘着"},
+		{Text: "童年的荡秋千"},
+		{Text: "随记忆一直晃到现在"},
+	}
+	if NeedsBilingual(zhMandarin) {
+		t.Fatal("Mandarin lyrics should not trigger NeedsBilingual")
+	}
+}
+
+func TestEnhanceFusionAndPriority(t *testing.T) {
+	// Disable external network calls in this unit test.
+	oldAMLL, oldAMLLQQ, oldKugou, oldLRCLIB := amllBases, amllQQBases, kugouBase, lrclibBase
+	t.Cleanup(func() {
+		amllBases, amllQQBases, kugouBase, lrclibBase = oldAMLL, oldAMLLQQ, oldKugou, oldLRCLIB
+	})
+
+	// Serve word-timed untranslated TTML from mock AMLL, and synced bilingual via CrossFetch.
+	amllSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.Write([]byte(`<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:01.000" end="00:05.000"><span begin="00:01.000" end="00:02.000">Hello </span><span begin="00:02.000" end="00:05.000">world</span></p><p begin="00:06.000" end="00:10.000"><span begin="00:06.000" end="00:07.500">Good </span><span begin="00:07.500" end="00:10.000">night</span></p></div></body></tt>`))
+	}))
+	defer amllSrv.Close()
+	amllBases = []string{amllSrv.URL + "/"}
+	amllQQBases = nil
+
+	emptySrv := httptest.NewServer(http.NotFoundHandler())
+	defer emptySrv.Close()
+	kugouBase = emptySrv.URL
+	lrclibBase = emptySrv.URL
+
+	baseLineTimed := []lyrics.Line{
+		{At: time.Second, End: 5 * time.Second, Text: "Hello world"},
+		{At: 6 * time.Second, End: 10 * time.Second, Text: "Good night"},
+	}
+	crossTranslated := []lyrics.Line{
+		{At: time.Second, End: 5 * time.Second, Text: "Hello world", Translation: "你好世界"},
+		{At: 6 * time.Second, End: 10 * time.Second, Text: "Good night", Translation: "晚安"},
+	}
+
+	s := Song{ID: 42, Name: "Hello world", Length: 120 * time.Second}
+
+	// source-only returns nil
+	if got, _ := Enhance(context.Background(), s, Options{
+		Priority:      PrioritySourceOnly,
+		AutoBilingual: true,
+		Base:          baseLineTimed,
+		CrossFetch:    func(context.Context, *Song) ([]lyrics.Line, string) { return crossTranslated, "cross" },
+	}); got != nil {
+		t.Fatalf("source-only got %+v, want nil", got)
+	}
+
+	// bilingual-word fuses AMLL word-timing with CrossFetch translations!
+	got, src := Enhance(context.Background(), s, Options{
+		Priority:      PriorityBilingualWord,
+		AutoBilingual: true,
+		Base:          baseLineTimed,
+		CrossFetch:    func(context.Context, *Song) ([]lyrics.Line, string) { return crossTranslated, "cross" },
+	})
+	if len(got) != 2 || !got[0].Timed || got[0].Translation != "你好世界" || got[1].Translation != "晚安" {
+		t.Fatalf("expected fused bilingual word-timed lyrics, got src=%q lines=%+v", src, got)
+	}
+}
+
+func TestLRCLIBSearch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]lrclibItem{{
+			TrackName:    "Test Song",
+			ArtistName:   "Tester",
+			Duration:     200.5,
+			SyncedLyrics: "[00:01.00]First line\n[00:05.00]Second line",
+		}})
+	}))
+	defer srv.Close()
+	old := lrclibBase
+	lrclibBase = srv.URL
+	defer func() { lrclibBase = old }()
+
+	lines, err := lrclib(context.Background(), Song{Name: "Test Song", Artists: []string{"Tester"}, Length: 201 * time.Second})
+	if err != nil || len(lines) != 2 || lines[0].Text != "First line" {
+		t.Fatalf("lrclib got lines=%+v err=%v", lines, err)
+	}
+}

@@ -118,3 +118,39 @@ func (a *app) levelLocked(level string) string {
 	_ = level
 	return ""
 }
+
+var vipBadgeModes = []struct{ mode, label string }{
+	{"all", "默认（网易云 + QQ）"},
+	{"qq", "仅 QQ"},
+	{"netease", "仅网易云"},
+	{"none", "不显示"},
+}
+
+func normalizeVIPBadgeMode(mode string) string {
+	switch mode {
+	case "all", "qq", "netease", "none":
+		return mode
+	default:
+		return "all"
+	}
+}
+
+func (a *app) vipBadgeMode() string {
+	return normalizeVIPBadgeMode(a.settings.VIPBadgeMode)
+}
+
+func (a *app) showVIPBadge(tr netease.Track) bool {
+	if tr.Playable() {
+		return false
+	}
+	switch a.vipBadgeMode() {
+	case "none":
+		return false
+	case "qq":
+		return multiBridge.IsQQTrack(tr.ID)
+	case "netease":
+		return tr.ID > 0 && !multiBridge.IsQQTrack(tr.ID)
+	default:
+		return true
+	}
+}

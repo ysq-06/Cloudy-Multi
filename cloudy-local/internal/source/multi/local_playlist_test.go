@@ -187,3 +187,74 @@ func TestLocalPlaylistBackupAndRecovery(t *testing.T) {
 		t.Fatalf("expected recovery from .bak preserving track 1001, got detail=%+v err=%v", detail, err)
 	}
 }
+
+func TestLocalPlaylistInitialCoverAndAutoReplace(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "aggregated-playlists.json")
+	b := New()
+	b.SetLocalPlaylistPath(storePath)
+
+	// Empty playlist gets built-in initial cover.
+	pl, err := b.CreateLocalPlaylist("初始封面测试")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pl.CoverURL != DefaultAggregatedCoverURL {
+		t.Fatalf("empty playlist cover = %q, want %q", pl.CoverURL, DefaultAggregatedCoverURL)
+	}
+
+	// Single first add replaces initial cover; second add keeps first song's cover.
+	tr1 := ncm.Track{ID: 101, Name: "第一首", Album: ncm.Album{PicURL: "https://img.example/first.jpg"}}
+	tr2 := ncm.Track{ID: 102, Name: "第二首", Album: ncm.Album{PicURL: "https://img.example/second.jpg"}}
+	if _, err := b.AddToLocalPlaylist(pl.ID, tr1); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := b.LocalPlaylist(pl.ID)
+	if !ok || got.CoverURL != "https://img.example/first.jpg" {
+		t.Fatalf("after first add cover = %q, want first.jpg", got.CoverURL)
+	}
+	if _, err := b.AddToLocalPlaylist(pl.ID, tr2); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = b.LocalPlaylist(pl.ID)
+	if got.CoverURL != "https://img.example/first.jpg" {
+		t.Fatalf("after second add cover = %q, want preserved first.jpg", got.CoverURL)
+	}
+
+	// Batch first add uses the first track's cover from the batch.
+	batchPl, err := b.CreateLocalPlaylist("批量加入测试")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr3 := ncm.Track{ID: 103, Name: "第三首", Album: ncm.Album{PicURL: "https://img.example/batch-1.jpg"}}
+	if _, err := b.AddToLocalPlaylist(batchPl.ID, tr3, tr2, tr1); err != nil {
+		t.Fatal(err)
+	}
+	gotBatch, _ := b.LocalPlaylist(batchPl.ID)
+	if gotBatch.CoverURL != "https://img.example/batch-1.jpg" {
+		t.Fatalf("after batch first add cover = %q, want batch-1.jpg", gotBatch.CoverURL)
+	}
+
+	// Custom cover explicitly set before adding tracks is never overwritten.
+	customPl, err := b.CreateLocalPlaylist("自定义封面测试")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetLocalPlaylistCover(customPl.ID, "https://img.example/custom.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AddToLocalPlaylist(customPl.ID, tr1, tr2); err != nil {
+		t.Fatal(err)
+	}
+	gotCustom, _ := b.LocalPlaylist(customPl.ID)
+	if gotCustom.CoverURL != "https://img.example/custom.jpg" {
+		t.Fatalf("custom cover overwritten: got %q", gotCustom.CoverURL)
+	}
+	// Clearing custom cover falls back to tracks' cover or default cover when empty.
+	if err := b.SetLocalPlaylistCover(customPl.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	gotCleared, _ := b.LocalPlaylist(customPl.ID)
+	if gotCleared.CoverURL != "https://img.example/first.jpg" {
+		t.Fatalf("cleared custom cover fallback = %q, want first.jpg", gotCleared.CoverURL)
+	}
+}
