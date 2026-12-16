@@ -61,6 +61,7 @@ data class AppUiState(
     val artistLatestPages: Int = 0,
     val localPlaylists: List<Playlist> = emptyList(),
     val qqPlaylists: List<Playlist> = emptyList(),
+    val neteasePlaylists: List<Playlist> = emptyList(),
     val openedPlaylist: Playlist? = null,
     val playlistLoading: Boolean = false,
     val settings: MobileSettings = MobileSettings(),
@@ -154,12 +155,14 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
                 val featuredDeferred = async { runCatching { api.featured() } }
                 val localDeferred = async { runCatching { api.localPlaylists() } }
                 val qqPlDeferred = async { runCatching { api.qqPlaylists() } }
+                val neteasePlDeferred = async { runCatching { api.neteasePlaylists() } }
                 val authDeferred = async { runCatching { api.authStatus() } }
 
                 val chartsRes = chartsDeferred.await()
                 val featuredRes = featuredDeferred.await()
                 val localRes = localDeferred.await()
                 val qqPlRes = qqPlDeferred.await()
+                val neteasePlRes = neteasePlDeferred.await()
                 val authRes = authDeferred.await()
 
                 mutableState.update { cur ->
@@ -175,12 +178,13 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
                     }
                     val auth = authRes.getOrNull() ?: cur.authStatus
                     val qqList = if (!auth.qqSignedIn) emptyList() else (qqPlRes.getOrNull()?.playlists ?: cur.qqPlaylists)
+                    val neteaseList = if (!auth.neteaseSignedIn) emptyList() else (neteasePlRes.getOrNull()?.playlists ?: cur.neteasePlaylists)
                     cur.copy(
-                        charts = chartsList,
                         featured = featuredList,
                         guestNotice = featuredResp?.guestNotice ?: cur.guestNotice,
                         localPlaylists = localRes.getOrNull()?.playlists ?: cur.localPlaylists,
                         qqPlaylists = qqList,
+                        neteasePlaylists = neteaseList,
                         authStatus = auth,
                         homeLoading = false,
                         homeError = err,

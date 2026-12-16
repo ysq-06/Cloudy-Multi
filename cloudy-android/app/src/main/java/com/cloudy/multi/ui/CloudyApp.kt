@@ -240,6 +240,7 @@ fun CloudyApp(
                             openedPlaylistId = openedPlaylistId,
                             localPlaylists = state.localPlaylists,
                             qqPlaylists = state.qqPlaylists,
+                            neteasePlaylists = state.neteasePlaylists,
                             isDark = colors.isDark,
                             hasCurrentTrack = playerState.currentTrack != null,
                             onSelectTab = ::selectTab,
@@ -380,6 +381,7 @@ fun CloudyApp(
                             openedPlaylistId = openedPlaylistId,
                             localPlaylists = state.localPlaylists,
                             qqPlaylists = state.qqPlaylists,
+                            neteasePlaylists = state.neteasePlaylists,
                             isDark = colors.isDark,
                             hasCurrentTrack = playerState.currentTrack != null,
                             onSelectTab = { tab ->
@@ -515,6 +517,7 @@ private fun SaltTwoCardSidebar(
     openedPlaylistId: Long?,
     localPlaylists: List<Playlist>,
     qqPlaylists: List<Playlist> = emptyList(),
+    neteasePlaylists: List<Playlist> = emptyList(),
     isDark: Boolean,
     hasCurrentTrack: Boolean,
     onSelectTab: (CloudyTab) -> Unit,
@@ -604,6 +607,19 @@ private fun SaltTwoCardSidebar(
                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
                             iconTint = sc.highlight,
                             label = playlist.name.ifBlank { "聚合收藏" },
+                            badge = if (playlist.trackCount > 0) playlist.trackCount.toString() else null,
+                            selected = openDetail && openedPlaylistId == playlist.id,
+                            onClick = { onOpenPlaylist(playlist.id) },
+                        )
+                    }
+                }
+                if (neteasePlaylists.isNotEmpty()) {
+                    ItemDivider(color = sc.stroke)
+                    neteasePlaylists.forEach { playlist ->
+                        SaltSidebarItem(
+                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            iconTint = Color(0xFFE60026),
+                            label = playlist.name.ifBlank { "网易云歌单" },
                             badge = if (playlist.trackCount > 0) playlist.trackCount.toString() else null,
                             selected = openDetail && openedPlaylistId == playlist.id,
                             onClick = { onOpenPlaylist(playlist.id) },

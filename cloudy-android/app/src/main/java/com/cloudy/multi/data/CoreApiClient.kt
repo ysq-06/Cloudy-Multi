@@ -150,6 +150,7 @@ class CoreApiClient(
         request("POST", "local-playlists", "$id", "tracks", body = json.encodeToString(track))
     suspend fun removeFromLocalPlaylist(id: Long, trackId: Long): OkResponse =
         request("DELETE", "local-playlists", "$id", "tracks", "$trackId")
+    suspend fun neteasePlaylists(): PlaylistsResponse = request("GET", "netease", "playlists")
     suspend fun qqPlaylists(): PlaylistsResponse = request("GET", "qq", "playlists")
     suspend fun createQQPlaylist(name: String): LocalPlaylistMutationResponse =
         request("POST", "qq", "playlists", body = json.encodeToString(CreatePlaylistRequest(name)))

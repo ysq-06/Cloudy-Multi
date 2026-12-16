@@ -246,6 +246,31 @@ fun LibraryScreen(
 
             item { ItemOuterSpacer() }
 
+            if (state.authStatus.neteaseSignedIn) {
+                item {
+                    ItemOuterTitle(text = "网易云音乐歌单")
+                    RoundedColumn {
+                        if (state.neteasePlaylists.isEmpty()) {
+                            ItemTip(text = "暂无网易云歌单，下拉刷新或稍后重试。")
+                        } else {
+                            state.neteasePlaylists.forEachIndexed { index, playlist ->
+                                if (index > 0) ItemDivider()
+                                LibraryPlaylistRow(
+                                    playlist = playlist,
+                                    subText = if (playlist.specialType == 5) "${playlist.trackCount} 首 · 我喜欢的音乐" else "${playlist.trackCount} 首 · 网易云",
+                                    canRename = false,
+                                    canDelete = false,
+                                    onOpen = { onOpenPlaylist(playlist.id) },
+                                    onRename = {},
+                                    onDelete = {},
+                                )
+                            }
+                        }
+                    }
+                }
+                item { ItemOuterSpacer() }
+            }
+
             item {
                 ItemOuterTitle(text = "QQ 音乐歌单")
                 RoundedColumn {

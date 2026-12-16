@@ -154,6 +154,7 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("POST /api/local-playlists/{id}/tracks", s.editPlaylist)
 	handle("POST /api/local-playlists/{id}/tracks/batch", s.batchAddLocalPlaylist)
 	handle("DELETE /api/local-playlists/{id}/tracks/{trackId}", s.editPlaylist)
+	handle("GET /api/netease/playlists", s.getNeteasePlaylists)
 	handle("GET /api/qq/playlists", s.getQQPlaylists)
 	handle("POST /api/qq/playlists", s.createQQPlaylist)
 	handle("PUT /api/qq/playlists/{id}", s.renameQQPlaylist)
@@ -467,6 +468,23 @@ func (s *coreState) batchAddLocalPlaylist(r *http.Request) (any, error) {
 	}
 	return object{"added": added, "playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
 }
+
+// getNeteasePlaylists returns the signed-in listener's own NetEase playlists:
+// the ones they made (liked songs first) and the ones they saved.
+func (s *coreState) getNeteasePlaylists(r *http.Request) (any, error) {
+	st := s.status()
+	if !st.NeteaseSignedIn || st.NeteaseUID == 0 {
+		return object{"made": []object{}, "saved": []object{}, "playlists": []object{}}, nil
+	}
+	made, saved, err := neteaseUserPlaylists(st.NeteaseUID)
+	if err != nil {
+		return nil, err
+	}
+	m, sv := s.playlists(made), s.playlists(saved)
+	return object{"made": m, "saved": sv, "playlists": append(append([]object{}, m...), sv...)}, nil
+}
+
+var neteaseUserPlaylists = netease.UserPlaylists
 
 func (s *coreState) getQQPlaylists(r *http.Request) (any, error) {
 	if !s.status().QQSignedIn {
