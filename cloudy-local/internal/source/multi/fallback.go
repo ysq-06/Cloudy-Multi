@@ -12,6 +12,7 @@ import (
 
 	"netease-music-mygo/internal/music"
 	ncm "netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/songmatch"
 	"netease-music-mygo/internal/source/lx"
 )
 
@@ -70,6 +71,12 @@ func sourceDisplayName(src music.Source) string {
 		return "网易云音乐"
 	case music.Source(lx.SourceQQ):
 		return "QQ 音乐"
+	case "kugou":
+		return "酷狗音乐"
+	case "bodian":
+		return "波点音乐"
+	case "bilibili":
+		return "哔哩哔哩音乐"
 	default:
 		return string(src)
 	}
@@ -866,6 +873,44 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 					}
 				} else if st, ok := tryLX(entry); ok {
 					return st, nil
+				}
+			}
+		}
+	}
+	// If primary / configured LX sources failed, also try any enabled external plugin providers
+	// when cross-source fallback is enabled.
+	if b.isFallbackEnabled() {
+		tr, fromSrc, ok := resolveMeta()
+		if ok && tr.Name != "" {
+			q := QueryFromTrack(tr)
+			if q.Title != "" {
+				for _, p := range b.providersSnapshot() {
+					src := string(p.Name())
+					if src == "netease" || src == "qq" || tried[src] || skipped[src] || policy.Unavailable[src] {
+						continue
+					}
+					tried[src] = true
+					mCtx, mCancel := context.WithTimeout(ctx, 5*time.Second)
+					m, mErr := b.MatchOnSource(mCtx, q, p.Name())
+					mCancel()
+					if mErr != nil || m.Track == nil {
+						continue
+					}
+					if m.Confidence != songmatch.Sure && !SameSongAcrossSources(tr, *m.Track) {
+						continue
+					}
+					if altSt, altErr := b.streamDirect(ctx, m.Track.ID, level); altErr == nil {
+						b.recordRoute(PlaybackRoute{
+							TrackID:    id,
+							SourceID:   src,
+							SourceName: sourceDisplayName(p.Name()),
+							Level:      altSt.Level,
+							Format:     altSt.Type,
+							Alternate:  true,
+						})
+						b.notifyFallback(fromSrc, p.Name(), tr)
+						return altSt, nil
+					}
 				}
 			}
 		}

@@ -59,10 +59,13 @@ type settings struct {
 	LXManualHealthCheck bool       `json:"lxManualHealthCheck,omitempty"`
 	LXQualityBestMatch  bool       `json:"lxQualityBestMatch,omitempty"`
 	LXMirrorURL         string     `json:"lxMirrorURL,omitempty"`
-	ProxyMode           string     `json:"proxyMode,omitempty"`
-	ProxyURL            string     `json:"proxyURL,omitempty"`
-	SourceOrder         []string   `json:"sourceOrder,omitempty"`
-	LXSources           []lx.Entry `json:"lxSources,omitempty"`
+	ProxyMode           string                    `json:"proxyMode,omitempty"`
+	ProxyURL            string                    `json:"proxyURL,omitempty"`
+	SourceOrder         []string                  `json:"sourceOrder,omitempty"`
+	LXSources           []lx.Entry                `json:"lxSources,omitempty"`
+	DisabledPlugins     []string                  `json:"disabledPlugins,omitempty"`
+	PluginConfigs       map[string]map[string]any `json:"pluginConfigs,omitempty"`
+	PluginRegistries    []string                  `json:"pluginRegistries,omitempty"`
 	// 旧版单音源字段，仅用于向 LXSources 自动迁移。
 	LXSourceURL  string `json:"lxSourceURL,omitempty"`
 	LXSourceKey  string `json:"lxSourceKey,omitempty"`

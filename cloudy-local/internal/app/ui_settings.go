@@ -25,6 +25,7 @@ const (
 	settingsHome
 	settingsStorage
 	settingsSystem
+	settingsPlugins
 	settingsAbout
 	settingsCategoryCount
 )
@@ -45,6 +46,7 @@ var settingsCategories = [...]struct {
 	{"首页与侧栏", false, iconHome},
 	{"下载与缓存", true, iconDownload},
 	{"快捷键与窗口", false, iconKeyboard},
+	{"插件与扩展", true, iconPlugins},
 	{"关于", true, iconInfo},
 }
 
@@ -822,6 +824,8 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 		a.settingsStoragePage(k)
 	case settingsSystem:
 		a.settingsSystemPage(k)
+	case settingsPlugins:
+		a.settingsPluginsPage(k)
 	case settingsAbout:
 		a.settingsAboutPage(k)
 	}

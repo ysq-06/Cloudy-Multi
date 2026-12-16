@@ -14,6 +14,7 @@ import (
 	"hash/fnv"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,6 +93,7 @@ type Bridge struct {
 	pinnedRoutes    map[int64]pinnedRoute
 	qoeMu           sync.Mutex
 	sourceQoE       map[string]sourceQoE
+	activationHook  func(event string)
 	nowFunc         func() time.Time
 }
 
@@ -178,23 +180,104 @@ func New(providers ...music.Provider) *Bridge {
 
 // Sources 列出接进来的源，按顺序。
 func (b *Bridge) Sources() []music.Source {
-	out := make([]music.Source, 0, len(b.providers))
-	for _, p := range b.providers {
+	providers := b.providersSnapshot()
+	out := make([]music.Source, 0, len(providers))
+	for _, p := range providers {
 		out = append(out, p.Name())
 	}
 	return out
 }
 
+func (b *Bridge) providersSnapshot() []music.Provider {
+	b.mu.RLock()
+	out := slices.Clone(b.providers)
+	b.mu.RUnlock()
+	return out
+}
+
+// RegisterProvider 动态注册或替换一个音乐源（供插件系统挂载官方或第三方扩展音源）。
+func (b *Bridge) RegisterProvider(p music.Provider) {
+	if p == nil || p.Name() == "" {
+		return
+	}
+	b.mu.Lock()
+	replaced := false
+	for i, existing := range b.providers {
+		if existing.Name() == p.Name() {
+			b.providers[i] = p
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		b.providers = append(b.providers, p)
+	}
+	b.clearSearchCacheLocked()
+	b.mu.Unlock()
+	b.clearProbeCache(0)
+}
+
+// UnregisterProvider 从多源桥动态移除指定源（插件禁用/卸载时调用）。
+func (b *Bridge) UnregisterProvider(src music.Source) bool {
+	if src == "" {
+		return false
+	}
+	b.mu.Lock()
+	idx := slices.IndexFunc(b.providers, func(p music.Provider) bool { return p.Name() == src })
+	if idx < 0 {
+		b.mu.Unlock()
+		return false
+	}
+	b.providers = slices.Delete(b.providers, idx, idx+1)
+	b.clearSearchCacheLocked()
+	b.mu.Unlock()
+	b.clearProbeCache(0)
+	return true
+}
+
+// SetActivationHook 注册按需激活回调，用于在搜索或访问特定音源时唤醒惰性插件。
+func (b *Bridge) SetActivationHook(fn func(event string)) {
+	b.mu.Lock()
+	b.activationHook = fn
+	b.mu.Unlock()
+}
+
+func (b *Bridge) triggerActivation(event string) {
+	if event == "" {
+		return
+	}
+	b.mu.RLock()
+	fn := b.activationHook
+	b.mu.RUnlock()
+	if fn != nil {
+		fn(event)
+	}
+}
+
+// IsExternalTrack 报告 id 是否属于已登记的非网易云外部音源（如 QQ、酷狗、波点、B站）。
+func (b *Bridge) IsExternalTrack(id int64) bool {
+	if id >= 0 {
+		return false
+	}
+	_, ok := b.lookup(id)
+	return ok
+}
+
 // SearchPage 是 netease.SearchPage 的替代：
 // 搜歌时把各源合并，其它类型仍然只问主源。
 func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int) (ncm.SearchResult, error) {
-	if len(b.providers) == 0 {
+	b.triggerActivation("onSearch")
+	providers := b.providersSnapshot()
+	if len(providers) == 0 {
 		return ncm.SearchResult{}, errors.New("multi: 没有可用的源")
 	}
 	b.mu.RLock()
 	mode := b.searchMode
 	generation := b.searchGeneration
 	b.mu.RUnlock()
+	if mode != ModeAll && mode != ModeNetease {
+		b.triggerActivation("onSource:" + mode)
+	}
 	if kind == ncm.SearchArtists {
 		return b.SearchArtistsPage(query, mode, limit, offset)
 	}
@@ -210,7 +293,7 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 		}
 		return ncm.SearchResult{}, nil
 	}
-	if mode == ModeNetease || mode == ModeQQ {
+	if mode != ModeAll && mode != "" {
 		return b.searchOnePage(query, mode, limit, offset)
 	}
 	if offset > 0 {
@@ -288,11 +371,12 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 						actualLevel = "lossless"
 					}
 				}
-				return &ncm.Stream{URL: s.URL, Type: s.Format, Level: actualLevel}, nil
+				return &ncm.Stream{URL: s.URL, Type: s.Format, Level: actualLevel, Headers: maps.Clone(s.Headers)}, nil
 			}
 		}
 		return nativeSongURL(ctx, id, level)
 	}
+	b.triggerActivation("onSource:" + string(t.Source))
 	p := b.providerOf(t.Source)
 	if p == nil {
 		return nil, fmt.Errorf("multi: 没有 %s 这个源", t.Source)
@@ -318,7 +402,7 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 				actual = "lossless"
 			}
 		}
-		return &ncm.Stream{URL: s.URL, Type: s.Format, Source: "qq", Level: actual}, nil
+		return &ncm.Stream{URL: s.URL, Type: s.Format, Source: "qq", Level: actual, Headers: maps.Clone(s.Headers)}, nil
 	}
 	actualLevel := level
 	switch s.Quality {
@@ -333,7 +417,7 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 			actualLevel = "lossless"
 		}
 	}
-	return &ncm.Stream{URL: s.URL, Type: s.Format, Level: actualLevel}, nil
+	return &ncm.Stream{URL: s.URL, Type: s.Format, Source: string(t.Source), Level: actualLevel, Headers: maps.Clone(s.Headers)}, nil
 }
 
 // SQStream only resolves a registered QQ track, never making an ordinary
@@ -418,11 +502,13 @@ func (b *Bridge) SetSearchMode(mode string) {
 // searchOnePage 在单源模式下只问一个源，把中性曲目翻回界面要的类型。
 // 网易云的 ID 原样透传，QQ 的仍要登记成负数合成 ID。
 func (b *Bridge) searchOnePage(query, mode string, limit, offset int) (ncm.SearchResult, error) {
-	var want music.Source = "qq"
+	want := music.Source(mode)
 	if mode == ModeNetease {
 		want = "netease"
+	} else if mode == ModeQQ {
+		want = "qq"
 	}
-	for _, p := range b.providers {
+	for _, p := range b.providersSnapshot() {
 		// 非歌曲类型本就交给主源；这里只处理歌曲。
 		if p.Name() != want {
 			continue
@@ -454,7 +540,7 @@ func (b *Bridge) searchOnePage(query, mode string, limit, offset int) (ncm.Searc
 // searchSongPage fetches matching source pages, preserving the same round-robin
 // ordering and duplicate policy as the initial aggregated results.
 func (b *Bridge) searchSongPage(query, mode string, limit, offset int) (ncm.SearchResult, error) {
-	if mode == ModeQQ || mode == ModeNetease {
+	if mode != ModeAll && mode != "" {
 		return b.searchOnePage(query, mode, limit, offset)
 	}
 	pages, errs, ok := b.fetchAllProviders(query, limit, offset)
@@ -470,14 +556,15 @@ func (b *Bridge) searchSongPage(query, mode string, limit, offset int) (ncm.Sear
 
 func (b *Bridge) fetchAllProviders(query string, limit, offset int) ([]sourcePage, []string, int) {
 	fast := b.isFastSearch()
-	pages := make([]sourcePage, len(b.providers))
+	providers := b.providersSnapshot()
+	pages := make([]sourcePage, len(providers))
 	var wg sync.WaitGroup
-	for i, p := range b.providers {
+	for i, p := range providers {
 		wg.Add(1)
 		go func(i int, p music.Provider) {
 			defer wg.Done()
 			searchCtx := ctx()
-			if fast {
+			if fast || (p.Name() != "netease" && p.Name() != "qq") {
 				var cancel context.CancelFunc
 				searchCtx, cancel = context.WithTimeout(searchCtx, 4*time.Second)
 				defer cancel()
@@ -489,7 +576,7 @@ func (b *Bridge) fetchAllProviders(query string, limit, offset int) ([]sourcePag
 
 	var errs []string
 	ok := 0
-	for i, p := range b.providers {
+	for i, p := range providers {
 		if pages[i].err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", p.Name(), pages[i].err))
 			continue
@@ -591,7 +678,7 @@ func (b *Bridge) SetQQCookie(cookie string) {
 
 func (b *Bridge) SetQQSession(session qq.Session) {
 	// 登录态变了，之前以匿名身份搜到的结果不能再复用。
-	for _, p := range b.providers {
+	for _, p := range b.providersSnapshot() {
 		if c, ok := p.(*qq.Client); ok {
 			c.SetSession(session)
 		}
@@ -628,6 +715,7 @@ func (b *Bridge) Lyrics(id int64) (ncm.LyricTexts, error) {
 	if !ok {
 		return ncm.LyricsWithRoman(id)
 	}
+	b.triggerActivation("onSource:" + string(t.Source))
 	p := b.providerOf(t.Source)
 	if p == nil {
 		return ncm.LyricTexts{}, fmt.Errorf("multi: 没有 %s 这个源", t.Source)
@@ -805,7 +893,7 @@ func (b *Bridge) PlaylistDetail(id int64) (*ncm.Playlist, error) {
 func (b *Bridge) Charts() ([]ncm.Playlist, error) {
 	native, nativeErr := nativeCharts()
 	out := append([]ncm.Playlist(nil), native...)
-	for _, p := range b.providers {
+	for _, p := range b.providersSnapshot() {
 		cs, capable := p.(music.ChartSource)
 		if !capable {
 			continue
@@ -908,10 +996,16 @@ func (b *Bridge) RestoreTrackMeta(tracks map[int64]music.Track) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) primary() music.Provider { return b.providers[0] }
+func (b *Bridge) primary() music.Provider {
+	providers := b.providersSnapshot()
+	if len(providers) == 0 {
+		return nil
+	}
+	return providers[0]
+}
 
 func (b *Bridge) providerOf(s music.Source) music.Provider {
-	for _, p := range b.providers {
+	for _, p := range b.providersSnapshot() {
 		if p.Name() == s {
 			return p
 		}

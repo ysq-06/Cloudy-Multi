@@ -9,6 +9,7 @@ import (
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/multi"
 )
 
@@ -35,6 +36,7 @@ func init() {
 	chartsOf = multiBridge.Charts
 	player.SetSourceResolvers(multiBridge.Stream, multiBridge.Lyrics)
 	player.IsQQTrack = multiBridge.IsQQTrack
+	player.IsExternalTrack = multiBridge.IsExternalTrack
 	player.QQLevel = multiBridge.QQLevel
 	player.OnDecodeError = func(trackID int64, _ *netease.Stream, _ error) bool {
 		if trackID == 0 {
@@ -271,15 +273,70 @@ func (a *app) switchTrackSource(song netease.Track) {
 	a.pl.PlayNow(song)
 }
 
-// searchSources 是搜索页提供的源选项，顺序就是分段控件的显示顺序。
-// 取值与 multi 包里的模式常量一致。
-var searchSources = []struct {
+type searchSourceOption struct {
 	value string
 	label string
-}{
+}
+
+// searchSources 是搜索页默认提供的核心源选项，插件贡献的音源会在搜歌时动态追加。
+var searchSources = []searchSourceOption{
 	{multi.ModeAll, "聚合"},
 	{multi.ModeNetease, "网易云"},
 	{multi.ModeQQ, "QQ"},
+}
+
+func searchSourceShortLabel(id, name string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "kugou":
+		return "酷狗"
+	case "bodian":
+		return "波点"
+	case "bilibili":
+		return "B站"
+	}
+	if n := strings.TrimSpace(name); n != "" {
+		return n
+	}
+	return id
+}
+
+// activeSearchSources 返回当前搜索类型可用的音源标签页。
+func (a *app) activeSearchSources(kind netease.SearchType) []searchSourceOption {
+	out := append([]searchSourceOption(nil), searchSources...)
+	if kind != netease.SearchSongs {
+		return out
+	}
+	seen := map[string]bool{
+		multi.ModeAll:     true,
+		multi.ModeNetease: true,
+		multi.ModeQQ:      true,
+	}
+	for _, sc := range a.pluginSourceCards() {
+		id := strings.TrimSpace(sc.Source.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		if sc.PluginStatus != plugin.StatusEnabled && sc.PluginStatus != plugin.StatusLoaded {
+			continue
+		}
+		seen[id] = true
+		out = append(out, searchSourceOption{
+			value: id,
+			label: searchSourceShortLabel(id, sc.Source.Name),
+		})
+	}
+	for _, src := range multiBridge.Sources() {
+		id := string(src)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, searchSourceOption{
+			value: id,
+			label: searchSourceShortLabel(id, id),
+		})
+	}
+	return out
 }
 
 // setSearchSource 应用搜索源的选择并存盘。

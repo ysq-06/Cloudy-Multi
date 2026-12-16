@@ -736,9 +736,10 @@ type Stream struct {
 	// Gain is how many dB to change the track by to sound as loud as
 	// others, and Peak its loudest sample, 1 at full scale, or 0 if
 	// unknown.
-	Gain float64 `json:"gain"`
-	Peak float64 `json:"peak"`
-	MD5  string  `json:"md5,omitempty"`
+	Gain    float64           `json:"gain"`
+	Peak    float64           `json:"peak"`
+	MD5     string            `json:"md5,omitempty"`
+	Headers map[string]string `json:"-"`
 }
 
 // Levels are the stream levels, from the lowest.

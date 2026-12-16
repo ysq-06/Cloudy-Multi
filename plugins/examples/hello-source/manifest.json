@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": "1.0",
+  "id": "cloudy.example.hello-source",
+  "name": "Hello Source Example",
+  "version": "1.0.0",
+  "description": "Minimal reference plugin demonstrating Cloudy Multi v1.0 Plugin SDK lifecycle and source registration.",
+  "author": "Cloudy Multi",
+  "license": "MIT",
+  "kind": "community",
+  "engines": {
+    "cloudy": ">=1.10.0 <2.0.0"
+  },
+  "main": "index.js",
+  "activationEvents": ["onSearch", "onSource:hello"],
+  "permissions": ["source:register", "storage:local"],
+  "contributes": {
+    "sources": [
+      {
+        "id": "hello",
+        "name": "示例音源",
+        "label": "HELLO",
+        "detail": "最小化 SDK 示例插件",
+        "qualities": ["standard"]
+      }
+    ]
+  }
+}

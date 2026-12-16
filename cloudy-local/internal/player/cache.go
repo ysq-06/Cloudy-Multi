@@ -187,10 +187,10 @@ func (c *Cache) download(id int64, st *netease.Stream) *download {
 	var dl *download
 	if part == nil {
 		part, _ = os.CreateTemp("", streamSpools)
-		dl = startDownloadMD5(st.URL, st.Size, st.MD5, part, nil, nil)
+		dl = startDownloadWithHeaders(st.URL, st.Size, st.MD5, st.Headers, part, nil, nil)
 	} else {
 		keep, settle := c.keeper(id, st)
-		dl = startDownloadMD5(st.URL, st.Size, st.MD5, part, keep, settle)
+		dl = startDownloadWithHeaders(st.URL, st.Size, st.MD5, st.Headers, part, keep, settle)
 	}
 	if dl != nil {
 		dl.trackID = id

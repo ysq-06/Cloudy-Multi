@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": "1.0",
+  "id": "cloudy.official.multisource",
+  "name": "Cloudy 官方多音源扩展（酷狗 / 波点 / B站）",
+  "version": "1.0.0",
+  "description": "严格基于 v1.0 公开插件 API 实现的官方多音源聚合扩展，接入酷狗音乐、波点音乐与哔哩哔哩音乐。",
+  "author": "Cloudy Multi",
+  "license": "AGPL-3.0-or-later",
+  "kind": "official",
+  "engines": {
+    "cloudy": ">=1.10.0 <2.0.0"
+  },
+  "main": "index.js",
+  "activationEvents": [
+    "onStartup",
+    "onSearch",
+    "onSource:kugou",
+    "onSource:bodian",
+    "onSource:bilibili"
+  ],
+  "permissions": [
+    "network:http",
+    "source:register",
+    "storage:local",
+    "events:subscribe"
+  ],
+  "allowedHosts": [
+    "gateway.kugou.com",
+    "*.kugou.com",
+    "*.kugou.net",
+    "lyrics.kugou.com",
+    "bd-api.kuwo.cn",
+    "*.kuwo.cn",
+    "mlyric.kuwo.cn",
+    "api.bilibili.com",
+    "*.bilibili.com",
+    "*.bilivideo.com",
+    "*.bilivideo.cn",
+    "*.hdslb.com",
+    "*.biliimg.com",
+    "aisubtitle.hdslb.com"
+  ],
+  "contributes": {
+    "sources": [
+      {
+        "id": "kugou",
+        "name": "酷狗音乐",
+        "label": "KUGOU",
+        "detail": "搜索 · KRC 逐字歌词 · 多档音质取流",
+        "qualities": ["standard", "high", "lossless"],
+        "capabilities": ["search", "playback", "lyrics"]
+      },
+      {
+        "id": "bodian",
+        "name": "波点音乐",
+        "label": "BODIAN",
+        "detail": "搜索 · 播放 · 试听兜底 · LRC 歌词",
+        "qualities": ["standard", "high", "lossless"],
+        "capabilities": ["search", "playback", "preview", "lyrics"]
+      },
+      {
+        "id": "bilibili",
+        "name": "哔哩哔哩音乐",
+        "label": "BILIBILI",
+        "detail": "B 站音乐 · 视频音轨 · 原生 Referer 无损取流 · CC 字幕歌词",
+        "qualities": ["standard", "high", "lossless"],
+        "capabilities": ["search", "playback", "lyrics"]
+      }
+    ]
+  },
+  "configSchema": [
+    {
+      "key": "enableKugou",
+      "type": "boolean",
+      "label": "启用酷狗音乐",
+      "default": true
+    },
+    {
+      "key": "enableBodian",
+      "type": "boolean",
+      "label": "启用波点音乐",
+      "default": true
+    },
+    {
+      "key": "enableBilibili",
+      "type": "boolean",
+      "label": "启用哔哩哔哩音乐",
+      "default": true
+    }
+  ]
+}

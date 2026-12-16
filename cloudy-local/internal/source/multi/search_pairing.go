@@ -127,18 +127,21 @@ type countReply struct {
 func (b *Bridge) rankSearch(key searchKey, generation uint64, at time.Time, perSource [][]music.Track, rawNetease map[int64]ncm.Track, sources []sourcePage, previous [][2]commentTotal, cache bool) ncm.SearchResult {
 	// The pair keeps providers' original order; swap only if its second
 	// member is strictly more commented than its first.
+	providers := b.providersSnapshot()
 	pair := make([]int, 0, 2)
-	for i, p := range b.providers {
+	limit := min(len(providers), len(perSource))
+	for i := 0; i < limit; i++ {
+		p := providers[i]
 		if p.Name() == "netease" || p.Name() == "qq" {
 			pair = append(pair, i)
 		}
 	}
 	var totals [][2]commentTotal
 	var retry bool
-	if len(pair) == 2 && b.providers[pair[0]].Name() != b.providers[pair[1]].Name() && !b.isFastSearch() {
+	if len(pair) == 2 && providers[pair[0]].Name() != providers[pair[1]].Name() && !b.isFastSearch() {
 		left, right := pair[0], pair[1]
-		lc, lok := b.providers[left].(commentCounter)
-		rc, rok := b.providers[right].(commentCounter)
+		lc, lok := providers[left].(commentCounter)
+		rc, rok := providers[right].(commentCounter)
 		if lok && rok {
 			totals, retry = b.pairedTotals([2]commentCounter{lc, rc}, [2][]music.Track{perSource[left], perSource[right]}, previous, searchCountTimeout)
 		}

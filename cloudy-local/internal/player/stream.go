@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"math/cmplx"
 	"net/http"
@@ -74,6 +75,7 @@ type download struct {
 	base       context.Context
 	url        string
 	md5        string
+	headers    map[string]string
 	triedHosts map[string]bool
 	ahead      *fetcher
 	a0, a1    int64
@@ -160,6 +162,11 @@ func startDownload(url string, size int64, part *os.File,
 // before committing to cache, rotating NetEase CDN nodes when corrupt or failing.
 func startDownloadMD5(rawURL string, size int64, md5Hex string, part *os.File,
 	keep func(string, int64) (string, bool), settle func(string)) *download {
+	return startDownloadWithHeaders(rawURL, size, md5Hex, nil, part, keep, settle)
+}
+
+func startDownloadWithHeaders(rawURL string, size int64, md5Hex string, headers map[string]string, part *os.File,
+	keep func(string, int64) (string, bool), settle func(string)) *download {
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &download{
 		size:       size,
@@ -168,6 +175,7 @@ func startDownloadMD5(rawURL string, size int64, md5Hex string, part *os.File,
 		base:       ctx,
 		url:        rawURL,
 		md5:        strings.ToLower(strings.TrimSpace(md5Hex)),
+		headers:    maps.Clone(headers),
 		triedHosts: map[string]bool{},
 	}
 	d.cond.L = &d.mu
@@ -404,6 +412,11 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 			return
 		}
 		req.Header.Set("User-Agent", netease.UserAgent)
+		for k, v := range d.headers {
+			if k != "" && v != "" {
+				req.Header.Set(k, v)
+			}
+		}
 		want := http.StatusOK
 		if at > 0 {
 			req.Header.Set("Range", "bytes="+strconv.FormatInt(at, 10)+"-")

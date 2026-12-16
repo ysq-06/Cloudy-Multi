@@ -13,6 +13,7 @@ import (
 	"netease-music-mygo/internal/discord"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/multi"
 )
 
@@ -438,6 +439,7 @@ type app struct {
 	radar         radarState               // NetEase's radars on the home page
 	lyricDownload lyricDownloadState
 	progressAt    progressShown // what the taskbar button last showed of the song
+	plugins       *plugin.Manager
 }
 
 // post runs fn on the main thread and redraws both windows. Without a
@@ -601,6 +603,7 @@ func Run() error {
 		a.syncLXSource()
 		a.startLXHealthMonitor()
 		a.bindMultiFallback()
+		a.initPlugins()
 		a.useMoreWords()
 		a.useOwnLyrics()
 		a.useMediaCover(false)
@@ -768,6 +771,7 @@ func Run() error {
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.stopAutomation()
+		a.unloadPlugins()
 		a.closeSongRecognition()
 		a.closePrivateMessages()
 		// Out of full screen before the window's state is kept, or the
@@ -781,6 +785,7 @@ func Run() error {
 	// at every start (a viewer, 1.3.2).
 	mygo.App.OnQuit(func() {
 		if !a.quitting {
+			a.unloadPlugins()
 			a.closeSongRecognition()
 			a.closePrivateMessages()
 			a.quitting = true

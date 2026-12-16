@@ -9,6 +9,9 @@ import (
 // IsQQTrack 由多源桥接入，避免把任意负数 ID 当作线上歌曲。
 var IsQQTrack func(int64) bool
 
+// IsExternalTrack 由多源桥接入，识别任意非网易云在线音源（QQ 及扩展插件音源）。
+var IsExternalTrack func(int64) bool
+
 // QQLevel 是 QQ 请求档位，独立于播放器的网易云默认档位。
 var QQLevel func() string
 
@@ -21,6 +24,10 @@ var OnDecodeError func(trackID int64, st *netease.Stream, err error) bool
 var OnStreamSlow func(trackID int64)
 
 func isQQTrack(id int64) bool { return IsQQTrack != nil && IsQQTrack(id) }
+
+func isExternalTrack(id int64) bool {
+	return isQQTrack(id) || (IsExternalTrack != nil && IsExternalTrack(id))
+}
 
 // QQQualityChanged 丢掉可能按旧档位准备的下一首，并重取当前 QQ 曲目。
 func (p *Player) QQQualityChanged() {

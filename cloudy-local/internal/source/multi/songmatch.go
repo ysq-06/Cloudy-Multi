@@ -234,7 +234,7 @@ func (b *Bridge) sourceOrder(prefer music.Source) []music.Source {
 	if prefer != "" && b.providerOf(prefer) != nil {
 		order = append(order, prefer)
 	}
-	for _, p := range b.providers {
+	for _, p := range b.providersSnapshot() {
 		if p.Name() != prefer {
 			order = append(order, p.Name())
 		}

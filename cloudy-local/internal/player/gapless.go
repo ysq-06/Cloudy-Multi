@@ -182,10 +182,10 @@ func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
 		if !shown {
 			show(lines, again)
 		}
-		if EnhanceLyrics != nil && (t.ID > 0 || isQQTrack(t.ID)) && t.ProgramID == 0 && len(ownLyrics(t)) == 0 && !lyrics.IsPlain(lines) {
+		if EnhanceLyrics != nil && (t.ID > 0 || isExternalTrack(t.ID)) && t.ProgramID == 0 && len(ownLyrics(t)) == 0 && !lyrics.IsPlain(lines) {
 			needWords := !anyTimed(lines)
 			needBilingual := NeedsBilingualLyrics != nil && NeedsBilingualLyrics(lines)
-			missingAll := len(lines) == 0 && (isQQTrack(t.ID) || (t.ID > 0 && t.Privilege != nil && t.Privilege.Cs))
+			missingAll := len(lines) == 0 && (isExternalTrack(t.ID) || (t.ID > 0 && t.Privilege != nil && t.Privilege.Cs))
 			if (len(lines) > 0 && (needWords || needBilingual)) || missingAll {
 				if better := EnhanceLyrics(t, lines); len(better) > 0 && (len(lines) == 0 || lyrics.Agrees(better, lines)) {
 					show(lyrics.KeepTranslations(better, lines), true)
@@ -230,7 +230,7 @@ func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error))
 		return lines, nil
 	}
 	var err error
-	if t.ID > 0 || isQQTrack(t.ID) {
+	if t.ID > 0 || isExternalTrack(t.ID) {
 		var got netease.LyricTexts
 		if got, err = of(t.ID); err == nil {
 			if lines := lyrics.AddRoman(lyrics.Build(got.LRC, got.Translation, got.YRC), got.Roman); len(lines) > 0 {
@@ -279,17 +279,17 @@ var NeedsBilingualLyrics func(lines []lyrics.Line) bool
 // wantsMoreWords reports whether lines of t are timed only by line, their
 // words running at one pace, and so worth looking for elsewhere.
 func wantsMoreWords(t netease.Track, lines []lyrics.Line) bool {
-	return MoreWords != nil && (t.ID > 0 || isQQTrack(t.ID)) && t.ProgramID == 0 && len(lines) > 0 && !lyrics.IsPlain(lines) && !anyTimed(lines) && len(ownLyrics(t)) == 0
+	return MoreWords != nil && (t.ID > 0 || isExternalTrack(t.ID)) && t.ProgramID == 0 && len(lines) > 0 && !lyrics.IsPlain(lines) && !anyTimed(lines) && len(ownLyrics(t)) == 0
 }
 
 // wantsFoundLyrics reports whether t, a song of the listener's cloud drive
-// or a QQ track with no lyrics yet, is worth looking for elsewhere by its
+// or an external/plugin track with no lyrics yet, is worth looking for elsewhere by its
 // name, artists and length.
 func wantsFoundLyrics(t netease.Track, lines []lyrics.Line) bool {
 	if MoreWords == nil || t.ProgramID != 0 || len(lines) != 0 || len(ownLyrics(t)) != 0 {
 		return false
 	}
-	return isQQTrack(t.ID) || (t.ID > 0 && t.Privilege != nil && t.Privilege.Cs)
+	return isExternalTrack(t.ID) || (t.ID > 0 && t.Privilege != nil && t.Privilege.Cs)
 }
 
 func anyTimed(lines []lyrics.Line) bool {

@@ -1,0 +1,631 @@
+package plugin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/multi"
+)
+
+// PluginStatus represents the lifecycle state of a discovered plugin.
+type PluginStatus string
+
+const (
+	StatusDiscovered   PluginStatus = "discovered"
+	StatusLoaded       PluginStatus = "loaded" // loaded but lazy-waiting activation
+	StatusEnabled      PluginStatus = "enabled"
+	StatusDisabled     PluginStatus = "disabled"
+	StatusIncompatible PluginStatus = "incompatible"
+	StatusQuarantined  PluginStatus = "quarantined"
+	StatusError        PluginStatus = "error"
+)
+
+const quarantineFailureLimit = 3
+
+// PluginInfo is an immutable snapshot of a plugin's state for UI & diagnostics.
+type PluginInfo struct {
+	Manifest   Manifest
+	Dir        string
+	Status     PluginStatus
+	LastError  string
+	FailCount  int
+	Sources    []SourceContribution
+	LoadedAt   time.Time
+}
+
+// SourceCardInfo summarizes a music source contributed by an installed plugin.
+type SourceCardInfo struct {
+	PluginID     string
+	PluginStatus PluginStatus
+	Source       SourceContribution
+	Active       bool
+}
+
+// ManagerConfig configures the plugin manager lifecycle and bridge integration.
+type ManagerConfig struct {
+	HostVersion   string
+	PluginsDir    string
+	DataDir       string
+	Bridge        *multi.Bridge
+	AllowLoopback bool
+	CallTimeout   time.Duration
+	DisabledIDs   []string
+	Configs       map[string]map[string]any
+}
+
+type managedPlugin struct {
+	info            PluginInfo
+	rt              *Runtime
+	userDisabled    bool
+	sourcesMounted  []music.Source
+	config          map[string]any
+}
+
+// Manager discovers, validates, activates, isolates, and disposes plugins cleanly.
+type Manager struct {
+	mu       sync.RWMutex
+	cfg      ManagerConfig
+	bus      *EventBus
+	plugins  map[string]*managedPlugin
+	order    []string
+}
+
+// NewManager creates a Plugin Manager wired to cfg.Bridge (optional).
+func NewManager(cfg ManagerConfig) *Manager {
+	if cfg.HostVersion == "" {
+		cfg.HostVersion = CurrentHostVersion
+	}
+	if cfg.CallTimeout <= 0 {
+		cfg.CallTimeout = defaultCallTimeout
+	}
+	m := &Manager{
+		cfg:     cfg,
+		bus:     NewEventBus(),
+		plugins: make(map[string]*managedPlugin),
+	}
+	if cfg.Bridge != nil {
+		cfg.Bridge.SetActivationHook(func(event string) {
+			m.ActivateByEvent(event)
+		})
+	}
+	return m
+}
+
+// EventBus returns the host plugin event bus.
+func (m *Manager) EventBus() *EventBus { return m.bus }
+
+// PluginsDir returns the configured local plugins directory.
+func (m *Manager) PluginsDir() string { return m.cfg.PluginsDir }
+
+// ScanAndLoad scans cfg.PluginsDir (subdirectories containing manifest.json),
+// validates manifests & host compatibility, runs `onLoad`, and activates plugins
+// whose activationEvents match startup (`onStartup` / `*`).
+func (m *Manager) ScanAndLoad() error {
+	if m.cfg.PluginsDir == "" {
+		return errors.New("plugin: PluginsDir is empty")
+	}
+	entries, err := os.ReadDir(m.cfg.PluginsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		dir := filepath.Join(m.cfg.PluginsDir, ent.Name())
+		manifestPath := filepath.Join(dir, "manifest.json")
+		if _, err := os.Stat(manifestPath); err != nil {
+			continue
+		}
+		_ = m.LoadDir(dir)
+	}
+	return nil
+}
+
+// LoadDir loads a single plugin directory into the manager.
+func (m *Manager) LoadDir(dir string) error {
+	manifestPath := filepath.Join(dir, "manifest.json")
+	manifest, err := ParseManifest(manifestPath)
+	if err != nil {
+		id := filepath.Base(dir)
+		m.mu.Lock()
+		m.upsertLocked(id, &managedPlugin{
+			info: PluginInfo{
+				Manifest:  Manifest{ID: id, Name: id, Version: "0.0.0"},
+				Dir:       dir,
+				Status:    StatusError,
+				LastError: err.Error(),
+			},
+		})
+		m.mu.Unlock()
+		return err
+	}
+
+	disabled := slices.Contains(m.cfg.DisabledIDs, manifest.ID)
+	var cfgMap map[string]any
+	if m.cfg.Configs != nil && m.cfg.Configs[manifest.ID] != nil {
+		cfgMap = maps.Clone(m.cfg.Configs[manifest.ID])
+	}
+
+	mp := &managedPlugin{
+		info: PluginInfo{
+			Manifest: manifest,
+			Dir:      dir,
+			Status:   StatusDiscovered,
+			Sources:  append([]SourceContribution(nil), manifest.Contributes.Sources...),
+		},
+		userDisabled: disabled,
+		config:       cfgMap,
+	}
+
+	if err := CheckHostCompatibility(manifest, m.cfg.HostVersion); err != nil {
+		mp.info.Status = StatusIncompatible
+		mp.info.LastError = err.Error()
+		m.mu.Lock()
+		m.upsertLocked(manifest.ID, mp)
+		m.mu.Unlock()
+		return err
+	}
+
+	m.mu.Lock()
+	// Clean up previous instance cleanly if reloading.
+	if prev, ok := m.plugins[manifest.ID]; ok && prev.rt != nil {
+		prevRt := prev.rt
+		m.mu.Unlock()
+		m.unloadRuntime(prevRt)
+		m.mu.Lock()
+	}
+	m.upsertLocked(manifest.ID, mp)
+	m.mu.Unlock()
+
+	if disabled {
+		m.mu.Lock()
+		mp.info.Status = StatusDisabled
+		m.mu.Unlock()
+		return nil
+	}
+
+	if !manifest.ActivationOnStartup() {
+		m.mu.Lock()
+		mp.info.Status = StatusLoaded
+		m.mu.Unlock()
+		return nil
+	}
+	return m.activatePlugin(manifest.ID)
+}
+
+func (m *Manager) upsertLocked(id string, mp *managedPlugin) {
+	if _, exists := m.plugins[id]; !exists {
+		m.order = append(m.order, id)
+	}
+	m.plugins[id] = mp
+}
+
+// ActivateByEvent activates any lazy plugins in StatusLoaded whose activationEvents
+// match `event` (e.g., "onSearch", "onSource:kugou").
+func (m *Manager) ActivateByEvent(event string) {
+	if event == "" {
+		return
+	}
+	m.mu.RLock()
+	var targets []string
+	for _, id := range m.order {
+		mp := m.plugins[id]
+		if mp == nil || mp.userDisabled || mp.info.Status != StatusLoaded {
+			continue
+		}
+		if mp.info.Manifest.MatchesActivation(event) {
+			targets = append(targets, id)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, id := range targets {
+		if err := m.activatePlugin(id); err != nil {
+			log.Printf("[plugin] lazy activate %s on %s failed: %v", id, event, err)
+		}
+	}
+}
+
+func (m *Manager) activatePlugin(id string) error {
+	m.mu.Lock()
+	mp, ok := m.plugins[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("plugin %q not found", id)
+	}
+	if mp.info.Status == StatusIncompatible || mp.info.Status == StatusQuarantined {
+		err := fmt.Errorf("plugin %q is %s", id, mp.info.Status)
+		m.mu.Unlock()
+		return err
+	}
+	if mp.info.Status == StatusEnabled && mp.rt != nil {
+		m.mu.Unlock()
+		return nil
+	}
+	manifest := mp.info.Manifest
+	dir := mp.info.Dir
+	mp.userDisabled = false
+	m.mu.Unlock()
+
+	rt, err := NewRuntime(RuntimeOptions{
+		Manifest:      manifest,
+		Dir:           dir,
+		DataDir:       m.cfg.DataDir,
+		HostVersion:   m.cfg.HostVersion,
+		EventBus:      m.bus,
+		Config:        &managerConfigView{mgr: m, pluginID: manifest.ID},
+		AllowLoopback: m.cfg.AllowLoopback,
+		CallTimeout:   m.cfg.CallTimeout,
+		RegisterSrc: func(p music.Provider) Disposable {
+			wrapped := &isolatedProvider{mgr: m, pluginID: manifest.ID, inner: p}
+			if m.cfg.Bridge != nil {
+				m.cfg.Bridge.RegisterProvider(wrapped)
+			}
+			m.mu.Lock()
+			if cur := m.plugins[manifest.ID]; cur != nil && !slices.Contains(cur.sourcesMounted, p.Name()) {
+				cur.sourcesMounted = append(cur.sourcesMounted, p.Name())
+			}
+			m.mu.Unlock()
+			return DisposableFunc(func() {
+				if m.cfg.Bridge != nil {
+					m.cfg.Bridge.UnregisterProvider(p.Name())
+				}
+				m.mu.Lock()
+				if cur := m.plugins[manifest.ID]; cur != nil {
+					cur.sourcesMounted = slices.DeleteFunc(cur.sourcesMounted, func(s music.Source) bool { return s == p.Name() })
+				}
+				m.mu.Unlock()
+			})
+		},
+	})
+	if err != nil {
+		m.recordFailure(id, err)
+		return err
+	}
+
+	hookCtx, cancel := context.WithTimeout(context.Background(), m.cfg.CallTimeout)
+	err = rt.CallHook(hookCtx, "onLoad")
+	cancel()
+	if err != nil {
+		rt.Close()
+		m.recordFailure(id, err)
+		return err
+	}
+
+	enableCtx, enableCancel := context.WithTimeout(context.Background(), m.cfg.CallTimeout)
+	err = rt.CallHook(enableCtx, "onEnable")
+	enableCancel()
+	if err != nil {
+		rt.Close()
+		m.recordFailure(id, err)
+		return err
+	}
+
+	m.mu.Lock()
+	if cur, exists := m.plugins[id]; exists {
+		cur.rt = rt
+		cur.info.Status = StatusEnabled
+		cur.info.LastError = ""
+		cur.info.FailCount = 0
+		cur.info.LoadedAt = time.Now()
+	} else {
+		m.mu.Unlock()
+		rt.Close()
+		return nil
+	}
+	m.mu.Unlock()
+	m.bus.Emit("plugin:enabled", map[string]any{"id": id})
+	return nil
+}
+
+// Enable enables a disabled, loaded, or quarantined plugin (resetting quarantine counter).
+func (m *Manager) Enable(id string) error {
+	m.mu.Lock()
+	mp, ok := m.plugins[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("plugin %q not found", id)
+	}
+	if mp.info.Status == StatusIncompatible {
+		err := fmt.Errorf("plugin %q incompatible: %s", id, mp.info.LastError)
+		m.mu.Unlock()
+		return err
+	}
+	mp.userDisabled = false
+	mp.info.FailCount = 0
+	m.cfg.DisabledIDs = slices.DeleteFunc(m.cfg.DisabledIDs, func(s string) bool { return s == id })
+	if mp.info.Status == StatusQuarantined || mp.info.Status == StatusError {
+		mp.info.Status = StatusDisabled
+	}
+	m.mu.Unlock()
+	return m.activatePlugin(id)
+}
+
+// Disable cleanly invokes onDisable + disposes all Disposables + tears down the runtime.
+func (m *Manager) Disable(id string) error {
+	m.mu.Lock()
+	mp, ok := m.plugins[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("plugin %q not found", id)
+	}
+	mp.userDisabled = true
+	if !slices.Contains(m.cfg.DisabledIDs, id) {
+		m.cfg.DisabledIDs = append(m.cfg.DisabledIDs, id)
+	}
+	rt := mp.rt
+	mp.rt = nil
+	mp.info.Status = StatusDisabled
+	m.mu.Unlock()
+
+	if rt != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = rt.CallHook(ctx, "onDisable")
+		cancel()
+		rt.Bag().DisposeAll()
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = rt.CallHook(ctx2, "onUnload")
+		cancel2()
+		rt.Close()
+	}
+	m.bus.Emit("plugin:disabled", map[string]any{"id": id})
+	return nil
+}
+
+// Reload reloads plugin id from disk while preserving whether the user disabled it.
+func (m *Manager) Reload(id string) error {
+	m.mu.Lock()
+	mp, ok := m.plugins[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("plugin %q not found", id)
+	}
+	dir := mp.info.Dir
+	rt := mp.rt
+	mp.rt = nil
+	m.mu.Unlock()
+
+	if rt != nil {
+		m.unloadRuntime(rt)
+	}
+	return m.LoadDir(dir)
+}
+
+// UnloadAll cleanly disables and tears down every active plugin (called on host shutdown).
+func (m *Manager) UnloadAll() {
+	m.mu.RLock()
+	ids := append([]string(nil), m.order...)
+	m.mu.RUnlock()
+	for i := len(ids) - 1; i >= 0; i-- {
+		m.mu.RLock()
+		mp := m.plugins[ids[i]]
+		var rt *Runtime
+		if mp != nil {
+			rt = mp.rt
+		}
+		m.mu.RUnlock()
+		if rt != nil {
+			m.unloadRuntime(rt)
+		}
+	}
+}
+
+func (m *Manager) unloadRuntime(rt *Runtime) {
+	if rt == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = rt.CallHook(ctx, "onDisable")
+	cancel()
+	rt.Bag().DisposeAll()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = rt.CallHook(ctx2, "onUnload")
+	cancel2()
+	rt.Close()
+}
+
+// SetPluginConfig merges config values for id and notifies any `config.onChange` hooks.
+func (m *Manager) SetPluginConfig(id string, updates map[string]any) {
+	m.mu.Lock()
+	mp, ok := m.plugins[id]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	if mp.config == nil {
+		mp.config = make(map[string]any)
+	}
+	for k, v := range updates {
+		mp.config[k] = v
+	}
+	rt := mp.rt
+	m.mu.Unlock()
+	if rt != nil {
+		rt.NotifyConfigChanged()
+	}
+}
+
+// List returns snapshots of all discovered plugins in scan order.
+func (m *Manager) List() []PluginInfo {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]PluginInfo, 0, len(m.order))
+	for _, id := range m.order {
+		if mp := m.plugins[id]; mp != nil {
+			out = append(out, mp.info)
+		}
+	}
+	return out
+}
+
+// Sources returns UI card descriptors for all sources declared by discovered plugins.
+func (m *Manager) Sources() []SourceCardInfo {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []SourceCardInfo
+	for _, id := range m.order {
+		mp := m.plugins[id]
+		if mp == nil {
+			continue
+		}
+		for _, sc := range mp.info.Sources {
+			active := mp.info.Status == StatusEnabled && slices.Contains(mp.sourcesMounted, music.Source(sc.ID))
+			out = append(out, SourceCardInfo{
+				PluginID:     mp.info.Manifest.ID,
+				PluginStatus: mp.info.Status,
+				Source:       sc,
+				Active:       active,
+			})
+		}
+	}
+	return out
+}
+
+func (m *Manager) recordFailure(id string, err error) {
+	if err == nil {
+		return
+	}
+	m.mu.Lock()
+	mp := m.plugins[id]
+	if mp == nil {
+		m.mu.Unlock()
+		return
+	}
+	mp.info.FailCount++
+	mp.info.LastError = err.Error()
+	quarantine := mp.info.FailCount >= quarantineFailureLimit
+	var rt *Runtime
+	if quarantine {
+		mp.info.Status = StatusQuarantined
+		rt = mp.rt
+		mp.rt = nil
+	} else if mp.info.Status != StatusEnabled {
+		mp.info.Status = StatusError
+	}
+	m.mu.Unlock()
+
+	if quarantine && rt != nil {
+		m.unloadRuntime(rt)
+		log.Printf("[plugin] quarantined plugin %s after %d failures: %v", id, quarantineFailureLimit, err)
+	}
+}
+
+func (m *Manager) recordSuccess(id string) {
+	m.mu.Lock()
+	if mp := m.plugins[id]; mp != nil && mp.info.FailCount > 0 {
+		mp.info.FailCount = 0
+		mp.info.LastError = ""
+	}
+	m.mu.Unlock()
+}
+
+type managerConfigView struct {
+	mgr      *Manager
+	pluginID string
+}
+
+func (v *managerConfigView) Get(key string) (any, bool) {
+	v.mgr.mu.RLock()
+	defer v.mgr.mu.RUnlock()
+	mp := v.mgr.plugins[v.pluginID]
+	if mp == nil || mp.config == nil {
+		return nil, false
+	}
+	val, ok := mp.config[key]
+	return val, ok
+}
+
+func (v *managerConfigView) All() map[string]any {
+	v.mgr.mu.RLock()
+	defer v.mgr.mu.RUnlock()
+	mp := v.mgr.plugins[v.pluginID]
+	if mp == nil || mp.config == nil {
+		return map[string]any{}
+	}
+	return maps.Clone(mp.config)
+}
+
+// isolatedProvider wraps PluginMusicProvider with panic recovery, error isolation,
+// and automatic circuit-breaking on repeated fatal crashes/timeouts.
+type isolatedProvider struct {
+	mgr      *Manager
+	pluginID string
+	inner    music.Provider
+}
+
+func (p *isolatedProvider) Name() music.Source { return p.inner.Name() }
+
+func (p *isolatedProvider) observe(err error) error {
+	if err == nil {
+		p.mgr.recordSuccess(p.pluginID)
+		return nil
+	}
+	if errors.Is(err, ErrPluginTimeout) || errors.Is(err, ErrPluginCrash) || errors.Is(err, ErrPluginClosed) {
+		p.mgr.recordFailure(p.pluginID, err)
+	}
+	return err
+}
+
+func (p *isolatedProvider) Search(ctx context.Context, query string, kind music.Kind, limit int) (tracks []music.Track, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = p.observe(fmt.Errorf("%w: %v", ErrPluginCrash, r))
+		}
+	}()
+	tracks, err = p.inner.Search(ctx, query, kind, limit)
+	return tracks, p.observe(err)
+}
+
+func (p *isolatedProvider) Stream(ctx context.Context, t music.Track, q music.Quality) (st *music.Stream, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = p.observe(fmt.Errorf("%w: %v", ErrPluginCrash, r))
+		}
+	}()
+	st, err = p.inner.Stream(ctx, t, q)
+	return st, p.observe(err)
+}
+
+func (p *isolatedProvider) Lyrics(ctx context.Context, t music.Track) (ly *music.Lyrics, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = p.observe(fmt.Errorf("%w: %v", ErrPluginCrash, r))
+		}
+	}()
+	ly, err = p.inner.Lyrics(ctx, t)
+	return ly, p.observe(err)
+}
+
+func (p *isolatedProvider) Playlists(ctx context.Context) (pls []music.Playlist, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = p.observe(fmt.Errorf("%w: %v", ErrPluginCrash, r))
+		}
+	}()
+	pls, err = p.inner.Playlists(ctx)
+	return pls, p.observe(err)
+}
+
+func (p *isolatedProvider) PlaylistTracks(ctx context.Context, pl music.Playlist) (tracks []music.Track, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = p.observe(fmt.Errorf("%w: %v", ErrPluginCrash, r))
+		}
+	}()
+	tracks, err = p.inner.PlaylistTracks(ctx, pl)
+	return tracks, p.observe(err)
+}

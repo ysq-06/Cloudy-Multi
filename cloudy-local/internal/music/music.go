@@ -74,6 +74,8 @@ type Stream struct {
 	Quality Quality
 	// Expires 为零值时表示不适用。
 	Expires time.Time
+	// Headers 为播放/下载请求附带的自定义 HTTP 请求头（如 B 站音频 CDN 所需的 Referer）。
+	Headers map[string]string
 }
 
 // Lyrics 是歌词，按行给出，逐字信息放在 Words 里。

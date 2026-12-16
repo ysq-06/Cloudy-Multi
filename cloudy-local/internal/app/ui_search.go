@@ -352,26 +352,27 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 			a.batchEntry(c)
 		}
 	})
-	// 源开关在搜歌和搜歌手时出现：聚合 / 网易云 / QQ，和上面的分类同一种控件。
+	// 源开关在搜歌和搜歌手时出现：聚合 / 网易云 / QQ 及插件贡献音源。
 	if r.kind == netease.SearchSongs || r.kind == netease.SearchArtists {
+		sources := a.activeSearchSources(r.kind)
 		ui.Row(c).Margin(0, 0, 14, 0).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "来源").FontSize(12).TextColor(a.pal.muted)
-			picked := a.searchSourceIndex()
-			labels := make([]string, len(searchSources))
-			for i, s := range searchSources {
+			picked := a.searchSourceIndex(sources)
+			labels := make([]string, len(sources))
+			for i, s := range sources {
 				labels[i] = s.label
 			}
 			if a.segmented(c.Key("source"), &picked, labels...) {
-				a.setSearchSource(searchSources[picked].value)
+				a.setSearchSource(sources[picked].value)
 				a.loadSearch(r, true)
 			}
 		})
 	}
 }
 
-// searchSourceIndex is where the saved search source sits in searchSources.
-func (a *app) searchSourceIndex() int {
-	for i, s := range searchSources {
+// searchSourceIndex is where the saved search source sits in sources.
+func (a *app) searchSourceIndex(sources []searchSourceOption) int {
+	for i, s := range sources {
 		if s.value == a.settings.SearchSource {
 			return i
 		}
