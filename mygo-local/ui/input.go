@@ -118,6 +118,7 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 			rt.pressed = nil
 			rt.requestFrame()
 		}
+		rt.tipsBlur()
 		rt.focusChanged()
 	case platform.FileDragOver:
 		taken = rt.fileDrag(x, y)

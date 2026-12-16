@@ -47,6 +47,11 @@ func (b *Builder) prepare(in *Instance, m scene.Affine, c *clip) bool {
 	if !c.masked {
 		return true
 	}
+	if c.turned && b.TurnedClips {
+		in.Clip, in.ClipRadii = c.unit[0], c.unit[1]
+		in.Transform1[3] = 4
+		return true
+	}
 	// A hard clip sharing the drawing's coordinates is cheap to evaluate in
 	// the fragment shader. Keep the rounded ancestor's mask stationary even
 	// when a text input or custom clipped drawing moves within it. Drawing

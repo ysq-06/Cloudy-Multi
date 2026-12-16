@@ -525,10 +525,29 @@ func planTransition(e songEnd, s songStart, known bool, sung time.Duration, albu
 	t := transition{at: at, out: heard, in: heard, shape: m}
 	if m.stretch != 1 {
 		// It slides to the tempo it is bent to over the bars before, not
-		// with a jump as the join starts: as long as there is still time to
-		// set it up for.
-		t.glide = min(glideFor(m.stretch), max(0, at-now-armLead))
-		t.shape.why += fmt.Sprintf("; slid to %.1f%% over %.1f s before", m.stretch*100, t.glide.Seconds())
+		// with a jump as the join starts, never faster than glideRate:
+		// with too little time left to set that up for, it bends as far as
+		// it can slide, or not at all where that leaves the beats walking
+		// apart anyway.
+		room := max(0, at-now-armLead)
+		if want := glideFor(m.stretch); want > room {
+			reach := 1 + math.Copysign(glideRate*room.Seconds(), m.stretch-1)
+			if math.Abs(m.stretch/reach-1) >= lockedDev {
+				reach = 1
+			}
+			t.shape.stretch, t.shape.tempo = reach, tempoDrifting
+			if math.Abs(m.stretch/reach-1) < lockedDev {
+				t.shape.tempo = tempoLocked
+			}
+			t.out, t.in = time.Duration(float64(d)/reach), time.Duration(float64(d)/reach)
+		}
+		if t.shape.stretch != 1 {
+			t.glide = glideFor(t.shape.stretch)
+			t.shape.why += fmt.Sprintf("; slid to %.1f%% over %.1f s before", t.shape.stretch*100, t.glide.Seconds())
+		} else {
+			t.shape.why += "; too late to slide to its tempo, played as it is"
+		}
+		m = t.shape
 	}
 	if known {
 		// Past the next song's silence, then on to the beat of it that lands
@@ -556,16 +575,17 @@ func planTransition(e songEnd, s songStart, known bool, sung time.Duration, albu
 }
 
 // How fast a song ending slides to the tempo it is bent to, as a share of
-// its speed a second, and for how long at most: 8% in 16 s, under what is
-// heard as a song speeding up rather than a song played.
+// its speed a second, under what is heard as a song speeding up rather
+// than a song played; and so the longest a glide lasts, to the most a song
+// is bent, nearDev, in 12 s.
 const (
 	glideRate = 0.005
-	mostGlide = 16 * time.Second
+	mostGlide = time.Duration(nearDev / glideRate * float64(time.Second))
 )
 
 // glideFor is how long a song ending slides to speed over, in its own time.
 func glideFor(speed float64) time.Duration {
-	return min(mostGlide, time.Duration(math.Abs(speed-1)/glideRate*float64(time.Second)))
+	return time.Duration(math.Abs(speed-1) / glideRate * float64(time.Second))
 }
 
 // slid is how long a glide of the song ending is heard to last, as it

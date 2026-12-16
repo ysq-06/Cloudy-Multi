@@ -164,6 +164,13 @@ type anLabel struct {
 // anGramW is how many columns the spectrogram keeps.
 const anGramW = 220
 
+// drop lets go of the canvases the card drew with: hidden, it holds them for
+// nothing, and each is drawn again for what it shows then.
+func (v *anView) drop() {
+	v.labels = [2]anLabel{}
+	v.gram, v.front, v.gramAt = [2]*ui.Canvas{}, 0, time.Time{}
+}
+
 // A new song's record comes out of its sleeve: it waits anOutWait, the
 // sleeve coming in, then slides out in anOut, from anTuck further left,
 // where the cover hides it whole.
@@ -404,59 +411,28 @@ const anFull = 0.999
 // its foot, -4 at its top, where music is.
 func lufsShown(lufs float64) float32 { return clamp01(float32((lufs + 30) / 26)) }
 
-// The key profiles of Krumhansl and Kessler: how much each pitch class,
-// from the tonic up, is heard in a major key and in a minor one.
+// The tonics as a key's name spells them.
 var (
-	keyMajor = [12]float64{6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88}
-	keyMinor = [12]float64{6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17}
-	// The tonics as a key's name spells them.
 	majorNames = [12]string{"C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"}
 	minorNames = [12]string{"C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B"}
 )
 
 // keyOf names the key the pitch classes chroma, C first, are likeliest
-// in, as the Krumhansl-Schmuckler finds it: the profile, of the 24 keys,
-// they are likest. sure is by how much it beat the next likeliest.
+// in, as player.KeyOf finds it, and how sure: by how much it beat the next
+// likeliest.
 func keyOf(chroma [12]float32) (name string, sure float32) {
-	corr := func(prof *[12]float64, tonic int) float64 {
-		var mx, my float64
-		for i := range 12 {
-			mx += float64(chroma[(tonic+i)%12])
-			my += prof[i]
-		}
-		mx, my = mx/12, my/12
-		var sxy, sxx, syy float64
-		for i := range 12 {
-			x, y := float64(chroma[(tonic+i)%12])-mx, prof[i]-my
-			sxy += x * y
-			sxx += x * x
-			syy += y * y
-		}
-		if sxx <= 0 || syy <= 0 {
-			return 0
-		}
-		return sxy / math.Sqrt(sxx*syy)
+	var ch [12]float64
+	for c, v := range chroma {
+		ch[c] = float64(v)
 	}
-	best, next := -2.0, -2.0
-	for tonic := range 12 {
-		for minor, prof := range [2]*[12]float64{&keyMajor, &keyMinor} {
-			r := corr(prof, tonic)
-			if r > best {
-				best, next = r, best
-				if minor == 0 {
-					name = majorNames[tonic] + " 大调"
-				} else {
-					name = minorNames[tonic] + " 小调"
-				}
-			} else if r > next {
-				next = r
-			}
-		}
-	}
-	if best < 0.3 {
+	tonic, major, best, next := player.KeyOf(ch)
+	if tonic < 0 || best < 0.3 {
 		return "", 0
 	}
-	return name, float32(best - next)
+	if major {
+		return majorNames[tonic] + " 大调", float32(best - next)
+	}
+	return minorNames[tonic] + " 小调", float32(best - next)
 }
 
 func dynamicRange(ring []float32, i, n int) float32 {

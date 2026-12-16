@@ -40,3 +40,24 @@ func TestCustomIconSize(t *testing.T) {
 		t.Fatalf("icon is %v", b)
 	}
 }
+
+// Every look but the listener's own has its picture embedded, light and
+// dark, in the window and on the taskbar; the cat is one picture for both.
+func TestBrandIconsEmbedded(t *testing.T) {
+	for _, l := range iconLooks {
+		if l.id == "custom" {
+			continue
+		}
+		for _, dark := range []bool{false, true} {
+			for _, taskbar := range []bool{false, true} {
+				f := brandFile(l.id, dark, taskbar)
+				if _, err := brandIcons.ReadFile(f); err != nil {
+					t.Errorf("%s dark=%v taskbar=%v: %v", l.label, dark, taskbar, err)
+				}
+			}
+		}
+	}
+	if a, b := brandFile("cat", false, true), brandFile("cat", true, false); a != "brand/icon-cat.png" || b != a {
+		t.Errorf("cat is %s / %s", a, b)
+	}
+}

@@ -160,3 +160,42 @@ func TestStartHot(t *testing.T) {
 		t.Error("a swelling start is hot")
 	}
 }
+
+// The bass is heard at its own pitch, not at the fifth its third harmonic
+// sounds: a C2 alone, and I IV V I over a heavy bass, weigh C over G, and
+// the progression is heard in C major.
+func TestEdgePitchClassesHearTheBass(t *testing.T) {
+	const c, g = 0, 7
+	hz := func(midi float64) float64 { return 440 * math.Pow(2, (midi-69)/12) }
+	prog := [][4]float64{{36, 60, 64, 67}, {41, 65, 69, 72}, {43, 67, 71, 74}, {36, 60, 64, 67}}
+	for _, rate := range []int{44100, 48000} {
+		for name, bassOnly := range map[string]bool{"C2 alone": true, "I IV V I": false} {
+			m := newEdgeMeter(rate, 0)
+			for _, ch := range prog {
+				n := 2 * rate
+				x := make([]float32, 2*n)
+				for i := range n {
+					at := float64(i) / float64(rate)
+					f := hz(ch[0])
+					var v float64
+					if bassOnly {
+						v = math.Sin(2 * math.Pi * hz(36) * at)
+					} else {
+						v = math.Sin(2*math.Pi*f*at) + 0.5*math.Sin(4*math.Pi*f*at) + 0.45*math.Sin(6*math.Pi*f*at)
+						for _, n := range ch[1:] {
+							v += 0.25 * math.Sin(2*math.Pi*hz(n)*at)
+						}
+					}
+					x[2*i], x[2*i+1] = float32(0.2*v), float32(0.2*v)
+				}
+				m.write(x, 2)
+			}
+			if m.chroma[c] <= m.chroma[g] {
+				t.Errorf("%d Hz, %s: C %.3f, G %.3f", rate, name, m.chroma[c], m.chroma[g])
+			}
+			if e := m.result(); !bassOnly && (e.key != c || !e.major) {
+				t.Errorf("%d Hz, %s: heard in %d major=%v (%.2f)", rate, name, e.key, e.major, e.keyConf)
+			}
+		}
+	}
+}

@@ -83,29 +83,28 @@ func keyRelation(a, b edge) keyRel {
 // A tempoRel is how two tempos sit together: the same; near enough that a
 // bend does nothing to hear; far enough to hear, near enough to bend;
 // too far to bend but near enough to overlap, the beats walking apart; too
-// far to be heard at once at all.
+// far to be heard at once at all. A song bent further than a semitone's
+// share is heard dragging or rushing, however clean the bend (#583).
 type tempoRel int
 
 const (
 	tempoUnknown tempoRel = iota
 	tempoLocked
 	tempoNear
-	tempoStretchable
 	tempoDrifting
 	tempoFar
 )
 
 func (t tempoRel) String() string {
-	return [...]string{"unknown", "locked", "near", "stretchable", "drifting", "far"}[t]
+	return [...]string{"unknown", "locked", "near", "drifting", "far"}[t]
 }
 
 // How far apart tempos are, as a share, for each relation.
 const (
-	sameDev    = 0.001 // a twentieth of a beat over a join of 30 s at 120
-	lockedDev  = 0.015
-	nearDev    = 0.0594 // a semitone, were the pitch to move
-	stretchDev = 0.12   // under the harmonic ratios a beat tracker mistakes
-	driftDev   = 0.25   // four beats overlapped drift a whole beat
+	sameDev   = 0.001 // a twentieth of a beat over a join of 30 s at 120
+	lockedDev = 0.015
+	nearDev   = 0.0594 // a semitone, were the pitch to move: the most bent
+	driftDev  = 0.25   // four beats overlapped drift a whole beat
 )
 
 // A tempoMatch is how the end of one song and the beginning of the next
@@ -115,6 +114,16 @@ type tempoMatch struct {
 	rel     tempoRel
 	stretch float64 // 1 for none
 	ratio   float64 // the next's tempo over the end's, by octaves into 1/√2 to √2
+}
+
+// unbent is m played at its own speed: locked tempos still sound as one,
+// any others walk apart.
+func (m tempoMatch) unbent() tempoMatch {
+	if m.rel == tempoNear {
+		m.rel = tempoDrifting
+	}
+	m.stretch = 1
+	return m
 }
 
 // foldRatio counts half and double time as the same tempo.
@@ -145,8 +154,6 @@ func matchTempo(from, to float64) tempoMatch {
 		}
 	case d <= nearDev:
 		m.rel, m.stretch = tempoNear, r
-	case d <= stretchDev:
-		m.rel, m.stretch = tempoStretchable, r
 	case d <= driftDev:
 		m.rel = tempoDrifting
 	default:
@@ -158,6 +165,11 @@ func matchTempo(from, to float64) tempoMatch {
 // leastBeatConf is under what an edge's tempo is not trusted, as the
 // tempo vote is not (bpm.go's voteSure).
 const leastBeatConf = 0.3
+
+// leastBendConf is under what a song is not bent to an edge's tempo: a beat
+// heard over less than most of its window, or wavering, is a tempo to
+// overlap by, not one to drag a song to.
+const leastBendConf = 0.6
 
 // tempo is the edge's tempo, 0 where it beats too unclearly to be known.
 func (e edge) tempo() float64 {
@@ -188,7 +200,7 @@ func toneTilt(out, in [3]float64) [2]float64 {
 // style. Unknown is never a penalty.
 var (
 	keyScale   = [...]float64{keyUnknown: 1, keyCompatible: 1, keyAdjacent: 0.85, keyNeutral: 0.7, keyClashing: 0.4}
-	tempoScale = [...]float64{tempoUnknown: 1, tempoLocked: 1.3, tempoNear: 1.2, tempoStretchable: 1.1, tempoDrifting: 0.6, tempoFar: 0.5}
+	tempoScale = [...]float64{tempoUnknown: 1, tempoLocked: 1.3, tempoNear: 1.2, tempoDrifting: 0.6, tempoFar: 0.5}
 	styleScale = [...]float64{plainBlend: 1, beatCut: 1, bassSwap: 1, tailRide: 1.4}
 	// How much of a join both songs are held at one level, rather than
 	// sliding past each other: what makes it a mix and not a fade.
@@ -198,6 +210,10 @@ var (
 const (
 	// A fall steeper than this over a song's last seconds is a fade-out.
 	fadeOutSlope = -1.5
+	// How far under the end of a song fading out the next one must start
+	// for the fade to run over it, rather than be cut, at tempos too far
+	// apart to mix: by ear, 7.7 and 10.9 dB under ran well, 4.2 fought.
+	softerStartDB = 6.0
 	// A lead shorter than this is the file's own silence, not an intro.
 	introLead = 300 * time.Millisecond
 	// The widest step in level between the two edges that the join is
@@ -239,7 +255,7 @@ func djIntro(out edge, s songStart, tempo tempoRel) bool {
 	if in.beats[0] > s.lead+introBeat {
 		return false
 	}
-	return tempo == tempoLocked || tempo == tempoNear || tempo == tempoStretchable
+	return tempo == tempoLocked || tempo == tempoNear
 }
 
 // introBeat is how soon after its sound a dance track's first beat comes.
@@ -253,6 +269,11 @@ func chooseStyle(e songEnd, s songStart, known bool) choice {
 		in = s.edge
 	}
 	c := choice{key: keyRelation(e.edge, in), tempo: matchTempo(e.edge.tempo(), in.tempo())}
+	if c.tempo.stretch != 1 && (min(e.edge.confidence, in.confidence) < leastBendConf || e.slope <= fadeOutSlope) {
+		// Not bent to a beat it is not sure of, nor as it fades out, its
+		// beat going with it.
+		c.tempo = c.tempo.unbent()
+	}
 	tilt := toneTilt(e.edge.tone, in.tone)
 	energy := 1.0
 	if known && !math.IsInf(e.level, 0) && !math.IsInf(s.level, 0) {
@@ -280,6 +301,13 @@ func chooseStyle(e songEnd, s songStart, known bool) choice {
 		return decide(beatCut, "the next song starts at full level, so this one is cut on a beat", 1)
 	case known && s.hot:
 		return decide(bassSwap, "the next song starts at full level, so the overlap is short", hotStartScale)
+	case c.tempo.rel == tempoFar && e.slope <= fadeOutSlope && known && s.level <= e.level-softerStartDB:
+		// Already going, into a start well under it: cut, it stopped short
+		// in its fade, a song dropped rather than handed on. Its fade is
+		// let run over the next one's start instead, neither held up, its
+		// beat dying away before it can clash. Into a start as loud, two
+		// beats at tempos far apart are heard fighting: cut (#583).
+		return decide(plainBlend, fmt.Sprintf("this song fades out on its own, so it fades over the next one; the tempos are %.0f%% apart, too far to mix", math.Abs(c.tempo.ratio-1)*100), 1)
 	case c.tempo.rel == tempoFar && beats:
 		return decide(beatCut, fmt.Sprintf("the tempos are %.0f%% apart, so this one is cut", math.Abs(c.tempo.ratio-1)*100), 1)
 	case e.slope <= fadeOutSlope:

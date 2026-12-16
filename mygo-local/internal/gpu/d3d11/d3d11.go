@@ -1023,7 +1023,7 @@ func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder, rtv uintptr) error 
 // buildScene builds the instances of s with b, with the textures they
 // read, for the render target r.drawing, and returns the scene built.
 func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
-	b.BlurredImage = r.blurImage
+	b.BlurredImage, b.TurnedClips = r.blurImage, !legacyEffects()
 	s = b.Build(s, r.imageView)
 	b.BlurredImage = nil
 	if err := r.syncStops(b); err != nil {

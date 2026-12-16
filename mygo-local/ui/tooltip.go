@@ -183,6 +183,22 @@ func (e *node) TooltipAt(s string, target *node, at, self Anchor) *node {
 	return e
 }
 
+// tipsBlur hides the tip as the window loses the keyboard focus, and the
+// one about to show under the pointer, as a press does: switched away
+// from, a window keeps no tip on screen. It shows again once the pointer
+// leaves its element and comes back.
+func (rt *engine) tipsBlur() {
+	t := &rt.tips
+	id := t.hover
+	if id == 0 {
+		id = t.shown
+	}
+	if id != 0 {
+		t.dismissed = id
+		rt.requestFrame()
+	}
+}
+
 // showTooltip returns the element whose tip shows in the frame, deciding it
 // once: the innermost element with a tip under the pointer once it has
 // rested there long enough, or the one with the keyboard focus from the

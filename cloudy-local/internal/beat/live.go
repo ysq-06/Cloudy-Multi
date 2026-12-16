@@ -283,9 +283,13 @@ func (l *Live) look() {
 		// Near the tempo held: moved towards, smoothly.
 		l.per += 0.3 * (per - l.per)
 		l.clarity = clarity
-	case near(per, 2*l.per) || near(per, l.per/2) || near(per, 1.5*l.per) || near(per, l.per/1.5):
-		// Its half, its double: most often the same music read
-		// another way, so taken only once heard for a while.
+	case near(per, 2*l.per) || near(per, l.per/2) || near(per, 1.5*l.per) || near(per, l.per/1.5) ||
+		near(per, 0.75*l.per) || near(per, l.per/0.75):
+		// Its half, its double, or three or four of it in the time of
+		// four or three, as a dotted figure across the beat is heard:
+		// most often the same music read another way, so taken only
+		// once heard for a while. Four thirds taken at the second look
+		// had 89 read as 118 for half a song (#573).
 		l.clarity = clarity
 		if l.again >= related {
 			l.take(per, clarity, strength)

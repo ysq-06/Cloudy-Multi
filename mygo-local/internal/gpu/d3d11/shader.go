@@ -28,7 +28,11 @@ var effectSource string
 // (effectps). Effects compile it ahead of time with CompileEffect.
 func EffectSource(src string) string {
 	head, tail, _ := strings.Cut(effectSource, "\n// effect\n")
-	return "#define EFFECT\n" + shaderSource + "\n" + head + "\n" + src + "\n" + tail
+	s := "#define EFFECT\n" + shaderSource + "\n" + head + "\n" + src + "\n" + tail
+	if legacyEffects() {
+		return legacyEffectSource(s)
+	}
+	return s
 }
 
 // CompileEffect compiles the pixel shader of an effect whose shader is

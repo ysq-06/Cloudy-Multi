@@ -24,8 +24,9 @@ import (
 )
 
 // The app's icon as it runs (2026-12-09): the gradient C of the release,
-// the same C in flat colours, or a picture of the listener's own, each in
-// a light and a dark colouring that follow the app's theme. It goes on the
+// the same C in flat colours, the Siamese cat that was the icon before the
+// C (2026-12-13), or a picture of the listener's own; the C in a light and
+// a dark colouring that follow the app's theme. It goes on the
 // taskbar (the window's icon) and the Dock while the app runs, in the
 // about card and in the start; on Windows also on the shortcuts to the
 // app, whose icon the taskbar shows over the window's (app_icon_windows.go).
@@ -41,6 +42,7 @@ var brandIcons embed.FS
 var iconLooks = []struct{ id, label string }{
 	{"", "渐变"},
 	{"solid", "纯色"},
+	{"cat", "暹罗猫"},
 	{"custom", "自定义"},
 }
 
@@ -48,16 +50,17 @@ var iconLooks = []struct{ id, label string }{
 var testBuild = sync.OnceValue(func() bool { return mygo.App.Name() != "Cloudy" })
 
 // brandFile is the embedded icon of a look, light or dark; on the
-// taskbar, a test build's gradient is the warm one.
+// taskbar, a test build's gradient is the warm one. The cat is one
+// picture in either theme.
 func brandFile(look string, dark, taskbar bool) string {
 	name := "gradient"
 	switch {
-	case look == "solid":
-		name = "solid"
+	case look == "solid" || look == "cat":
+		name = look
 	case taskbar && testBuild():
 		name = "test"
 	}
-	if dark {
+	if dark && look != "cat" {
 		name += "-dark"
 	}
 	return "brand/icon-" + name + ".png"

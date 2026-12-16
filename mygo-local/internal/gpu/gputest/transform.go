@@ -61,6 +61,37 @@ func AxisClipScene() *scene.Scene {
 	return s
 }
 
+// TurnedClipScene is content under hard clips turned and scaled, as a
+// panel's cut that moves with it, within a straight one (renderers that
+// cut them in the shader, gpu.Builder.TurnedClips): fills and a border
+// crossing their edges, transformed and not, a clip that only scales and a
+// rounded one.
+func TurnedClipScene() *scene.Scene {
+	s := &scene.Scene{Width: 220, Height: 170, Clear: scene.Color{R: 246, G: 247, B: 249, A: 255}}
+	turn := scene.Translation(110, 85).Mul(scene.Rotation(-23)).Mul(scene.Scaling(1.15, 0.9))
+	scale := scene.Translation(12.5, 104.25).Mul(scene.Scaling(0.75, 0.6))
+	red, blue := scene.Color{R: 220, G: 40, B: 40, A: 255}, scene.Color{R: 40, G: 60, B: 220, A: 255}
+	green := scene.Color{R: 30, G: 160, B: 90, A: 200}
+	s.Ops = []scene.Op{
+		{Kind: scene.OpPushClip, Rect: scene.Rect{X: 6, Y: 4, W: 200, H: 150}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 20, Y: 20, W: 180, H: 120}, Radii: scene.Uniform(16), Color: blue},
+		{Kind: scene.OpPushClip, Rect: scene.Rect{X: -70, Y: -26, W: 140, H: 52}, Transform: turn},
+		{Kind: scene.OpFill, Rect: scene.Rect{W: 220, H: 170}, Color: red},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: -40, Y: -40, W: 60, H: 80}, Radii: scene.Uniform(10), Color: green, Transform: turn,
+			Border: [4]float32{3, 3, 3, 3}, BorderColor: blue},
+		{Kind: scene.OpPopClip},
+		{Kind: scene.OpPushClip, Rect: scene.Rect{W: 120, H: 70}, Transform: scale},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 40, Y: 90, W: 160, H: 60}, Color: green},
+		{Kind: scene.OpPopClip},
+		{Kind: scene.OpPushClip, Rect: scene.Rect{X: -30, Y: -14, W: 60, H: 28}, Radii: scene.Uniform(14),
+			Transform: scene.Translation(160, 128).Mul(scene.Rotation(17)).Mul(scene.Scaling(1.3, 1.1))},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 120, Y: 100, W: 90, H: 60}, Color: red},
+		{Kind: scene.OpPopClip},
+		{Kind: scene.OpPopClip},
+	}
+	return s
+}
+
 // TranslatedScenes are the reference scene moved by translations, by
 // whole pixels and between them (not by halves: the centers of pixels
 // would fall on the seam of a conic gradient, which renderers round

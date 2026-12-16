@@ -20,7 +20,7 @@ func TestExclusiveLive(t *testing.T) {
 	defer SetExclusive(false)
 	defer SetRate(0)
 	SetExclusive(true)
-	quiet := NewSound(sampleRate, 2, make([]float32, 2*sampleRate*3)).NewPlayer()
+	quiet := NewSound(sampleRate, 2, make([]float32, 2*sampleRate*10)).NewPlayer()
 	defer quiet.Close()
 	for _, rate := range []int{44100, 96000, 48000} {
 		SetRate(rate)
@@ -37,6 +37,9 @@ func TestExclusiveLive(t *testing.T) {
 		if f.Rate != rate {
 			t.Logf("the device took %d Hz for %d", f.Rate, rate)
 		}
+		if g, ok := holdFormat(f, 1500*time.Millisecond); !ok {
+			t.Fatalf("the output did not stay open at %+v: open=%v %+v, %v", f, ok, g, Err())
+		}
 	}
 	SetExclusive(false)
 	f, ok := waitFormat(func(f Format) bool { return !f.Exclusive && f.Shared == nil })
@@ -44,6 +47,17 @@ func TestExclusiveLive(t *testing.T) {
 	if !ok || f.Exclusive {
 		t.Errorf("not shared again: %+v", f)
 	}
+}
+
+// holdFormat reports whether the output stays open in f for d, and the
+// format it left it for if not.
+func holdFormat(f Format, d time.Duration) (Format, bool) {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if g, ok := OutputFormat(); !ok || g != f {
+			return g, false
+		}
+	}
+	return f, true
 }
 
 // waitFormat waits up to two seconds for the output to open in a format

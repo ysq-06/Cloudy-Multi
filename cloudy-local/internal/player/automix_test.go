@@ -42,7 +42,7 @@ func TestMatchTempo(t *testing.T) {
 		{120, 120.1, tempoLocked, false},
 		{120, 60, tempoLocked, false}, // half time is the same tempo
 		{120, 125, tempoNear, true},
-		{120, 132, tempoStretchable, true},
+		{120, 132, tempoDrifting, false},
 		{120, 145, tempoDrifting, false},
 		{120, 160, tempoFar, false},
 		{0, 120, tempoUnknown, false},
@@ -125,6 +125,27 @@ func TestChooseStyle(t *testing.T) {
 	far := songStart{lead: sec, level: -10, edge: edge{bpm: 160, confidence: 0.8, key: -1}}
 	if got := chooseStyle(hotEnd, far, true); got.style != beatCut {
 		t.Errorf("tempos 33%% apart: %v", got.style)
+	}
+	// Unless the song is already fading out on its own into a start well
+	// under it: its fade runs over the next one's start, not stopped short.
+	fadingEnd := hotEnd
+	fadingEnd.slope = fadeOutSlope - 0.1
+	soft := far
+	soft.level = fadingEnd.level - softerStartDB - 1
+	if got := chooseStyle(fadingEnd, soft, true); got.style != plainBlend {
+		t.Errorf("fading out into a soft start, tempos 33%% apart: %v (%s)", got.style, got.why)
+	}
+	// Into a start nearly as loud, the two beats would fight: cut.
+	loud := far
+	loud.level = fadingEnd.level - softerStartDB + 2
+	if got := chooseStyle(fadingEnd, loud, true); got.style != beatCut {
+		t.Errorf("fading out into a loud start, tempos 33%% apart: %v (%s)", got.style, got.why)
+	}
+	// A next song at full level is still cut into.
+	hotFar := soft
+	hotFar.hot = true
+	if got := chooseStyle(fadingEnd, hotFar, true); got.style != beatCut {
+		t.Errorf("fading out into a hot start: %v (%s)", got.style, got.why)
 	}
 	// Keys that clash are given less time, never under the floor.
 	clash := songStart{lead: sec, level: -20, edge: edge{key: 1, major: true, keyConf: 1}}

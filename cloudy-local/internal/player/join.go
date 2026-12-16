@@ -196,18 +196,19 @@ func (t *bandTone) run(buf []float32, frame int64) {
 }
 
 const (
-	// How much of each repeat of a throw survives into the next: four or
-	// five heard, then gone.
-	throwFeedback = 0.45
+	// How much of each repeat of a throw survives into the next: three or
+	// four heard, then gone. Louder, a song cut on a beat came back after
+	// it as a "shh, shh, shh" of its last moment (#585).
+	throwFeedback = 0.35
 	// How much of the song is fed in, at most.
-	throwSend = 0.6
+	throwSend = 0.45
 	// How long the send takes to open, up to the moment the song is taken
 	// away, and to shut after.
 	throwOpen  = 150 * time.Millisecond
 	throwShut  = 30 * time.Millisecond
 	throwDelay = 250 * time.Millisecond // without a tempo: an eighth at 120
-	// How many repeats a throw rings for: 0.45⁹ is under -60 dB.
-	throwRepeats = 9
+	// How many repeats a throw rings for: 0.35⁷ is under -60 dB.
+	throwRepeats = 7
 )
 
 // throwRepeat is how long apart a throw's repeats are, for a song beat

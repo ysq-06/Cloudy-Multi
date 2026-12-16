@@ -90,3 +90,47 @@ func TestWaveformRisesWithTheTrack(t *testing.T) {
 		t.Errorf("not rising: %.2f %.2f %.2f", w.v[2], w.v[100], w.v[WaveBuckets-2])
 	}
 }
+
+// A bass note counts as its own pitch class, not as the fifth above it
+// (#572): a C2 alone, and a C major progression whose bass carries the
+// harmonics a bass does, weigh C over G, at 44.1 kHz and at 48 kHz. Counted
+// from 190 Hz up, the C2 gave G twice C's weight.
+func TestPitchClassesHearTheBass(t *testing.T) {
+	const c, g = 0, 7
+	hz := func(midi float64) float64 { return 440 * math.Pow(2, (midi-69)/12) }
+	for _, rate := range []int{44100, 48000} {
+		// Two seconds of each chord, the bass with its octave and third
+		// harmonic, the chord two octaves above it.
+		prog := [][4]float64{{36, 60, 64, 67}, {41, 65, 69, 72}, {43, 67, 71, 74}, {36, 60, 64, 67}}
+		for name, bassOnly := range map[string]bool{"C2 alone": true, "I IV V I": false} {
+			an := newAnalyzer(rate)
+			for _, chord := range prog {
+				if bassOnly {
+					chord = [4]float64{36}
+				}
+				n := 2 * rate
+				x := make([]float32, n)
+				for i := range x {
+					at := float64(i) / float64(rate)
+					f := hz(chord[0])
+					v := math.Sin(2*math.Pi*f*at) + 0.5*math.Sin(4*math.Pi*f*at) + 0.45*math.Sin(6*math.Pi*f*at)
+					if bassOnly {
+						v = math.Sin(2 * math.Pi * f * at)
+					}
+					for _, m := range chord[1:] {
+						if m > 0 {
+							v += 0.25 * math.Sin(2*math.Pi*hz(m)*at)
+						}
+					}
+					x[i] = float32(0.2 * v)
+				}
+				for i := 0; i+fftSize <= n; i += fftSize {
+					an.pitch(x[i:i+fftSize], x[i:i+fftSize])
+				}
+			}
+			if an.chroma[c] <= an.chroma[g] {
+				t.Errorf("%d Hz, %s: C %.2f, G %.2f", rate, name, an.chroma[c]/float64(an.keyN), an.chroma[g]/float64(an.keyN))
+			}
+		}
+	}
+}

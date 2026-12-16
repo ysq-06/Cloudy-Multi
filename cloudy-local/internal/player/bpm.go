@@ -167,8 +167,14 @@ const (
 	fastNeed, fastFor, fastSure    = 10, 2.5, 0.40
 	slowNeed, slowFor, slowSure    = 36, 9.0, 0.45
 	otherNeed, otherFor, otherSure = 24, 6.0, 0.50
+	// sameNeed and sameFor are how many readings near the tempo shown, over
+	// how many seconds, move it to their middle: the follower's first reading
+	// is often a little off, and the number has to follow it to where it
+	// settles.
+	sameNeed, sameFor = 8, 2.0
 	// slowQuiet is how long the pulse shown has to go unheard before a slower
-	// reading may take it: a break in the phrase is not a change of tempo.
+	// reading, or one twice as fast, may take it: a break in the phrase is not
+	// a change of tempo.
 	slowQuiet = 6.0
 )
 
@@ -184,10 +190,11 @@ type voteSample struct {
 // look to the next, and answers at half or two thirds of the real tempo where
 // the drums thin out or the onsets fit both: one reading says little. So a
 // class of reading has to fill a share of the last twelve seconds of them
-// before the tempo shown moves, and the class of the pulse heard slower has to
-// wait longer still, and only while the pulse shown has gone quiet — the sound
-// alone cannot say which metrical level is the beat, so moving up is quick and
-// moving down is slow.
+// before the tempo shown moves. A beat and a half is taken quickly, as a
+// listener would tap it. Twice the tempo and the slower readings wait longer,
+// and only while the pulse shown has gone quiet: the sound alone cannot say
+// which of a tempo and its double is the beat, and a follower that hears both
+// in turn had the number jump between them every few seconds (#573).
 type tempoVote struct {
 	shown     float64
 	sampledAt float64
@@ -211,7 +218,7 @@ func (v *tempoVote) step(at, bpm, conf float64) {
 		v.shown = bpm
 		return
 	}
-	var same, fast, slow, other []voteSample
+	var same, fast, double, slow, other []voteSample
 	for _, s := range v.samples {
 		if s.conf < voteSure {
 			continue
@@ -219,21 +226,31 @@ func (v *tempoVote) step(at, bpm, conf float64) {
 		switch r := s.bpm / v.shown; {
 		case nearRatio(r, 1):
 			same = append(same, s)
-		case nearRatio(r, 1.5), nearRatio(r, 2):
+		case nearRatio(r, 1.5):
 			fast = append(fast, s)
+		case nearRatio(r, 2):
+			double = append(double, s)
 		case nearRatio(r, 0.5), nearRatio(r, 2.0/3), nearRatio(r, 0.75), nearRatio(r, 0.8):
 			slow = append(slow, s)
 		default:
 			other = append(other, s)
 		}
 	}
+	quiet := at-lastAt(same) > slowQuiet
 	switch {
 	case held(fast, fastNeed, fastFor, fastSure):
 		v.shown = medianOf(fast)
 	case held(other, otherNeed, otherFor, otherSure):
 		v.shown = medianOf(other)
-	case held(slow, slowNeed, slowFor, slowSure) && at-lastAt(same) > slowQuiet:
+	case held(double, slowNeed, slowFor, slowSure) && quiet:
+		v.shown = medianOf(double)
+	case held(slow, slowNeed, slowFor, slowSure) && quiet:
 		v.shown = medianOf(slow)
+	case held(same, sameNeed, sameFor, voteSure):
+		// The same tempo, heard more exactly: the number used to keep the
+		// first reading it took, 142 where the follower had long settled at
+		// 144 (#573).
+		v.shown = medianOf(same)
 	}
 }
 

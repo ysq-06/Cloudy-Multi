@@ -536,6 +536,36 @@ func TestRepaintPartsWhole(t *testing.T) {
 	}
 }
 
+// A drawing in a layer that moves keeps painting beside one painted in
+// parts: the frames that only paint painted the part alone, and the
+// layer, a lyric's glow over its line sung, stood where it was until the
+// view was built again (Cloudy, 2026-12-12).
+func TestRepaintPartsBesideLayer(t *testing.T) {
+	part, layer := 0, 0
+	tt := newRepaintTester(func(c *context) {
+		coreBox(c).Size(100, 20).Draw(func(p *Painter, r Rect) {
+			part++
+			p.AnimationFrameRate(60)
+		})
+		coreBox(c).Size(100, 20).Blur(2).Children(func() {
+			coreBox(c).Size(50, 10).Draw(func(p *Painter, r Rect) {
+				layer++
+				p.AnimationFrameRate(60)
+			})
+		})
+	})
+	builds, p, l := tt.builds, part, layer
+	for range 10 {
+		tt.frame(17 * time.Millisecond)
+	}
+	if tt.builds != builds {
+		t.Fatalf("the view was built %d times", tt.builds-builds)
+	}
+	if part-p != 10 || layer-l != 10 {
+		t.Errorf("in 10 frames the part painted %d times, the layer %d", part-p, layer-l)
+	}
+}
+
 // TestRepaintPartsAfterAtlasMoved checks that a window paints itself whole
 // when another window made room in the glyph atlases they share: its text
 // painted in parts kept the places its glyphs had before, which then held

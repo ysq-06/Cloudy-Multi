@@ -31,8 +31,10 @@ type Toast struct {
 	Type string
 	// Timeout is how long the toast shows: 4 seconds when zero, until it
 	// is closed when negative. The time stops while the pointer rests on
-	// the toasts, the keyboard focus is in them, or the window is in the
-	// background.
+	// the toasts or the keyboard focus is in them; and while the window
+	// is in the background, for a toast that has not shown in front yet
+	// or has an Action: one that said what the user just did goes, as
+	// they switch away.
 	Timeout time.Duration
 	// Action labels a button that runs OnAction, as Undo after deleting,
 	// and closes the toast.
@@ -57,12 +59,14 @@ func (t *Toast) life() time.Duration {
 }
 
 // toast is a toast the window holds, under key: it showed for spent,
-// and since at while the time of the toasts runs.
+// and since at while its time runs, which stops while paused. front
+// tells that it showed while the window was in front.
 type toast struct {
 	Toast
-	key   uint64
-	spent time.Duration
-	at    time.Time
+	key           uint64
+	spent         time.Duration
+	at            time.Time
+	paused, front bool
 }
 
 // Toast shows message near the bottom of the window for a few seconds, as
@@ -154,26 +158,35 @@ func (rt *engine) toastIndex(id string) int {
 
 // toastAge returns how long ts has shown.
 func (rt *engine) toastAge(ts *toast, now time.Time) time.Duration {
-	if rt.toastsPaused {
+	if ts.paused {
 		return ts.spent
 	}
 	return ts.spent + now.Sub(ts.at)
 }
 
-// pauseToasts stops the time of the toasts, or lets it run again.
-func (rt *engine) pauseToasts(paused bool, now time.Time) {
-	if paused == rt.toastsPaused {
-		return
-	}
+// pauseToasts stops the time of the toasts, or lets it run again: of all
+// of them while held, as the pointer rests on them; of those that have
+// not shown in front yet, or have an Action, while the window is in the
+// background. Someone switching away right after a toast told them what
+// they did has read it, and finds it gone as they come back, while what
+// came in the meantime, or asks them to act, waits for them.
+func (rt *engine) pauseToasts(held, background bool, now time.Time) {
 	for i := range rt.toasts {
 		ts := &rt.toasts[i]
+		if !background {
+			ts.front = true
+		}
+		paused := held || background && (!ts.front || ts.Action != "")
+		if paused == ts.paused {
+			continue
+		}
 		if paused {
 			ts.spent += now.Sub(ts.at)
 		} else {
 			ts.at = now
 		}
+		ts.paused = paused
 	}
-	rt.toastsPaused = paused
 }
 
 // ToastViewportBase builds the window's toasts without a look, in place of
@@ -233,7 +246,6 @@ func toastViewport(c *context, keep bool, fn func(viewport *node, toasts []Toast
 		fn()
 	}
 	if len(rt.toasts) == 0 {
-		rt.toastsPaused = false
 		if !keep {
 			return nil
 		}
@@ -251,23 +263,21 @@ func toastViewport(c *context, keep bool, fn func(viewport *node, toasts []Toast
 		// there, and stop the toasts' time as if the pointer rested on
 		// them, until the pointer moved.
 		viewport = coreColumn(c).Key(toastViewportKey).Absolute().Left(0).Top(0).Right(0).Bottom(0).Justify(End).PassThrough()
-		rt.pauseToasts(viewport.Hovered() || viewport.FocusWithin() || !rt.windowFocus(), now)
+		rt.pauseToasts(viewport.Hovered() || viewport.FocusWithin(), !rt.windowFocus(), now)
 		viewport.Children(func() { fn(viewport, list) })
 	})
 	// A frame closes the toast whose time is over next.
-	if !rt.toastsPaused {
-		var next time.Duration
-		for i := range rt.toasts {
-			ts := &rt.toasts[i]
-			if life := ts.life(); life > 0 {
-				if left := life - rt.toastAge(ts, now); next == 0 || left < next {
-					next = left
-				}
+	var next time.Duration
+	for i := range rt.toasts {
+		ts := &rt.toasts[i]
+		if life := ts.life(); life > 0 && !ts.paused {
+			if left := life - rt.toastAge(ts, now); next == 0 || left < next {
+				next = left
 			}
 		}
-		if next > 0 {
-			c.After(next)
-		}
+	}
+	if next > 0 {
+		c.After(next)
 	}
 	return viewport
 }
@@ -282,6 +292,7 @@ type toastParts struct {
 	c         *context
 	id        string
 	age, left time.Duration
+	paused    bool
 }
 
 // ToastBase creates the toast t without a look, in the viewport of
@@ -292,7 +303,7 @@ func coreToastBase(c *context, t Toast) toastParts {
 	var key any = t.ID
 	if i := rt.toastIndex(t.ID); i >= 0 {
 		ts := &rt.toasts[i]
-		key, p.age = ts.key, rt.toastAge(ts, c.now)
+		key, p.age, p.paused = ts.key, rt.toastAge(ts, c.now), ts.paused
 		if life := ts.life(); life > 0 {
 			p.left = life - p.age
 		}
@@ -354,7 +365,7 @@ func (rt *engine) buildToasts(c *context) {
 			const fade = 200 * time.Millisecond
 			opacity := float32(1)
 			switch {
-			case rt.toastsPaused:
+			case p.paused:
 			case p.age < fade:
 				opacity = float32(p.age) / float32(fade)
 				c.AnimationFrame()

@@ -24,6 +24,15 @@ MCP 服务器 `cloudy-dev-mcp.exe` 连到这个套接字，把下面这些工具
 - `{"action":"start","source":"worktree"}`：Cloudy 没在运行时，按配置的工作树构建一份，用你的数据和登录启动。版本号会比工作树高一个补丁号并带 `-dev`，所以不会弹更新。
 - `{"action":"start","profile":"isolated"}`：按工作树构建一份隔离的、未登录的 Cloudy，和你的 Cloudy 同时运行，MCP 退出时一起退出。之后工具不会再自动改连你的 Cloudy，测试动作不会落到你的账号上。它默认藏在托盘里（托盘图标照常显示）并且静音，加 `"visible":true` 显示窗口，加 `"audible":true` 出声。
 
+## 喜欢和播放模式
+
+`app_state` 返回当前曲目的 `can_like`（能否操作）、`liked`（是否喜欢）和播放器的 `play_mode`。以下请求都发给 `app_action`，窗口最小化或隐藏到托盘时也能用。
+
+- `{"action":"set_liked","id":12345678,"enabled":true}` 将当前曲目标为喜欢，传 `false` 取消喜欢。请将 `app_state.track.id` 从字符串转成整数传给 `id`。切歌后 ID 不符会拒绝请求。未登录、没有当前曲目或本地文件未匹配到网易云曲目时，`can_like` 为 `false`。
+- `{"action":"set_play_mode","args":{"mode":"shuffle"}}` 设置播放模式，支持 `order`（顺序播放）、`loop`（列表循环）、`one`（单曲循环）和 `shuffle`（随机播放）。
+
+重复设置同一值不会反转状态。喜欢操作会修改已登录的网易云账号。客户端立即更新红心，网易云拒绝时会恢复原状，面板可通过 `app_state` 刷新显示。
+
 ## 静默操作
 
 - 输入不动你的鼠标和键盘，窗口藏在托盘里或最小化时也能读、能点、能截图。

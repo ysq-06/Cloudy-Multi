@@ -13,7 +13,8 @@ var (
 	// ErrDeviceInUse: another app has the device to itself.
 	ErrDeviceInUse = errors.New("audio: another app has the output to itself")
 	// ErrExclusiveNotAllowed: the device's settings do not let apps have
-	// it to themselves (on Windows, its Advanced properties).
+	// it to themselves (on Windows, its Advanced properties; on macOS, the
+	// device takes no hog mode).
 	ErrExclusiveNotAllowed = errors.New("audio: the output does not let apps have it to themselves")
 	// ErrNoExclusiveFormat: the device takes no format the output plays,
 	// as a Bluetooth one, which plays shared only.
@@ -58,14 +59,16 @@ var (
 )
 
 // SetExclusive asks for the output to have its device to itself: on
-// Windows, WASAPI's exclusive mode. Nothing else plays through the device
-// while it does, and the system's volume for the app has no effect; the
-// output plays at the rate SetRate asks for, in a format the device takes,
-// with nothing between the mixer and the device: a player at that rate,
-// at volume 1 and speed 1, reaches it sample for sample. Where it cannot
-// have the device, or elsewhere than Windows, the output plays shared, as
-// without, and OutputFormat says why. It is off by default. An output
-// already open opens again, which drops what it held.
+// Windows, WASAPI's exclusive mode; on macOS, the default output's hog
+// mode, at the most bits the device takes, set back as it was when the
+// output gives it up. Nothing else plays through the device while it does,
+// and the system's volume for the app has no effect; the output plays at
+// the rate SetRate asks for, in a format the device takes, with nothing
+// between the mixer and the device: a player at that rate, at volume 1 and
+// speed 1, reaches it sample for sample. Where it cannot have the device,
+// or elsewhere than Windows and macOS, the output plays shared, as without,
+// and OutputFormat says why. It is off by default. An output already open
+// opens again, which drops what it held.
 func SetExclusive(on bool) {
 	formatMu.Lock()
 	changed := exclusive != on

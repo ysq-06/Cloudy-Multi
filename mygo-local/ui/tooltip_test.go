@@ -259,3 +259,51 @@ func TestTooltipComesIn(t *testing.T) {
 		t.Error("the next tip came in, rather than show at once as it took over")
 	}
 }
+
+// Switching to another window takes the tip away, and the one about to
+// show, with the pointer still on its element (#548 of Cloudy): it shows
+// again once the pointer leaves the element and comes back.
+func TestTooltipWindowBlur(t *testing.T) {
+	builds := 0
+	tt, now := clockTester(func(c *context) {
+		builds++
+		coreColumn(c).Padding(80, 40).Gap(20).Children(func() {
+			coreButton(c, "Save").Label("save").Tooltip("Saves the file")
+			coreButton(c, "Open").Label("open").Tooltip("Opens a file")
+		})
+	}, 400, 300)
+	tick := ticker(tt, now)
+	s, _ := tt.Find("save")
+	tt.Move(s.X+s.W/2, s.Y+s.H/2)
+	tick(time.Second)
+	if !tt.HasText("Saves the file") {
+		t.Fatal("no tip once the pointer rested")
+	}
+	before := builds
+	tt.SetFocused(false)
+	if builds == before && !tt.FramePending() {
+		t.Error("no frame asked as the window lost the focus with a tip showing")
+	}
+	tick(time.Second)
+	if tt.HasText("Saves the file") {
+		t.Error("the tip still shows after the window lost the focus")
+	}
+	// Leaving and coming back brings it, focused or not.
+	tt.Move(390, 290)
+	tick(time.Second)
+	tt.Move(s.X+s.W/2, s.Y+s.H/2)
+	tick(time.Second)
+	if !tt.HasText("Saves the file") {
+		t.Error("no tip as the pointer comes back to the element")
+	}
+	tt.SetFocused(true)
+	// A tip about to show does not show once the window lost the focus.
+	o, _ := tt.Find("open")
+	tt.Move(o.X+o.W/2, o.Y+o.H/2)
+	tick(300 * time.Millisecond)
+	tt.SetFocused(false)
+	tick(time.Second)
+	if tt.HasText("Opens a file") {
+		t.Error("a tip showed after the window lost the focus")
+	}
+}

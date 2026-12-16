@@ -28,6 +28,16 @@ const (
 	Spread = 0.9
 )
 
+// supportAt are the numbers of beats on at which a spacing's lining up
+// counts towards it, supportMost the furthest of them, and supportWeight
+// how much each counts against the lining up a beat on.
+var supportAt = []int{2, 3, 4, 8}
+
+const (
+	supportMost   = 8
+	supportWeight = 0.6
+)
+
 // level is the onset strength at each column: how far the rise there
 // stands above the rises around it, so a loud passage does not read as
 // one long onset, measured against how much the rises vary, so the
@@ -60,7 +70,8 @@ func level(rise []float32, win int) []float32 {
 }
 
 // period is how many columns a beat lasts, found by how well the onsets
-// line up with themselves that far apart, leaning towards [Centre].
+// line up with themselves that far apart and at whole numbers of beats
+// further, leaning towards [Centre].
 //
 // It also reports how far that lining up stands above the lining up at
 // every other spacing, from 0 for sound that repeats no more at one
@@ -78,19 +89,42 @@ func period(f []float32, fps, minBPM, maxBPM float64) (per, clarity float64, ok 
 	// out line up no better than ones a whole beat out, which is how a
 	// tempo comes back halved.
 	soft := spread(f)
-	score := make([]float64, hi+2)
-	// alike is the lining up itself, without the lean, which is what
-	// says whether there is a beat there at all.
-	alike := make([]float64, hi+2)
-	best, at := 0.0, 0
-	for lag := lo; lag <= hi; lag++ {
+	// alike is the lining up itself at each spacing, to the furthest a
+	// multiple of a beat is looked at: as far as three quarters of what
+	// was heard, so that the spacings furthest out still line up enough
+	// onsets to mean something.
+	far := min(supportMost*hi+supportMost, len(soft)*3/4)
+	alike := make([]float64, max(far, hi)+2)
+	for lag := lo; lag <= max(far, hi); lag++ {
 		var sum float64
 		for i := 0; i+lag < len(soft); i++ {
 			sum += float64(soft[i]) * float64(soft[i+lag])
 		}
 		alike[lag] = sum / float64(len(soft)-lag)
+	}
+	// near is the best lining up within w columns of spacing c: a
+	// multiple of a beat's length lands between columns as the beat does.
+	near := func(c, w int) float64 {
+		var m float64
+		for d := max(c-w, lo); d <= min(c+w, far); d++ {
+			m = max(m, alike[d])
+		}
+		return m
+	}
+	// A beat lines up again two, three, four and eight beats on; a figure
+	// across the beat, three of it in the time of four beats or two in the
+	// time of three, lines up at some of those and not the others. Reading
+	// the lining up there too keeps the figure from being taken for the
+	// beat, as dotted rhythms had 89 read as 118 and 124 as 165 (#573).
+	score := make([]float64, hi+2)
+	best, at := 0.0, 0
+	for lag := lo; lag <= hi; lag++ {
+		var support float64
+		for _, m := range supportAt {
+			support += near(m*lag, m/2)
+		}
 		lean := math.Exp(-0.5 * math.Pow(math.Log2(60*fps/float64(lag)/Centre)/Spread, 2))
-		score[lag] = alike[lag] * lean
+		score[lag] = (alike[lag] + supportWeight*support) * lean
 		if score[lag] > best {
 			best, at = score[lag], lag
 		}

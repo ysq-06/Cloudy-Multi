@@ -275,6 +275,14 @@ type Builder struct {
 	GeneralFill, NoClipSkip bool
 	// ClipSkip enables the clip-coverage flag understood by the Metal shader.
 	ClipSkip bool
+	// TurnedClips has the shader cut a turned or scaled rectangle with
+	// corners all the same, the innermost clip in only straight ones
+	// without corners, itself (Transform1.w 4): Clip and ClipRadii.xy map
+	// the frame to the rectangle's own points over half its height, about
+	// its middle, ClipRadii.z is its width over its height and ClipRadii.w
+	// its corners' radius over half its height. A mask would be rasterized
+	// again each frame it moves, on the CPU, as big as it is.
+	TurnedClips bool
 	// NoJoin keeps the batches of each class apart, however small (see
 	// joinLast), for tests and measurements that compare the two.
 	NoJoin bool
@@ -394,6 +402,12 @@ type clip struct {
 	masked      bool
 	maskSlot    int
 	maskTexture uintptr
+	// square tells that the clip and those around it are rectangles
+	// without corners, none turned; turned, that it is a turned or
+	// scaled one in such, which the shader cuts as unit says
+	// (Builder.TurnedClips).
+	square, turned bool
+	unit           [2][4]float32
 }
 
 // pushed returns the clip that op (an OpPushClip) makes within top, without
@@ -407,6 +421,22 @@ func (b *Builder) pushed(top *clip, op *scene.Op, encloses bool) clip {
 		shape: scene.ClipShape{Rect: rect, Radii: op.Radii, Transform: transform, Continuous: op.Continuous}, maskSlot: -1}
 	c.moved = top.moved || transform.Set
 	c.masked = c.moved || encloses && (top.masked || c.radii != [4]float32{})
+	c.square = top.square && op.Radii == [4]float32{} && !transform.Set
+	r := op.Radii[0]
+	even := op.Radii == scene.Uniform(r) && (r == 0 || !op.Continuous)
+	if top.square && even && transform.Set && !transform.Perspective() && rect.W > 0 && rect.H > 0 {
+		if inv, ok := transform.Inverse(); ok {
+			// The frame's point to the rectangle's, about its middle, over
+			// half its height.
+			hw, hh := rect.W/2, rect.H/2
+			cx, cy := rect.X+hw, rect.Y+hh
+			c.turned = true
+			c.unit = [2][4]float32{
+				{inv.A / hh, inv.C / hh, inv.B / hh, inv.D / hh},
+				{(inv.X - cx) / hh, (inv.Y - cy) / hh, hw / hh, min(r, hw, hh) / hh},
+			}
+		}
+	}
 	if bounds.W > 0 && bounds.H > 0 {
 		c.scissor = Scissor{int32(math.Floor(float64(bounds.X))), int32(math.Floor(float64(bounds.Y))),
 			int32(math.Ceil(float64(bounds.X + bounds.W))), int32(math.Ceil(float64(bounds.Y + bounds.H)))}
@@ -440,7 +470,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	b.joinSmall = false
 	everything := scene.Rect{X: -1e6, Y: -1e6, W: 2e6, H: 2e6}
 	b.stack = append(b.stack[:0], clip{rect: everything, bounds: scene.Rect{W: float32(s.Width), H: float32(s.Height)},
-		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}})
+		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}, square: true})
 	b.planCull(s)
 	b.OpStart = b.OpStart[:0]
 	for i := range s.Ops {

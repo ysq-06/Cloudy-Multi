@@ -177,11 +177,10 @@ func renderExpansion(channels [][]float32, plan *expansion, rate float64) [][]fl
 			dst := out[c]
 			for i := range run {
 				phase := math.Mod(float64(i)*r.rate, sliceLen)
-				read := sliceAt + int(math.Floor(phase))
-				var s float32
-				if read >= 0 && read < len(src) {
-					s = src[read]
-				}
+				// Between samples, not on the one before: read on it, a
+				// slice played faster jitters by up to a sample, a hiss
+				// over cymbals (#585).
+				s := float32(cubicAt(src, float64(sliceAt)+phase))
 				toWrap := min(phase, sliceLen-phase) / r.rate
 				shape := min(1, toWrap/fade, float64(run-1-i)/fade)
 				dst[start+i] = s * float32(max(0, shape))
@@ -196,12 +195,23 @@ func renderExpansion(channels [][]float32, plan *expansion, rate float64) [][]fl
 			dst := out[c]
 			read := origin
 			for i := range run {
-				read -= 1 + (spinbackTopRate-1)*float64(i)/float64(run)
-				at := int(math.Floor(read))
-				var s float32
-				if at >= 0 && at < len(src) {
-					s = src[at]
+				w := 1 + (spinbackTopRate-1)*float64(i)/float64(run)
+				read -= w
+				// The spin passes over up to 2.6 samples of the source each
+				// one it plays: what is too high to play that fast is taken
+				// out first, rather than folding back down as a whistle
+				// (#585), each sample weighed by a triangle twice the step
+				// wide around where it reads. At a step of 1, the sample.
+				var sum, weights float64
+				for k := int(math.Floor(read - w)); k <= int(math.Ceil(read+w)); k++ {
+					if wt := 1 - math.Abs(float64(k)-read)/w; wt > 0 {
+						weights += wt
+						if k >= 0 && k < len(src) {
+							sum += wt * float64(src[k])
+						}
+					}
 				}
+				s := float32(sum / weights)
 				gain := 1.0
 				if left := run - 1 - i; left < decay {
 					gain = float64(left) / float64(decay)
@@ -211,6 +221,21 @@ func renderExpansion(channels [][]float32, plan *expansion, rate float64) [][]fl
 		}
 	}
 	return out
+}
+
+// cubicAt is src at x, between samples on the curve through the four
+// around it (Catmull-Rom); 0 outside it.
+func cubicAt(src []float32, x float64) float64 {
+	k := int(math.Floor(x))
+	f := x - float64(k)
+	at := func(i int) float64 {
+		if i < 0 || i >= len(src) {
+			return 0
+		}
+		return float64(src[i])
+	}
+	a, b, c, d := at(k-1), at(k), at(k+1), at(k+2)
+	return b + 0.5*f*(c-a+f*(2*a-5*b+4*c-d+f*(3*(b-c)+d-a)))
 }
 
 // A buildUp is a build-up planned and rendered for a stem plan: what plays

@@ -297,15 +297,14 @@ type engine struct {
 	// change of it draws a frame.
 	windowFocused, focusRead bool
 	// toasts are the toasts the window holds, oldest first, and
-	// toastList those showing, as ToastViewportBase gives them; their time
-	// stops while toastsPaused. A viewport of them was built in the pass
+	// toastList those showing, as ToastViewportBase gives them. A
+	// viewport of them was built in the pass
 	// toastPass of the frame toastFrame.
-	toasts       []toast
-	nextToast    uint64
-	toastList    []Toast
-	toastsPaused bool
-	toastFrame   uint64
-	toastPass    int
+	toasts     []toast
+	nextToast  uint64
+	toastList  []Toast
+	toastFrame uint64
+	toastPass  int
 	// mods are the modifiers of the last pointer event.
 	mods Modifiers
 
@@ -890,11 +889,15 @@ func (rt *engine) repaintFrame(w, h, scale float32) {
 	start := time.Now()
 	rt.c.now = rt.frameTime()
 	rt.text.BeginFrame()
+	// A drawing the last frame could not paint as a part, as one in a
+	// layer, has the window painted whole: cleared first, it painted the
+	// parts alone, and the layer stood still.
+	untracked := rt.untracked
 	rt.repainting, rt.repaintAt = false, time.Time{}
 	rt.repaintRate, rt.repaintFull, rt.untracked = 0, false, false
 	root := rt.c.root
 	rt.repose()
-	if !rt.repaintParts() {
+	if untracked || !rt.repaintParts() {
 		rt.paint(root, w, h, scale)
 	}
 	for try := 0; try < 2 && rt.text.Full(); try++ {

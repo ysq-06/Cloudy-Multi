@@ -83,3 +83,49 @@ func loudestSecond(x []float32, seconds int) int {
 	}
 	return best
 }
+
+// A seek into an MP3 whose bytes are in lands on the very sample decoding
+// it from the start does: what the smart transition measured of a song's
+// end, apart, then lines up with what plays (#584). Estimated from bytes,
+// it landed some 40 ms off.
+func TestMP3SeekIsExact(t *testing.T) {
+	for _, name := range []string{"seek.mp3", "vbr.mp3"} {
+		b, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := openMP3Stream(downloaded(b), 8000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := readAll(t, s)
+		for _, at := range []int64{1, 1000, 4*1152 + 7, 44100, 3*44100 + 333, 6*44100 + 1151} {
+			if 2*at >= int64(len(all)) {
+				continue
+			}
+			if err := s.SetPosition(at); err != nil {
+				t.Fatal(err)
+			}
+			var got []float32
+			buf := make([]float32, 2*512)
+			for len(got) < 2*2048 {
+				n, err := s.Read(buf)
+				got = append(got, buf[:n]...)
+				if err != nil || n == 0 {
+					break
+				}
+			}
+			want := all[2*at:]
+			if len(got) < 2*2048 && len(want) > len(got) {
+				t.Errorf("%s, seek to %d: %d samples", name, at, len(got))
+			}
+			for i := range min(len(got), len(want)) {
+				if got[i] != want[i] {
+					t.Errorf("%s, seek to %d: sample %d is %v, want %v", name, at, i, got[i], want[i])
+					break
+				}
+			}
+		}
+		s.Close()
+	}
+}

@@ -115,3 +115,48 @@ func TestBuildForAndMix(t *testing.T) {
 		t.Error("the build sounds before it starts")
 	}
 }
+
+// Read between samples, a slice played faster follows the wave: read on
+// the sample before, a 2 kHz tone was up to a seventh off (#585).
+func TestCubicAtFollowsTheWave(t *testing.T) {
+	const rate, hz = 44100.0, 2000.0
+	src := make([]float32, 2000)
+	for i := range src {
+		src[i] = float32(math.Sin(2 * math.Pi * hz * float64(i) / rate))
+	}
+	worst := 0.0
+	for x := 10.0; x < 1900; x += 0.37 {
+		worst = math.Max(worst, math.Abs(cubicAt(src, x)-math.Sin(2*math.Pi*hz*x/rate)))
+	}
+	if worst > 2e-3 {
+		t.Errorf("off by up to %.4f", worst)
+	}
+}
+
+// The spin back passes over the source up to 2.6 times as fast as it
+// plays: a tone too high to play that fast goes, rather than folding back
+// down as a whistle (#585).
+func TestSpinbackDoesNotFold(t *testing.T) {
+	const rate, hz = 44100.0, 14000.0
+	p := planExpansion(1, 10, 2, 16, 4)
+	if p == nil || p.spinback <= 0 {
+		t.Fatal("no spin back")
+	}
+	src := make([]float32, int(11*rate))
+	for i := range src {
+		src[i] = float32(math.Sin(2 * math.Pi * hz * float64(i) / rate))
+	}
+	out := renderExpansion([][]float32{src}, p, rate)[0]
+	run := int(math.Round(p.spinback * rate))
+	from := len(out) - run
+	// From half way, at 1.8 times and up, to where it starts dying away.
+	var sum float64
+	n := 0
+	for i := from + run/2; i < from+int(float64(run)*(1-spinbackDecay)); i++ {
+		sum += float64(out[i]) * float64(out[i])
+		n++
+	}
+	if rms := math.Sqrt(sum / float64(n)); rms > 0.3*math.Sqrt(0.5) {
+		t.Errorf("a 14 kHz tone spun back at 1.8-2.0 times plays at %.2f of its level, want under 0.3", rms/math.Sqrt(0.5))
+	}
+}

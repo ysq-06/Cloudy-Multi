@@ -367,7 +367,7 @@ var (
 	gtkOverlayAddOverlay                func(o, w ptr)
 	gtkHeaderBarNew                     func() ptr
 	gtkHeaderBarSetShowCloseButton      func(b ptr, v bool)
-	gtkHeaderBarSetHasSubtitle          func(b ptr, v bool)
+	gtkHeaderBarSetCustomTitle          func(b ptr, title ptr)
 	gtkHeaderBarSetDecorationLayout     func(b ptr, layout *byte)
 	gtkWidgetSetHalign                  func(w ptr, align int32)
 	gtkWidgetSetValign                  func(w ptr, align int32)
@@ -798,7 +798,7 @@ func load() error {
 	mustBind(t, &gtkOverlayAddOverlay, "gtk_overlay_add_overlay")
 	mustBind(t, &gtkHeaderBarNew, "gtk_header_bar_new")
 	mustBind(t, &gtkHeaderBarSetShowCloseButton, "gtk_header_bar_set_show_close_button")
-	mustBind(t, &gtkHeaderBarSetHasSubtitle, "gtk_header_bar_set_has_subtitle")
+	mustBind(t, &gtkHeaderBarSetCustomTitle, "gtk_header_bar_set_custom_title")
 	mustBind(t, &gtkHeaderBarSetDecorationLayout, "gtk_header_bar_set_decoration_layout")
 	mustBind(t, &gtkWidgetSetHalign, "gtk_widget_set_halign")
 	mustBind(t, &gtkWidgetSetValign, "gtk_widget_set_valign")

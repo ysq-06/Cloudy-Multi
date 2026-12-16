@@ -194,7 +194,13 @@ func maskedScene(s *Shader) *scene.Scene {
 			disc[y*16+x] = byte(255 * max(0, min(1, 7.5-math.Sqrt(dx*dx+dy*dy))))
 		}
 	}
-	u, v, _ := atlas.Alloc(16, 16)
+	// The disc away from the atlas's edges, among other bitmaps' pixels,
+	// as a glyph lies beside an earlier shelf's left-over rows: none of
+	// them must show around it.
+	for i := range atlas.Pix {
+		atlas.Pix[i] = 255
+	}
+	u, v := 20, 20
 	atlas.Put(u, v, 16, 16, disc, 16)
 	sc := &scene.Scene{Width: 240, Height: 120, Clear: scene.Color{R: 240, G: 240, B: 240, A: 255}, MaskAtlas: atlas,
 		Text: scene.TextParams{GammaRatios: scene.GammaRatios(1.8), Contrast: 1}}

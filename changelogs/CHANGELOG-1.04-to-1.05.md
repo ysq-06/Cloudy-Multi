@@ -139,3 +139,12 @@
 3. **左侧边栏与播放页个性化升级（`REQ-075 ~ REQ-076`）**：
    - 个性化设置（[UiPreferences.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/theme/UiPreferences.kt)、[SettingsScreen.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/screens/SettingsScreen.kt)）支持侧边栏显隐/宽度/分组/底部入口定制，以及播放页与歌词偏好持久化（含新增「减弱流光动态效果」开关）。
    - 播放页（[NowPlayingSheet.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/components/NowPlayingSheet.kt)、[CloudyApp.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/CloudyApp.kt)）Android 13+ 接入 AGSL `RuntimeShader` 动态多色流光背景（低版本平滑降级到 `FluidBackdropCanvas`，开启「减弱流光」则静止展示降载）、封面弹簧缩放与阴影层次过渡、全屏歌词页沉浸控制栏隐显与快捷对齐切换按钮、保留防回弹进度条拖拽与 YRC 逐字辉光。
+
+---
+
+## 十四、合并上游 `nya-owo/cloudy` `v1.5.2`（`9ff7871 → 6533ed44`）与 `mygo`（`c02dadf9`）
+
+1. **上游核心与播放体验同步**（[mygo-local](file:///D:/Cloudy-Multi/cloudy-multi-repo/mygo-local)、[cloudy-local/internal/player](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/player)、[cloudy-local/internal/lyrics](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/lyrics)）：
+   - **`mygo-local` 升级到 `c02dadf9`** 并保留本地 D3D11 歌词字形白线修复（`sampleLocal` 重编译 `shaders.go`）：新增 AMD 显卡自动回退 1.4.6 液态玻璃着色器兼容（`MYGO_GLASS_LEGACY`）、失焦收起气泡提示、窗口级 Toast 后台自动收尾。
+   - **歌词与播放器**：合并同时间戳的双语 LRC 译文行（`#544`）；MP3 按已下载帧索引精确 seek（`#588`，保留 `REQ-056` 坏帧容错重同步 `resyncs`/`br`/`dr`）；分析页与智能过渡统一使用 Albrecht–Shanahan 调性模板及倍速 BPM 节拍对齐（`#574`、`#575`、`#579`、`#586`、`#587`、`#589`）。
+   - **桌面界面与自动化**：抽屉与页面底色跟随封面及主题色（`#465`）、小窗与隐藏时视图/封面内存释放（`#464`）、应用图标支持选回暹罗猫（`#567`）、MCP 新增喜欢状态/播放模式与按 ID 搜歌/播歌（`#557`、`#138`），并同步 `libcloudycore.so` 到 Android PE。

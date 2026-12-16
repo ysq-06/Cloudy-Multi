@@ -61,7 +61,9 @@ PSOut effectps(VSOut i) {
 		// A mask glyph a shader fills (scene.EffectOp.Glyphs), as ps
 		// draws one, its paint the shader's color.
 		float4 c = effect(i.pt.xy, e);
-		float glyphCov = i.transform0.w > 0.5 ? localCoverage(i.pt.xy, i.rect, float4(0, 0, 0, 0), 1, fr) : 1;
+		// Its quad reaches a pixel past the glyph, as an effect's does: the
+		// glyph's box cuts it, else the atlas's pixels around it show.
+		float glyphCov = localCoverage(i.pt.xy, i.rect, float4(0, 0, 0, 0), i.transform0.w, fr);
 		res = c * (textCoverage(sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r, unpremul(c), i.inner.x,
 								i.inner.y, i.radii) *
 				   glyphCov * clipCoverage(i) * i.params.w);

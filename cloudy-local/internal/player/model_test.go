@@ -248,3 +248,88 @@ func TestLineOnlyNearItsRun(t *testing.T) {
 		t.Fatalf("beat beyond the run moved to %v", got)
 	}
 }
+
+// The model's beats are as sure as they keep one tempo over the window: a
+// song slowing to its end, or beats heard off their line, are not ones to
+// bend the song to (#583).
+func TestModelSteadiness(t *testing.T) {
+	var e edge
+	e.fromModel(modelGrid(0.2, 0.5, 60, 4, 0), 0)
+	if e.confidence < 0.99 {
+		t.Errorf("a steady beat: %.2f", e.confidence)
+	}
+	// Steady for 20 s, then slowing by a twentieth a beat: the run keeps
+	// a third of it.
+	g := modelGrid(0, 0.5, 40, 4, 0)
+	for p, b := 0.5, g.Beats[39]; len(g.Beats) < 70; {
+		p *= 1.05
+		b += p
+		g.Beats = append(g.Beats, b)
+	}
+	e = edge{}
+	e.fromModel(g, 0)
+	if !e.model || e.confidence >= leastBendConf {
+		t.Errorf("slowing to its end: %.2f, model %v", e.confidence, e.model)
+	}
+	// Slowing all along, a beat each a 250th longer: each near enough
+	// the last to stay one run, the run itself no one tempo.
+	g = automix.Grid{}
+	for p, b := 0.5, 0.0; len(g.Beats) < 60; p *= 1.004 {
+		g.Beats = append(g.Beats, b)
+		b += p
+	}
+	e = edge{}
+	e.fromModel(g, 0)
+	t.Logf("slowing all along: %.2f", e.confidence)
+	if !e.model || e.confidence >= leastBendConf {
+		t.Errorf("slowing all along: %.2f, model %v", e.confidence, e.model)
+	}
+}
+
+// A song is bent no further than a semitone's share, never to a beat it is
+// unsure of nor as it fades out, and never slides faster than glideRate:
+// planned late it bends as far as it can slide, or not at all (#583).
+func TestBendIsGentle(t *testing.T) {
+	sec := time.Second
+	var out, in edge
+	out.fromModel(modelGrid(0.2, 60.0/130, 120, 4, 0), 150*sec)
+	in.fromModel(modelGrid(0.05, 60.0/137, 60, 4, 0), 0)
+	e := songEnd{quiet: 205 * sec, end: 206 * sec, length: 207 * sec, level: -12, slope: -0.5, hot: false, edge: out}
+	s := songStart{lead: 2 * sec, level: -20, edge: in}
+	if c := chooseStyle(e, s, true); c.tempo.stretch != 137.0/130 {
+		t.Fatalf("5.4%% apart: stretch %v", c.tempo.stretch)
+	}
+	unsure := s
+	unsure.edge.confidence = 0.5
+	if c := chooseStyle(e, unsure, true); c.tempo.stretch != 1 || c.tempo.rel != tempoDrifting {
+		t.Errorf("an unsure beat: stretch %v, %v", c.tempo.stretch, c.tempo.rel)
+	}
+	fading := e
+	fading.slope = fadeOutSlope - 0.5
+	if c := chooseStyle(fading, s, true); c.tempo.stretch != 1 {
+		t.Errorf("fading out: stretch %v", c.tempo.stretch)
+	}
+	far := s
+	far.edge.fromModel(modelGrid(0.05, 60.0/141, 60, 4, 0), 0)
+	if c := chooseStyle(e, far, true); c.tempo.stretch != 1 {
+		t.Errorf("8.5%% apart: stretch %v", c.tempo.stretch)
+	}
+
+	tr, ok := planTransition(e, s, true, 0, false, 100*sec)
+	if !ok || tr.stretch != 137.0/130 || tr.glide != glideFor(137.0/130) {
+		t.Fatalf("early: stretch %v glide %v", tr.stretch, tr.glide)
+	}
+	for late := time.Duration(0); late < tr.glide+2*sec; late += sec / 2 {
+		l, ok := planTransition(e, s, true, 0, false, tr.at-armLead-late)
+		if !ok {
+			t.Fatal("no join")
+		}
+		bent := math.Abs(l.stretch - 1)
+		if bent > glideRate*l.glide.Seconds()+1e-9 {
+			t.Errorf("%v left: bent %.2f%% over %v", late, bent*100, l.glide)
+		}
+		if l.stretch != 1 && math.Abs(137.0/130/l.stretch-1) >= lockedDev {
+			t.Errorf("%v left: bent to %v, the beats still walk apart", late, l.stretch)
+		}
+	}
+}

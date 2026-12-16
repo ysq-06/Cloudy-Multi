@@ -49,7 +49,9 @@ void main() {
 		// A mask glyph a shader fills (scene.EffectOp.Glyphs), as the
 		// renderer's own shader draws one, its paint the shader's color.
 		vec4 c = effect(p, e);
-		float glyphCov = vTransform0.w > 0.5 ? localCoverage(p, vRect, vec4(0.0), 1.0, fr) : 1.0;
+		// Its quad reaches a pixel past the glyph, as an effect's does: the
+		// glyph's box cuts it, else the atlas's pixels around it show.
+		float glyphCov = localCoverage(p, vRect, vec4(0.0), vTransform0.w, fr);
 		fragColor = c * (textCoverage(sampleLocal(uMask, vPoint.zw, vWidths, vTransform0.w).r, unpremul(c), vInner.x,
 									  vInner.y, vRadii) *
 						 glyphCov * clipCoverage() * vParams.w);

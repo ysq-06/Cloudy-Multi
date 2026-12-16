@@ -53,7 +53,8 @@ func maxDiff(a, b []float32) float64 {
 }
 
 // A seek into the middle of a 128 kbps MP3, whose frames borrow bits from
-// two frames back, plays the music there, not a burst of noise.
+// two frames back, plays the music there, not a burst of noise, from the
+// sample asked for.
 func TestMP3SeekIsClean(t *testing.T) {
 	b, err := os.ReadFile("testdata/seek.mp3")
 	if err != nil {
@@ -72,20 +73,8 @@ func TestMP3SeekIsClean(t *testing.T) {
 			t.Fatal(err)
 		}
 		n, _ := s.Read(buf)
-		// Where the decoder started, counted in MP3 frames from the first,
-		// and what it played from there on.
-		var at int64
-		if from := frame - preroll; from > 0 {
-			off := s.start + int64(float64(dl.size-s.start)*float64(from)/float64(s.frames))
-			off = findFrame(dl, off)
-			k := int64(0)
-			for p := s.start; p < off; p += int64(frameSize(dl.peek(p, 4))) {
-				k++
-			}
-			at = (k*1152 + preroll) * 2
-		} else {
-			at = frame * 2
-		}
+		// On the very sample (#584).
+		at := frame * 2
 		if d := maxDiff(buf[:n], ref[at:]); d > 1e-4 {
 			t.Errorf("seek to frame %d: off by up to %.3f", frame, d)
 		}

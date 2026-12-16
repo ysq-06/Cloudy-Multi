@@ -18,7 +18,9 @@ fragment PSOut shader_ps(VSOut v [[stage_in]], const device Inst *insts [[buffer
 		// draws one, its paint the shader's color, its positions from
 		// the box's corner in i.grad.
 		float4 c = shaderMain(uniforms, T0, T1, T2, T3, v.p, float4(i.grad.xy, i.rect.zw));
-		float glyphCov = i.transform0.w > 0.5f ? localCoverage(v.p, i.rect, float4(0.0f), 1.0f, fr) : 1.0f;
+		// Its quad reaches a pixel past the glyph, as an effect's does: the
+		// glyph's box cuts it, else the atlas's pixels around it show.
+		float glyphCov = localCoverage(v.p, i.rect, float4(0.0f), i.transform0.w, fr);
 		float4 res = c *
 					 (textCoverage(sampleLocal(maskTex, samp, v.tex, i.uv, i.transform0.w).r, unpremul(c), i.inner.x,
 								   i.inner.y, i.radii) *

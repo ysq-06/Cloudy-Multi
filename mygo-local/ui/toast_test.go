@@ -140,8 +140,7 @@ func TestToastManager(t *testing.T) {
 		t.Errorf("a toast without end: %q, %v left", shown, lefts)
 	}
 	c.CloseToast("")
-	// Their time stops while the pointer rests on them, and while the
-	// window is in the background.
+	// Their time stops while the pointer rests on them.
 	c.AddToast(Toast{Title: "Saved"})
 	tt.Frame()
 	r, _ := tt.Find("Saved")
@@ -150,17 +149,37 @@ func TestToastManager(t *testing.T) {
 	if !slices.Equal(shown, []string{"Saved"}) {
 		t.Fatalf("the pointer on the toast did not stop its time: %q", shown)
 	}
+	// One shown in front runs out in the background (Cloudy #548): it
+	// said what the user did, who switched away.
 	tt.Move(399, 1)
 	tick(time.Second)
 	tt.SetFocused(false)
-	tick(time.Minute)
-	if !slices.Equal(shown, []string{"Saved"}) || lefts[0] != toastTime-time.Second {
-		t.Fatalf("the window in the background did not stop its time: %q, %v left", shown, lefts)
-	}
-	tt.SetFocused(true)
 	tick(toastTime)
 	if len(shown) != 0 {
-		t.Errorf("the toast stays after its time: %q", shown)
+		t.Fatalf("the toast shown in front stays in the background: %q", shown)
+	}
+	// One that comes in the background waits for the window to come to
+	// front.
+	c.AddToast(Toast{Title: "Downloaded"})
+	tt.Frame()
+	tick(time.Minute)
+	if !slices.Equal(shown, []string{"Downloaded"}) || lefts[0] != toastTime {
+		t.Fatalf("a toast come in the background: %q, %v left", shown, lefts)
+	}
+	// Once it showed in front it runs out in the background, while one
+	// with an action waits there.
+	c.AddToast(Toast{Title: "Deleted", Action: "Undo", Timeout: actionToastTime})
+	tt.SetFocused(true)
+	tick(time.Second)
+	tt.SetFocused(false)
+	tick(time.Minute)
+	if !slices.Equal(shown, []string{"Deleted"}) || lefts[0] != actionToastTime-time.Second {
+		t.Fatalf("in the background: %q, %v left", shown, lefts)
+	}
+	tt.SetFocused(true)
+	tick(actionToastTime)
+	if len(shown) != 0 {
+		t.Errorf("the toasts stay after their time: %q", shown)
 	}
 }
 

@@ -221,11 +221,33 @@ float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 		}
 	return n / 16.0;
 }
+// turnedCoverage is the coverage of a turned rectangle at the frame's
+// point w, as m and t give it (gpu.Builder.TurnedClips).
+// Near its edges it samples the pixel on a 4x4 grid, as the CPU renderer
+// does.
+float turnedCoverage(vec2 w, vec4 m, vec4 t) {
+	vec4 rect = vec4(-t.z, -1.0, 2.0 * t.z, 2.0), radii = t.wwww;
+	float d = sdRoundRect(vec2(dot(m.xy, w), dot(m.zw, w)) + t.xy, rect, radii);
+	float reach = 0.75 * max(length(m.xy), length(m.zw));
+	if (d < -reach)
+		return 1.0;
+	if (d > reach)
+		return 0.0;
+	float n = 0.0;
+	for (int y = 0; y < 4; y++)
+		for (int x = 0; x < 4; x++) {
+			vec2 s = w + vec2((float(x) + 0.5) / 4.0 - 0.5, (float(y) + 0.5) / 4.0 - 0.5);
+			n += sdRoundRect(vec2(dot(m.xy, s), dot(m.zw, s)) + t.xy, rect, radii) <= 0.0 ? 1.0 : 0.0;
+		}
+	return n / 16.0;
+}
 float clipCoverage() {
 	Frame fr = frameOf();
 	vec2 world = fr.s;
 	if (vTransform1.w < 0.5)
 		return rectCoverage(world, vClip, vClipRadii);
+	if (vTransform1.w > 3.5)
+		return turnedCoverage(world, vClip, vClipRadii);
 	if (vTransform1.w > 1.5)
 		return localCoverage(vPoint.xy, vClip, vec4(0.0), vTransform0.w, fr) *
 			   texture(uClipMask, (world - vClipRadii.xy) / vClipRadii.zw).a;

@@ -98,6 +98,36 @@ func beatPeriod(beats []float64) (period, on, last float64) {
 	return best, on, last
 }
 
+// steadiness is how sure a song is to keep the tempo of the run of beats
+// from on to last at period, 0 to 1: as much as the run covers of all the
+// beats heard, and less as they waver off its line. A song slowing to its
+// end, or a beat the model hears only now and then, keeps it less (#583).
+func steadiness(beats []float64, period, on, last float64) float64 {
+	span := beats[len(beats)-1] - beats[0]
+	if span <= 0 || period <= 0 {
+		return 0
+	}
+	cover := min(1, (last-on)/span)
+	var sum float64
+	n := 0
+	for _, b := range beats {
+		if b < on-period/2 || b > last+period/2 {
+			continue
+		}
+		x := (b - on) / period
+		off := x - math.Round(x)
+		sum += off * off
+		n++
+	}
+	if n == 0 {
+		return 0
+	}
+	// A tenth of a beat off, the most the model's frames put it off near
+	// 200 bpm, still counts as steady; a quarter is off the run (steadyTol).
+	waver := math.Sqrt(sum / float64(n))
+	return cover * min(1, max(0, (steadyTol-waver)/(steadyTol-0.1)))
+}
+
 // leastRun is the fewest beats at one tempo the tempo is taken from: two
 // bars.
 const leastRun = 8
@@ -144,7 +174,7 @@ func (e *edge) fromModel(g automix.Grid, start time.Duration) bool {
 	// To a ten-thousandth: past what any join can hear, and whole tempos
 	// stay whole.
 	bpm := math.Round(60/p*1e4) / 1e4
-	e.beats, e.bpm, e.confidence, e.model = beats, bpm, 1, true
+	e.beats, e.bpm, e.confidence, e.model = beats, bpm, steadiness(g.Beats, p, on, last), true
 	e.line, e.lineEnd, e.lined = at(on), at(last), true
 	e.downbeats, e.bar, e.meter = nil, -1, 0
 	for _, d := range g.Downbeats {
@@ -216,10 +246,6 @@ const (
 	toneHigh = 4000.0
 )
 
-// keySize is how many frames a measure of the pitch classes takes: 4096
-// tells the semitones apart from about 180 Hz at 44.1 kHz.
-const keySize = 4096
-
 // barLook is how long after a beat its low end is weighed for the bar line.
 const barLook = 150 * time.Millisecond
 
@@ -230,13 +256,9 @@ type edgeMeter struct {
 	live  *beat.Live
 	beats []time.Duration
 
-	// The pitch classes and the bands, gathered keySize mono frames at a
-	// time.
-	acc    []float32
-	win    []float64
-	buf    []complex128
-	class  []int8 // the pitch class of each bin, -1 for none
-	band   []int8 // the band of each bin
+	// The pitch classes and the bands, measured a pitchMeter's frames at a
+	// time: the bands from the same transform.
+	key    *pitchMeter
 	chroma [12]float64
 	energy [3]float64
 
@@ -265,31 +287,9 @@ func newEdgeMeter(rate int, start time.Duration) *edgeMeter {
 		rate:  float64(rate),
 		start: start,
 		live:  beat.NewLive(rate),
-		acc:   make([]float32, 0, keySize),
-		win:   make([]float64, keySize),
-		buf:   make([]complex128, keySize),
-		class: make([]int8, keySize/2),
-		band:  make([]int8, keySize/2),
+		key:   newPitchMeter(rate),
 		step:  max(1, int(envStep.Seconds()*float64(rate))),
 		lowA:  1 - math.Exp(-2*math.Pi*150/float64(rate)),
-	}
-	for i := range m.win {
-		m.win[i] = 0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/float64(keySize-1))
-	}
-	for k := range m.class {
-		f := float64(k) * m.rate / keySize
-		m.class[k] = -1
-		if f >= 80 && f <= 5000 {
-			m.class[k] = int8(((int(math.Round(12*math.Log2(f/440)+69)) % 12) + 12) % 12)
-		}
-		switch {
-		case f < toneLow:
-			m.band[k] = 0
-		case f < toneHigh:
-			m.band[k] = 1
-		default:
-			m.band[k] = 2
-		}
 	}
 	return m
 }
@@ -323,27 +323,32 @@ func (m *edgeMeter) write(frames []float32, ch int) {
 			m.lows = append(m.lows, m.lowSum/float64(m.lowN))
 			m.lowSum, m.lowN = 0, 0
 		}
-		if m.acc = append(m.acc, float32(x)); len(m.acc) == keySize {
+		if m.key.add(float32(x)) {
 			m.measure()
-			m.acc = m.acc[:0]
 		}
 	}
 }
 
 // measure adds a full measure's pitch classes and bands.
 func (m *edgeMeter) measure() {
-	for i, v := range m.acc {
-		m.buf[i] = complex(float64(v)*m.win[i], 0)
+	cls, ok := m.key.measure()
+	if ok {
+		for c, v := range cls {
+			m.chroma[c] += v
+		}
 	}
-	fft(m.buf)
-	for k := 1; k < keySize/2; k++ {
-		re, im := real(m.buf[k]), imag(m.buf[k])
-		p := re*re + im*im
-		m.energy[m.band[k]] += p
-		if c := m.class[k]; c >= 0 {
-			// Magnitude, not power: the loudest note must not drown the
-			// harmony the key is heard in.
-			m.chroma[c] += math.Sqrt(p)
+	n := m.key.size()
+	hz := m.rate / float64(n)
+	for k := 1; k < n/2; k++ {
+		re, im := real(m.key.fft[k]), imag(m.key.fft[k])
+		f := float64(k) * hz
+		switch {
+		case f < toneLow:
+			m.energy[0] += re*re + im*im
+		case f < toneHigh:
+			m.energy[1] += re*re + im*im
+		default:
+			m.energy[2] += re*re + im*im
 		}
 	}
 }
@@ -426,64 +431,15 @@ func (m *edgeMeter) barStart() int {
 	return best
 }
 
-// The Krumhansl–Kessler key profiles, from tonic up.
-var (
-	majorProfile = [12]float64{6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88}
-	minorProfile = [12]float64{6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17}
-)
-
 // keyOf is the key whose profile best matches chroma, and how far it stands
 // out from the next best of the twenty-four: -1 with no sound at all.
 func keyOf(chroma [12]float64) (key int, major bool, conf float64) {
-	var total float64
-	for _, v := range chroma {
-		total += v
-	}
-	if total <= 0 {
+	key, major, best, next := KeyOf(chroma)
+	if key < 0 {
 		return -1, false, 0
-	}
-	best, second := math.Inf(-1), math.Inf(-1)
-	key = -1
-	for tonic := range 12 {
-		for _, maj := range []bool{true, false} {
-			prof := minorProfile
-			if maj {
-				prof = majorProfile
-			}
-			var rot [12]float64
-			for i := range 12 {
-				rot[(tonic+i)%12] = prof[i]
-			}
-			r := correlate(chroma, rot)
-			switch {
-			case r > best:
-				second, best, key, major = best, r, tonic, maj
-			case r > second:
-				second = r
-			}
-		}
 	}
 	// Ten times the gap to the next likeliest: 0.1 of correlation is a
 	// clear key; most music measured stands within 0.02 of a neighbour
 	// only when it is not in one key at all.
-	return key, major, min(1, max(0, (best-second)*10))
-}
-
-func correlate(a, b [12]float64) float64 {
-	var ma, mb float64
-	for i := range 12 {
-		ma += a[i] / 12
-		mb += b[i] / 12
-	}
-	var num, da, db float64
-	for i := range 12 {
-		x, y := a[i]-ma, b[i]-mb
-		num += x * y
-		da += x * x
-		db += y * y
-	}
-	if da == 0 || db == 0 {
-		return 0
-	}
-	return num / math.Sqrt(da*db)
+	return key, major, min(1, max(0, (best-next)*10))
 }

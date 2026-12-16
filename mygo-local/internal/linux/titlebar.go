@@ -96,7 +96,11 @@ func (w *window) layoutControls() {
 func (w *window) newControlsBar(side int) ptr {
 	bar := gtkHeaderBarNew()
 	gtkHeaderBarSetShowCloseButton(bar, true) // the window buttons
-	gtkHeaderBarSetHasSubtitle(bar, false)
+	// The overlay only holds buttons. GTK reserves a title's minimum
+	// width even without title text, which pushes app controls inward.
+	title := gtkBoxNew(0, 0)
+	gtkWidgetSetNoShowAll(title, true)
+	gtkHeaderBarSetCustomTitle(bar, title)
 	style := gtkWidgetGetStyleContext(bar)
 	gtkStyleContextAddClass(style, cs("mygo-window-controls"))
 	if h := w.opts.TitleBarHeight; h > 0 {
