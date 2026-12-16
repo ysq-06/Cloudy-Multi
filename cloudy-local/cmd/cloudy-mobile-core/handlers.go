@@ -1290,13 +1290,16 @@ func (s *coreState) importContent(name, content, usedURL string) (any, error) {
 		}
 		bundle.LXSources = []lx.Entry{{Name: name, BaseURL: p.BaseURL, APIKey: p.APIKey, Script: p.RawScript, Enabled: true}}
 	}
+	var importedIDs []string
 	_, err := s.update(func(c *config) error {
 		ids := make(map[string]string)
 		for _, e := range bundle.LXSources {
 			if e.ID == lx.SourceNetease || e.ID == lx.SourceQQ || e.ID == "." || e.ID == ".." || strings.Contains(e.ID, "/") {
 				return badRequest("无效的音源 ID")
 			}
-			ids[e.ID] = c.upsert(e)
+			resolved := c.upsert(e)
+			ids[e.ID] = resolved
+			importedIDs = append(importedIDs, resolved)
 		}
 		if len(bundle.SourceOrder) > 0 {
 			c.SourceOrder = nil
@@ -1310,6 +1313,11 @@ func (s *coreState) importContent(name, content, usedURL string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	for _, id := range importedIDs {
+		delete(s.health, id)
+	}
+	s.mu.Unlock()
 	_, entries := s.sources()
 	res := object{"imported": len(bundle.LXSources), "entries": entries}
 	if usedURL != "" {

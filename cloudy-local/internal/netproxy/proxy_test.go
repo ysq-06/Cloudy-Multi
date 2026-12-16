@@ -1,6 +1,7 @@
 package netproxy
 
 import (
+	"crypto/x509"
 	"net/http"
 	"net/url"
 	"testing"
@@ -61,5 +62,34 @@ func TestApplyAndLoopbackBypass(t *testing.T) {
 	gotSys, err := ProxyFunc(reqRemote)
 	if err != nil || gotSys == nil || gotSys.String() != (&url.URL{Scheme: "http", Host: "127.0.0.1:8888"}).String() {
 		t.Fatalf("system proxy = (%v, %v)", gotSys, err)
+	}
+}
+
+func TestSetRootCAsPropagatesToRegisteredTransports(t *testing.T) {
+	oldDefault := http.DefaultTransport
+	oldClientTr := http.DefaultClient.Transport
+	t.Cleanup(func() {
+		mu.Lock()
+		curRootCAs = nil
+		mu.Unlock()
+		http.DefaultTransport = oldDefault
+		http.DefaultClient.Transport = oldClientTr
+	})
+
+	pool := x509.NewCertPool()
+	existing := RegisterTransport(&http.Transport{})
+	SetRootCAs(pool)
+
+	if existing.TLSClientConfig == nil || existing.TLSClientConfig.RootCAs != pool {
+		t.Fatalf("existing transport did not receive RootCAs")
+	}
+	defTr, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || defTr.TLSClientConfig == nil || defTr.TLSClientConfig.RootCAs != pool {
+		t.Fatalf("default transport did not receive RootCAs")
+	}
+
+	later := RegisterTransport(&http.Transport{})
+	if later.TLSClientConfig == nil || later.TLSClientConfig.RootCAs != pool {
+		t.Fatalf("late-registered transport did not inherit RootCAs")
 	}
 }

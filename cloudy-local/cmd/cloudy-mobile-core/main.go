@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/netproxy"
 )
 
 const version = "1.05"
@@ -92,17 +92,7 @@ func configureSystemCerts() {
 	if pool == nil {
 		return
 	}
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		cloned := base.Clone()
-		if cloned.TLSClientConfig == nil {
-			cloned.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-		} else {
-			cloned.TLSClientConfig = cloned.TLSClientConfig.Clone()
-		}
-		cloned.TLSClientConfig.RootCAs = pool
-		http.DefaultTransport = cloned
-		http.DefaultClient.Transport = cloned
-	}
+	netproxy.SetRootCAs(pool)
 }
 
 func loadCertPoolFromPaths(paths ...string) *x509.CertPool {

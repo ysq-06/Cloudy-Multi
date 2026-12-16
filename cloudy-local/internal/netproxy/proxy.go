@@ -1,6 +1,8 @@
 package netproxy
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,6 +21,7 @@ var (
 	mu         sync.RWMutex
 	curMode    = ModeSystem
 	curURL     *url.URL
+	curRootCAs *x509.CertPool
 	transports []*http.Transport
 )
 
@@ -28,8 +31,20 @@ func init() {
 	}
 }
 
-// RegisterTransport ensures t tracks live proxy configuration changes and
-// immediately inherits the current proxy selector.
+func applyRootCAsLocked(t *http.Transport, pool *x509.CertPool) {
+	if t == nil || pool == nil {
+		return
+	}
+	if t.TLSClientConfig == nil {
+		t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else {
+		t.TLSClientConfig = t.TLSClientConfig.Clone()
+	}
+	t.TLSClientConfig.RootCAs = pool
+}
+
+// RegisterTransport ensures t tracks live proxy and root CA configuration
+// changes and immediately inherits the active settings.
 func RegisterTransport(t *http.Transport) *http.Transport {
 	if t == nil {
 		return nil
@@ -38,14 +53,47 @@ func RegisterTransport(t *http.Transport) *http.Transport {
 	for _, existing := range transports {
 		if existing == t {
 			t.Proxy = ProxyFunc
+			applyRootCAsLocked(t, curRootCAs)
 			mu.Unlock()
 			return t
 		}
 	}
 	t.Proxy = ProxyFunc
+	applyRootCAsLocked(t, curRootCAs)
 	transports = append(transports, t)
 	mu.Unlock()
 	return t
+}
+
+// SetRootCAs applies pool to http.DefaultTransport (preserving its ProxyFunc)
+// and all registered transports, closing idle connections so TLS uses pool.
+func SetRootCAs(pool *x509.CertPool) {
+	if pool == nil {
+		return
+	}
+	mu.Lock()
+	curRootCAs = pool
+	list := make([]*http.Transport, len(transports))
+	copy(list, transports)
+	mu.Unlock()
+
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		cloned := base.Clone()
+		cloned.Proxy = ProxyFunc
+		if cloned.TLSClientConfig == nil {
+			cloned.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		} else {
+			cloned.TLSClientConfig = cloned.TLSClientConfig.Clone()
+		}
+		cloned.TLSClientConfig.RootCAs = pool
+		http.DefaultTransport = cloned
+		http.DefaultClient.Transport = cloned
+		cloned.CloseIdleConnections()
+	}
+	for _, t := range list {
+		applyRootCAsLocked(t, pool)
+		t.CloseIdleConnections()
+	}
 }
 
 // NormalizeMode coerces unknown or empty proxy modes to ModeSystem.
