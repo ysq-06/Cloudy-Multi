@@ -1,36 +1,27 @@
 package com.cloudy.multi.ui.auth
 
-import android.annotation.SuppressLint
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -43,29 +34,32 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.sp
 import com.cloudy.multi.ui.AppViewModel
+import com.cloudy.multi.ui.theme.CloudyColors
 import com.moriafly.salt.ui.SaltTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-private const val NETEASE_DESKTOP_URL = "https://music.163.com/"
-private const val NETEASE_HOME_URL = "https://music.163.com/"
-private const val NETEASE_MOBILE_URL = "https://music.163.com/m/login"
-private const val NETEASE_API_URL = "https://interface.music.163.com/"
-private const val DESKTOP_CHROME_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-private const val OPEN_LOGIN_MODAL_JS =
-    "(function(){try{var b=document.querySelector('a[data-action=\"login\"]')||document.querySelector('[data-action=\"login\"]');if(b){b.click();return 'clicked';}return 'not-found';}catch(e){return 'err';}})();"
+private val commonEmailDomains = listOf("163.com", "126.com", "qq.com", "gmail.com", "outlook.com")
 
-@SuppressLint("SetJavaScriptEnabled")
+private fun needsVerification(message: String): Boolean =
+    message.contains("行为验证") ||
+        message.contains("网络环境存在风险") ||
+        message.contains("请切换其他登录方式") ||
+        message.contains("8821") ||
+        message.contains("-462")
+
 @Composable
 fun NeteaseLoginDialog(
     appViewModel: AppViewModel,
@@ -73,72 +67,42 @@ fun NeteaseLoginDialog(
 ) {
     val state by appViewModel.state.collectAsState()
     val sc = SaltTheme.colors
-    var showAdvancedImport by remember { mutableStateOf(false) }
-    var desktopMode by remember { mutableStateOf(true) }
-    var credentialInput by remember { mutableStateOf("") }
-    var webView by remember { mutableStateOf<WebView?>(null) }
-    var defaultUa by remember { mutableStateOf<String?>(null) }
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var captured by remember { mutableStateOf(false) }
-    var lastSubmittedMusicU by remember { mutableStateOf("") }
-    var statusNotice by remember { mutableStateOf("应用内网页登录（支持网易邮箱 / 手机 / 扫码），完成后自动同步") }
+    val scope = rememberCoroutineScope()
+    var smsMode by remember { mutableStateOf(true) }
+    var phone by remember { mutableStateOf("") }
+    var smsCode by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var cooldown by remember { mutableIntStateOf(0) }
+    var smsSent by remember { mutableStateOf(false) }
+    var account by remember { mutableStateOf("") }
+    var emailDomain by remember { mutableStateOf<String?>(null) }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var showCookieImport by remember { mutableStateOf(false) }
+    var cookieInput by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var showVerify by remember { mutableStateOf(false) }
 
-    fun readMergedCookies(): String {
-        val cm = CookieManager.getInstance()
-        cm.flush()
-        val rawParts = listOf(NETEASE_HOME_URL, NETEASE_API_URL)
-            .mapNotNull { cm.getCookie(it)?.takeIf { c -> c.isNotBlank() } }
-            .flatMap { it.split(';') }
-        val map = linkedMapOf<String, String>()
-        for (part in rawParts) {
-            val idx = part.indexOf('=')
-            if (idx <= 0) continue
-            val name = part.substring(0, idx).trim()
-            val value = part.substring(idx + 1).trim()
-            if (name.isNotEmpty() && value.isNotEmpty()) {
-                map[name] = value
-            }
-        }
-        return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    fun errorMessage(error: Throwable?): String {
+        val raw = error?.message?.takeIf { it.isNotBlank() } ?: "登录失败，请检查账号或密码"
+        return raw.substringAfter(" · ", raw).ifBlank { raw }
     }
 
-    fun clearSessionCookies() {
-        val cm = CookieManager.getInstance()
-        for (host in listOf(NETEASE_HOME_URL, NETEASE_API_URL)) {
-            cm.setCookie(host, "MUSIC_U=; Max-Age=0; Path=/")
-            cm.setCookie(host, "__csrf=; Max-Age=0; Path=/")
-        }
-        cm.flush()
-        captured = false
-        lastSubmittedMusicU = ""
-    }
-
-    fun inspectCookies(force: Boolean = false) {
-        if (captured && !force) return
-        val merged = readMergedCookies()
-        val musicU = merged.split(';')
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("MUSIC_U=") }
-            ?.substringAfter("MUSIC_U=")
-            .orEmpty()
-        if (musicU.length >= 16 && (force || musicU != lastSubmittedMusicU)) {
-            captured = true
-            lastSubmittedMusicU = musicU
-            statusNotice = "已检测到登录凭证，正在同步账号状态…"
-            appViewModel.loginNeteaseCookie(merged).invokeOnCompletion {
-                if (!appViewModel.state.value.authStatus.neteaseSignedIn) {
-                    captured = false
-                    statusNotice = "凭证校验未通过，请重新登录或切换桌面/移动版重试"
-                }
-            }
-        } else if (force) {
-            statusNotice = "暂未检测到登录凭证，请先在网页中完成邮箱/手机/扫码登录"
+    fun handleFailure(error: Throwable) {
+        val message = errorMessage(error)
+        if (needsVerification(message)) {
+            errorText = "需要行为验证码验证，请在验证窗口完成登录"
+            showVerify = true
+        } else {
+            errorText = message
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (!state.authStatus.neteaseSignedIn) {
-            clearSessionCookies()
+    LaunchedEffect(cooldown) {
+        if (cooldown > 0) {
+            delay(1000)
+            cooldown -= 1
         }
     }
 
@@ -146,13 +110,6 @@ fun NeteaseLoginDialog(
         if (state.authStatus.neteaseSignedIn) {
             delay(450)
             onDismiss()
-        }
-    }
-
-    LaunchedEffect(webView, showAdvancedImport) {
-        while (webView != null && !showAdvancedImport && !state.authStatus.neteaseSignedIn) {
-            inspectCookies(force = false)
-            delay(700)
         }
     }
 
@@ -172,17 +129,17 @@ fun NeteaseLoginDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.92f),
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 480.dp),
             shape = RoundedCornerShape(22.dp),
             color = sc.popup,
             border = BorderStroke(0.5.dp, sc.stroke),
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -200,218 +157,352 @@ fun NeteaseLoginDialog(
                     }
                 }
 
-                if (!showAdvancedImport) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(
-                            onClick = {
-                                if (!desktopMode) {
-                                    desktopMode = true
-                                    webView?.apply {
-                                        settings.userAgentString = DESKTOP_CHROME_UA
-                                        loadUrl(NETEASE_DESKTOP_URL)
-                                    }
+                if (!showCookieImport) {
+                    if (smsMode) {
+                        Text(
+                            text = "使用网易云绑定手机号接收短信验证码登录，无需密码。",
+                            color = sc.subText,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = {
+                                phone = it
+                                errorText = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("手机号") },
+                            placeholder = { Text("例如 13800000000 或 +8613800000000", fontSize = 13.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = smsCode,
+                            onValueChange = {
+                                smsCode = it.filter { ch -> ch.isDigit() }
+                                errorText = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("短信验证码") },
+                            placeholder = { Text("请输入验证码", fontSize = 13.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = {
+                                        if (sending || cooldown > 0) return@TextButton
+                                        val value = phone.trim()
+                                        if (value.isEmpty()) {
+                                            errorText = "请输入手机号"
+                                            return@TextButton
+                                        }
+                                        sending = true
+                                        errorText = null
+                                        scope.launch {
+                                            val result = appViewModel.sendNeteaseCaptcha(value)
+                                            sending = false
+                                            result.onSuccess {
+                                                smsSent = true
+                                                cooldown = 60
+                                            }.onFailure { handleFailure(it) }
+                                        }
+                                    },
+                                    enabled = !sending && cooldown == 0 && phone.isNotBlank(),
+                                ) {
+                                    Text(
+                                        text = when {
+                                            sending -> "发送中…"
+                                            cooldown > 0 -> "${cooldown}s"
+                                            smsSent -> "重新获取"
+                                            else -> "获取验证码"
+                                        },
+                                        color = if (sending || cooldown > 0 || phone.isBlank()) {
+                                            sc.subText.copy(alpha = 0.5f)
+                                        } else {
+                                            sc.highlight
+                                        },
+                                        fontSize = 12.sp,
+                                    )
                                 }
                             },
-                        ) {
-                            Text(
-                                text = "桌面版(邮箱)",
-                                color = if (desktopMode) sc.highlight else sc.subText,
-                                fontWeight = if (desktopMode) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
-                        TextButton(
-                            onClick = {
-                                if (desktopMode) {
-                                    desktopMode = false
-                                    webView?.apply {
-                                        settings.userAgentString = defaultUa
-                                        loadUrl(NETEASE_MOBILE_URL)
-                                    }
+                            singleLine = true,
+                        )
+                    } else {
+                        Text(
+                            text = "直接使用网易云手机号或邮箱账号密码登录，无需网页或扫码。",
+                            color = sc.subText,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = account,
+                            onValueChange = { value ->
+                                account = value
+                                if (value.contains("@")) emailDomain = null
+                                errorText = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("手机号 / 邮箱") },
+                            placeholder = {
+                                Text(
+                                    if (emailDomain != null) "输入邮箱用户名" else "例如 13800000000 或 name@163.com",
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            trailingIcon = {
+                                if (emailDomain != null && !account.contains("@")) {
+                                    Text(
+                                        text = "@$emailDomain",
+                                        color = sc.subText,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(end = 12.dp),
+                                    )
                                 }
                             },
+                            singleLine = true,
+                        )
+                        Text(
+                            text = "常用邮箱（点击补全后缀）",
+                            color = sc.subText,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "移动版",
-                                color = if (!desktopMode) sc.highlight else sc.subText,
-                                fontWeight = if (!desktopMode) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        if (desktopMode) {
-                            TextButton(onClick = {
-                                webView?.evaluateJavascript(OPEN_LOGIN_MODAL_JS, null)
-                            }) { Text("弹出登录框", color = sc.highlight) }
-                        }
-                        TextButton(onClick = {
-                            if (webView?.canGoBack() == true) webView?.goBack()
-                        }) { Text("后退", color = sc.text) }
-                        TextButton(onClick = { webView?.reload() }) { Text("刷新", color = sc.text) }
-                        TextButton(onClick = {
-                            clearSessionCookies()
-                            webView?.apply {
-                                clearCache(true)
-                                loadUrl(if (desktopMode) NETEASE_DESKTOP_URL else NETEASE_MOBILE_URL)
+                            commonEmailDomains.forEach { domain ->
+                                EmailDomainChip(
+                                    label = "@$domain",
+                                    selected = emailDomain == domain && !account.contains("@"),
+                                    onClick = {
+                                        account = account.substringBefore("@").trim()
+                                        emailDomain = domain
+                                        errorText = null
+                                    },
+                                )
                             }
-                            statusNotice = "已清理缓存并刷新页面"
-                        }) { Text("清缓存", color = sc.subText) }
+                            EmailDomainChip(
+                                label = "自定义邮箱",
+                                selected = emailDomain == null && account.contains("@"),
+                                onClick = {
+                                    if (emailDomain != null && account.isNotBlank() && !account.contains("@")) {
+                                        account = "${account.trim()}@$emailDomain"
+                                    }
+                                    emailDomain = null
+                                    errorText = null
+                                },
+                            )
+                        }
+                        if (emailDomain != null && account.isNotBlank() && !account.contains("@")) {
+                            Text(
+                                text = "将使用 ${account.trim()}@$emailDomain 登录",
+                                color = sc.subText,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                errorText = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("密码") },
+                            singleLine = true,
+                            visualTransformation = if (showPassword) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                TextButton(onClick = { showPassword = !showPassword }) {
+                                    Text(
+                                        text = if (showPassword) "隐藏" else "显示",
+                                        color = sc.subText,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            },
+                        )
                     }
-
+                    errorText?.let { message ->
+                        Text(
+                            text = message,
+                            color = CloudyColors.DangerRed,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (submitting) return@Button
+                            if (smsMode) {
+                                val value = phone.trim()
+                                val code = smsCode.trim()
+                                if (value.isEmpty()) {
+                                    errorText = "请输入手机号"
+                                    return@Button
+                                }
+                                if (code.isEmpty()) {
+                                    errorText = "请输入验证码"
+                                    return@Button
+                                }
+                                submitting = true
+                                errorText = null
+                                scope.launch {
+                                    val result = appViewModel.loginNeteaseCaptcha(value, code)
+                                    submitting = false
+                                    result.onFailure { handleFailure(it) }
+                                }
+                            } else {
+                                val fullAccount = if (emailDomain != null && account.isNotBlank() && !account.contains("@")) {
+                                    "${account.trim()}@$emailDomain"
+                                } else {
+                                    account.trim()
+                                }
+                                submitting = true
+                                errorText = null
+                                scope.launch {
+                                    val result = appViewModel.loginNeteasePassword(fullAccount, password)
+                                    submitting = false
+                                    result.onFailure { handleFailure(it) }
+                                }
+                            }
+                        },
+                        enabled = if (smsMode) {
+                            !submitting && phone.isNotBlank() && smsCode.isNotBlank()
+                        } else {
+                            !submitting && account.isNotBlank() && password.isNotBlank()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = sc.highlight),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (submitting) "登录中…" else "登录", color = sc.onHighlight)
+                    }
                     Text(
-                        text = statusNotice,
-                        color = sc.subText,
+                        text = if (smsMode) {
+                            "验证码仅用于向网易云换取登录会话，不会保存在本地。"
+                        } else {
+                            "密码仅用于向网易云换取登录会话，不会保存在本地。"
+                        },
+                        color = sc.subText.copy(alpha = 0.72f),
                         style = MaterialTheme.typography.bodySmall,
                     )
-
-                    if (loadProgress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { loadProgress / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = sc.highlight,
-                            trackColor = sc.stroke,
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .clipToBounds()
-                            .background(sc.subBackground),
-                    ) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { context ->
-                                WebView(context).apply {
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                    )
-                                    defaultUa = settings.userAgentString
-                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                    val cm = CookieManager.getInstance()
-                                    cm.setAcceptCookie(true)
-                                    cm.setAcceptThirdPartyCookies(this, true)
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.loadsImagesAutomatically = true
-                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                    settings.useWideViewPort = true
-                                    settings.loadWithOverviewMode = true
-                                    settings.builtInZoomControls = true
-                                    settings.displayZoomControls = false
-                                    settings.javaScriptCanOpenWindowsAutomatically = true
-                                    settings.setSupportMultipleWindows(false)
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                    settings.userAgentString = DESKTOP_CHROME_UA
-                                    webChromeClient = object : WebChromeClient() {
-                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                            loadProgress = newProgress
-                                        }
-                                    }
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(
-                                            view: WebView,
-                                            request: WebResourceRequest,
-                                        ): Boolean {
-                                            val scheme = request.url.scheme?.lowercase().orEmpty()
-                                            return scheme != "http" && scheme != "https"
-                                        }
-
-                                        override fun onPageFinished(view: WebView, url: String) {
-                                            loadProgress = 100
-                                            if (desktopMode && !captured) {
-                                                view.postDelayed({
-                                                    view.evaluateJavascript(OPEN_LOGIN_MODAL_JS, null)
-                                                }, 450)
-                                            }
-                                            inspectCookies(force = false)
-                                        }
-
-                                        override fun onReceivedError(
-                                            view: WebView,
-                                            request: WebResourceRequest,
-                                            error: WebResourceError,
-                                        ) {
-                                            if (request.isForMainFrame) {
-                                                statusNotice = "网页加载失败 (${error.errorCode})：${error.description}"
-                                            }
-                                        }
-
-                                        override fun onReceivedHttpError(
-                                            view: WebView,
-                                            request: WebResourceRequest,
-                                            errorResponse: WebResourceResponse,
-                                        ) {
-                                            if (request.isForMainFrame && errorResponse.statusCode >= 400) {
-                                                statusNotice = "网页返回 HTTP ${errorResponse.statusCode}，可尝试切换桌面/移动版"
-                                            }
-                                        }
-                                    }
-                                    loadUrl(NETEASE_DESKTOP_URL)
-                                    webView = this
-                                }
-                            },
-                            update = { if (webView !== it) webView = it },
-                            onRelease = { view ->
-                                view.stopLoading()
-                                view.webChromeClient = null
-                                view.webViewClient = WebViewClient()
-                                view.destroy()
-                                if (webView === view) webView = null
-                            },
-                        )
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Button(
-                            onClick = { inspectCookies(force = true) },
-                            colors = ButtonDefaults.buttonColors(containerColor = sc.highlight),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("已完成登录，同步状态")
+                        TextButton(onClick = {
+                            smsMode = !smsMode
+                            errorText = null
+                        }) {
+                            Text(
+                                text = if (smsMode) "使用账号密码登录" else "使用手机验证码登录",
+                                color = sc.highlight,
+                                fontSize = 12.sp,
+                            )
                         }
-                        TextButton(onClick = { showAdvancedImport = true }) {
-                            Text("高级登录", color = sc.subText)
+                        TextButton(onClick = {
+                            showCookieImport = true
+                            errorText = null
+                        }) {
+                            Text("使用 Cookie 登录（备用）", color = sc.subText, fontSize = 12.sp)
                         }
-                        TextButton(onClick = onDismiss) {
-                            Text("取消", color = sc.subText)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = {
+                            showVerify = true
+                            errorText = null
+                        }) {
+                            Text("打开验证窗口", color = sc.subText, fontSize = 12.sp)
                         }
                     }
                 } else {
                     Text(
-                        text = "手动导入登录凭证（仅高级调试使用，已加密隐藏输入）：",
+                        text = "手动导入登录凭证（备用方式，非网页登录）：",
                         color = sc.text,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     OutlinedTextField(
-                        value = credentialInput,
-                        onValueChange = { credentialInput = it },
+                        value = cookieInput,
+                        onValueChange = {
+                            cookieInput = it
+                            errorText = null
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("手动凭证") },
+                        label = { Text("Cookie 或 MUSIC_U") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                     )
+                    errorText?.let { message ->
+                        Text(
+                            text = message,
+                            color = CloudyColors.DangerRed,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     Button(
-                        onClick = { appViewModel.loginNeteaseCookie(credentialInput) },
-                        enabled = credentialInput.isNotBlank(),
+                        onClick = {
+                            if (submitting) return@Button
+                            submitting = true
+                            errorText = null
+                            scope.launch {
+                                val result = appViewModel.loginNeteaseCookie(cookieInput)
+                                submitting = false
+                                result.onFailure { errorText = errorMessage(it) }
+                            }
+                        },
+                        enabled = !submitting && cookieInput.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = sc.highlight),
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("验证并登录") }
-                    TextButton(
-                        onClick = { showAdvancedImport = false },
-                        modifier = Modifier.align(Alignment.End),
-                    ) { Text("返回网页登录", color = sc.highlight) }
-                    Spacer(Modifier.weight(1f))
+                    ) {
+                        Text(if (submitting) "验证中…" else "验证并登录", color = sc.onHighlight)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = {
+                            showCookieImport = false
+                            errorText = null
+                        }) {
+                            Text("返回账号登录", color = sc.highlight)
+                        }
+                    }
                 }
+                Spacer(Modifier.padding(2.dp))
             }
         }
+    }
+
+    if (showVerify) {
+        NeteaseVerifyWebView(
+            appViewModel = appViewModel,
+            onDismiss = { showVerify = false },
+        )
+    }
+}
+
+@Composable
+private fun EmailDomainChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val sc = SaltTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (selected) sc.highlight else Color.Transparent,
+        border = BorderStroke(0.5.dp, if (selected) sc.highlight else sc.stroke),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) sc.onHighlight else sc.subText,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
     }
 }

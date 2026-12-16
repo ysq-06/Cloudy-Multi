@@ -49,6 +49,8 @@ import com.moriafly.salt.ui.SaltTheme
 import kotlinx.coroutines.delay
 
 private const val QQ_HOME = "https://y.qq.com/"
+private const val QQ_DESKTOP_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -161,6 +163,12 @@ fun QQLoginWebView(
                                 settings.domStorageEnabled = true
                                 settings.loadsImagesAutomatically = true
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.userAgentString = QQ_DESKTOP_UA
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.setSupportZoom(true)
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                         loadProgress = newProgress

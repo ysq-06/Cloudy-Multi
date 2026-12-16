@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,9 +74,12 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -189,6 +193,11 @@ fun NowPlayingSheet(
     onToggleHideControls: (Boolean) -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit = {},
     onArtistClick: (Track) -> Unit = {},
+    isLiked: Boolean = false,
+    canLike: Boolean = false,
+    onToggleLike: () -> Unit = {},
+    onOpenComments: () -> Unit = {},
+    onStartHeartMode: () -> Unit = {},
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -213,6 +222,11 @@ fun NowPlayingSheet(
             onToggleKeepScreenOn = onToggleKeepScreenOn,
             onToggleHideControls = onToggleHideControls,
             onSetPlaybackSpeed = onSetPlaybackSpeed,
+            isLiked = isLiked,
+            canLike = canLike,
+            onToggleLike = onToggleLike,
+            onOpenComments = onOpenComments,
+            onStartHeartMode = onStartHeartMode,
         )
     }
 }
@@ -238,6 +252,11 @@ fun NowPlayingOverlayContent(
     onToggleHideControls: (Boolean) -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit = {},
     onArtistClick: (Track) -> Unit = {},
+    isLiked: Boolean = false,
+    canLike: Boolean = false,
+    onToggleLike: () -> Unit = {},
+    onOpenComments: () -> Unit = {},
+    onStartHeartMode: () -> Unit = {},
 ) {
     val view = LocalView.current
     DisposableEffect(appearance.keepScreenOn) {
@@ -276,6 +295,11 @@ fun NowPlayingOverlayContent(
         onToggleKeepScreenOn = onToggleKeepScreenOn,
         onToggleHideControls = onToggleHideControls,
         onArtistClick = onArtistClick,
+        isLiked = isLiked,
+        canLike = canLike,
+        onToggleLike = onToggleLike,
+        onOpenComments = onOpenComments,
+        onStartHeartMode = onStartHeartMode,
     )
     if (qualityOpen) {
         QualityPickerDialog(
@@ -337,6 +361,10 @@ fun NowPlayingOverlayContent(
                 moreOpen = false
                 onSwitchSource()
             },
+            onStartHeartMode = {
+                moreOpen = false
+                onStartHeartMode()
+            },
             onDismissNowPlaying = {
                 moreOpen = false
                 onDismiss()
@@ -367,10 +395,17 @@ private fun NowPlayingContent(
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onToggleHideControls: (Boolean) -> Unit,
     onArtistClick: (Track) -> Unit,
+    isLiked: Boolean = false,
+    canLike: Boolean = false,
+    onToggleLike: () -> Unit = {},
+    onOpenComments: () -> Unit = {},
+    onStartHeartMode: () -> Unit = {},
 ) {
     val track = playerState.currentTrack
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
+    val widePagerState = rememberPagerState(pageCount = { 2 })
+    var lyricMode by rememberSaveable { mutableStateOf("trans") }
     var controlsTemporarilyShown by remember { mutableStateOf(true) }
     LaunchedEffect(pagerState.currentPage, appearance.hideLyricControls) {
         controlsTemporarilyShown = !(pagerState.currentPage == 0 && appearance.hideLyricControls)
@@ -436,76 +471,134 @@ private fun NowPlayingContent(
 
         if (isWide) {
             val coverWidth = minOf(maxWidth * 0.34f, maxHeight * 0.44f, 340.dp).coerceAtLeast(200.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 44.dp, vertical = if (short) 10.dp else 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+            Box(modifier = Modifier.fillMaxSize()) {
+                HorizontalPager(
+                    state = widePagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    beyondViewportPageCount = 1,
+                ) { pageIndex ->
+                    if (pageIndex == 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 44.dp, vertical = if (short) 10.dp else 20.dp)
+                                .then(verticalSheetGestureModifier),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.44f)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    modifier = Modifier.width(coverWidth),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    TrackHeaderRow(
+                                        playerState = playerState,
+                                        onSwitchSource = onSwitchSource,
+                                        onArtistClick = onArtistClick,
+                                        isLiked = isLiked,
+                                        canLike = canLike,
+                                        onToggleLike = onToggleLike,
+                                    )
+                                    Spacer(Modifier.height(if (short) 8.dp else 14.dp))
+                                    CoverArtworkBox(
+                                        playerState = playerState,
+                                        palette = palette,
+                                        coverSize = coverWidth,
+                                        onTapCover = onOpenOutputDetail,
+                                    )
+                                    Spacer(Modifier.height(if (short) 8.dp else 12.dp))
+                                    AudioSpecLine(playerState = playerState)
+                                    Spacer(Modifier.height(if (short) 6.dp else 10.dp))
+                                    SaltProgressBar(
+                                        playerState = playerState,
+                                        positionMsFlow = positionMsFlow,
+                                        onSeek = onSeek,
+                                    )
+                                    Spacer(Modifier.height(if (short) 6.dp else 10.dp))
+                                    PrimaryTransportRow(
+                                        playerState = playerState,
+                                        onTogglePlay = onTogglePlay,
+                                        onNext = onNext,
+                                        onPrevious = onPrevious,
+                                    )
+                                    Spacer(Modifier.height(if (short) 4.dp else 8.dp))
+                                    SecondaryActionRow(
+                                        playerState = playerState,
+                                        onCycleRepeat = onCycleRepeat,
+                                        onOpenQuality = onOpenQuality,
+                                        onOpenEffects = onOpenEffects,
+                                        onOpenQueue = onOpenQueue,
+                                        onOpenMore = onOpenMore,
+                                        onOpenComments = onOpenComments,
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.width(28.dp))
+
+                            RightLyricsColumn(
+                                playerState = playerState,
+                                positionMsFlow = positionMsFlow,
+                                appearance = appearance,
+                                onSeek = onSeek,
+                                isLyricsVisible = true,
+                                lyricMode = lyricMode,
+                                onLyricModeChange = { lyricMode = it },
+                                modifier = Modifier
+                                    .weight(0.56f)
+                                    .fillMaxHeight(),
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .then(verticalSheetGestureModifier),
+                        ) {
+                            TrackDetailsPage(
+                                playerState = playerState,
+                                appearance = appearance,
+                                onToggleKeepScreenOn = { onToggleKeepScreenOn(!appearance.keepScreenOn) },
+                                onToggleHideControls = { onToggleHideControls(!appearance.hideLyricControls) },
+                                onOpenEffects = onOpenEffects,
+                                onSwitchSource = onSwitchSource,
+                                onOpenOutputDetail = onOpenOutputDetail,
+                            )
+                        }
+                    }
+                }
+                Row(
                     modifier = Modifier
-                        .weight(0.44f)
-                        .fillMaxHeight()
-                        .then(verticalSheetGestureModifier),
-                    contentAlignment = Alignment.Center,
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
-                        modifier = Modifier.width(coverWidth),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        TrackHeaderRow(
-                            playerState = playerState,
-                            onSwitchSource = onSwitchSource,
-                            onArtistClick = onArtistClick,
-                        )
-                        Spacer(Modifier.height(if (short) 8.dp else 14.dp))
-                        CoverArtworkBox(
-                            playerState = playerState,
-                            palette = palette,
-                            coverSize = coverWidth,
-                            onTapCover = onOpenOutputDetail,
-                        )
-                        Spacer(Modifier.height(if (short) 8.dp else 12.dp))
-                        AudioSpecLine(playerState = playerState)
-                        Spacer(Modifier.height(if (short) 6.dp else 10.dp))
-                        SaltProgressBar(
-                            playerState = playerState,
-                            positionMsFlow = positionMsFlow,
-                            onSeek = onSeek,
-                        )
-                        Spacer(Modifier.height(if (short) 6.dp else 10.dp))
-                        PrimaryTransportRow(
-                            playerState = playerState,
-                            onTogglePlay = onTogglePlay,
-                            onNext = onNext,
-                            onPrevious = onPrevious,
-                        )
-                        Spacer(Modifier.height(if (short) 4.dp else 8.dp))
-                        SecondaryActionRow(
-                            playerState = playerState,
-                            onCycleRepeat = onCycleRepeat,
-                            onOpenQuality = onOpenQuality,
-                            onOpenEffects = onOpenEffects,
-                            onOpenQueue = onOpenQueue,
-                            onOpenMore = onOpenMore,
+                    listOf("歌词", "详情").forEachIndexed { idx, label ->
+                        val active = widePagerState.currentPage == idx
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else Color.White.copy(alpha = 0.42f),
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { scope.launch { widePagerState.animateScrollToPage(idx) } }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
-
-                Spacer(Modifier.width(28.dp))
-
-                RightLyricsColumn(
-                    playerState = playerState,
-                    positionMsFlow = positionMsFlow,
-                    appearance = appearance,
-                    onSeek = onSeek,
-                    isLyricsVisible = true,
-                    modifier = Modifier
-                        .weight(0.56f)
-                        .fillMaxHeight(),
-                )
             }
         } else {
             val coverLimit = minOf(maxWidth - 48.dp, maxHeight * 0.44f, 380.dp)
@@ -523,6 +616,9 @@ private fun NowPlayingContent(
                         playerState = playerState,
                         onSwitchSource = onSwitchSource,
                         onArtistClick = onArtistClick,
+                        isLiked = isLiked,
+                        canLike = canLike,
+                        onToggleLike = onToggleLike,
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -562,6 +658,8 @@ private fun NowPlayingContent(
                             appearance = appearance,
                             onSeek = onSeek,
                             isLyricsVisible = pagerState.currentPage == 0 || abs(pagerState.currentPageOffsetFraction) > 0.01f,
+                            lyricMode = lyricMode,
+                            onLyricModeChange = { lyricMode = it },
                             onTapEmpty = {
                                 if (appearance.hideLyricControls) {
                                     controlsTemporarilyShown = !controlsTemporarilyShown
@@ -613,8 +711,11 @@ private fun NowPlayingContent(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val second = activeLine?.trans?.takeIf { it.isNotBlank() }
-                                    ?: nextLine?.text.orEmpty()
+                                val second = when (lyricMode) {
+                                    "trans" -> activeLine?.trans?.takeIf { it.isNotBlank() }
+                                    "roman" -> activeLine?.roman?.takeIf { it.isNotBlank() }
+                                    else -> null
+                                } ?: nextLine?.text.orEmpty()
                                 if (second.isNotBlank()) {
                                     Spacer(Modifier.height(2.dp))
                                     Text(
@@ -673,6 +774,7 @@ private fun NowPlayingContent(
                                 onOpenEffects = onOpenEffects,
                                 onOpenQueue = onOpenQueue,
                                 onOpenMore = onOpenMore,
+                                onOpenComments = onOpenComments,
                             )
                         }
                     }
@@ -687,6 +789,9 @@ private fun TrackHeaderRow(
     playerState: PlayerUiState,
     onSwitchSource: () -> Unit,
     onArtistClick: (Track) -> Unit,
+    isLiked: Boolean = false,
+    canLike: Boolean = false,
+    onToggleLike: () -> Unit = {},
 ) {
     val track = playerState.currentTrack
     Row(
@@ -723,9 +828,22 @@ private fun TrackHeaderRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        if (canLike) {
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (isLiked) "取消喜欢" else "喜欢",
+                    tint = if (isLiked) Color(0xFFFF6B81) else Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
         IconButton(
             onClick = onSwitchSource,
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(40.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Sensors,
@@ -771,6 +889,8 @@ private fun RightLyricsColumn(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     isLyricsVisible: Boolean = true,
+    lyricMode: String = "trans",
+    onLyricModeChange: (String) -> Unit = {},
     onTapEmpty: (() -> Unit)? = null,
 ) {
     val hasYrc = remember(playerState.lyrics) { playerState.lyrics.any { it.timed } }
@@ -783,6 +903,7 @@ private fun RightLyricsColumn(
             lyricFontSize = appearance.lyricFontSize,
             lyricFontWeight = appearance.lyricFontWeight,
             blurEnabled = appearance.lyricBlurEnabled,
+            lyricMode = lyricMode,
             onTapEmpty = onTapEmpty,
             modifier = Modifier
                 .fillMaxWidth()
@@ -794,28 +915,39 @@ private fun RightLyricsColumn(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .border(0.6.dp, Color.White.copy(alpha = 0.36f), RoundedCornerShape(3.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
-            ) {
-                Text(
-                    text = "词",
-                    color = Color.White.copy(alpha = 0.54f),
-                    fontSize = 9.sp,
-                    lineHeight = 11.sp,
-                )
+            listOf("original" to "原文", "trans" to "意译", "roman" to "音译").forEach { (key, label) ->
+                val active = lyricMode == key
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 30.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (active) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                        )
+                        .clickable { onLyricModeChange(key) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) Color.White else Color.White.copy(alpha = 0.5f),
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
             }
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.weight(1f))
             Text(
                 text = when {
-                    playerState.lyrics.isEmpty() -> "暂无同步歌词"
-                    hasYrc -> "YRC · 真逐字辉光 (${playerState.lyrics.size} 行)"
-                    else -> "LRC · 逐行辉光 (${playerState.lyrics.size} 行)"
+                    playerState.lyrics.isEmpty() -> "暂无歌词"
+                    hasYrc -> "YRC 逐字"
+                    else -> "LRC 逐行"
                 },
-                color = Color.White.copy(alpha = 0.46f),
+                color = Color.White.copy(alpha = 0.52f),
                 fontSize = 11.sp,
-                lineHeight = 14.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
             )
         }
     }
@@ -1249,6 +1381,7 @@ private fun LyricRowItem(
     lyricFontSize: Int,
     lyricFontWeight: Int,
     blurEnabled: Boolean,
+    lyricMode: String = "trans",
     positionMsFlow: StateFlow<Long>?,
     fallbackPositionMs: Long,
     onSeek: (Long) -> Unit,
@@ -1377,12 +1510,20 @@ private fun LyricRowItem(
                 textAlign = if (alignStart) TextAlign.Start else TextAlign.Center,
             )
         }
-        if (line.trans.isNotBlank()) {
+        val secondaryText = when (lyricMode) {
+            "trans" -> line.trans
+            "roman" -> line.roman
+            else -> ""
+        }
+        if (secondaryText.isNotBlank()) {
+            // Keep the translation visually subordinate to the main line and in step with the user's lyric size.
+            val secondarySize = (activeSize * 0.58f).coerceIn(13f, 16f)
             Spacer(Modifier.height(5.dp))
             Text(
-                text = line.trans,
+                text = secondaryText,
                 color = Color.White.copy(alpha = if (active) 0.84f else 0.72f),
-                fontSize = 15.sp,
+                fontSize = secondarySize.sp,
+                lineHeight = (secondarySize + 6f).sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = if (alignStart) TextAlign.Start else TextAlign.Center,
             )
@@ -1399,6 +1540,7 @@ private fun LyricsPane(
     lyricFontSize: Int = 27,
     lyricFontWeight: Int = 800,
     blurEnabled: Boolean = true,
+    lyricMode: String = "trans",
     onTapEmpty: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -1474,6 +1616,7 @@ private fun LyricsPane(
                         lyricFontSize = lyricFontSize,
                         lyricFontWeight = lyricFontWeight,
                         blurEnabled = blurEnabled,
+                        lyricMode = lyricMode,
                         positionMsFlow = positionMsFlow,
                         fallbackPositionMs = playerState.positionMs,
                         onSeek = onSeek,
@@ -1645,6 +1788,7 @@ private fun SecondaryActionRow(
     onOpenEffects: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenMore: () -> Unit,
+    onOpenComments: () -> Unit = {},
 ) {
     val sc = SaltTheme.colors
     val activeTier = playerState.currentRoute?.level?.takeIf { it.isNotBlank() }?.let(::normalizeQualityTier)
@@ -1683,6 +1827,14 @@ private fun SecondaryActionRow(
                 imageVector = Icons.Rounded.GraphicEq,
                 contentDescription = "音效",
                 tint = if (abs(playerState.playbackSpeed - 1.0f) > 0.01f) sc.highlight else Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        IconButton(onClick = onOpenComments, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.ChatBubbleOutline,
+                contentDescription = "评论",
+                tint = Color.White.copy(alpha = 0.72f),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -2250,6 +2402,7 @@ private fun NowPlayingMoreDialog(
     onOpenEffects: () -> Unit,
     onOpenOutputDetail: () -> Unit,
     onSwitchSource: () -> Unit,
+    onStartHeartMode: () -> Unit = {},
     onDismissNowPlaying: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2315,6 +2468,13 @@ private fun NowPlayingMoreDialog(
                     title = "切换下一播放音源",
                     sub = playerState.currentRoute?.sourceName.orEmpty().ifBlank { "跨源自动换源" },
                     onClick = onSwitchSource,
+                )
+                EffectsActionItem(
+                    icon = Icons.Rounded.Favorite,
+                    iconTint = Color(0xFFFF6B81),
+                    title = "心动模式",
+                    sub = "从喜欢的歌曲出发，持续推荐相似歌曲",
+                    onClick = onStartHeartMode,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 4.dp),

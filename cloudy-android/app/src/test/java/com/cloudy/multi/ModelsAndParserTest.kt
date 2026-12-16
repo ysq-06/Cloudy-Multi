@@ -1,8 +1,14 @@
 ﻿package com.cloudy.multi
 
 import com.cloudy.multi.data.AuthStatus
+import com.cloudy.multi.data.CommentsResponse
+import com.cloudy.multi.data.DailyResponse
 import com.cloudy.multi.data.HealthInfo
+import com.cloudy.multi.data.HeartModeNextResponse
+import com.cloudy.multi.data.HeartModeResponse
 import com.cloudy.multi.data.LXEntryView
+import com.cloudy.multi.data.LikeResponse
+import com.cloudy.multi.data.LikedStatusResponse
 import com.cloudy.multi.data.LyricLine
 import com.cloudy.multi.data.MobileSettings
 import com.cloudy.multi.data.Playlist
@@ -301,5 +307,73 @@ class ModelsAndParserTest {
         assertFalse(grouped.containsKey("exhigh"))
         assertEquals("jymaster", com.cloudy.multi.ui.normalizeQualityTier("jymaster"))
         assertEquals("lossless", com.cloudy.multi.ui.normalizeQualityTier("SQ"))
+    }
+
+    @Test
+    fun `parses daily response and like status`() {
+        val daily = json.decodeFromString(
+            DailyResponse.serializer(),
+            """{"tracks":[{"id":101,"name":"Daily","artists":"A","source":"netease"}]}""",
+        )
+        assertEquals(1, daily.tracks.size)
+        assertEquals(101L, daily.tracks[0].id)
+        assertEquals("Daily", daily.tracks[0].name)
+
+        val likes = json.decodeFromString(LikedStatusResponse.serializer(), """{"ids":[101,102]}""")
+        assertEquals(listOf(101L, 102L), likes.ids)
+
+        val like = json.decodeFromString(LikeResponse.serializer(), """{"id":101,"liked":true}""")
+        assertEquals(101L, like.id)
+        assertTrue(like.liked)
+    }
+
+    @Test
+    fun `parses comments response with hot latest and reply`() {
+        val raw = """
+            {
+              "hot": [{"id": 1, "nickname": "热评", "content": "好听", "likedCount": 9, "liked": true, "timeMs": 1700000000000, "ipLocation": "广东"}],
+              "comments": [{"id": 2, "nickname": "小明", "content": "回复", "replyTo": "小红", "replyContent": "原评论", "timeMs": 1700000001000}],
+              "total": 12,
+              "more": true,
+              "nextCursor": "cursor-1"
+            }
+        """.trimIndent()
+        val res = json.decodeFromString(CommentsResponse.serializer(), raw)
+        assertEquals(12, res.total)
+        assertTrue(res.more)
+        assertEquals("cursor-1", res.nextCursor)
+        assertEquals(1, res.hot.size)
+        assertEquals("热评", res.hot[0].nickname)
+        assertEquals(9, res.hot[0].likedCount)
+        assertTrue(res.hot[0].liked)
+        assertEquals("广东", res.hot[0].ipLocation)
+        assertEquals(1, res.comments.size)
+        assertEquals("小红", res.comments[0].replyTo)
+        assertEquals("原评论", res.comments[0].replyContent)
+    }
+
+    @Test
+    fun `parses heart mode start and next responses`() {
+        val raw = """
+            {
+              "seed": {"id": 101, "name": "Seed", "artists": "A", "source": "netease"},
+              "tracks": [{"id": 201, "name": "Similar", "source": "netease", "playable": true}],
+              "startId": 101,
+              "playlistId": 555
+            }
+        """.trimIndent()
+        val started = json.decodeFromString(HeartModeResponse.serializer(), raw)
+        assertEquals(101L, started.seed?.id)
+        assertEquals(101L, started.startId)
+        assertEquals(555L, started.playlistId)
+        assertEquals(1, started.tracks.size)
+        assertEquals(201L, started.tracks[0].id)
+
+        val next = json.decodeFromString(
+            HeartModeNextResponse.serializer(),
+            """{"tracks":[{"id":202,"name":"More","playable":true}]}""",
+        )
+        assertEquals(1, next.tracks.size)
+        assertEquals(202L, next.tracks[0].id)
     }
 }

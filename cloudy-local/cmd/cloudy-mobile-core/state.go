@@ -99,10 +99,12 @@ type coreState struct {
 	routes   sync.Map
 
 	// Session changes are serialized per provider. Status reads never wait on HTTP.
-	neteaseMu sync.Mutex
-	qqMu      sync.Mutex
-	profile   *netease.Profile
-	qqSession qq.Session
+	neteaseMu      sync.Mutex
+	qqMu           sync.Mutex
+	profile        *netease.Profile
+	neteaseSession bool
+	qqSession      qq.Session
+	restoreDone    chan struct{}
 }
 
 func newCoreState(dir string) (*coreState, error) {
@@ -124,26 +126,37 @@ func newCoreState(dir string) (*coreState, error) {
 }
 
 func (s *coreState) start(ctx context.Context) {
+	done := make(chan struct{})
+	s.restoreDone = done
 	s.neteaseMu.Lock()
-	go func() {
-		defer s.neteaseMu.Unlock()
-		if netease.RestoreSession() {
-			if p, err := netease.Account(); err == nil {
+	restored := netease.RestoreSession()
+	if restored {
+		s.mu.Lock()
+		s.neteaseSession = true
+		s.mu.Unlock()
+		go func() {
+			defer s.neteaseMu.Unlock()
+			defer close(done)
+			if p, err := netease.Account(); err == nil && p != nil {
 				s.setProfile(p)
+			} else if err == nil {
+				s.setProfile(nil)
 			}
-		}
-	}()
+		}()
+	} else {
+		s.neteaseMu.Unlock()
+		close(done)
+	}
 	s.qqMu.Lock()
-	go func() {
-		defer s.qqMu.Unlock()
-		s.setQQ(qq.LoadSession())
-	}()
+	s.setQQ(qq.LoadSession())
+	s.qqMu.Unlock()
 	go s.monitor(ctx)
 }
 
 func (s *coreState) setProfile(p *netease.Profile) {
 	s.mu.Lock()
 	s.profile = p
+	s.neteaseSession = p != nil
 	s.mu.Unlock()
 }
 
@@ -168,8 +181,24 @@ func (s *coreState) status() authStatus {
 	if p := s.profile; p != nil {
 		st.NeteaseSignedIn = true
 		st.NeteaseUID, st.NeteaseNickname, st.NeteaseAvatar = p.UserID, p.Nickname, p.AvatarURL
+	} else if s.neteaseSession {
+		st.NeteaseSignedIn = true
 	}
 	return st
+}
+
+// waitRestore waits until the startup session check has run, so handlers that
+// need the listener's profile and UID do not answer with a half-restored state.
+func (s *coreState) waitRestore(ctx context.Context) {
+	done := s.restoreDone
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
+	}
 }
 
 func (s *coreState) snapshot() config {

@@ -62,6 +62,7 @@ import com.cloudy.multi.ui.components.CloudyTrackRow
 import com.cloudy.multi.ui.components.PlaylistLinkImportDialog
 import com.cloudy.multi.ui.components.PlaylistNameInputDialog
 import com.cloudy.multi.ui.components.normalizedCoverUrl
+import com.cloudy.multi.ui.theme.CloudyColors
 import com.cloudy.multi.ui.theme.CloudyTheme
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.TitleBar
@@ -359,9 +360,24 @@ fun PlaylistDetailScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                 }
+                            } else if (state.playlistError != null) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "歌单加载失败：${state.playlistError}",
+                                        color = CloudyColors.DangerRed,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    com.moriafly.salt.ui.Button(
+                                        onClick = { onOpenPlaylist(playlist.id) },
+                                        text = "重试",
+                                    )
+                                }
                             } else {
                                 Text(
-                                    text = "歌单暂无可播放曲目",
+                                    text = if (playlist.specialType == 5) "该歌单暂无歌曲" else "歌单暂无可播放曲目",
                                     color = sc.subText,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )

@@ -34,6 +34,15 @@ data class UiAppearanceState(
     val themeMode: String = "system",
     val accentKey: String = "salt_blue",
     val fluidBackground: Boolean = true,
+    val showSidebar: Boolean = true,
+    val sidebarWidth: Int = 248,
+    val sidebarShowBadges: Boolean = true,
+    val sidebarShowLocalPlaylists: Boolean = true,
+    val sidebarShowNeteasePlaylists: Boolean = true,
+    val sidebarShowQQPlaylists: Boolean = true,
+    val sidebarShowLXSources: Boolean = true,
+    val sidebarShowAppearance: Boolean = true,
+    val sidebarShowAbout: Boolean = true,
     val lyricFontSize: Int = 27,
     val lyricCenterAlign: Boolean = false,
     val lyricFontWeight: Int = 800,
@@ -63,6 +72,15 @@ class UiPreferences(context: Context) {
             themeMode = prefs.getString(KEY_THEME_MODE, "system") ?: "system",
             accentKey = prefs.getString(KEY_ACCENT_KEY, "salt_blue") ?: "salt_blue",
             fluidBackground = prefs.getBoolean(KEY_FLUID_BG, true),
+            showSidebar = prefs.getBoolean(KEY_SHOW_SIDEBAR, true),
+            sidebarWidth = prefs.getInt(KEY_SIDEBAR_WIDTH, 248).coerceIn(180, 300),
+            sidebarShowBadges = prefs.getBoolean(KEY_SIDEBAR_BADGES, true),
+            sidebarShowLocalPlaylists = prefs.getBoolean(KEY_SIDEBAR_LOCAL, true),
+            sidebarShowNeteasePlaylists = prefs.getBoolean(KEY_SIDEBAR_NETEASE, true),
+            sidebarShowQQPlaylists = prefs.getBoolean(KEY_SIDEBAR_QQ, true),
+            sidebarShowLXSources = prefs.getBoolean(KEY_SIDEBAR_LX, true),
+            sidebarShowAppearance = prefs.getBoolean(KEY_SIDEBAR_APPEARANCE, true),
+            sidebarShowAbout = prefs.getBoolean(KEY_SIDEBAR_ABOUT, true),
             lyricFontSize = prefs.getInt(KEY_LYRIC_FONT_SIZE, 27).coerceIn(20, 34),
             lyricCenterAlign = prefs.getBoolean(KEY_LYRIC_CENTER_ALIGN, false),
             lyricFontWeight = prefs.getInt(KEY_LYRIC_FONT_WEIGHT, 800).coerceIn(400, 900),
@@ -95,6 +113,52 @@ class UiPreferences(context: Context) {
     fun setFluidBackground(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FLUID_BG, enabled).apply()
         _state.update { it.copy(fluidBackground = enabled) }
+    }
+
+    fun setShowSidebar(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_SIDEBAR, enabled).apply()
+        _state.update { it.copy(showSidebar = enabled) }
+    }
+
+    fun setSidebarWidth(widthDp: Int) {
+        val clamped = widthDp.coerceIn(180, 300)
+        prefs.edit().putInt(KEY_SIDEBAR_WIDTH, clamped).apply()
+        _state.update { it.copy(sidebarWidth = clamped) }
+    }
+
+    fun setSidebarShowBadges(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_BADGES, enabled).apply()
+        _state.update { it.copy(sidebarShowBadges = enabled) }
+    }
+
+    fun setSidebarShowLocalPlaylists(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_LOCAL, enabled).apply()
+        _state.update { it.copy(sidebarShowLocalPlaylists = enabled) }
+    }
+
+    fun setSidebarShowNeteasePlaylists(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_NETEASE, enabled).apply()
+        _state.update { it.copy(sidebarShowNeteasePlaylists = enabled) }
+    }
+
+    fun setSidebarShowQQPlaylists(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_QQ, enabled).apply()
+        _state.update { it.copy(sidebarShowQQPlaylists = enabled) }
+    }
+
+    fun setSidebarShowLXSources(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_LX, enabled).apply()
+        _state.update { it.copy(sidebarShowLXSources = enabled) }
+    }
+
+    fun setSidebarShowAppearance(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_APPEARANCE, enabled).apply()
+        _state.update { it.copy(sidebarShowAppearance = enabled) }
+    }
+
+    fun setSidebarShowAbout(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIDEBAR_ABOUT, enabled).apply()
+        _state.update { it.copy(sidebarShowAbout = enabled) }
     }
 
     fun setLyricFontSize(sizeSp: Int) {
@@ -162,6 +226,15 @@ class UiPreferences(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_ACCENT_KEY = "accent_key"
         const val KEY_FLUID_BG = "fluid_background"
+        const val KEY_SHOW_SIDEBAR = "show_sidebar"
+        const val KEY_SIDEBAR_WIDTH = "sidebar_width"
+        const val KEY_SIDEBAR_BADGES = "sidebar_show_badges"
+        const val KEY_SIDEBAR_LOCAL = "sidebar_show_local_playlists"
+        const val KEY_SIDEBAR_NETEASE = "sidebar_show_netease_playlists"
+        const val KEY_SIDEBAR_QQ = "sidebar_show_qq_playlists"
+        const val KEY_SIDEBAR_LX = "sidebar_show_lx_sources"
+        const val KEY_SIDEBAR_APPEARANCE = "sidebar_show_appearance"
+        const val KEY_SIDEBAR_ABOUT = "sidebar_show_about"
         const val KEY_LYRIC_FONT_SIZE = "lyric_font_size"
         const val KEY_LYRIC_CENTER_ALIGN = "lyric_center_align"
         const val KEY_LYRIC_FONT_WEIGHT = "lyric_font_weight"

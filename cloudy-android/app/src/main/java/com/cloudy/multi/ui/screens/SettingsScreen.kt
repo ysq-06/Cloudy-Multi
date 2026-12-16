@@ -306,7 +306,7 @@ fun AppearanceScreen(
             item {
                 ItemOuterLargeTitle(
                     text = "个性化",
-                    sub = "主题色彩 · 播放页与歌词样式 · 沉浸控制",
+                    sub = "主题色彩 · 左侧边栏 · 播放页与歌词样式 · 沉浸控制",
                 )
             }
 
@@ -316,6 +316,23 @@ fun AppearanceScreen(
                     onThemeModeChange = uiPreferences::setThemeMode,
                     onAccentChange = uiPreferences::setAccentKey,
                     onFluidBgChange = uiPreferences::setFluidBackground,
+                )
+            }
+
+            item { ItemOuterSpacer() }
+
+            item {
+                SidebarSection(
+                    appearance = appearance,
+                    onShowSidebarChange = uiPreferences::setShowSidebar,
+                    onWidthChange = uiPreferences::setSidebarWidth,
+                    onShowBadgesChange = uiPreferences::setSidebarShowBadges,
+                    onShowLocalChange = uiPreferences::setSidebarShowLocalPlaylists,
+                    onShowNeteaseChange = uiPreferences::setSidebarShowNeteasePlaylists,
+                    onShowQQChange = uiPreferences::setSidebarShowQQPlaylists,
+                    onShowLXChange = uiPreferences::setSidebarShowLXSources,
+                    onShowAppearanceChange = uiPreferences::setSidebarShowAppearance,
+                    onShowAboutChange = uiPreferences::setSidebarShowAbout,
                 )
             }
 
@@ -491,6 +508,105 @@ private fun AppearanceSection(
             iconColor = sc.highlight,
         )
     }
+}
+
+@Composable
+private fun SidebarSection(
+    appearance: UiAppearanceState,
+    onShowSidebarChange: (Boolean) -> Unit,
+    onWidthChange: (Int) -> Unit,
+    onShowBadgesChange: (Boolean) -> Unit,
+    onShowLocalChange: (Boolean) -> Unit,
+    onShowNeteaseChange: (Boolean) -> Unit,
+    onShowQQChange: (Boolean) -> Unit,
+    onShowLXChange: (Boolean) -> Unit,
+    onShowAppearanceChange: (Boolean) -> Unit,
+    onShowAboutChange: (Boolean) -> Unit,
+) {
+    val sc = SaltTheme.colors
+    ItemOuterTitle(text = "左侧边栏")
+    RoundedColumn {
+        ItemSwitcher(
+            state = appearance.showSidebar,
+            onChange = onShowSidebarChange,
+            text = "显示左侧边栏",
+            sub = "关闭后宽屏隐藏侧边栏，可点击页面左上角菜单按钮重新展开",
+        )
+        ItemDivider()
+        ItemContainer {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "侧边栏宽度",
+                        color = sc.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${appearance.sidebarWidth}dp",
+                        color = sc.subText,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Slider(
+                    value = appearance.sidebarWidth.toFloat(),
+                    onValueChange = { onWidthChange(it.roundToInt()) },
+                    valueRange = 180f..300f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = sc.highlight,
+                        inactiveTrackColor = sc.stroke,
+                    ),
+                )
+            }
+        }
+        ItemDivider()
+        ItemSwitcher(
+            state = appearance.sidebarShowBadges,
+            onChange = onShowBadgesChange,
+            text = "显示歌单数量徽标",
+        )
+        ItemDivider()
+        ItemSwitcher(
+            state = appearance.sidebarShowLocalPlaylists,
+            onChange = onShowLocalChange,
+            text = "显示聚合歌单",
+        )
+        ItemDivider()
+        ItemSwitcher(
+            state = appearance.sidebarShowNeteasePlaylists,
+            onChange = onShowNeteaseChange,
+            text = "显示网易云歌单",
+        )
+        ItemDivider()
+        ItemSwitcher(
+            state = appearance.sidebarShowQQPlaylists,
+            onChange = onShowQQChange,
+            text = "显示 QQ 歌单",
+        )
+        ItemDivider()
+        ItemSwitcher(
+            state = appearance.sidebarShowLXSources,
+            onChange = onShowLXChange,
+            text = "显示音源设置",
+        )
+        ItemDivider()
+        ItemSwitcher(
+            state = appearance.sidebarShowAppearance,
+            onChange = onShowAppearanceChange,
+            text = "显示个性化",
+        )
+        ItemDivider()
+        ItemSwitcher(
+            state = appearance.sidebarShowAbout,
+            onChange = onShowAboutChange,
+            text = "显示关于",
+        )
+    }
+    ItemOuterTip(text = "设置入口固定保留；隐藏底部功能项后，剩余项目会自动收紧间距。")
 }
 
 @Composable

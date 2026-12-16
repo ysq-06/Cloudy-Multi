@@ -62,8 +62,11 @@ data class AppUiState(
     val localPlaylists: List<Playlist> = emptyList(),
     val qqPlaylists: List<Playlist> = emptyList(),
     val neteasePlaylists: List<Playlist> = emptyList(),
+    val dailyTracks: List<Track> = emptyList(),
+    val likedIds: Set<Long> = emptySet(),
     val openedPlaylist: Playlist? = null,
     val playlistLoading: Boolean = false,
+    val playlistError: String? = null,
     val settings: MobileSettings = MobileSettings(),
     val lxEntries: List<LXEntryView> = emptyList(),
     val sourceOrder: List<String> = emptyList(),
@@ -72,6 +75,15 @@ data class AppUiState(
     val authStatus: AuthStatus = AuthStatus(),
     val neteaseQR: QRCreateResponse? = null,
     val neteaseQRPoll: QRPollResponse? = null,
+    val commentsTrack: Track? = null,
+    val commentsHot: List<CommentItem> = emptyList(),
+    val comments: List<CommentItem> = emptyList(),
+    val commentsTotal: Int = 0,
+    val commentsMore: Boolean = false,
+    val commentsNextCursor: String = "",
+    val commentsLoading: Boolean = false,
+    val commentsLoadingMore: Boolean = false,
+    val commentsError: String? = null,
 ) {
     val visibleLXEntries: List<LXEntryView>
         get() {
@@ -136,6 +148,7 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
     private var playlistJob: Job? = null
     private var artistJob: Job? = null
     private var artistLatestJob: Job? = null
+    private var commentsJob: Job? = null
 
     private fun action(block: suspend () -> Unit): Job = viewModelScope.launch {
         try {
@@ -150,20 +163,29 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
     fun loadHome() = viewModelScope.launch {
         mutableState.update { it.copy(homeLoading = true, homeError = null) }
         try {
+            val auth = runCatching { api.authStatus() }.getOrElse { mutableState.value.authStatus }
             supervisorScope {
                 val chartsDeferred = async { runCatching { api.charts() } }
                 val featuredDeferred = async { runCatching { api.featured() } }
                 val localDeferred = async { runCatching { api.localPlaylists() } }
                 val qqPlDeferred = async { runCatching { api.qqPlaylists() } }
-                val neteasePlDeferred = async { runCatching { api.neteasePlaylists() } }
-                val authDeferred = async { runCatching { api.authStatus() } }
+                val neteasePlDeferred = async {
+                    if (auth.neteaseSignedIn) runCatching { api.neteasePlaylists() } else null
+                }
+                val dailyDeferred = async {
+                    if (auth.neteaseSignedIn) runCatching { api.daily() } else null
+                }
+                val likedDeferred = async {
+                    if (auth.neteaseSignedIn) runCatching { api.likedStatus() } else null
+                }
 
                 val chartsRes = chartsDeferred.await()
                 val featuredRes = featuredDeferred.await()
                 val localRes = localDeferred.await()
                 val qqPlRes = qqPlDeferred.await()
                 val neteasePlRes = neteasePlDeferred.await()
-                val authRes = authDeferred.await()
+                val dailyRes = dailyDeferred.await()
+                val likedRes = likedDeferred.await()
 
                 mutableState.update { cur ->
                     val chartsList = chartsRes.getOrNull()?.playlists ?: cur.charts
@@ -176,15 +198,19 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
                     } else {
                         null
                     }
-                    val auth = authRes.getOrNull() ?: cur.authStatus
                     val qqList = if (!auth.qqSignedIn) emptyList() else (qqPlRes.getOrNull()?.playlists ?: cur.qqPlaylists)
-                    val neteaseList = if (!auth.neteaseSignedIn) emptyList() else (neteasePlRes.getOrNull()?.playlists ?: cur.neteasePlaylists)
+                    val neteaseList = if (!auth.neteaseSignedIn) emptyList() else (neteasePlRes?.getOrNull()?.playlists ?: cur.neteasePlaylists)
+                    val dailyList = if (!auth.neteaseSignedIn) emptyList() else (dailyRes?.getOrNull()?.tracks ?: cur.dailyTracks)
+                    val liked = if (!auth.neteaseSignedIn) emptySet() else (likedRes?.getOrNull()?.ids?.toSet() ?: cur.likedIds)
                     cur.copy(
+                        charts = chartsList,
                         featured = featuredList,
                         guestNotice = featuredResp?.guestNotice ?: cur.guestNotice,
                         localPlaylists = localRes.getOrNull()?.playlists ?: cur.localPlaylists,
                         qqPlaylists = qqList,
                         neteasePlaylists = neteaseList,
+                        dailyTracks = dailyList,
+                        likedIds = liked,
                         authStatus = auth,
                         homeLoading = false,
                         homeError = err,
@@ -441,18 +467,36 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
             ?: cur.featured.firstOrNull { it.id == id }
             ?: cur.localPlaylists.firstOrNull { it.id == id }
             ?: cur.qqPlaylists.firstOrNull { it.id == id }
-        mutableState.update { it.copy(openedPlaylist = preview, playlistLoading = true) }
+            ?: cur.neteasePlaylists.firstOrNull { it.id == id }
+        val isNetease = id > 0 &&
+            cur.localPlaylists.none { it.id == id } &&
+            cur.qqPlaylists.none { it.id == id }
+        mutableState.update { it.copy(openedPlaylist = preview, playlistLoading = true, playlistError = null) }
         return viewModelScope.launch {
             try {
-                val playlist = api.playlist(id)
-                mutableState.update { it.copy(openedPlaylist = playlist, playlistLoading = false) }
+                val playlist = if (isNetease) api.neteasePlaylist(id) else api.playlist(id)
+                mutableState.update { it.copy(openedPlaylist = playlist, playlistLoading = false, playlistError = null) }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
-                mutableState.update { it.copy(playlistLoading = false) }
-                messageChannel.send(SnackbarMessage(exception.message ?: "加载歌单失败", isError = true))
+                val message = exception.message ?: "加载歌单失败"
+                mutableState.update { it.copy(playlistLoading = false, playlistError = message) }
+                messageChannel.send(SnackbarMessage(message, isError = true))
             }
         }.also { playlistJob = it }
+    }
+
+    fun refreshNeteasePlaylists() = viewModelScope.launch {
+        val cur = mutableState.value
+        if (!cur.authStatus.neteaseSignedIn) return@launch
+        try {
+            val resp = api.neteasePlaylists()
+            mutableState.update { it.copy(neteasePlaylists = resp.playlists) }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            messageChannel.send(SnackbarMessage(exception.message ?: "加载网易云歌单失败", isError = true))
+        }
     }
 
     private suspend fun refreshLocalPlaylist(id: Long) {
@@ -624,6 +668,111 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
                 )
             }
             messageChannel.send(SnackbarMessage("已删除 QQ 歌单"))
+        }
+    }
+
+    fun toggleLike(track: Track) = action {
+        if (!state.value.authStatus.neteaseSignedIn) {
+            messageChannel.send(SnackbarMessage("请先登录网易云音乐", isError = true))
+            return@action
+        }
+        if (track.source != "netease" || track.id <= 0) {
+            messageChannel.send(SnackbarMessage("暂不支持对 QQ 音乐曲目执行喜欢操作", isError = true))
+            return@action
+        }
+        val wasLiked = track.id in state.value.likedIds
+        val next = !wasLiked
+        mutableState.update { st ->
+            st.copy(likedIds = if (next) st.likedIds + track.id else st.likedIds - track.id)
+        }
+        try {
+            api.setLike(track.id, next)
+            messageChannel.send(SnackbarMessage(if (next) "已添加到「我喜欢的音乐」" else "已取消喜欢"))
+        } catch (exception: Exception) {
+            mutableState.update { st ->
+                st.copy(likedIds = if (wasLiked) st.likedIds + track.id else st.likedIds - track.id)
+            }
+            throw exception
+        }
+    }
+
+    fun openComments(track: Track) {
+        commentsJob?.cancel()
+        mutableState.update {
+            it.copy(
+                commentsTrack = track,
+                commentsHot = emptyList(),
+                comments = emptyList(),
+                commentsTotal = 0,
+                commentsMore = false,
+                commentsNextCursor = "",
+                commentsLoading = true,
+                commentsLoadingMore = false,
+                commentsError = null,
+            )
+        }
+        fetchComments(track, offset = 0, cursor = "", reset = true)
+    }
+
+    fun loadMoreComments() {
+        val snapshot = state.value
+        val track = snapshot.commentsTrack ?: return
+        if (snapshot.commentsLoading || snapshot.commentsLoadingMore || !snapshot.commentsMore) return
+        mutableState.update { it.copy(commentsLoadingMore = true) }
+        fetchComments(track, offset = snapshot.comments.size, cursor = snapshot.commentsNextCursor, reset = false)
+    }
+
+    fun closeComments() {
+        commentsJob?.cancel()
+        mutableState.update {
+            it.copy(
+                commentsTrack = null,
+                commentsHot = emptyList(),
+                comments = emptyList(),
+                commentsTotal = 0,
+                commentsMore = false,
+                commentsNextCursor = "",
+                commentsLoading = false,
+                commentsLoadingMore = false,
+                commentsError = null,
+            )
+        }
+    }
+
+    private fun fetchComments(track: Track, offset: Int, cursor: String, reset: Boolean) {
+        commentsJob = viewModelScope.launch {
+            try {
+                val res = api.comments(track.id, offset = offset, limit = 20, cursor = cursor)
+                mutableState.update { cur ->
+                    if (cur.commentsTrack?.id != track.id) {
+                        return@update cur.copy(commentsLoading = false, commentsLoadingMore = false)
+                    }
+                    cur.copy(
+                        commentsHot = if (reset) res.hot else cur.commentsHot,
+                        comments = if (reset) res.comments else cur.comments + res.comments,
+                        commentsTotal = res.total,
+                        commentsMore = res.more,
+                        commentsNextCursor = res.nextCursor,
+                        commentsLoading = false,
+                        commentsLoadingMore = false,
+                        commentsError = null,
+                    )
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                mutableState.update { cur ->
+                    if (cur.commentsTrack?.id != track.id) {
+                        cur
+                    } else {
+                        cur.copy(
+                            commentsLoading = false,
+                            commentsLoadingMore = false,
+                            commentsError = exception.message ?: "评论加载失败",
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -821,15 +970,74 @@ class AppViewModel(private val api: CoreApiClient) : ViewModel() {
         loadHome().join()
     }
 
-    fun loginNeteaseCookie(cookie: String) = action {
-        val value = cookie.trim()
-        require(value.isNotEmpty()) { "请输入 MUSIC_U Cookie" }
-        qrMutex.withLock {
-            val auth = api.loginNeteaseCookie(if (value.contains("=")) value else "MUSIC_U=$value")
-            mutableState.update { it.copy(authStatus = auth, neteaseQR = null, neteaseQRPoll = null) }
+    suspend fun loginNeteasePassword(account: String, password: String): Result<Unit> {
+        val acc = account.trim()
+        if (acc.isEmpty()) return Result.failure(IllegalArgumentException("请输入网易云账号（手机号或邮箱）"))
+        if (password.isEmpty()) return Result.failure(IllegalArgumentException("请输入密码"))
+        return try {
+            qrMutex.withLock {
+                val auth = api.loginNeteasePassword(acc, password)
+                mutableState.update { it.copy(authStatus = auth, neteaseQR = null, neteaseQRPoll = null) }
+            }
+            messageChannel.send(SnackbarMessage("网易云音乐登录成功"))
+            loadHome().join()
+            Result.success(Unit)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Result.failure(exception)
         }
-        messageChannel.send(SnackbarMessage("网易云音乐登录成功"))
-        loadHome().join()
+    }
+
+    suspend fun sendNeteaseCaptcha(phone: String): Result<Unit> {
+        val value = phone.trim()
+        if (value.isEmpty()) return Result.failure(IllegalArgumentException("请输入手机号"))
+        return try {
+            api.sendNeteaseCaptcha(value)
+            Result.success(Unit)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Result.failure(exception)
+        }
+    }
+
+    suspend fun loginNeteaseCaptcha(phone: String, code: String): Result<Unit> {
+        val value = phone.trim()
+        val captcha = code.trim()
+        if (value.isEmpty()) return Result.failure(IllegalArgumentException("请输入手机号"))
+        if (captcha.isEmpty()) return Result.failure(IllegalArgumentException("请输入验证码"))
+        return try {
+            qrMutex.withLock {
+                val auth = api.loginNeteaseCaptcha(value, captcha)
+                mutableState.update { it.copy(authStatus = auth, neteaseQR = null, neteaseQRPoll = null) }
+            }
+            messageChannel.send(SnackbarMessage("网易云音乐登录成功"))
+            loadHome().join()
+            Result.success(Unit)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Result.failure(exception)
+        }
+    }
+
+    suspend fun loginNeteaseCookie(cookie: String): Result<Unit> {
+        val value = cookie.trim()
+        if (value.isEmpty()) return Result.failure(IllegalArgumentException("请输入 MUSIC_U Cookie"))
+        return try {
+            qrMutex.withLock {
+                val auth = api.loginNeteaseCookie(if (value.contains("=")) value else "MUSIC_U=$value")
+                mutableState.update { it.copy(authStatus = auth, neteaseQR = null, neteaseQRPoll = null) }
+            }
+            messageChannel.send(SnackbarMessage("网易云音乐登录成功"))
+            loadHome().join()
+            Result.success(Unit)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Result.failure(exception)
+        }
     }
 
     fun logoutNetease() = authenticate { api.logoutNetease() }

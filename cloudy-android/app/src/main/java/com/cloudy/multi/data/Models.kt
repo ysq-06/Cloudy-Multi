@@ -235,9 +235,51 @@ data class SearchResponse(
 )
 @Serializable data class LXHealthResponse(val entry: LXEntryView)
 @Serializable data class CookieLoginRequest(val cookie: String)
+@Serializable data class PasswordLoginRequest(val account: String, val password: String)
+@Serializable data class CaptchaSendRequest(val phone: String)
+@Serializable data class CaptchaLoginRequest(val phone: String, val code: String)
 @Serializable data class QRCreateResponse(val key: String, val url: String)
 @Serializable data class QRPollResponse(
     val code: Int,
     val message: String = "",
     val status: AuthStatus = AuthStatus(),
 )
+
+@Serializable data class DailyResponse(val tracks: List<Track> = emptyList())
+@Serializable data class LikedStatusResponse(val ids: List<Long> = emptyList())
+@Serializable data class LikeRequest(val id: Long, val like: Boolean)
+@Serializable data class LikeResponse(val id: Long = 0, val liked: Boolean = false)
+
+@Serializable
+data class CommentItem(
+    val id: Long = 0,
+    val nickname: String = "",
+    val avatar: String = "",
+    val content: String = "",
+    val timeMs: Long = 0,
+    val likedCount: Int = 0,
+    val liked: Boolean = false,
+    val ipLocation: String = "",
+    val replyTo: String = "",
+    val replyContent: String = "",
+)
+
+@Serializable
+data class CommentsResponse(
+    val hot: List<CommentItem> = emptyList(),
+    val comments: List<CommentItem> = emptyList(),
+    val total: Int = 0,
+    val more: Boolean = false,
+    val nextCursor: String = "",
+)
+
+@Serializable data class HeartModeStartRequest(val seed: Track? = null, val playlistId: Long = 0)
+@Serializable data class HeartModeNextRequest(val startId: Long, val lastId: Long, val playlistId: Long)
+@Serializable
+data class HeartModeResponse(
+    val seed: Track? = null,
+    val tracks: List<Track> = emptyList(),
+    val startId: Long = 0,
+    val playlistId: Long = 0,
+)
+@Serializable data class HeartModeNextResponse(val tracks: List<Track> = emptyList())

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -155,6 +156,23 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("POST /api/local-playlists/{id}/tracks/batch", s.batchAddLocalPlaylist)
 	handle("DELETE /api/local-playlists/{id}/tracks/{trackId}", s.editPlaylist)
 	handle("GET /api/netease/playlists", s.getNeteasePlaylists)
+	handle("GET /api/netease/playlist", withID(func(_ *http.Request, id int64) (any, error) {
+		pl, err := neteasePlaylistDetail(id)
+		if err != nil {
+			return nil, err
+		}
+		if pl == nil {
+			return nil, apiError{http.StatusNotFound, "歌单不存在"}
+		}
+		s.bridge.RememberTracks(pl.Tracks...)
+		return s.playlist(*pl), nil
+	}))
+	handle("GET /api/daily", s.getDaily)
+	handle("GET /api/like/status", s.getLikeStatus)
+	handle("POST /api/like", s.setLike)
+	handle("POST /api/heart-mode/start", s.startHeartMode)
+	handle("POST /api/heart-mode/next", s.heartModeNext)
+	handle("GET /api/comments", s.comments)
 	handle("GET /api/qq/playlists", s.getQQPlaylists)
 	handle("POST /api/qq/playlists", s.createQQPlaylist)
 	handle("PUT /api/qq/playlists/{id}", s.renameQQPlaylist)
@@ -178,12 +196,18 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("DELETE /api/lx/sources/{id}", s.editSource)
 	handle("POST /api/lx/health", s.lxHealth)
 	handle("POST /api/lx/health/{id}", s.lxHealth)
-	handle("GET /api/auth/status", func(*http.Request) (any, error) { return s.status(), nil })
+	handle("GET /api/auth/status", func(r *http.Request) (any, error) {
+		s.waitRestore(r.Context())
+		return s.status(), nil
+	})
 	handle("POST /api/auth/netease/qr", func(*http.Request) (any, error) {
 		key, err := netease.QRKey()
 		return object{"key": key, "url": netease.LoginURL(key)}, err
 	})
 	handle("GET /api/auth/netease/qr/poll", s.qrPoll)
+	handle("POST /api/auth/netease/password", s.neteasePassword)
+	handle("POST /api/auth/netease/captcha/send", s.neteaseSendCaptcha)
+	handle("POST /api/auth/netease/captcha/login", s.neteaseCaptchaLogin)
 	handle("POST /api/auth/netease/cookie", s.neteaseCookie)
 	handle("POST /api/auth/netease/logout", func(*http.Request) (any, error) {
 		s.neteaseMu.Lock()
@@ -472,9 +496,13 @@ func (s *coreState) batchAddLocalPlaylist(r *http.Request) (any, error) {
 // getNeteasePlaylists returns the signed-in listener's own NetEase playlists:
 // the ones they made (liked songs first) and the ones they saved.
 func (s *coreState) getNeteasePlaylists(r *http.Request) (any, error) {
+	s.waitRestore(r.Context())
 	st := s.status()
-	if !st.NeteaseSignedIn || st.NeteaseUID == 0 {
+	if !st.NeteaseSignedIn {
 		return object{"made": []object{}, "saved": []object{}, "playlists": []object{}}, nil
+	}
+	if st.NeteaseUID == 0 {
+		return nil, apiError{http.StatusServiceUnavailable, "网易云账号信息尚未就绪，请稍后重试"}
 	}
 	made, saved, err := neteaseUserPlaylists(st.NeteaseUID)
 	if err != nil {
@@ -485,6 +513,241 @@ func (s *coreState) getNeteasePlaylists(r *http.Request) (any, error) {
 }
 
 var neteaseUserPlaylists = netease.UserPlaylists
+
+// getDaily returns the day's recommended songs for the signed-in listener.
+func (s *coreState) getDaily(r *http.Request) (any, error) {
+	s.waitRestore(r.Context())
+	if !s.status().NeteaseSignedIn {
+		return object{"tracks": []object{}}, nil
+	}
+	list, err := neteaseDailySongs()
+	if err != nil {
+		return nil, err
+	}
+	s.bridge.RememberTracks(list...)
+	return object{"tracks": tracks(list)}, nil
+}
+
+var neteaseDailySongs = netease.DailySongs
+
+// getLikeStatus returns the IDs of the songs the signed-in listener likes.
+func (s *coreState) getLikeStatus(r *http.Request) (any, error) {
+	s.waitRestore(r.Context())
+	st := s.status()
+	if !st.NeteaseSignedIn {
+		return object{"ids": []int64{}}, nil
+	}
+	if st.NeteaseUID == 0 {
+		return nil, apiError{http.StatusServiceUnavailable, "网易云账号信息尚未就绪，请稍后重试"}
+	}
+	ids, err := neteaseLikedIDs(st.NeteaseUID)
+	if err != nil {
+		return nil, err
+	}
+	if ids == nil {
+		ids = []int64{}
+	}
+	return object{"ids": ids}, nil
+}
+
+var neteaseLikedIDs = netease.LikedIDs
+
+// setLike likes or unlikes a NetEase song for the signed-in listener.
+func (s *coreState) setLike(r *http.Request) (any, error) {
+	s.waitRestore(r.Context())
+	if !s.status().NeteaseSignedIn {
+		return nil, apiError{http.StatusUnauthorized, "请先登录网易云音乐"}
+	}
+	var body struct {
+		ID   int64 `json:"id"`
+		Like bool  `json:"like"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.ID <= 0 {
+		return nil, badRequest("只能对网易云音乐歌曲执行喜欢操作")
+	}
+	if err := neteaseSetLike(body.ID, body.Like); err != nil {
+		return nil, err
+	}
+	return object{"id": body.ID, "liked": body.Like}, nil
+}
+
+var neteaseSetLike = netease.Like
+
+var (
+	neteaseHeartMode      = netease.HeartMode
+	neteasePlaylistDetail = netease.PlaylistDetail
+)
+
+// startHeartMode starts NetEase's heart mode from a liked song: the seed the
+// listener is playing when they like it, otherwise a random playable liked song.
+func (s *coreState) startHeartMode(r *http.Request) (any, error) {
+	s.waitRestore(r.Context())
+	st := s.status()
+	if !st.NeteaseSignedIn || st.NeteaseUID == 0 {
+		return nil, apiError{http.StatusUnauthorized, "请先登录网易云音乐"}
+	}
+	var body struct {
+		Seed       *trackView `json:"seed"`
+		PlaylistID int64      `json:"playlistId"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	pid := body.PlaylistID
+	if pid <= 0 {
+		made, _, err := neteaseUserPlaylists(st.NeteaseUID)
+		if err != nil {
+			return nil, err
+		}
+		for _, pl := range made {
+			if pl.SpecialType == 5 {
+				pid = pl.ID
+				break
+			}
+		}
+	}
+	if pid <= 0 {
+		return nil, apiError{http.StatusBadRequest, "喜欢一些歌曲后，即可开启心动模式"}
+	}
+	var seed *netease.Track
+	if body.Seed != nil && body.Seed.ID > 0 && (body.Seed.Source == "" || body.Seed.Source == "netease") {
+		liked, err := neteaseLikedIDs(st.NeteaseUID)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(liked, body.Seed.ID) {
+			if t, err := trackFromView(*body.Seed); err == nil {
+				seed = &t
+			}
+		}
+	}
+	if seed == nil {
+		pl, err := neteasePlaylistDetail(pid)
+		if err != nil {
+			return nil, err
+		}
+		if pl != nil {
+			playable := make([]netease.Track, 0, len(pl.Tracks))
+			for i := range pl.Tracks {
+				if pl.Tracks[i].Playable() {
+					playable = append(playable, pl.Tracks[i])
+				}
+			}
+			if len(playable) > 0 {
+				pick := playable[rand.IntN(len(playable))]
+				seed = &pick
+			}
+		}
+	}
+	if seed == nil {
+		return nil, apiError{http.StatusBadRequest, "喜欢一些歌曲后，即可开启心动模式"}
+	}
+	more, err := neteaseHeartMode(seed.ID, seed.ID, pid)
+	if err != nil {
+		return nil, err
+	}
+	s.bridge.RememberTracks(append([]netease.Track{*seed}, more...)...)
+	return object{
+		"seed":       tracks([]netease.Track{*seed})[0],
+		"tracks":     tracks(more),
+		"startId":    seed.ID,
+		"playlistId": pid,
+	}, nil
+}
+
+// heartModeNext asks heart mode for more songs like the last queued one,
+// keeping the song the mode began with as its start.
+func (s *coreState) heartModeNext(r *http.Request) (any, error) {
+	if !s.status().NeteaseSignedIn {
+		return nil, apiError{http.StatusUnauthorized, "请先登录网易云音乐"}
+	}
+	var body struct {
+		StartID    int64 `json:"startId"`
+		LastID     int64 `json:"lastId"`
+		PlaylistID int64 `json:"playlistId"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.StartID <= 0 || body.LastID <= 0 || body.PlaylistID <= 0 {
+		return nil, badRequest("无效的心动模式参数")
+	}
+	more, err := neteaseHeartMode(body.LastID, body.StartID, body.PlaylistID)
+	if err != nil {
+		return nil, err
+	}
+	s.bridge.RememberTracks(more...)
+	return object{"tracks": tracks(more)}, nil
+}
+
+// comments returns a page of a song's comments. NetEase songs use their thread;
+// QQ songs are read-only through the bridge's registered track metadata.
+func (s *coreState) comments(r *http.Request) (any, error) {
+	params := r.URL.Query()
+	id, err := strconv.ParseInt(strings.TrimSpace(params.Get("id")), 10, 64)
+	if err != nil || id == 0 {
+		return nil, badRequest("无效的歌曲 ID")
+	}
+	offset, offsetErr := strconv.Atoi(cmp.Or(params.Get("offset"), "0"))
+	limit, limitErr := strconv.Atoi(cmp.Or(params.Get("limit"), "20"))
+	if offsetErr != nil || limitErr != nil || offset < 0 || limit < 1 || limit > 50 {
+		return nil, badRequest("无效的评论分页参数")
+	}
+	cursor := strings.TrimSpace(params.Get("cursor"))
+	var page *netease.Comments
+	var nextCursor string
+	if id < 0 {
+		page, nextCursor, err = s.bridge.QQCommentsPage(r.Context(), id, offset, limit, cursor)
+	} else {
+		t := netease.Track{ID: id}
+		page, err = neteaseThreadComments(t.Thread(), offset, limit)
+	}
+	if err != nil {
+		if errors.Is(err, music.ErrNotSupported) {
+			return nil, apiError{http.StatusNotFound, "该曲目暂不支持评论"}
+		}
+		return nil, err
+	}
+	if page == nil {
+		return object{"hot": []object{}, "comments": []object{}, "total": 0, "more": false, "nextCursor": ""}, nil
+	}
+	return object{
+		"hot":        commentViews(page.Hot),
+		"comments":   commentViews(page.Latest),
+		"total":      page.Total,
+		"more":       page.More,
+		"nextCursor": nextCursor,
+	}, nil
+}
+
+var neteaseThreadComments = netease.ThreadComments
+
+func commentViews(list []netease.Comment) []object {
+	out := make([]object, 0, len(list))
+	for _, c := range list {
+		replyTo, replyContent := "", ""
+		if len(c.BeReplied) > 0 {
+			replyTo = c.BeReplied[0].User.Nickname
+			replyContent = c.BeReplied[0].Content
+		}
+		out = append(out, object{
+			"id":           c.ID,
+			"nickname":     c.User.Nickname,
+			"avatar":       c.User.AvatarURL,
+			"content":      c.Content,
+			"timeMs":       c.Time,
+			"likedCount":   c.LikedCount,
+			"liked":        c.Liked,
+			"ipLocation":   c.IPLocation.Location,
+			"replyTo":      replyTo,
+			"replyContent": replyContent,
+		})
+	}
+	return out
+}
 
 func (s *coreState) getQQPlaylists(r *http.Request) (any, error) {
 	if !s.status().QQSignedIn {
@@ -1115,6 +1378,92 @@ func cookieBody(r *http.Request) (string, error) {
 		return "", badRequest("Cookie 不能为空")
 	}
 	return cookie, nil
+}
+
+var (
+	neteaseLoginPassword = netease.LoginPassword
+	neteaseSendCaptcha   = netease.SendLoginCaptcha
+	neteaseLoginCaptcha  = netease.LoginCaptcha
+	neteaseSaveSession   = netease.SaveSession
+)
+
+// neteasePassword signs in with a NetEase account and password and keeps the
+// session cookie, like the cookie import and QR login paths do.
+func (s *coreState) neteasePassword(r *http.Request) (any, error) {
+	var body struct {
+		Account  string `json:"account"`
+		Password string `json:"password"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	account := strings.TrimSpace(body.Account)
+	if account == "" || body.Password == "" {
+		return nil, badRequest("请输入账号和密码")
+	}
+	s.neteaseMu.Lock()
+	defer s.neteaseMu.Unlock()
+	prof, err := neteaseLoginPassword(account, body.Password)
+	if err != nil {
+		return nil, err
+	}
+	if prof == nil {
+		return nil, netease.ErrNotSignedIn
+	}
+	s.setProfile(prof)
+	if err := neteaseSaveSession(); err != nil {
+		return nil, err
+	}
+	return s.status(), nil
+}
+
+// neteaseSendCaptcha texts a login code to a NetEase phone account.
+func (s *coreState) neteaseSendCaptcha(r *http.Request) (any, error) {
+	var body struct {
+		Phone string `json:"phone"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	phone := strings.TrimSpace(body.Phone)
+	if phone == "" {
+		return nil, badRequest("请输入手机号")
+	}
+	if err := neteaseSendCaptcha(phone); err != nil {
+		return nil, err
+	}
+	return object{"ok": true}, nil
+}
+
+// neteaseCaptchaLogin signs in with the login code NetEase texted and keeps
+// the session cookie, like the password login does.
+func (s *coreState) neteaseCaptchaLogin(r *http.Request) (any, error) {
+	var body struct {
+		Phone string `json:"phone"`
+		Code  string `json:"code"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	phone := strings.TrimSpace(body.Phone)
+	code := strings.TrimSpace(body.Code)
+	if phone == "" || code == "" {
+		return nil, badRequest("请输入手机号和验证码")
+	}
+	s.neteaseMu.Lock()
+	defer s.neteaseMu.Unlock()
+	prof, err := neteaseLoginCaptcha(phone, code)
+	if err != nil {
+		return nil, err
+	}
+	if prof == nil {
+		return nil, netease.ErrNotSignedIn
+	}
+	s.setProfile(prof)
+	if err := neteaseSaveSession(); err != nil {
+		return nil, err
+	}
+	return s.status(), nil
 }
 
 func (s *coreState) neteaseCookie(r *http.Request) (any, error) {

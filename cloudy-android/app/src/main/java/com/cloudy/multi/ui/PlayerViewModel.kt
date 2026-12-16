@@ -51,6 +51,7 @@ data class PlayerUiState(
     val trackQualities: List<SourceQualityOption> = emptyList(),
     val qualitiesLoading: Boolean = false,
     val toastMessage: String? = null,
+    val heartModeActive: Boolean = false,
 )
 
 data class QualityTierSpec(val level: String, val label: String, val shortLabel: String)
@@ -80,7 +81,7 @@ fun groupQualityOptionsByTier(options: List<SourceQualityOption>): Map<String, L
 internal fun CloudyPlaybackBridge.bindQueue(state: StateFlow<PlayerUiState>) {
     hasNext = {
         val s = state.value
-        s.queue.isNotEmpty() && (s.queueIndex < s.queue.lastIndex || s.repeatMode == Player.REPEAT_MODE_ALL)
+        s.queue.isNotEmpty() && (s.queueIndex < s.queue.lastIndex || s.repeatMode == Player.REPEAT_MODE_ALL || s.heartModeActive)
     }
     hasPrevious = { state.value.queue.isNotEmpty() }
 }
@@ -104,6 +105,10 @@ class PlayerViewModel(
     private var activeRequest: Job? = null
     private var prefetchJob: Job? = null
     private var qualitiesJob: Job? = null
+    private var heartModeJob: Job? = null
+    private var heartPlaylistId = 0L
+    private var heartStartId = 0L
+    private var heartFetching = false
     private var toastClearJob: Job? = null
     private var requestSerial = 0L
     private val streamCache = ConcurrentHashMap<Long, CachedStream>()
@@ -129,7 +134,10 @@ class PlayerViewModel(
             }
             if (playbackState == Player.STATE_ENDED) {
                 val snapshot = state.value
-                if (snapshot.queueIndex < snapshot.queue.lastIndex || controller?.repeatMode == Player.REPEAT_MODE_ALL) {
+                if (snapshot.queueIndex < snapshot.queue.lastIndex ||
+                    controller?.repeatMode == Player.REPEAT_MODE_ALL ||
+                    snapshot.heartModeActive
+                ) {
                     next()
                 }
             }
@@ -374,8 +382,81 @@ class PlayerViewModel(
     fun playQueue(tracks: List<Track>, index: Int) {
         require(tracks.isNotEmpty()) { "播放列表为空" }
         require(index in tracks.indices) { "播放位置无效" }
-        mutableState.update { it.copy(queue = tracks.toList()) }
+        resetHeartMode()
+        mutableState.update { it.copy(queue = tracks.toList(), heartModeActive = false) }
         loadTrack(tracks[index], index)
+    }
+
+    fun startHeartMode(seed: Track? = null) {
+        heartModeJob?.cancel()
+        heartModeJob = viewModelScope.launch {
+            try {
+                val neteaseSeed = seed?.takeIf { it.source == "netease" && it.id > 0 }
+                val res = api.startHeartMode(neteaseSeed)
+                val merged = buildList {
+                    res.seed?.let { add(it) }
+                    res.tracks.filter { it.playable }.forEach { track ->
+                        if (none { it.id == track.id && it.source == track.source }) add(track)
+                    }
+                }
+                if (merged.isEmpty()) {
+                    showToast("心动模式暂时无法开启，请稍后再试")
+                    return@launch
+                }
+                heartPlaylistId = res.playlistId
+                heartStartId = res.startId
+                heartFetching = false
+                mutableState.update { it.copy(queue = merged, heartModeActive = true) }
+                loadTrack(merged[0], 0)
+                showToast("已开启心动模式")
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                showToast(exception.message ?: "心动模式暂时无法开启，请稍后再试")
+            }
+        }
+    }
+
+    private fun resetHeartMode() {
+        heartModeJob?.cancel()
+        heartFetching = false
+        heartPlaylistId = 0L
+        heartStartId = 0L
+    }
+
+    private fun appendHeartModeTracksAndPlay() {
+        val snapshot = state.value
+        val last = snapshot.queue.lastOrNull() ?: return
+        val startId = heartStartId
+        val playlistId = heartPlaylistId
+        if (startId <= 0 || playlistId <= 0) {
+            showToast("心动模式暂时无法续播")
+            return
+        }
+        heartFetching = true
+        heartModeJob = viewModelScope.launch {
+            try {
+                val res = api.nextHeartMode(startId, last.id, playlistId)
+                val existing = state.value.queue.mapTo(HashSet()) { it.id to it.source }
+                val more = res.tracks.filter { it.playable && (it.id to it.source) !in existing }
+                if (more.isEmpty()) {
+                    heartFetching = false
+                    showToast("心动模式暂时没有更多推荐")
+                    return@launch
+                }
+                val merged = state.value.queue + more
+                mutableState.update { it.copy(queue = merged) }
+                heartFetching = false
+                val nextIndex = state.value.queueIndex + 1
+                if (nextIndex in merged.indices) loadTrack(merged[nextIndex], nextIndex)
+            } catch (exception: CancellationException) {
+                heartFetching = false
+                throw exception
+            } catch (exception: Exception) {
+                heartFetching = false
+                showToast(exception.message ?: "心动模式续播失败")
+            }
+        }
     }
 
     fun togglePlayPause() {
@@ -398,6 +479,10 @@ class PlayerViewModel(
     fun next() {
         val snapshot = state.value
         if (snapshot.queue.isEmpty()) return
+        if (snapshot.queueIndex >= snapshot.queue.lastIndex && snapshot.heartModeActive) {
+            if (!heartFetching) appendHeartModeTracksAndPlay()
+            return
+        }
         val nextIndex = when {
             snapshot.queueIndex < snapshot.queue.lastIndex -> snapshot.queueIndex + 1
             controller?.repeatMode == Player.REPEAT_MODE_ALL -> 0
@@ -594,6 +679,7 @@ class PlayerViewModel(
         activeRequest?.cancel()
         prefetchJob?.cancel()
         qualitiesJob?.cancel()
+        heartModeJob?.cancel()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null

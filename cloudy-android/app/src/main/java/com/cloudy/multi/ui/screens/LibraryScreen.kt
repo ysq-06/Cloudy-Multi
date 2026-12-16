@@ -84,6 +84,7 @@ fun LibraryScreen(
     onRenameQQPlaylist: (Long, String) -> Unit = { _, _ -> },
     onDeleteQQPlaylist: (Long) -> Unit = {},
     onOpenQQLogin: () -> Unit = onOpenAuth,
+    onRefreshNeteasePlaylists: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val sc = SaltTheme.colors
@@ -191,7 +192,7 @@ fun LibraryScreen(
             item {
                 ItemOuterLargeTitle(
                     text = "我的歌单",
-                    sub = "本地聚合收藏与 QQ 音乐歌单管理",
+                    sub = "本地聚合收藏与网易云 / QQ 音乐歌单管理",
                 )
             }
 
@@ -250,8 +251,26 @@ fun LibraryScreen(
                 item {
                     ItemOuterTitle(text = "网易云音乐歌单")
                     RoundedColumn {
+                        ItemContainer {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (state.neteasePlaylists.isEmpty()) "暂无网易云歌单" else "共 ${state.neteasePlaylists.size} 个歌单",
+                                    color = sc.subText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                com.moriafly.salt.ui.Button(
+                                    onClick = onRefreshNeteasePlaylists,
+                                    text = "刷新",
+                                )
+                            }
+                        }
+                        ItemDivider()
                         if (state.neteasePlaylists.isEmpty()) {
-                            ItemTip(text = "暂无网易云歌单，下拉刷新或稍后重试。")
+                            ItemTip(text = "暂无网易云歌单，点击「刷新」重试；仍为空请确认账号下是否有自建或收藏歌单。")
                         } else {
                             state.neteasePlaylists.forEachIndexed { index, playlist ->
                                 if (index > 0) ItemDivider()

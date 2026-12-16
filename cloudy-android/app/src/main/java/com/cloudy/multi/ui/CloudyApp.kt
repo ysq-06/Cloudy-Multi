@@ -91,6 +91,7 @@ import com.cloudy.multi.data.Playlist
 import com.cloudy.multi.data.Track
 import com.cloudy.multi.ui.auth.NeteaseLoginDialog
 import com.cloudy.multi.ui.auth.QQLoginWebView
+import com.cloudy.multi.ui.components.CommentsSheet
 import com.cloudy.multi.ui.components.MiniPlayerBar
 import com.cloudy.multi.ui.components.NowPlayingOverlayContent
 import com.cloudy.multi.ui.components.NowPlayingQueueDialog
@@ -232,7 +233,7 @@ fun CloudyApp(
                         .fillMaxSize()
                         .padding(padding),
                 ) {
-                    if (isWide) {
+                    if (isWide && appearance.showSidebar) {
                         SaltTwoCardSidebar(
                             selectedTab = selectedTab,
                             openDetail = openDetail || showArtistDetail,
@@ -243,6 +244,13 @@ fun CloudyApp(
                             neteasePlaylists = state.neteasePlaylists,
                             isDark = colors.isDark,
                             hasCurrentTrack = playerState.currentTrack != null,
+                            showBadges = appearance.sidebarShowBadges,
+                            showLocalPlaylists = appearance.sidebarShowLocalPlaylists,
+                            showNeteasePlaylists = appearance.sidebarShowNeteasePlaylists,
+                            showQQPlaylists = appearance.sidebarShowQQPlaylists,
+                            showLXSources = appearance.sidebarShowLXSources,
+                            showAppearance = appearance.sidebarShowAppearance,
+                            showAbout = appearance.sidebarShowAbout,
                             onSelectTab = ::selectTab,
                             onOpenPlaylist = ::openPlaylist,
                             onToggleTheme = { uiPreferences.toggleQuickLightDark(colors.isDark) },
@@ -254,7 +262,7 @@ fun CloudyApp(
                                 }
                             },
                             modifier = Modifier
-                                .width(248.dp)
+                                .width(appearance.sidebarWidth.dp)
                                 .fillMaxHeight(),
                         )
                     }
@@ -265,7 +273,7 @@ fun CloudyApp(
                             .fillMaxHeight(),
                     ) {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if ((!isWide || showSearch) && !openDetail && !showArtistDetail) {
+                            if ((!isWide || !appearance.showSidebar || showSearch) && !openDetail && !showArtistDetail) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -278,17 +286,21 @@ fun CloudyApp(
                                         border = BorderStroke(0.5.dp, sc.stroke),
                                         modifier = Modifier.size(34.dp),
                                         onClick = {
-                                            if (showSearch) {
-                                                showSearch = false
-                                            } else {
-                                                scope.launch { drawerState.open() }
+                                            when {
+                                                showSearch -> showSearch = false
+                                                isWide && !appearance.showSidebar -> uiPreferences.setShowSidebar(true)
+                                                else -> scope.launch { drawerState.open() }
                                             }
                                         },
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = if (showSearch) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Menu,
-                                                contentDescription = if (showSearch) "返回" else "打开菜单",
+                                                contentDescription = when {
+                                                    showSearch -> "返回"
+                                                    isWide && !appearance.showSidebar -> "展开侧边栏"
+                                                    else -> "打开菜单"
+                                                },
                                                 tint = sc.text,
                                                 modifier = Modifier.size(18.dp),
                                             )
@@ -372,7 +384,7 @@ fun CloudyApp(
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = sc.background,
-                        modifier = Modifier.width(276.dp),
+                        modifier = Modifier.width((appearance.sidebarWidth + 28).coerceIn(208, 340).dp),
                     ) {
                         SaltTwoCardSidebar(
                             selectedTab = selectedTab,
@@ -384,6 +396,13 @@ fun CloudyApp(
                             neteasePlaylists = state.neteasePlaylists,
                             isDark = colors.isDark,
                             hasCurrentTrack = playerState.currentTrack != null,
+                            showBadges = appearance.sidebarShowBadges,
+                            showLocalPlaylists = appearance.sidebarShowLocalPlaylists,
+                            showNeteasePlaylists = appearance.sidebarShowNeteasePlaylists,
+                            showQQPlaylists = appearance.sidebarShowQQPlaylists,
+                            showLXSources = appearance.sidebarShowLXSources,
+                            showAppearance = appearance.sidebarShowAppearance,
+                            showAbout = appearance.sidebarShowAbout,
                             onSelectTab = { tab ->
                                 selectTab(tab)
                                 scope.launch { drawerState.close() }
@@ -479,6 +498,31 @@ fun CloudyApp(
                 onToggleKeepScreenOn = uiPreferences::setKeepScreenOn,
                 onToggleHideControls = uiPreferences::setHideLyricControls,
                 onSetPlaybackSpeed = playerViewModel::setPlaybackSpeed,
+                isLiked = playerState.currentTrack?.let { track ->
+                    track.source == "netease" && track.id in state.likedIds
+                } ?: false,
+                canLike = playerState.currentTrack?.let { it.source == "netease" } ?: false,
+                onToggleLike = { playerState.currentTrack?.let { appViewModel.toggleLike(it) } },
+                onOpenComments = { playerState.currentTrack?.let { appViewModel.openComments(it) } },
+                onStartHeartMode = {
+                    playerViewModel.startHeartMode(playerState.currentTrack?.takeIf { it.source == "netease" })
+                },
+            )
+        }
+
+        state.commentsTrack?.let { track ->
+            CommentsSheet(
+                track = track,
+                hot = state.commentsHot,
+                comments = state.comments,
+                total = state.commentsTotal,
+                more = state.commentsMore,
+                loading = state.commentsLoading,
+                loadingMore = state.commentsLoadingMore,
+                error = state.commentsError,
+                onLoadMore = appViewModel::loadMoreComments,
+                onRetry = { appViewModel.openComments(track) },
+                onDismiss = appViewModel::closeComments,
             )
         }
 
@@ -520,6 +564,13 @@ private fun SaltTwoCardSidebar(
     neteasePlaylists: List<Playlist> = emptyList(),
     isDark: Boolean,
     hasCurrentTrack: Boolean,
+    showBadges: Boolean = true,
+    showLocalPlaylists: Boolean = true,
+    showNeteasePlaylists: Boolean = true,
+    showQQPlaylists: Boolean = true,
+    showLXSources: Boolean = true,
+    showAppearance: Boolean = true,
+    showAbout: Boolean = true,
     onSelectTab: (CloudyTab) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
     onToggleTheme: () -> Unit,
@@ -600,40 +651,40 @@ private fun SaltTwoCardSidebar(
                         onClick = { onSelectTab(tab) },
                     )
                 }
-                if (localPlaylists.isNotEmpty()) {
+                if (showLocalPlaylists && localPlaylists.isNotEmpty()) {
                     ItemDivider(color = sc.stroke)
                     localPlaylists.forEach { playlist ->
                         SaltSidebarItem(
                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
                             iconTint = sc.highlight,
                             label = playlist.name.ifBlank { "聚合收藏" },
-                            badge = if (playlist.trackCount > 0) playlist.trackCount.toString() else null,
+                            badge = if (showBadges && playlist.trackCount > 0) playlist.trackCount.toString() else null,
                             selected = openDetail && openedPlaylistId == playlist.id,
                             onClick = { onOpenPlaylist(playlist.id) },
                         )
                     }
                 }
-                if (neteasePlaylists.isNotEmpty()) {
+                if (showNeteasePlaylists && neteasePlaylists.isNotEmpty()) {
                     ItemDivider(color = sc.stroke)
                     neteasePlaylists.forEach { playlist ->
                         SaltSidebarItem(
                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
                             iconTint = Color(0xFFE60026),
                             label = playlist.name.ifBlank { "网易云歌单" },
-                            badge = if (playlist.trackCount > 0) playlist.trackCount.toString() else null,
+                            badge = if (showBadges && playlist.trackCount > 0) playlist.trackCount.toString() else null,
                             selected = openDetail && openedPlaylistId == playlist.id,
                             onClick = { onOpenPlaylist(playlist.id) },
                         )
                     }
                 }
-                if (qqPlaylists.isNotEmpty()) {
+                if (showQQPlaylists && qqPlaylists.isNotEmpty()) {
                     ItemDivider(color = sc.stroke)
                     qqPlaylists.forEach { playlist ->
                         SaltSidebarItem(
                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
                             iconTint = Color(0xFF2EA96C),
                             label = playlist.name.ifBlank { "QQ 歌单" },
-                            badge = if (playlist.trackCount > 0) playlist.trackCount.toString() else null,
+                            badge = if (showBadges && playlist.trackCount > 0) playlist.trackCount.toString() else null,
                             selected = openDetail && openedPlaylistId == playlist.id,
                             onClick = { onOpenPlaylist(playlist.id) },
                         )
@@ -642,30 +693,33 @@ private fun SaltTwoCardSidebar(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        val toolTabs = buildList {
+            if (showLXSources) add(CloudyTab.LXSources)
+            if (showAppearance) add(CloudyTab.Appearance)
+            add(CloudyTab.Settings)
+            if (showAbout) add(CloudyTab.About)
+        }
+        if (toolTabs.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
 
-        // Card 2: Dedicated tool/config pages
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = sc.subBackground,
-            border = BorderStroke(0.5.dp, sc.stroke),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(6.dp)) {
-                listOf(
-                    CloudyTab.LXSources,
-                    CloudyTab.Appearance,
-                    CloudyTab.Settings,
-                    CloudyTab.About,
-                ).forEach { tab ->
-                    SaltSidebarItem(
-                        icon = tab.icon,
-                        iconTint = tab.tint,
-                        label = tab.label,
-                        badge = if (tab == CloudyTab.About) "v1.05" else null,
-                        selected = !openDetail && !showSearch && selectedTab == tab,
-                        onClick = { onSelectTab(tab) },
-                    )
+            // Card 2: Dedicated tool/config pages
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = sc.subBackground,
+                border = BorderStroke(0.5.dp, sc.stroke),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(6.dp)) {
+                    toolTabs.forEach { tab ->
+                        SaltSidebarItem(
+                            icon = tab.icon,
+                            iconTint = tab.tint,
+                            label = tab.label,
+                            badge = if (tab == CloudyTab.About) "v1.05" else null,
+                            selected = !openDetail && !showSearch && selectedTab == tab,
+                            onClick = { onSelectTab(tab) },
+                        )
+                    }
                 }
             }
         }
@@ -916,6 +970,7 @@ private fun MainScreenContent(
                 state = state,
                 onOpenPlaylist = onOpenPlaylist,
                 onRetry = appViewModel::loadHome,
+                onPlayDaily = { index -> onPlayTracks(state.dailyTracks, index) },
                 onSearchClick = onOpenSearch,
                 onOpenLibrary = { onSelectTab(CloudyTab.Library) },
                 onOpenSettings = { onSelectTab(CloudyTab.Settings) },
@@ -938,6 +993,7 @@ private fun MainScreenContent(
                 onRenameQQPlaylist = appViewModel::renameQQPlaylist,
                 onDeleteQQPlaylist = appViewModel::deleteQQPlaylist,
                 onOpenQQLogin = onOpenQQLogin,
+                onRefreshNeteasePlaylists = appViewModel::refreshNeteasePlaylists,
             )
             CloudyTab.LXSources -> LXSourcesScreen(
                 state = state,

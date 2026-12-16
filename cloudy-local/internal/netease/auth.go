@@ -2,6 +2,7 @@ package netease
 
 import (
 	"cmp"
+	"crypto/md5"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -231,6 +232,153 @@ type Profile struct {
 	UserID    int64  `json:"userId"`
 	Nickname  string `json:"nickname"`
 	AvatarURL string `json:"avatarUrl"`
+}
+
+// LoginPassword signs in with a NetEase account and password: a phone number
+// (optionally with a country code such as +86) or an email address. The
+// password is sent to NetEase as its MD5 digest through the desktop client's
+// eapi: the website's weapi login answers with risk control (-462) for
+// requests that do not look like the official client's. The session cookie it
+// sets stays in the client jar for SaveSession, like a QR login's.
+func LoginPassword(account, password string) (*Profile, error) {
+	account = strings.TrimSpace(account)
+	if account == "" || password == "" {
+		return nil, errors.New("netease: 请输入账号和密码")
+	}
+	sum := md5.Sum([]byte(password))
+	passHash := fmt.Sprintf("%x", sum)
+	var res struct {
+		Code    int      `json:"code"`
+		Msg     string   `json:"msg"`
+		Message string   `json:"message"`
+		Profile *Profile `json:"profile"`
+	}
+	var err error
+	if strings.Contains(account, "@") {
+		err = eapiPost("/api/login", map[string]any{
+			"username": account, "password": passHash, "rememberLogin": "true",
+		}, &res)
+	} else {
+		phone, country := splitPhone(account)
+		err = eapiPost("/api/login/cellphone", map[string]any{
+			"phone": phone, "countrycode": country, "password": passHash, "rememberLogin": "true",
+		}, &res)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if res.Code != 200 {
+		msg := cmp.Or(res.Msg, res.Message)
+		if msg == "" && (res.Code == 501 || res.Code == 502) {
+			msg = "账号或密码错误"
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("登录失败（code %d）", res.Code)
+		}
+		return nil, errors.New(msg)
+	}
+	if res.Profile != nil {
+		return res.Profile, nil
+	}
+	return Account()
+}
+
+var phoneCountryCodes = []string{
+	"852", "853", "886", "86", "81", "82", "65", "60", "44", "61",
+	"49", "33", "39", "34", "31", "91", "62", "66", "84", "27", "1",
+}
+
+// SendLoginCaptcha asks NetEase to text a login code to a phone number, for
+// LoginCaptcha. It goes through the eapi like LoginPassword.
+func SendLoginCaptcha(account string) error {
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return errors.New("netease: 请输入手机号")
+	}
+	phone, country := splitPhone(account)
+	var res struct {
+		Code    int    `json:"code"`
+		Msg     string `json:"msg"`
+		Message string `json:"message"`
+	}
+	if err := eapiPost("/api/sms/captcha/sent", map[string]any{
+		"cellphone": phone, "ctcode": country,
+	}, &res); err != nil {
+		return err
+	}
+	if res.Code != 200 {
+		msg := cmp.Or(res.Msg, res.Message)
+		if msg == "" {
+			msg = fmt.Sprintf("验证码发送失败（code %d）", res.Code)
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// LoginCaptcha signs in with the code SendLoginCaptcha texted to the phone
+// number, like LoginPassword does with the password.
+func LoginCaptcha(account, code string) (*Profile, error) {
+	account, code = strings.TrimSpace(account), strings.TrimSpace(code)
+	if account == "" || code == "" {
+		return nil, errors.New("netease: 请输入手机号和验证码")
+	}
+	phone, country := splitPhone(account)
+	var res struct {
+		Code    int      `json:"code"`
+		Msg     string   `json:"msg"`
+		Message string   `json:"message"`
+		Profile *Profile `json:"profile"`
+	}
+	if err := eapiPost("/api/login/cellphone", map[string]any{
+		"phone": phone, "countrycode": country, "captcha": code, "rememberLogin": "true",
+	}, &res); err != nil {
+		return nil, err
+	}
+	if res.Code != 200 {
+		msg := cmp.Or(res.Msg, res.Message)
+		if msg == "" {
+			switch res.Code {
+			case 501, 502:
+				msg = "账号或密码错误"
+			case 503:
+				msg = "验证码错误"
+			default:
+				msg = fmt.Sprintf("登录失败（code %d）", res.Code)
+			}
+		}
+		return nil, errors.New(msg)
+	}
+	if res.Profile != nil {
+		return res.Profile, nil
+	}
+	return Account()
+}
+
+func splitPhone(account string) (phone, country string) {
+	country = "86"
+	a := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(account))
+	strip := func(digits string) (string, string, bool) {
+		for _, code := range phoneCountryCodes {
+			if strings.HasPrefix(digits, code) && len(digits) > len(code) {
+				return strings.TrimPrefix(digits, code), code, true
+			}
+		}
+		return "", "", false
+	}
+	if strings.HasPrefix(a, "+") {
+		if p, c, ok := strip(strings.TrimPrefix(a, "+")); ok {
+			return p, c
+		}
+		return strings.TrimPrefix(a, "+"), country
+	}
+	if strings.HasPrefix(a, "00") {
+		if p, c, ok := strip(strings.TrimPrefix(a, "00")); ok {
+			return p, c
+		}
+		return strings.TrimPrefix(a, "00"), country
+	}
+	return a, country
 }
 
 // Account returns the profile of who is signed in, or nil.

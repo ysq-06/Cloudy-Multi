@@ -119,6 +119,8 @@ class CoreApiClient(
     suspend fun charts(): PlaylistsResponse = request("GET", "charts")
     suspend fun featured(): FeaturedResponse = request("GET", "featured")
     suspend fun playlist(id: Long): Playlist = request("GET", "playlist", query = mapOf("id" to "$id"))
+    suspend fun neteasePlaylist(id: Long): Playlist =
+        request("GET", "netease", "playlist", query = mapOf("id" to "$id"))
     suspend fun stream(id: Long, level: String = ""): StreamInfo {
         val q = if (level.isBlank()) mapOf("id" to "$id") else mapOf("id" to "$id", "level" to level)
         return request("GET", "stream", query = q)
@@ -132,6 +134,24 @@ class CoreApiClient(
     suspend fun reportStreamStall(id: Long, sourceId: String = ""): StreamStallResponse =
         request("POST", "stream", "stall", body = json.encodeToString(StallStreamRequest(id, sourceId)))
     suspend fun lyrics(id: Long): LyricsResponse = request("GET", "lyrics", query = mapOf("id" to "$id"))
+    suspend fun comments(id: Long, offset: Int = 0, limit: Int = 20, cursor: String = ""): CommentsResponse {
+        val query = buildMap {
+            put("id", "$id")
+            put("offset", "$offset")
+            put("limit", "$limit")
+            if (cursor.isNotBlank()) put("cursor", cursor)
+        }
+        return request("GET", "comments", query = query)
+    }
+    suspend fun daily(): DailyResponse = request("GET", "daily")
+    suspend fun likedStatus(): LikedStatusResponse = request("GET", "like", "status")
+    suspend fun setLike(id: Long, like: Boolean): LikeResponse =
+        request("POST", "like", body = json.encodeToString(LikeRequest(id, like)))
+    suspend fun startHeartMode(seed: Track? = null): HeartModeResponse =
+        request("POST", "heart-mode", "start", body = json.encodeToString(HeartModeStartRequest(seed = seed)))
+    suspend fun nextHeartMode(startId: Long, lastId: Long, playlistId: Long): HeartModeNextResponse =
+        request("POST", "heart-mode", "next", body = json.encodeToString(HeartModeNextRequest(startId, lastId, playlistId)))
+    suspend fun neteasePlaylists(): PlaylistsResponse = request("GET", "netease", "playlists")
     suspend fun localPlaylists(): PlaylistsResponse = request("GET", "local-playlists")
     suspend fun createLocalPlaylist(name: String): LocalPlaylistMutationResponse =
         request("POST", "local-playlists", body = json.encodeToString(CreatePlaylistRequest(name)))
@@ -150,7 +170,6 @@ class CoreApiClient(
         request("POST", "local-playlists", "$id", "tracks", body = json.encodeToString(track))
     suspend fun removeFromLocalPlaylist(id: Long, trackId: Long): OkResponse =
         request("DELETE", "local-playlists", "$id", "tracks", "$trackId")
-    suspend fun neteasePlaylists(): PlaylistsResponse = request("GET", "netease", "playlists")
     suspend fun qqPlaylists(): PlaylistsResponse = request("GET", "qq", "playlists")
     suspend fun createQQPlaylist(name: String): LocalPlaylistMutationResponse =
         request("POST", "qq", "playlists", body = json.encodeToString(CreatePlaylistRequest(name)))
@@ -185,6 +204,12 @@ class CoreApiClient(
         request("GET", "auth", "netease", "qr", "poll", query = mapOf("key" to key))
     suspend fun loginNeteaseCookie(cookie: String): AuthStatus =
         request("POST", "auth", "netease", "cookie", body = json.encodeToString(CookieLoginRequest(cookie)))
+    suspend fun loginNeteasePassword(account: String, password: String): AuthStatus =
+        request("POST", "auth", "netease", "password", body = json.encodeToString(PasswordLoginRequest(account, password)))
+    suspend fun sendNeteaseCaptcha(phone: String): OkResponse =
+        request("POST", "auth", "netease", "captcha", "send", body = json.encodeToString(CaptchaSendRequest(phone)))
+    suspend fun loginNeteaseCaptcha(phone: String, code: String): AuthStatus =
+        request("POST", "auth", "netease", "captcha", "login", body = json.encodeToString(CaptchaLoginRequest(phone, code)))
     suspend fun logoutNetease(): AuthStatus = request("POST", "auth", "netease", "logout")
     suspend fun loginQQCookie(cookie: String): AuthStatus =
         request("POST", "auth", "qq", "cookie", body = json.encodeToString(CookieLoginRequest(cookie)))

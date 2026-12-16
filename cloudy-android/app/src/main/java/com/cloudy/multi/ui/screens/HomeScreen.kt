@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -79,6 +80,7 @@ fun HomeScreen(
     state: AppUiState,
     onOpenPlaylist: (Long) -> Unit,
     onRetry: () -> Unit = {},
+    onPlayDaily: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
     onSearchClick: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
@@ -255,6 +257,63 @@ fun HomeScreen(
                 }
             }
 
+            if (state.dailyTracks.isNotEmpty()) {
+                item {
+                    SaltSectionHeader(
+                        title = "每日推荐",
+                        subtitle = "根据你的音乐口味每日更新",
+                        actionText = "播放全部",
+                        onActionClick = { onPlayDaily(0) },
+                    )
+                }
+                itemsIndexed(
+                    items = state.dailyTracks.take(6),
+                    key = { index, track -> "daily-$index-${track.id}" },
+                ) { index, track ->
+                    Surface(
+                        onClick = { onPlayDaily(index) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = SaltTheme.shapes.medium,
+                        color = sc.subBackground,
+                        border = BorderStroke(0.5.dp, sc.stroke),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CloudyCover(
+                                url = track.picUrl,
+                                modifier = Modifier.size(48.dp),
+                                cornerRadius = 10,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.name.ifBlank { "未知歌曲" },
+                                    color = sc.text,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = listOf(track.artists, track.album)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    color = sc.subText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (state.featured.isNotEmpty()) {
                 item {
                     SaltSectionHeader(title = "精选歌单")
@@ -425,7 +484,7 @@ private fun SaltSectionHeader(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .clickable(onClick = onActionClick)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
