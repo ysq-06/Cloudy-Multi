@@ -34,6 +34,7 @@ data class UiAppearanceState(
     val themeMode: String = "system",
     val accentKey: String = "salt_blue",
     val fluidBackground: Boolean = true,
+    val reduceFlowingLight: Boolean = false,
     val showSidebar: Boolean = true,
     val sidebarWidth: Int = 248,
     val sidebarShowBadges: Boolean = true,
@@ -72,6 +73,7 @@ class UiPreferences(context: Context) {
             themeMode = prefs.getString(KEY_THEME_MODE, "system") ?: "system",
             accentKey = prefs.getString(KEY_ACCENT_KEY, "salt_blue") ?: "salt_blue",
             fluidBackground = prefs.getBoolean(KEY_FLUID_BG, true),
+            reduceFlowingLight = prefs.getBoolean(KEY_REDUCE_FLOWING_LIGHT, false),
             showSidebar = prefs.getBoolean(KEY_SHOW_SIDEBAR, true),
             sidebarWidth = prefs.getInt(KEY_SIDEBAR_WIDTH, 248).coerceIn(180, 300),
             sidebarShowBadges = prefs.getBoolean(KEY_SIDEBAR_BADGES, true),
@@ -113,6 +115,11 @@ class UiPreferences(context: Context) {
     fun setFluidBackground(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FLUID_BG, enabled).apply()
         _state.update { it.copy(fluidBackground = enabled) }
+    }
+
+    fun setReduceFlowingLight(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REDUCE_FLOWING_LIGHT, enabled).apply()
+        _state.update { it.copy(reduceFlowingLight = enabled) }
     }
 
     fun setShowSidebar(enabled: Boolean) {
@@ -226,6 +233,7 @@ class UiPreferences(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_ACCENT_KEY = "accent_key"
         const val KEY_FLUID_BG = "fluid_background"
+        const val KEY_REDUCE_FLOWING_LIGHT = "reduce_flowing_light"
         const val KEY_SHOW_SIDEBAR = "show_sidebar"
         const val KEY_SIDEBAR_WIDTH = "sidebar_width"
         const val KEY_SIDEBAR_BADGES = "sidebar_show_badges"

@@ -124,3 +124,18 @@
 3. **Android PE 端歌手页与搜索升级**（[handlers.go](file:///D:/Cloudy-Multi/cloudy-local/cmd/cloudy-mobile-core/handlers.go)、[SearchScreen.kt](file:///D:/Cloudy-Multi/cloudy-android/app/src/main/java/com/cloudy/multi/ui/screens/SearchScreen.kt)、[ArtistDetailScreen.kt](file:///D:/Cloudy-Multi/cloudy-android/app/src/main/java/com/cloudy/multi/ui/screens/ArtistDetailScreen.kt)、[NowPlayingSheet.kt](file:///D:/Cloudy-Multi/cloudy-android/app/src/main/java/com/cloudy/multi/ui/components/NowPlayingSheet.kt)、[AppViewModel.kt](file:///D:/Cloudy-Multi/cloudy-android/app/src/main/java/com/cloudy/multi/ui/AppViewModel.kt)）：
    - Mobile Core 新增 `artistList` 序列化、`GET /api/search?kind=artists`、`GET /api/artist`、`GET /api/artist/latest`、`GET /api/artist/resolve` 并重编双架构 `libcloudycore.so`。
    - PE 搜索页新增「单曲 / 歌手」切换与「加载更多」分页；新增 [ArtistDetailScreen.kt](file:///D:/Cloudy-Multi/cloudy-android/app/src/main/java/com/cloudy/multi/ui/screens/ArtistDetailScreen.kt) 展示双源聚合热门/最新曲目；播放页歌手名支持点击直达歌手主页。
+
+
+---
+
+## 十三、Android PE 登录与同步能力补全（`REQ-067 ~ REQ-075`）与播放页全套质感升级（`REQ-076`）
+
+1. **网易云个人歌单、每日推荐、红心、评论与心动模式（`REQ-067 ~ REQ-069`）**：
+   - Mobile Core（[handlers.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/cmd/cloudy-mobile-core/handlers.go)）新增 `/api/netease/playlists`、`/api/netease/playlist?id=`、`/api/daily`、`/api/like/status`、`/api/like`、`/api/comments`、`/api/heart-mode/start`、`/api/heart-mode/next`。
+   - PE 端（[HomeScreen.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/screens/HomeScreen.kt)、[LibraryScreen.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/screens/LibraryScreen.kt)、[CommentsSheet.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/components/CommentsSheet.kt)、[NowPlayingSheet.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/components/NowPlayingSheet.kt)）接入每日推荐、个人歌单与详情重试刷新、歌曲红心、网易云/QQ 评论面板、心动模式续播、歌词三态（原文/意译/音译）与横屏手势分页。
+2. **网易云原生登录、QQ 桌面 UA 与启动恢复竞态修复（`REQ-070 ~ REQ-074`）**：
+   - 共享 Go 核心（[auth.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/netease/auth.go)、[state.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/cmd/cloudy-mobile-core/state.go)）支持 eapi 账号密码登录与手机验证码登录，启动时同步恢复会话并在依赖账号信息的接口中通过 `waitRestore` 避免空状态覆盖 UI。
+   - PE 登录页（[NeteaseLoginDialog.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/auth/NeteaseLoginDialog.kt)、[NeteaseVerifyWebView.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/auth/NeteaseVerifyWebView.kt)、[QQLoginWebView.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/auth/QQLoginWebView.kt)）默认手机验证码 + 60 秒倒计时、自动弹出官方行为验证 WebView（`-462`/`8821`），QQ WebView 固定桌面 Chrome UA。
+3. **左侧边栏与播放页个性化升级（`REQ-075 ~ REQ-076`）**：
+   - 个性化设置（[UiPreferences.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/theme/UiPreferences.kt)、[SettingsScreen.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/screens/SettingsScreen.kt)）支持侧边栏显隐/宽度/分组/底部入口定制，以及播放页与歌词偏好持久化（含新增「减弱流光动态效果」开关）。
+   - 播放页（[NowPlayingSheet.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/components/NowPlayingSheet.kt)、[CloudyApp.kt](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-android/app/src/main/java/com/cloudy/multi/ui/CloudyApp.kt)）Android 13+ 接入 AGSL `RuntimeShader` 动态多色流光背景（低版本平滑降级到 `FluidBackdropCanvas`，开启「减弱流光」则静止展示降载）、封面弹簧缩放与阴影层次过渡、全屏歌词页沉浸控制栏隐显与快捷对齐切换按钮、保留防回弹进度条拖拽与 YRC 逐字辉光。

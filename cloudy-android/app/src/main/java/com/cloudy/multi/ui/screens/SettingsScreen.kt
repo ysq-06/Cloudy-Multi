@@ -341,6 +341,7 @@ fun AppearanceScreen(
             item {
                 PlaybackPersonalizationSection(
                     appearance = appearance,
+                    onReduceFlowingLightChange = uiPreferences::setReduceFlowingLight,
                     onLyricFontSizeChange = uiPreferences::setLyricFontSize,
                     onLyricCenterAlignChange = uiPreferences::setLyricCenterAlign,
                     onLyricFontWeightChange = uiPreferences::setLyricFontWeight,
@@ -612,6 +613,7 @@ private fun SidebarSection(
 @Composable
 private fun PlaybackPersonalizationSection(
     appearance: UiAppearanceState,
+    onReduceFlowingLightChange: (Boolean) -> Unit,
     onLyricFontSizeChange: (Int) -> Unit,
     onLyricCenterAlignChange: (Boolean) -> Unit,
     onLyricFontWeightChange: (Int) -> Unit,
@@ -622,6 +624,13 @@ private fun PlaybackPersonalizationSection(
     val sc = SaltTheme.colors
     ItemOuterTitle(text = "播放页与歌词")
     RoundedColumn {
+        ItemSwitcher(
+            state = appearance.reduceFlowingLight,
+            onChange = onReduceFlowingLightChange,
+            text = "减弱流光动态效果",
+            sub = "静止展示封面多色背景，降低耗电与 GPU 占用",
+        )
+        ItemDivider()
         ItemContainer {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(

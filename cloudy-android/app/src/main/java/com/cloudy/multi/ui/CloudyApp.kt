@@ -497,6 +497,7 @@ fun CloudyApp(
                 onSelectQueueIndex = { index -> playerViewModel.playQueue(playerState.queue, index) },
                 onToggleKeepScreenOn = uiPreferences::setKeepScreenOn,
                 onToggleHideControls = uiPreferences::setHideLyricControls,
+                onToggleLyricAlign = { uiPreferences.setLyricCenterAlign(!appearance.lyricCenterAlign) },
                 onSetPlaybackSpeed = playerViewModel::setPlaybackSpeed,
                 isLiked = playerState.currentTrack?.let { track ->
                     track.source == "netease" && track.id in state.likedIds

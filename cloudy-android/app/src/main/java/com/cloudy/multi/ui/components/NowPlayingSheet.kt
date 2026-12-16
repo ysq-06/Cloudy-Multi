@@ -7,10 +7,12 @@ package com.cloudy.multi.ui.components
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as Pixel
+import android.graphics.RuntimeShader
 import android.graphics.drawable.BitmapDrawable
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -70,6 +72,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
@@ -80,6 +83,7 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -116,6 +120,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -130,6 +135,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -191,6 +197,7 @@ fun NowPlayingSheet(
     onSelectQueueIndex: (Int) -> Unit = {},
     onToggleKeepScreenOn: (Boolean) -> Unit = {},
     onToggleHideControls: (Boolean) -> Unit = {},
+    onToggleLyricAlign: (() -> Unit)? = null,
     onSetPlaybackSpeed: (Float) -> Unit = {},
     onArtistClick: (Track) -> Unit = {},
     isLiked: Boolean = false,
@@ -221,6 +228,7 @@ fun NowPlayingSheet(
             onSelectQueueIndex = onSelectQueueIndex,
             onToggleKeepScreenOn = onToggleKeepScreenOn,
             onToggleHideControls = onToggleHideControls,
+            onToggleLyricAlign = onToggleLyricAlign,
             onSetPlaybackSpeed = onSetPlaybackSpeed,
             isLiked = isLiked,
             canLike = canLike,
@@ -250,6 +258,7 @@ fun NowPlayingOverlayContent(
     onSelectQueueIndex: (Int) -> Unit = {},
     onToggleKeepScreenOn: (Boolean) -> Unit = {},
     onToggleHideControls: (Boolean) -> Unit = {},
+    onToggleLyricAlign: (() -> Unit)? = null,
     onSetPlaybackSpeed: (Float) -> Unit = {},
     onArtistClick: (Track) -> Unit = {},
     isLiked: Boolean = false,
@@ -294,6 +303,7 @@ fun NowPlayingOverlayContent(
         onOpenMore = { moreOpen = true },
         onToggleKeepScreenOn = onToggleKeepScreenOn,
         onToggleHideControls = onToggleHideControls,
+        onToggleLyricAlign = onToggleLyricAlign,
         onArtistClick = onArtistClick,
         isLiked = isLiked,
         canLike = canLike,
@@ -394,6 +404,7 @@ private fun NowPlayingContent(
     onOpenMore: () -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onToggleHideControls: (Boolean) -> Unit,
+    onToggleLyricAlign: (() -> Unit)? = null,
     onArtistClick: (Track) -> Unit,
     isLiked: Boolean = false,
     canLike: Boolean = false,
@@ -467,6 +478,7 @@ private fun NowPlayingContent(
         val palette = NowPlayingBackground(
             picUrl = track?.picUrl.orEmpty(),
             fluidEnabled = fluidBackground,
+            reduceFlowingLight = appearance.reduceFlowingLight,
         )
 
         if (isWide) {
@@ -550,6 +562,7 @@ private fun NowPlayingContent(
                                 isLyricsVisible = true,
                                 lyricMode = lyricMode,
                                 onLyricModeChange = { lyricMode = it },
+                                onToggleLyricAlign = onToggleLyricAlign,
                                 modifier = Modifier
                                     .weight(0.56f)
                                     .fillMaxHeight(),
@@ -660,6 +673,7 @@ private fun NowPlayingContent(
                             isLyricsVisible = pagerState.currentPage == 0 || abs(pagerState.currentPageOffsetFraction) > 0.01f,
                             lyricMode = lyricMode,
                             onLyricModeChange = { lyricMode = it },
+                            onToggleLyricAlign = onToggleLyricAlign,
                             onTapEmpty = {
                                 if (appearance.hideLyricControls) {
                                     controlsTemporarilyShown = !controlsTemporarilyShown
@@ -891,6 +905,7 @@ private fun RightLyricsColumn(
     isLyricsVisible: Boolean = true,
     lyricMode: String = "trans",
     onLyricModeChange: (String) -> Unit = {},
+    onToggleLyricAlign: (() -> Unit)? = null,
     onTapEmpty: (() -> Unit)? = null,
 ) {
     val hasYrc = remember(playerState.lyrics) { playerState.lyrics.any { it.timed } }
@@ -938,6 +953,24 @@ private fun RightLyricsColumn(
                 Spacer(Modifier.width(4.dp))
             }
             Spacer(Modifier.weight(1f))
+            if (onToggleLyricAlign != null) {
+                IconButton(
+                    onClick = onToggleLyricAlign,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = if (appearance.lyricCenterAlign) {
+                            Icons.Rounded.FormatAlignCenter
+                        } else {
+                            Icons.AutoMirrored.Rounded.FormatAlignLeft
+                        },
+                        contentDescription = if (appearance.lyricCenterAlign) "切换为左对齐" else "切换为居中对齐",
+                        tint = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
                 text = when {
                     playerState.lyrics.isEmpty() -> "暂无歌词"
@@ -1016,7 +1049,11 @@ private fun extractFluidPalette(bitmap: Bitmap): FluidPalette {
 }
 
 @Composable
-private fun NowPlayingBackground(picUrl: String, fluidEnabled: Boolean): FluidPalette {
+private fun NowPlayingBackground(
+    picUrl: String,
+    fluidEnabled: Boolean,
+    reduceFlowingLight: Boolean = false,
+): FluidPalette {
     val context = LocalContext.current
     var palette by remember(picUrl) { mutableStateOf(defaultFluidPalette) }
     val request = remember(context, picUrl) {
@@ -1038,20 +1075,6 @@ private fun NowPlayingBackground(picUrl: String, fluidEnabled: Boolean): FluidPa
     val blState = animateColorAsState(palette.bottomLeft, tween(1000), label = "fluidBL")
     val brState = animateColorAsState(palette.bottomRight, tween(1200), label = "fluidBR")
 
-    val infinite = rememberInfiniteTransition(label = "fluidDrift")
-    val phaseAState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(12000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "phaseA",
-    )
-    val phaseBState = infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "phaseB",
-    )
-
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0E))) {
         if (picUrl.isNotBlank()) {
             // Downsampled 32x32 bitmap scales with bilinear filtering without per-frame RenderEffect blur.
@@ -1069,14 +1092,49 @@ private fun NowPlayingBackground(picUrl: String, fluidEnabled: Boolean): FluidPa
             )
         }
         if (fluidEnabled) {
-            FluidBackdropCanvas(
-                tlState = tlState,
-                trState = trState,
-                blState = blState,
-                brState = brState,
-                phaseAState = phaseAState,
-                phaseBState = phaseBState,
-            )
+            when {
+                reduceFlowingLight -> {
+                    FluidBackdropCanvas(
+                        tlState = tlState,
+                        trState = trState,
+                        blState = blState,
+                        brState = brState,
+                        phaseAState = remember { mutableFloatStateOf(0.5f) },
+                        phaseBState = remember { mutableFloatStateOf(0.5f) },
+                    )
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    AgslFluidBackdropCanvas(
+                        tlState = tlState,
+                        trState = trState,
+                        blState = blState,
+                        brState = brState,
+                    )
+                }
+                else -> {
+                    val infinite = rememberInfiniteTransition(label = "fluidDrift")
+                    val phaseAState = infinite.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(12000, easing = LinearEasing), RepeatMode.Reverse),
+                        label = "phaseA",
+                    )
+                    val phaseBState = infinite.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0f,
+                        animationSpec = infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse),
+                        label = "phaseB",
+                    )
+                    FluidBackdropCanvas(
+                        tlState = tlState,
+                        trState = trState,
+                        blState = blState,
+                        brState = brState,
+                        phaseAState = phaseAState,
+                        phaseBState = phaseBState,
+                    )
+                }
+            }
         }
         Box(
             modifier = Modifier
@@ -1093,6 +1151,91 @@ private fun NowPlayingBackground(picUrl: String, fluidEnabled: Boolean): FluidPa
         )
     }
     return FluidPalette(tlState.value, trState.value, blState.value, brState.value)
+}
+
+private const val FLUID_AGSL_SHADER = """
+uniform float2 uResolution;
+uniform float uTime;
+uniform float4 uColor0;
+uniform float4 uColor1;
+uniform float4 uColor2;
+uniform float4 uColor3;
+
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / max(uResolution, float2(1.0, 1.0));
+    float t = uTime * 0.28;
+
+    float2 p0 = float2(0.24 + 0.16 * sin(t * 0.9), 0.26 + 0.14 * cos(t * 0.7));
+    float2 p1 = float2(0.76 + 0.14 * cos(t * 0.8), 0.28 + 0.16 * sin(t * 1.1));
+    float2 p2 = float2(0.26 + 0.15 * cos(t * 1.0), 0.74 + 0.14 * sin(t * 0.6));
+    float2 p3 = float2(0.74 + 0.16 * sin(t * 0.7), 0.76 + 0.15 * cos(t * 0.9));
+
+    float2 aspect = float2(uResolution.x / max(uResolution.y, 1.0), 1.0);
+    float d0 = dot((uv - p0) * aspect, (uv - p0) * aspect);
+    float d1 = dot((uv - p1) * aspect, (uv - p1) * aspect);
+    float d2 = dot((uv - p2) * aspect, (uv - p2) * aspect);
+    float d3 = dot((uv - p3) * aspect, (uv - p3) * aspect);
+
+    float w0 = exp(-d0 * 2.6);
+    float w1 = exp(-d1 * 2.4);
+    float w2 = exp(-d2 * 2.5);
+    float w3 = exp(-d3 * 2.3);
+    float sum = max(w0 + w1 + w2 + w3, 0.001);
+
+    float4 col = (uColor0 * w0 + uColor1 * w1 + uColor2 * w2 + uColor3 * w3) / sum;
+    return half4(col.rgb, 0.88);
+}
+"""
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun AgslFluidBackdropCanvas(
+    tlState: State<Color>,
+    trState: State<Color>,
+    blState: State<Color>,
+    brState: State<Color>,
+) {
+    val shader = remember {
+        runCatching { RuntimeShader(FLUID_AGSL_SHADER) }.getOrNull()
+    }
+    if (shader == null) {
+        FluidBackdropCanvas(
+            tlState = tlState,
+            trState = trState,
+            blState = blState,
+            brState = brState,
+            phaseAState = remember { mutableFloatStateOf(0.5f) },
+            phaseBState = remember { mutableFloatStateOf(0.5f) },
+        )
+        return
+    }
+    val brush = remember(shader) { ShaderBrush(shader) }
+    var timeSec by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val startNanos = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                timeSec = ((now - startNanos) / 1_000_000_000f) % 600f
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                shader.setFloatUniform("uResolution", size.width, size.height)
+                shader.setFloatUniform("uTime", timeSec)
+                val c0 = tlState.value
+                val c1 = trState.value
+                val c2 = blState.value
+                val c3 = brState.value
+                shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue, 1f)
+                shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue, 1f)
+                shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue, 1f)
+                shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue, 1f)
+                drawRect(brush = brush)
+            },
+    )
 }
 
 @Composable
@@ -1173,6 +1316,11 @@ private fun CoverArtworkBox(
         ),
         label = "coverScale",
     )
+    val coverShadow by animateDpAsState(
+        targetValue = if (playerState.playing) 24.dp else 12.dp,
+        animationSpec = tween(durationMillis = 360),
+        label = "coverShadow",
+    )
     val coverUrl = playerState.currentTrack?.picUrl.orEmpty()
 
     Surface(
@@ -1183,7 +1331,7 @@ private fun CoverArtworkBox(
                 scaleY = coverScale
             }
             .shadow(
-                elevation = 24.dp,
+                elevation = coverShadow,
                 shape = RoundedCornerShape(10.dp),
                 clip = false,
                 ambientColor = palette.topLeft,
