@@ -435,7 +435,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             item {
                 ItemOuterTitle(text = "应用信息")
                 RoundedColumn {
-                    ItemValue(text = "应用版本", sub = "Cloudy Multi v1.05 (261214)")
+                    ItemValue(text = "应用版本", sub = "Cloudy Multi v1.06 (261216)")
                     ItemDivider()
                     ItemValue(text = "界面组件", sub = "Moriafly SaltUI 2.5.2 (Compose)")
                     ItemDivider()

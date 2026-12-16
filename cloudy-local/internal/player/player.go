@@ -119,6 +119,7 @@ type Player struct {
 	waveStop   context.CancelFunc
 	loading    bool
 	playing    bool // what the listener wants: false while paused
+	restoring  bool // paused session restore preload: errors stay silent until played
 	err        string
 	gen        int                // counts loads, to drop the results of stale ones
 	cancelLoad context.CancelFunc // stops a load that is no longer selected
@@ -1100,6 +1101,7 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 	}
 	p.retries = retries
 	p.crossing = overlaps
+	p.restoring = false
 	gen := p.gen
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	if pre != nil {
@@ -1202,7 +1204,14 @@ func (p *Player) opened(gen int, t netease.Track, info *netease.Stream, s stream
 		p.cancelLoad = nil
 	}
 	p.loading = false
+	wasRestoring := p.restoring
+	p.restoring = false
 	if err != nil {
+		if !p.playing && wasRestoring {
+			p.err = ""
+			p.sync()
+			return
+		}
 		if p.retryLoad(skipped, direction, err) {
 			return
 		}
@@ -1498,6 +1507,7 @@ func (p *Player) Restore(s Session) bool {
 	p.shuffle, p.repeat = s.Shuffle, s.Repeat%3
 	p.normalizeMode()
 	p.loadSkipping(s.At, 0, false, time.Duration(s.Position)*time.Millisecond, 1)
+	p.restoring = true
 	return true
 }
 

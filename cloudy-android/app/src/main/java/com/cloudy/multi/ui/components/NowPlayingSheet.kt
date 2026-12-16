@@ -2448,7 +2448,7 @@ private fun AudioOutputDetailDialog(
                     title = "CLOUDY CORE",
                     icon = Icons.Rounded.GraphicEq,
                     lines = listOf(
-                        "核心版本 v1.05 (261214)",
+                        "核心版本 v1.06 (261216)",
                         "解码引擎 Media3 ExoPlayer 1.5.1",
                         "变速设置 ${String.format("x%.2f", playerState.playbackSpeed)}",
                         "状态 ${if (playerState.playing) "正在输出音频流" else "已暂停"}",

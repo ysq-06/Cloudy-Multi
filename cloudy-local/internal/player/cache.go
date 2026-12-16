@@ -1,8 +1,11 @@
 package player
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,6 +163,15 @@ func (c *Cache) lookupLevel(id int64, level, source string) (*download, *netease
 			f.Close()
 			continue
 		}
+		if st.MD5 != "" {
+			h := md5.New()
+			if _, err := io.Copy(h, io.NewSectionReader(f, 0, st.Size)); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), st.MD5) {
+				f.Close()
+				c.remove(path)
+				_ = os.Remove(filepath.Join(dir, key+".json"))
+				continue
+			}
+		}
 		// Played now: the last to go.
 		now := time.Now()
 		os.Chtimes(path, now, now)
@@ -175,10 +187,10 @@ func (c *Cache) download(id int64, st *netease.Stream) *download {
 	var dl *download
 	if part == nil {
 		part, _ = os.CreateTemp("", streamSpools)
-		dl = startDownload(st.URL, st.Size, part, nil, nil)
+		dl = startDownloadMD5(st.URL, st.Size, st.MD5, part, nil, nil)
 	} else {
 		keep, settle := c.keeper(id, st)
-		dl = startDownload(st.URL, st.Size, part, keep, settle)
+		dl = startDownloadMD5(st.URL, st.Size, st.MD5, part, keep, settle)
 	}
 	if dl != nil {
 		dl.trackID = id

@@ -738,6 +738,7 @@ type Stream struct {
 	// unknown.
 	Gain float64 `json:"gain"`
 	Peak float64 `json:"peak"`
+	MD5  string  `json:"md5,omitempty"`
 }
 
 // Levels are the stream levels, from the lowest.
@@ -823,6 +824,7 @@ type songURLData struct {
 	Level         string          `json:"level"`
 	Gain          float64         `json:"gain"`
 	Peak          *float64        `json:"peak"`
+	MD5           string          `json:"md5"`
 	FreeTrialInfo json.RawMessage `json:"freeTrialInfo"`
 }
 
@@ -895,7 +897,13 @@ func streamFromSongURLData(code int, d songURLData, level string) (*Stream, erro
 		}
 		return nil, ErrUnavailable
 	}
-	s := Stream{Size: d.Size, Type: strings.ToLower(strings.TrimSpace(d.Type)), Level: d.Level, Gain: d.Gain}
+	s := Stream{
+		Size:  d.Size,
+		Type:  strings.ToLower(strings.TrimSpace(d.Type)),
+		Level: d.Level,
+		Gain:  d.Gain,
+		MD5:   normalizeMD5(d.MD5),
+	}
 	if s.Type == "" {
 		s.Type = "mp3"
 		if Lossless(level) {
@@ -927,6 +935,21 @@ func upgradeStreamURL(raw string) string {
 		return raw
 	}
 	return strings.Replace(raw, "http://", "https://", 1)
+}
+
+// normalizeMD5 returns a lowercase 32-character hex MD5 digest or "" if invalid.
+func normalizeMD5(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 32 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return s
 }
 
 // Lyrics returns a track's timed lyrics, their translation if any, and

@@ -10,6 +10,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/netproxy"
 )
 
 type settingsCategory int
@@ -1557,8 +1559,85 @@ func cacheAmount(n int64) string {
 	return fmt.Sprintf("%d MB", max(n, 0)>>20)
 }
 
+func (a *app) applyProxySettings() error {
+	mode := netproxy.NormalizeMode(a.settings.ProxyMode)
+	a.settings.ProxyMode = mode
+	if mode == netproxy.ModeCustom && strings.TrimSpace(a.settings.ProxyURL) == "" {
+		return nil
+	}
+	return netproxy.Apply(mode, a.settings.ProxyURL)
+}
+
+func (a *app) applyCustomProxyURL() {
+	raw := strings.TrimSpace(a.proxyDraftURL)
+	if err := netproxy.Apply(netproxy.ModeCustom, raw); err != nil {
+		a.toast = err.Error()
+		return
+	}
+	_, normalized := netproxy.Current()
+	a.settings.ProxyMode = netproxy.ModeCustom
+	a.settings.ProxyURL = normalized
+	a.proxyDraftURL = normalized
+	a.settings.save()
+	a.toast = "自定义代理已生效：" + normalized
+	a.redraw()
+}
+
 func (a *app) settingsSystemPage(k *settingsKit) {
-	s := &a.settings
+	c, s := k.c, &a.settings
+	k.group("网络代理", func() {
+		proxyModes := []struct {
+			mode  string
+			label string
+		}{
+			{netproxy.ModeSystem, "跟随系统"},
+			{netproxy.ModeDirect, "不使用代理（直连）"},
+			{netproxy.ModeCustom, "自定义代理"},
+		}
+		curMode := netproxy.NormalizeMode(s.ProxyMode)
+		modeLabels := make([]string, len(proxyModes))
+		chosenLabel := proxyModes[0].label
+		for i, pm := range proxyModes {
+			modeLabels[i] = pm.label
+			if pm.mode == curMode {
+				chosenLabel = pm.label
+			}
+		}
+		k.row("代理模式", "控制联网请求、音源抓取与更新的代理方式（本机 127.0.0.1 / localhost 自动直连）", func() {
+			k.choose("proxy-mode", "代理模式", chosenLabel, modeLabels, func(i int) {
+				nextMode := proxyModes[i].mode
+				s.ProxyMode = nextMode
+				if nextMode == netproxy.ModeCustom && strings.TrimSpace(a.proxyDraftURL) == "" {
+					a.proxyDraftURL = s.ProxyURL
+				}
+				s.save()
+				if nextMode == netproxy.ModeCustom && strings.TrimSpace(s.ProxyURL) == "" {
+					a.toast = "请填写代理地址后点击「应用」"
+					a.redraw()
+					return
+				}
+				if err := netproxy.Apply(nextMode, s.ProxyURL); err != nil {
+					a.toast = err.Error()
+				} else {
+					a.toast = "代理模式已切换为：" + proxyModes[i].label
+				}
+				a.redraw()
+			})
+		})
+		k.sub("代理地址", "支持 http://、https://、socks5://，或直接填写 IP:端口", curMode == netproxy.ModeCustom, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("proxy-url"), &a.proxyDraftURL).
+					Placeholder("http://127.0.0.1:7890 或 socks5://127.0.0.1:7890").
+					Label("代理地址").FontSize(12.5).Width(240)
+				if in.Submitted() {
+					a.applyCustomProxyURL()
+				}
+				if settingButton(c.Key("proxy-apply"), k.ink, "应用", nil, false, false).Clicked() {
+					a.applyCustomProxyURL()
+				}
+			})
+		})
+	})
 	a.shortcutsGroup(k)
 	k.group("启动", func() {
 		login := a.openAtLogin()

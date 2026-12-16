@@ -55,6 +55,8 @@ type settings struct {
 	LXManualHealthCheck bool       `json:"lxManualHealthCheck,omitempty"`
 	LXQualityBestMatch  bool       `json:"lxQualityBestMatch,omitempty"`
 	LXMirrorURL         string     `json:"lxMirrorURL,omitempty"`
+	ProxyMode           string     `json:"proxyMode,omitempty"`
+	ProxyURL            string     `json:"proxyURL,omitempty"`
 	SourceOrder         []string   `json:"sourceOrder,omitempty"`
 	LXSources           []lx.Entry `json:"lxSources,omitempty"`
 	// 旧版单音源字段，仅用于向 LXSources 自动迁移。
@@ -492,7 +494,7 @@ type settings struct {
 const settingsSchemaVersion = 2
 
 func defaultSettings() settings {
-	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", CrossSourceFallback: true, LXQualityBestMatch: true, DimVIPTracks: true, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", ProxyMode: "system", CrossSourceFallback: true, LXQualityBestMatch: true, DimVIPTracks: true, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
 
 func (a *app) dimUnplayable() bool { return a.settings.DimVIPTracks }

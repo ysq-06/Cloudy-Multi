@@ -28,6 +28,7 @@ import (
 	"github.com/dop251/goja"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/netproxy"
 )
 
 // TrackMeta supplies optional track metadata passed to LX JS scripts alongside
@@ -48,11 +49,11 @@ var (
 	compiledProgramCache sync.Map // [sha256.Size]byte -> *goja.Program
 	scriptWorkerCache    sync.Map // [sha256.Size]byte -> *scriptWorker
 
-	jsHTTPTransport = &http.Transport{
+	jsHTTPTransport = netproxy.RegisterTransport(&http.Transport{
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
-	}
+	})
 	jsHTTPClient = &http.Client{
 		Transport: jsHTTPTransport,
 	}

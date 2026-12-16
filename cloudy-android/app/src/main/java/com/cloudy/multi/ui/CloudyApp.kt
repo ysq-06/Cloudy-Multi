@@ -716,7 +716,7 @@ private fun SaltTwoCardSidebar(
                             icon = tab.icon,
                             iconTint = tab.tint,
                             label = tab.label,
-                            badge = if (tab == CloudyTab.About) "v1.05" else null,
+                            badge = if (tab == CloudyTab.About) "v1.06" else null,
                             selected = !openDetail && !showSearch && selectedTab == tab,
                             onClick = { onSelectTab(tab) },
                         )

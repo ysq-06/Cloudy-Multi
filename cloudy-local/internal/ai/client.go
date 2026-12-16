@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"netease-music-mygo/internal/netproxy"
 )
 
 type Role string
@@ -99,14 +101,13 @@ func NewClient(vendor Vendor, key, model string) *Client {
 }
 
 var modelHTTP = &http.Client{
-	Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+	Transport: netproxy.RegisterTransport(&http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
-	},
+	}),
 	// Custom credential headers must never follow a redirect.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"netease-music-mygo/internal/netproxy"
 )
 
 type cachedVerifiedStream struct {
@@ -23,12 +25,11 @@ type cachedVerifiedStream struct {
 var (
 	verifyHTTPClient = &http.Client{
 		Timeout: 2500 * time.Millisecond,
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
+		Transport: netproxy.RegisterTransport(&http.Transport{
 			MaxIdleConns:        64,
 			MaxIdleConnsPerHost: 16,
 			IdleConnTimeout:     60 * time.Second,
-		},
+		}),
 		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 			if len(via) > 5 {
 				return errors.New("lx: 重定向次数过多")

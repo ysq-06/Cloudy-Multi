@@ -13,8 +13,8 @@ android {
         applicationId = "com.cloudy.multi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 105
-        versionName = "1.05/261214"
+        versionCode = 106
+        versionName = "1.06/261216"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -417,6 +418,7 @@ type app struct {
 	lxDraftURL    string                   // manual LX entry draft URL
 	lxDraftKey    string                   // manual LX entry draft optional key
 	lxImportURL   string                   // online LX script/bundle import URL
+	proxyDraftURL string                   // custom proxy draft URL in settings
 	lxImportBusy  bool                     // online LX import in flight
 	lxHealth      map[string]lxHealthState // per-LX connectivity check state
 	currentRoute         multi.PlaybackRoute      // last resolved playback source route
@@ -566,6 +568,10 @@ func Run() error {
 		a.sideFold()
 		netease.StartDiagLog(mygo.App.Version())
 		ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
+		a.proxyDraftURL = a.settings.ProxyURL
+		if err := a.applyProxySettings(); err != nil {
+			log.Println("proxy:", err)
+		}
 		a.applyUpdateSource()
 		a.applyUpdateChannel()
 		a.applyOutput()
