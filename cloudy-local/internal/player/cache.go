@@ -172,12 +172,18 @@ func (c *Cache) lookupLevel(id int64, level, source string) (*download, *netease
 // a temporary spool, removed when playback and its readers have finished.
 func (c *Cache) download(id int64, st *netease.Stream) *download {
 	part := c.part(st)
+	var dl *download
 	if part == nil {
 		part, _ = os.CreateTemp("", streamSpools)
-		return startDownload(st.URL, st.Size, part, nil, nil)
+		dl = startDownload(st.URL, st.Size, part, nil, nil)
+	} else {
+		keep, settle := c.keeper(id, st)
+		dl = startDownload(st.URL, st.Size, part, keep, settle)
 	}
-	keep, settle := c.keeper(id, st)
-	return startDownload(st.URL, st.Size, part, keep, settle)
+	if dl != nil {
+		dl.trackID = id
+	}
+	return dl
 }
 
 // part makes a file for a song of the stream st to come into, or returns

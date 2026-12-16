@@ -49,10 +49,10 @@ func formatHealthLabel(platforms []string, latency time.Duration, mirror bool) s
 }
 
 func probeBothPlatforms(ctx context.Context, cfg Config, quality string, timeout time.Duration, mirror bool) HealthResult {
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	probeCtx, cancel := context.WithTimeout(WithBypassVerifyCache(ctx), timeout)
 	defer cancel()
 
-	meta := TrackMeta{Name: "晴天", Artist: "周杰伦", Album: "叶惠美"}
+	meta := TrackMeta{Name: "晴天", Artist: "周杰伦", Album: "叶惠美", DurationMs: 269_000}
 	targets := []struct {
 		src string
 		id  string

@@ -76,6 +76,7 @@ func (a *app) startQQLogin() {
 			multiBridge.SetQQSession(session)
 			a.resetQQComments()
 			a.qqLogin.observe(session, time.Now())
+			a.loadQQPlaylists()
 			a.toast = "已保存 QQ 音乐登录凭据"
 			a.redraw()
 		})
@@ -110,6 +111,29 @@ func (a *app) signOutQQ() {
 	a.qqLogin.uin, a.qqLogin.err = "", ""
 	a.qqLogin.expired = false
 	a.qqLogin.checkedAt = time.Time{}
+	a.qqPlGen++
+	a.qqPlaylists = nil
 	a.toast = "已退出 QQ 音乐"
 	a.redraw()
+}
+
+// loadQQPlaylists refreshes the signed-in QQ user's playlists in the sidebar.
+func (a *app) loadQQPlaylists() {
+	a.qqPlGen++
+	gen := a.qqPlGen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		pls, err := multiBridge.QQUserPlaylists(ctx)
+		if err != nil {
+			return
+		}
+		a.post(func() {
+			if gen != a.qqPlGen {
+				return
+			}
+			a.qqPlaylists = pls
+			a.redraw()
+		})
+	}()
 }

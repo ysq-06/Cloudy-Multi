@@ -141,7 +141,10 @@ func (b *Bridge) FindAlternative(ctx context.Context, tr ncm.Track) (ncm.Track, 
 		return ncm.Track{}, false
 	}
 	m, err := b.MatchOnSource(ctx, q, target)
-	if err != nil || m.Track == nil || m.Confidence != songmatch.Sure {
+	if err != nil || m.Track == nil {
+		return ncm.Track{}, false
+	}
+	if m.Confidence != songmatch.Sure && !SameSongAcrossSources(tr, *m.Track) {
 		return ncm.Track{}, false
 	}
 	if target == "netease" && !m.Track.Playable() {

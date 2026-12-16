@@ -119,6 +119,16 @@ func publicPlaylists(lists []netease.Playlist, uid int64) []netease.Playlist {
 func (a *app) userPage(c *ui.Context) {
 	p := a.pal
 	id := a.route.id
+	if id == -1 && a.profile == nil && len(a.qqPlaylists) > 0 {
+		a.scrollPage(c, func() {
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Text(c, "QQ 音乐").FontSize(12).FontWeight(600).TextColor(p.accent)
+				ui.Text(c, "我的歌单").FontSize(30).FontWeight(800).LetterSpacing(-0.6)
+			})
+			a.minePage(c, &userData{})
+		})
+		return
+	}
 	d := a.users[id]
 	if d.user == nil {
 		if d.loading == 0 {

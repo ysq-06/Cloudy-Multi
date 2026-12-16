@@ -108,6 +108,11 @@ func (a *app) syncLXSource() {
 		if ps := a.lxEntryPlatforms(entry); len(ps) > 0 {
 			supported[entry.ID] = ps
 		}
+		if st, checked := a.lxHealth[entry.ID]; !checked || !st.checked {
+			if entry.LastHealthOK != nil && !*entry.LastHealthOK {
+				unavailable[entry.ID] = true
+			}
+		}
 	}
 	for id, st := range a.lxHealth {
 		if !st.checked {
@@ -360,6 +365,36 @@ func (a *app) applyLXPlatforms(id string, platforms []string) bool {
 	return false
 }
 
+// applyLXHealthPersistence stores health check results (and newly detected
+// platforms when healthy) in settings, returning whether settings changed.
+func (a *app) applyLXHealthPersistence(id string, ok bool, label string, platforms []string) bool {
+	changed := false
+	for i := range a.settings.LXSources {
+		e := &a.settings.LXSources[i]
+		if e.ID != id {
+			continue
+		}
+		if e.LastHealthOK == nil || *e.LastHealthOK != ok {
+			v := ok
+			e.LastHealthOK = &v
+			changed = true
+		}
+		if e.LastHealthLabel != label {
+			e.LastHealthLabel = label
+			changed = true
+		}
+		if ok {
+			norm := lx.NormalizePlatforms(platforms)
+			if len(norm) > 0 && !slices.Equal(lx.NormalizePlatforms(e.Platforms), norm) {
+				e.Platforms = norm
+				changed = true
+			}
+		}
+		break
+	}
+	return changed
+}
+
 // checkOneLXHealth probes a single LX entry (with mirror fallback) and updates
 // its UI health state, platform classification, and Bridge routing policy.
 func (a *app) checkOneLXHealth(id string) {
@@ -401,9 +436,9 @@ func (a *app) checkOneLXHealth(id string) {
 			}
 			if res.OK {
 				multiBridge.ResetLXCircuit(id)
-				if a.applyLXPlatforms(id, platforms) {
-					a.settings.save()
-				}
+			}
+			if a.applyLXHealthPersistence(id, res.OK, res.Label, platforms) {
+				a.settings.save()
 			}
 			a.syncLXSource()
 			if res.OK {
@@ -473,7 +508,7 @@ func (a *app) checkAllLXHealth(silent bool) {
 						platforms:   platforms,
 						detail:      res.Err,
 					}
-					if res.OK && a.applyLXPlatforms(e.ID, platforms) {
+					if a.applyLXHealthPersistence(e.ID, res.OK, res.Label, platforms) {
 						a.settings.save()
 					}
 					a.syncLXSource()
@@ -701,7 +736,8 @@ func (a *app) sourceMatchesCategory(id, filter string) bool {
 			continue
 		}
 		st, hasHealth := a.lxHealth[e.ID]
-		unavailable := hasHealth && st.checked && !st.ok
+		unavailable := (hasHealth && st.checked && !st.ok) ||
+			((!hasHealth || !st.checked) && e.LastHealthOK != nil && !*e.LastHealthOK)
 		ps := a.lxEntryPlatforms(e)
 		switch filter {
 		case lx.SourceNetease, lx.SourceQQ:
@@ -873,6 +909,12 @@ func (a *app) sourceOrderManager(c *ui.Context, ink paneInk) {
 						}
 					}
 					ui.Text(c, st.label).FontSize(11.5).FontWeight(600).TextColor(col).Shrink(0)
+				} else if entry.LastHealthOK != nil && entry.LastHealthLabel != "" {
+					col := dangerColor
+					if *entry.LastHealthOK {
+						col = ui.RGB(42, 168, 92)
+					}
+					ui.Text(c, entry.LastHealthLabel).FontSize(11.5).FontWeight(600).TextColor(col).Shrink(0)
 				}
 				checking := a.lxHealth[entry.ID].checking
 				if settingButton(c.Key("lx-ping-"+entry.ID), ink, "测速", nil, checking, false).Clicked() {

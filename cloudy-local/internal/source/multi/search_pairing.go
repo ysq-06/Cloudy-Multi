@@ -14,6 +14,101 @@ const (
 	searchCountRequestTimeout = 650 * time.Millisecond
 )
 
+// finalizeSearchPage suppresses IDs and cross-source duplicates already emitted
+// on earlier pages (and duplicates within this page), while preserving the
+// source order and reporting whether any paged source returned unseen results.
+func (b *Bridge) finalizeSearchPage(mode, query string, limit, offset int, songs []ncm.Track, sources []sourcePage) ([]ncm.Track, bool, int) {
+	mergeDuplicates := b.isMergeDuplicates()
+	key := pageSeenKey{mode: mode, query: query, limit: limit}
+
+	b.mu.Lock()
+	if b.pageSeen == nil {
+		b.pageSeen = make(map[pageSeenKey]*pageSeenState)
+	}
+	seen := b.pageSeen[key]
+	if offset == 0 || seen == nil {
+		seen = &pageSeenState{
+			ids:     make(map[int64]bool),
+			rawIDs:  make(map[music.Source]map[string]bool),
+			byTitle: make(map[string][]ncm.Track),
+		}
+		b.pageSeen[key] = seen
+	}
+
+	hasUnseen := make([]bool, len(sources))
+	for i, sp := range sources {
+		if len(sp.tracks) == 0 {
+			continue
+		}
+		set := seen.rawIDs[sp.source]
+		if set == nil {
+			set = make(map[string]bool, len(sp.tracks))
+			seen.rawIDs[sp.source] = set
+		}
+		for _, t := range sp.tracks {
+			if t.ID != "" && !set[t.ID] {
+				set[t.ID] = true
+				hasUnseen[i] = true
+			}
+		}
+	}
+
+	out := make([]ncm.Track, 0, len(songs))
+	var pendingLinks [][2]int64
+	for _, song := range songs {
+		if seen.ids[song.ID] {
+			continue
+		}
+		if mergeDuplicates {
+			title := songTitle(song.Name)
+			matched := false
+			for _, prev := range seen.byTitle[title] {
+				if SameSongAcrossSources(prev, song) {
+					pendingLinks = append(pendingLinks, [2]int64{prev.ID, song.ID})
+					seen.ids[song.ID] = true
+					matched = true
+					break
+				}
+			}
+			if matched {
+				continue
+			}
+			seen.byTitle[title] = append(seen.byTitle[title], song)
+		}
+		seen.ids[song.ID] = true
+		for _, peerID := range b.mergedPeers[song.ID] {
+			seen.ids[peerID] = true
+		}
+		out = append(out, song)
+	}
+	seen.emitted += len(out)
+	emittedTotal := seen.emitted
+	b.mu.Unlock()
+
+	for _, link := range pendingLinks {
+		b.linkMergedPeer(link[0], link[1])
+	}
+
+	neTotal := 0
+	more := false
+	for i, sp := range sources {
+		if sp.hasTotal {
+			neTotal = max(neTotal, sp.total)
+			if len(sp.tracks) > 0 && offset+len(sp.tracks) < sp.total && hasUnseen[i] {
+				more = true
+			}
+		} else if sp.paged {
+			if len(sp.tracks) > 0 && hasUnseen[i] {
+				more = true
+			}
+		}
+	}
+	if len(out) == 0 {
+		more = false
+	}
+	return out, more, max(neTotal, emittedTotal)
+}
+
 type commentCounter interface {
 	CommentCount(context.Context, music.Track) (int, error)
 }
@@ -29,7 +124,7 @@ type countReply struct {
 	total commentTotal
 }
 
-func (b *Bridge) rankSearch(key searchKey, generation uint64, at time.Time, perSource [][]music.Track, previous [][2]commentTotal, cache bool) ncm.SearchResult {
+func (b *Bridge) rankSearch(key searchKey, generation uint64, at time.Time, perSource [][]music.Track, rawNetease map[int64]ncm.Track, sources []sourcePage, previous [][2]commentTotal, cache bool) ncm.SearchResult {
 	// The pair keeps providers' original order; swap only if its second
 	// member is strictly more commented than its first.
 	pair := make([]int, 0, 2)
@@ -71,7 +166,11 @@ func (b *Bridge) rankSearch(key searchKey, generation uint64, at time.Time, perS
 				}
 			}
 			if row < len(perSource[i]) {
-				songs = append(songs, b.convert(perSource[i][row]))
+				song := b.convert(perSource[i][row])
+				if raw, ok := rawNetease[song.ID]; ok {
+					song = raw
+				}
+				songs = append(songs, song)
 			}
 		}
 	}
@@ -80,9 +179,9 @@ func (b *Bridge) rankSearch(key searchKey, generation uint64, at time.Time, perS
 	}
 	result := ncm.SearchResult{Songs: songs, Total: len(songs)}
 	if cache {
-		entry := cachedSearch{at: at, result: copySearchResult(result)}
+		entry := cachedSearch{at: at, result: copySearchResult(result), sources: sources}
 		if retry {
-			entry.perSource, entry.totals = perSource, totals
+			entry.perSource, entry.rawNetease, entry.totals = perSource, rawNetease, totals
 			entry.retryAfter = time.Now().Add(searchCountRetryDelay)
 		}
 		b.mu.Lock()

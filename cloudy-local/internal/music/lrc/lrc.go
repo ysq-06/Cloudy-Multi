@@ -76,7 +76,7 @@ func Parse(raw string) (*music.Lyrics, error) {
 }
 
 // AttachTranslation 把翻译轨按时间并进主歌词的 Trans 字段。
-// 翻译不该单独成行，否则时间轴会翻倍；对不上的翻译直接丢弃。
+// 翻译不该单独成行，否则时间轴会翻倍；先按精确时间戳匹配，未命中时在 ±150ms 内就近对齐。
 func AttachTranslation(l *music.Lyrics, raw string) {
 	if l == nil || strings.TrimSpace(raw) == "" {
 		return
@@ -85,21 +85,61 @@ func AttachTranslation(l *music.Lyrics, raw string) {
 	if err != nil || tr == nil {
 		return
 	}
-	byAt := make(map[time.Duration][]string, len(tr.Lines))
+	filtered := make([]music.LyricLine, 0, len(tr.Lines))
 	for _, ln := range tr.Lines {
-		byAt[ln.At] = append(byAt[ln.At], ln.Text)
+		txt := strings.TrimSpace(ln.Text)
+		if txt == "" || txt == "//" {
+			continue
+		}
+		ln.Text = txt
+		filtered = append(filtered, ln)
 	}
-	used := make(map[time.Duration]int, len(tr.Lines))
+	if len(filtered) == 0 {
+		return
+	}
+	usedIdx := make([]bool, len(filtered))
+	// Pass 1: exact timestamp match.
+	byAt := make(map[time.Duration][]int, len(filtered))
+	for idx, ln := range filtered {
+		byAt[ln.At] = append(byAt[ln.At], idx)
+	}
 	for i := range l.Lines {
-		at := l.Lines[i].At
-		list, ok := byAt[at]
+		list, ok := byAt[l.Lines[i].At]
 		if !ok {
 			continue
 		}
-		j := used[at]
-		if j < len(list) {
-			l.Lines[i].Trans = list[j]
-			used[at] = j + 1
+		for _, idx := range list {
+			if !usedIdx[idx] {
+				l.Lines[i].Trans = filtered[idx].Text
+				usedIdx[idx] = true
+				break
+			}
+		}
+	}
+	// Pass 2: fuzzy match within ±150ms for lines still missing translation.
+	const maxDrift = 150 * time.Millisecond
+	for i := range l.Lines {
+		if l.Lines[i].Trans != "" {
+			continue
+		}
+		bestIdx := -1
+		bestDiff := maxDrift + 1
+		for idx, ln := range filtered {
+			if usedIdx[idx] {
+				continue
+			}
+			diff := ln.At - l.Lines[i].At
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff <= maxDrift && diff < bestDiff {
+				bestDiff = diff
+				bestIdx = idx
+			}
+		}
+		if bestIdx >= 0 {
+			l.Lines[i].Trans = filtered[bestIdx].Text
+			usedIdx[bestIdx] = true
 		}
 	}
 }

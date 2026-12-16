@@ -109,31 +109,12 @@ func (a *app) loadMemberships(prof *netease.Profile) {
 	}()
 }
 
-// levelLocked reports why level is of no use to who listens, or "": a
-// lossless level needs 黑胶VIP or SVIP and 超清母带 SVIP, so none of them
-// signed out. Signed in, it waits for NetEase to say what they hold.
+// levelLocked reports whether a quality level should be blocked from selection.
+// Multi-source playback (QQ Music / LX custom sources / automatic fallback) can
+// serve lossless/Hi-Res tiers without a NetEase VIP account, and playback
+// automatically falls back to the highest playable tier when unavailable, so no
+// quality tier is hard-locked here. VIP/SVIP badges remain via levelNeeds.
 func (a *app) levelLocked(level string) string {
-	need := levelNeeds(level)
-	if need == "" {
-		return ""
-	}
-	name := "黑胶 VIP"
-	if need == "SVIP" {
-		name = "黑胶 SVIP"
-	}
-	if a.profile == nil {
-		return "登录并开通" + name + "后才能使用"
-	}
-	if !a.vipKnown {
-		return ""
-	}
-	vip, svip := false, false
-	for _, m := range a.vip {
-		svip = svip || m.SVIP()
-		vip = vip || m.SVIP() || m.Name == "黑胶VIP"
-	}
-	if need == "SVIP" && !svip || need == "VIP" && !vip {
-		return "开通" + name + "后才能使用"
-	}
+	_ = level
 	return ""
 }

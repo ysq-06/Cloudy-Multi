@@ -64,6 +64,7 @@ type qqSong struct {
 
 	Singer []struct {
 		Name string `json:"name"`
+		Mid  string `json:"mid"`
 	} `json:"singer"`
 
 	Album struct {
@@ -118,10 +119,21 @@ func (s qqSong) track() music.Track {
 		albumMid = s.AlbumMid
 	}
 	artists := make([]string, 0, len(s.Singer))
+	mids := make([]string, 0, len(s.Singer))
+	hasMid := false
 	for _, a := range s.Singer {
 		if a.Name != "" {
 			artists = append(artists, a.Name)
+			mid := strings.TrimSpace(a.Mid)
+			mids = append(mids, mid)
+			if mid != "" {
+				hasMid = true
+			}
 		}
+	}
+	var extra map[string]string
+	if hasMid {
+		extra = map[string]string{"artist_mids": strings.Join(mids, "\x1f")}
 	}
 	return music.Track{
 		Source:   "qq",
@@ -131,7 +143,7 @@ func (s qqSong) track() music.Track {
 		Album:    s.album(),
 		Duration: time.Duration(s.Interval) * time.Second,
 		Cover:    albumCover(albumMid),
-		Extra:    withSongNumber(nil, s.ID, s.SongID),
+		Extra:    withSongNumber(extra, s.ID, s.SongID),
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/netease"
@@ -26,11 +27,22 @@ func init() {
 	multiBridge.SetFastSearch(true)
 	multiBridge.SetMergeDuplicates(true)
 	searchResults = multiBridge.SearchPage
+	artistDetailOf = multiBridge.ArtistDetail
+	artistLatestSongsOf = multiBridge.ArtistLatestSongs
+	artistNeteaseIDOf = multiBridge.ArtistNeteaseID
+	resolveArtistByName = multiBridge.ResolveArtistByName
 	fetchPlaylist = multiBridge.PlaylistDetail
 	chartsOf = multiBridge.Charts
 	player.SetSourceResolvers(multiBridge.Stream, multiBridge.Lyrics)
 	player.IsQQTrack = multiBridge.IsQQTrack
 	player.QQLevel = multiBridge.QQLevel
+	player.OnDecodeError = func(trackID int64, _ *netease.Stream, _ error) bool {
+		if trackID == 0 {
+			return false
+		}
+		skipped, _ := multiBridge.SkipCurrentSource(trackID)
+		return skipped != ""
+	}
 	if qqSQEnabled() {
 		player.ResolveSQStream = multiBridge.SQStream
 	}
@@ -78,11 +90,38 @@ func formatLevelBadge(level, format string) string {
 
 // bindMultiFallback 在自动切换音源或手动切源播放时向用户展示明确来源与音质。
 func (a *app) bindMultiFallback() {
+	player.OnStreamSlow = func(trackID int64) {
+		a.post(func() {
+			if a.pl == nil {
+				return
+			}
+			cur := a.pl.Current()
+			if cur == nil || cur.ID != trackID {
+				return
+			}
+			if route, ok := multiBridge.LastRoute(trackID); ok && route.SourceID != "" {
+				multiBridge.RecordSourceStall(route.SourceID)
+			}
+			skipped, _ := multiBridge.SkipCurrentSource(trackID)
+			if skipped == "" {
+				return
+			}
+			if a.pl.Cache != nil {
+				a.pl.Cache.DropTrack(trackID)
+			}
+			a.toast = fmt.Sprintf("「%s」缓冲较慢，正在自动优选其他音源…", skipped)
+			a.redraw()
+			a.pl.Requality()
+		})
+	}
 	multiBridge.SetOnRoute(func(route multi.PlaybackRoute) {
 		badge := formatLevelBadge(route.Level, route.Format)
 		a.post(func() {
 			a.currentRoute = route
-			if route.Alternate {
+			suppress := a.suppressRouteToastID != 0 && a.suppressRouteToastID == route.TrackID
+			if suppress {
+				a.suppressRouteToastID = 0
+			} else if route.Alternate {
 				a.toast = fmt.Sprintf("已通过「%s」(%s) 播放", route.SourceName, badge)
 				a.redraw()
 			}
@@ -94,33 +133,99 @@ func (a *app) bindMultiFallback() {
 }
 
 func (a *app) ensureTrackQualityProbe(trackID int64) {
-	if trackID == 0 || a.win == nil {
+	a.ensureTrackQualityProbeWithDelay(trackID, 1200*time.Millisecond)
+}
+
+func (a *app) ensureTrackQualityProbeNow(trackID int64) {
+	a.ensureTrackQualityProbeWithDelay(trackID, 0)
+}
+
+func (a *app) ensureTrackQualityProbeWithDelay(trackID int64, delay time.Duration) {
+	if trackID == 0 || (a.win == nil && a.probePost == nil) {
 		return
 	}
-	if _, cached := multiBridge.CachedTrackQualities(trackID); cached {
+	if multiBridge.HasFullTrackQualityProbe(trackID) {
 		return
 	}
 	if a.probingTracks == nil {
 		a.probingTracks = make(map[int64]bool)
 	}
 	if a.probingTracks[trackID] {
-		return
+		if delay == 0 && !a.probeImmediate && a.probeCancel != nil && a.probeTrackID == trackID {
+			// Escalate delayed probe to immediate when menu opens.
+			a.probeCancel()
+			delete(a.probingTracks, trackID)
+		} else {
+			return
+		}
 	}
+	if a.probeCancel != nil && a.probeTrackID != trackID {
+		a.probeCancel()
+		delete(a.probingTracks, a.probeTrackID)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.probeSeq++
+	seq := a.probeSeq
+	a.probeCancel = cancel
+	a.probeTrackID = trackID
+	a.probeImmediate = delay == 0
 	a.probingTracks[trackID] = true
-	target := a.settings.Quality
-	go func(id int64, lvl string) {
-		multiBridge.ProbeTrackQualities(context.Background(), id, lvl)
-		a.post(func() {
+	postFn := a.post
+	if a.probePost != nil {
+		postFn = a.probePost
+	}
+	go func(id int64, mySeq uint64, pCtx context.Context, d time.Duration) {
+		if d > 0 {
+			timer := time.NewTimer(d)
+			select {
+			case <-timer.C:
+			case <-pCtx.Done():
+				timer.Stop()
+				return
+			}
+		}
+		multiBridge.ProbeAllTrackQualitiesStream(pCtx, id, func() {
+			postFn(func() {
+				if a.probeSeq == mySeq {
+					a.redraw()
+				}
+			})
+		})
+		postFn(func() {
+			if a.probeSeq != mySeq {
+				return
+			}
+			a.probeCancel = nil
+			a.probeImmediate = false
 			delete(a.probingTracks, id)
 			a.redraw()
 		})
-	}(trackID, target)
+	}(trackID, seq, ctx, delay)
 }
 
 // selectAggregatedQuality 锁定指定曲目使用聚合菜单选中的音源与音质档位并立即起播。
 func (a *app) selectAggregatedQuality(tr netease.Track, opt multi.SourceQualityOption) {
 	multiBridge.PinTrackSource(tr.ID, opt.SourceID, opt.Level)
+	tier := normalizeQualityTier(opt.Level)
+	qqLevel := "exhigh"
+	if tier == "standard" {
+		qqLevel = "standard"
+	} else if (tier == "lossless" || tier == "hires" || tier == "jymaster") && qqSQEnabled() {
+		qqLevel = player.QualitySQ
+	}
+	qqChanged := a.settings.QQQuality != qqLevel
+	neChanged := a.settings.Quality != tier
+	a.settings.Quality = tier
+	if qqChanged {
+		a.settings.QQQuality = qqLevel
+		a.syncQQQuality()
+	}
+	if neChanged || qqChanged {
+		a.changed()
+	}
+
 	badge := formatLevelBadge(opt.Level, opt.Format)
+	a.suppressRouteToastID = tr.ID
 	a.toast = fmt.Sprintf("已切换为「%s」(%s)", opt.SourceName, badge)
 	if a.pl == nil {
 		a.redraw()
@@ -131,6 +236,10 @@ func (a *app) selectAggregatedQuality(tr netease.Track, opt multi.SourceQualityO
 	}
 	a.redraw()
 
+	if cur := a.pl.Current(); cur != nil && cur.ID == tr.ID {
+		a.pl.Requality()
+		return
+	}
 	order, at := a.pl.PlayOrder()
 	q := a.pl.Queue()
 	if at >= 0 && at < len(order) && order[at] >= 0 && order[at] < len(q) && q[order[at]].ID == tr.ID {
@@ -177,6 +286,7 @@ var searchSources = []struct {
 func (a *app) setSearchSource(value string) {
 	if a.settings.SearchSource != value {
 		a.dismissSuggestions()
+		a.searches = map[route]*searchData{}
 	}
 	a.settings.SearchSource = value
 	a.settings.save()

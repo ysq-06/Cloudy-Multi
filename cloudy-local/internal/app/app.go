@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -67,7 +68,9 @@ type app struct {
 	together togetherState
 
 	// qqLogin 是设置页「QQ 音乐」那一栏的状态（qq_login.go）。
-	qqLogin qqLoginState
+	qqLogin     qqLoginState
+	qqPlaylists []netease.Playlist
+	qqPlGen     uint64
 
 	win   *mygo.Window
 	notch *notch
@@ -131,8 +134,9 @@ type app struct {
 	accountMenuH   float32   // the account menu's full height, as last laid out
 	accountShut    time.Time // when a press outside put the account menu away
 	dm             privateMessagesState
-	naming         nameDialog     // the name of a playlist asked for
-	deleting       deleteDialog   // whether to delete a playlist, asked
+	naming         nameDialog              // the name of a playlist asked for
+	deleting       deleteDialog            // whether to delete a playlist, asked
+	linkImport     playlistLinkImportState // importing a NetEase/QQ playlist URL into aggregated playlists
 	signingOut     bool           // whether to sign out, asked
 	liked          map[int64]bool // the songs the listener likes
 	likeEdits      map[int64]*likeEdit
@@ -206,7 +210,7 @@ type app struct {
 	navScroll  ui.ScrollState
 	scrolled   route // the page trackList and pageScroll are of
 
-	mineCollapsed, savedCollapsed, localPlCollapsed bool
+	mineCollapsed, savedCollapsed, localPlCollapsed, qqPlCollapsed bool
 	mineSidebar                                     mineSidebar
 	albumsCollapsed                                 bool
 	mineView                                        mineView // the search on the listener's page, and the kinds opened on it
@@ -415,8 +419,14 @@ type app struct {
 	lxImportURL   string                   // online LX script/bundle import URL
 	lxImportBusy  bool                     // online LX import in flight
 	lxHealth      map[string]lxHealthState // per-LX connectivity check state
-	currentRoute  multi.PlaybackRoute      // last resolved playback source route
-	probingTracks map[int64]bool           // tracks with background quality probe in flight
+	currentRoute         multi.PlaybackRoute      // last resolved playback source route
+	probingTracks        map[int64]bool           // tracks with background quality probe in flight
+	probeCancel          context.CancelFunc       // cancels previous track's background quality probe
+	probeTrackID         int64                    // track currently targeted by background quality probe
+	probeImmediate       bool                     // whether current probe is already running without delay
+	probeSeq             uint64                   // generation counter so stale probes never clear active state
+	probePost            func(func())             // test override for delivering background probe redraws
+	suppressRouteToastID int64                    // skip duplicate alternate-route toast after explicit quality pick
 	homeNotice    string                   // guest/partial-load banner shown on homePage
 	homeDrawer    bool                     // the settings' drawer of the home page's sections is open
 	homeSort      sideSort                 // a section dragged to a new place in it
@@ -574,6 +584,10 @@ func Run() error {
 		a.pl.Quality = func() string { return a.settings.Quality }
 		// QQ 的档位和网易云不是一回事，交给桥按源分流。
 		a.syncQQQuality()
+		a.refreshQQLogin()
+		if a.qqLogin.uin != "" && !a.qqLogin.expired {
+			a.loadQQPlaylists()
+		}
 		a.syncCrossSourceFallback()
 		a.syncLXSource()
 		a.startLXHealthMonitor()

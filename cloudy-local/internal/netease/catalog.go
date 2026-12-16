@@ -28,6 +28,7 @@ type SearchResult struct {
 	Users     []User
 	Podcasts  []Podcast
 	Total     int
+	More      bool
 }
 
 // Len is how many the page has.
@@ -65,10 +66,13 @@ func searchPageContext(ctx context.Context, query string, kind SearchType, limit
 	// Search marks whole catalogues as taken down that the listener may
 	// play, as YOASOBI's for a subscriber: the songs' details say right.
 	detailPrivileges(r.Songs)
-	return SearchResult{
+	total := r.SongCount + r.AlbumCount + r.ArtistCount + r.PlaylistCount + r.UserCount + r.PodcastCount
+	out := SearchResult{
 		Songs: r.Songs, Albums: r.Albums, Artists: r.Artists, Playlists: r.Playlists, Users: r.Users, Podcasts: r.Podcasts,
-		Total: r.SongCount + r.AlbumCount + r.ArtistCount + r.PlaylistCount + r.UserCount + r.PodcastCount,
-	}, nil
+		Total: total,
+	}
+	out.More = out.Len() > 0 && offset+out.Len() < total
+	return out, nil
 }
 
 // Search returns the songs matching a query.
@@ -181,4 +185,5 @@ func (r *SearchResult) Append(next SearchResult) {
 	r.Users = append(r.Users, next.Users...)
 	r.Podcasts = append(r.Podcasts, next.Podcasts...)
 	r.Total = next.Total
+	r.More = next.More
 }

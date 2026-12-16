@@ -12,6 +12,10 @@ func normalizedText(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }
 
+func compactText(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+}
+
 // Keep the entire title, including parenthesized version and performance tags.
 func songTitle(s string) string {
 	s = normalizedText(s)
@@ -60,9 +64,14 @@ func SameSongAcrossSources(a, b ncm.Track) bool {
 		return false
 	}
 	aa, ab := songAlbum(a), songAlbum(b)
-	if aa != ab && ((aa != "" && ab != "") || a.Duration <= 0 || b.Duration <= 0 ||
-		a.Duration-b.Duration > 3000 || b.Duration-a.Duration > 3000) {
-		return false
+	caa, cab := compactText(aa), compactText(ab)
+	ctitle := compactText(songTitle(a.Name))
+	if caa != cab {
+		withinTolerance := a.Duration > 0 && b.Duration > 0 &&
+			a.Duration-b.Duration <= 3000 && b.Duration-a.Duration <= 3000
+		if !withinTolerance || (caa != "" && cab != "" && caa != ctitle && cab != ctitle) {
+			return false
+		}
 	}
 	names := songArtists(a)
 	for _, name := range songArtists(b) {

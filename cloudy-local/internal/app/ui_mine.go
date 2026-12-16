@@ -24,6 +24,7 @@ type mineView struct {
 	box         ui.Handle
 	open        map[string]bool // by the key of the kind
 	locateSaved bool            // reveal the saved playlist section once
+	locateQQ    bool            // reveal the QQ playlist section once
 	// only is the kind the page is narrowed to, of mineFilters: 0 for all.
 	only int
 }
@@ -43,7 +44,7 @@ const (
 func (v *mineView) shown(kind string) bool {
 	switch v.only {
 	case onlyPlaylists:
-		return kind == mineMade || kind == mineSaved
+		return kind == mineMade || kind == mineSaved || kind == mineQQ
 	case onlyAlbums:
 		return kind == mineAlbums
 	case onlyArtists:
@@ -56,6 +57,7 @@ func (v *mineView) shown(kind string) bool {
 const (
 	mineMade     = "made"
 	mineSaved    = "saved"
+	mineQQ       = "qq"
 	mineAlbums   = "albums"
 	minePodcasts = "podcasts"
 	mineArtists  = "artists"
@@ -76,7 +78,7 @@ const sidebarShown = 8
 // onlyAll for a kind that shows only among all.
 func mineOnly(kind string) int {
 	switch kind {
-	case mineMade, mineSaved:
+	case mineMade, mineSaved, mineQQ:
 		return onlyPlaylists
 	case mineAlbums:
 		return onlyAlbums
@@ -90,7 +92,12 @@ func mineOnly(kind string) int {
 // for the rest of a group. It also marks kind open so switching the filter
 // back to all keeps it expanded.
 func (a *app) openMine(kind string) {
-	if a.profile == nil {
+	uid := int64(0)
+	if a.profile != nil {
+		uid = a.profile.UserID
+	} else if len(a.qqPlaylists) > 0 {
+		uid = -1
+	} else {
 		return
 	}
 	v := &a.mineView
@@ -99,8 +106,9 @@ func (a *app) openMine(kind string) {
 	}
 	v.open[kind], v.query, v.only = true, "", mineOnly(kind)
 	v.locateSaved = kind == mineSaved
-	r := route{page: pageUser, id: a.profile.UserID}
-	if a.route == r && !v.locateSaved {
+	v.locateQQ = kind == mineQQ
+	r := route{page: pageUser, id: uid}
+	if a.route == r && !v.locateSaved && !v.locateQQ {
 		a.pageScroll.Y = 0
 	}
 	a.open(r)
@@ -373,7 +381,9 @@ func (a *app) orderChip(c *ui.Context, label string, menu [][]menuAction) {
 // minePage is the part of the listener's own page under who they are.
 func (a *app) minePage(c *ui.Context, d *userData) {
 	locateSaved := a.mineView.locateSaved
+	locateQQ := a.mineView.locateQQ
 	a.mineView.locateSaved = false
+	a.mineView.locateQQ = false
 	q := mineQuery(a.mineView.query)
 	a.mineSearch(c)
 	cardCols := a.columns(c, 168)
@@ -393,32 +403,56 @@ func (a *app) minePage(c *ui.Context, d *userData) {
 	if made == nil && saved == nil && d.loading == 0 {
 		made = d.playlists
 	}
-	if made == nil && saved == nil && d.loading > 0 && a.mineView.shown(mineMade) {
-		a.section(c, "创建的歌单")
-		a.playlistCardsSkeleton(c, a.pageShimmer(c), cardCols, 168, false)
-	} else {
-		for _, kind := range []string{mineMade, mineSaved} {
-			mine := kind == mineMade
-			all, title := made, "创建的歌单"
-			if !mine {
-				all, title = saved, "收藏的歌单"
+	hasQQ := len(a.qqPlaylists) > 0
+	hasNeteaseSection := a.profile != nil || len(made) > 0 || len(saved) > 0
+	if hasNeteaseSection && hasQQ && (a.mineView.shown(mineMade) || a.mineView.shown(mineSaved)) {
+		ui.Text(c, "网易云音乐").FontSize(13).FontWeight(700).TextColor(a.pal.accent).Margin(20, 0, -10, 0)
+	}
+	if hasNeteaseSection {
+		if made == nil && saved == nil && d.loading > 0 && a.mineView.shown(mineMade) {
+			a.section(c, "创建的歌单")
+			a.playlistCardsSkeleton(c, a.pageShimmer(c), cardCols, 168, false)
+		} else {
+			for _, kind := range []string{mineMade, mineSaved} {
+				mine := kind == mineMade
+				all, title := made, "创建的歌单"
+				if !mine {
+					all, title = saved, "收藏的歌单"
+				}
+				lists := sortPlaylists(filterPlaylists(all, q), a.settings.PlaylistSort)
+				if !a.mineView.shown(kind) || !shows(len(lists)) || !mine && len(all) == 0 {
+					continue
+				}
+				group := ui.Column(c.Key(kind))
+				if locateSaved && kind == mineSaved {
+					group.ScrollIntoView()
+				}
+				group.Children(func() {
+					open := a.foldHead(c, kind, title, len(lists), cardCols, a.playlistOrder)
+					if len(all) == 0 {
+						a.empty(c, "还没有创建歌单")
+						return
+					}
+					a.foldGrid(c, kind, open, len(lists), cardCols, 28, cardGrid, func(c *ui.Context, i int) {
+						a.minePlaylistCard(c, &lists[i], mine)
+					})
+				})
 			}
-			lists := sortPlaylists(filterPlaylists(all, q), a.settings.PlaylistSort)
-			if !a.mineView.shown(kind) || !shows(len(lists)) || !mine && len(all) == 0 {
-				continue
-			}
-			group := ui.Column(c.Key(kind))
-			if locateSaved && kind == mineSaved {
+		}
+	}
+
+	if hasQQ && a.mineView.shown(mineQQ) {
+		qqLists := sortPlaylists(filterPlaylists(a.qqPlaylists, q), a.settings.PlaylistSort)
+		if shows(len(qqLists)) {
+			group := ui.Column(c.Key(mineQQ))
+			if locateQQ {
 				group.ScrollIntoView()
 			}
 			group.Children(func() {
-				open := a.foldHead(c, kind, title, len(lists), cardCols, a.playlistOrder)
-				if len(all) == 0 {
-					a.empty(c, "还没有创建歌单")
-					return
-				}
-				a.foldGrid(c, kind, open, len(lists), cardCols, 28, cardGrid, func(c *ui.Context, i int) {
-					a.minePlaylistCard(c, &lists[i], mine)
+				ui.Text(c, "QQ 音乐").FontSize(13).FontWeight(700).TextColor(a.pal.accent).Margin(24, 0, -10, 0)
+				open := a.foldHead(c, mineQQ, "QQ 歌单", len(qqLists), cardCols, a.playlistOrder)
+				a.foldGrid(c, mineQQ, open, len(qqLists), cardCols, 28, cardGrid, func(c *ui.Context, i int) {
+					a.minePlaylistCard(c, &qqLists[i], true)
 				})
 			})
 		}

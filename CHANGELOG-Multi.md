@@ -1,0 +1,13 @@
+# Cloudy Multi 更新日志索引
+
+每个版本的详细变更已拆分为独立 Markdown 文档：
+
+- **[1.04 → 1.05 更新日志（v1.05/261214）](file:///D:/Cloudy-Multi/changelogs/CHANGELOG-1.04-to-1.05.md)**：统一音质全档位分级探测与 QQ SQ 归类/解除高音质会员硬锁（`REQ-054`）、持久化 `goja` JS Worker Pool（`REQ-055`）、智能 QoE 择优/MP3 容错/加密流过滤与自动换源（`REQ-056`）、健康检查准确化与持久化（`REQ-057`）、QQ 个人歌单左侧显示/增删改与总览页分区（`REQ-058`）、聚合歌单新建/封面与侧栏自定义（`REQ-059`）、从链接导入歌单预览微调（`REQ-060`）、外语歌跨源歌词翻译补全（`REQ-061`）、重启队列连切修复（`REQ-062`）、Android PE 初始同步（`REQ-063`）、Android PE 歌单/链接导入/歌词全对齐（`REQ-064`）与 PC/PE 搜索分页/QQ 歌手跳转/防山寨双源聚合歌手页同步（`REQ-065`）。
+- **[1.03 → 1.04 更新日志（v1.04/261212）](file:///D:/Cloudy-Multi/changelogs/CHANGELOG-1.03-to-1.04.md)**：`goja` 沙箱 `console.group`/`currentScriptInfo`/请求配额加固与播放熔断（`REQ-050`）、播放链路透明化与单曲「换下一音源播放」（`REQ-051`）、未登录首页优雅降级与配置 `.bak` 自动备份恢复（`REQ-052`）。
+- **[1.02 → 1.03 更新日志（v1.03/261212）](file:///D:/Cloudy-Multi/changelogs/CHANGELOG-1.02-to-1.03.md)**：洛雪音源 QQ / 网易云双平台自动识别分类、设置页分平台筛选与子集拖拽排序、以及平台定向播放路由（`REQ-049`）。
+- **[1.01 → 1.02 更新日志（v1.02/261211）](file:///D:/Cloudy-Multi/changelogs/CHANGELOG-1.01-to-1.02.md)**：多洛雪音源与统一拖拽排序/导出（`REQ-044`）、在线导入与 GitHub 加速站点回退（`REQ-045`）、定期/手动畅通性检测与跳过不可用源（`REQ-046`）、多洛雪源音质择优开关（`REQ-047`）、纯 Go `goja` 洛雪 JS 运行时沙箱（`REQ-048`）、简体中文覆盖/全新安装向导及运行进程关闭修复。
+- **[1.00 → 1.01 更新日志（v1.01/261211）](file:///D:/Cloudy-Multi/changelogs/CHANGELOG-1.00-to-1.01.md)**：上游 `nya-owo/cloudy`（`d4d449f → ebc587c`，57 个提交）同步 + 聚合版支线新增（`REQ-038 ~ REQ-043`，含跨源 `songmatch`、原唱协同、QQ 逐字歌词、无版权自动换源、本地聚合收藏、纯 Go 洛雪实验音源、`.syso` 内嵌图标与固定 `AppId` 安装包）。
+
+## v1.00 基线摘要（`REQ-001 ~ REQ-037`）
+
+Cloudy Multi 初版基线：网易云 + QQ 音乐双源并发聚合搜索（「1+1 评论数排序」与搜索源开关）、QQ 联想词、QQ 播放页元数据/只读评论/SQ 实验档位、Edge CDP 登录、`distprofile` 独立配置隔离（`%LOCALAPPDATA%\Cloudy-Installed`）与初始 Windows 安装包。

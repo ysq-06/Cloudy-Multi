@@ -1220,9 +1220,11 @@ func (p *Player) opened(gen int, t netease.Track, info *netease.Stream, s stream
 		default:
 			p.err = "这首歌需要 VIP 才能播放"
 		}
-		// Only an unavailable song is skipped. A failed connection or
-		// cache must not send the listener through the whole queue.
-		if unplayable(err) && skipped+1 < len(p.order) {
+		// Only an unavailable song is skipped while actively playing, and capped
+		// to maxAutoSkipUnplayable consecutive skips so a paused session restore
+		// or broken queue never rapid-cycles through the entire queue.
+		const maxAutoSkipUnplayable = 5
+		if p.playing && unplayable(err) && skipped+1 < len(p.order) && skipped < maxAutoSkipUnplayable {
 			next := (p.at + direction + len(p.order)) % len(p.order)
 			if direction > 0 && next == 0 && p.feed != nil {
 				p.awaitFeed()
@@ -1407,40 +1409,47 @@ func (p *Player) openContext(ctx context.Context, t netease.Track, level string)
 		// song alone; it is never treated as a missing playback right.
 		p.Cache.remove(path)
 	}
-	info, err := songURL(ctx, t.ID, level)
-	if err != nil {
-		// A type the player cannot take, from the cloud drive (APE, OGG):
-		// said so, and skipped, rather than stopping on NetEase's word for
-		// it (#88).
-		var format *netease.UnsupportedFormatError
-		if errors.As(err, &format) {
-			return nil, nil, &UnsupportedError{Format: strings.ToUpper(format.Type)}
+	for decodeTry := 0; decodeTry < 3; decodeTry++ {
+		info, err := songURL(ctx, t.ID, level)
+		if err != nil {
+			// A type the player cannot take, from the cloud drive (APE, OGG):
+			// said so, and skipped, rather than stopping on NetEase's word for
+			// it (#88).
+			var format *netease.UnsupportedFormatError
+			if errors.As(err, &format) {
+				return nil, nil, &UnsupportedError{Format: strings.ToUpper(format.Type)}
+			}
+			return nil, nil, err
 		}
-		return nil, nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	dl = p.Cache.download(t.ID, info)
-	stop := context.AfterFunc(ctx, dl.Close)
-	s, err := openStream(dl, t.Duration)
-	if !stop() || ctx.Err() != nil {
-		if err == nil {
-			s.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
 		}
-		dl.Close()
-		return nil, nil, ctx.Err()
-	}
-	if err != nil {
-		dl.mu.Lock()
-		if dl.err != nil {
-			err = dl.err
+		dl = p.Cache.download(t.ID, info)
+		stop := context.AfterFunc(ctx, dl.Close)
+		s, err := openStream(dl, t.Duration)
+		if !stop() || ctx.Err() != nil {
+			if err == nil {
+				s.Close()
+			}
+			dl.Close()
+			return nil, nil, ctx.Err()
 		}
-		dl.mu.Unlock()
-		dl.Close()
-		return nil, nil, err
+		if err != nil {
+			dl.mu.Lock()
+			dlErr := dl.err
+			dl.mu.Unlock()
+			dl.Close()
+			if dlErr != nil {
+				return nil, nil, dlErr
+			}
+			if decodeTry < 2 && OnDecodeError != nil && OnDecodeError(t.ID, info, err) {
+				continue
+			}
+			return nil, nil, err
+		}
+		return info, s, nil
 	}
-	return info, s, nil
+	return nil, nil, errors.New("player: stream open retries exhausted")
 }
 
 // Session is where playback was left, to pick up again.

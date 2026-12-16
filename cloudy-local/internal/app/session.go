@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -26,7 +27,8 @@ var sessionPath = func() (string, error) {
 // playbackSession keeps the queue and its playlist source in the same file.
 type playbackSession struct {
 	player.Session
-	Playlist *resumeSource `json:"playlist,omitempty"`
+	Playlist    *resumeSource         `json:"playlist,omitempty"`
+	MultiTracks map[int64]music.Track `json:"multiTracks,omitempty"`
 }
 
 // saveSession keeps where playback is, if it moved on since last kept,
@@ -48,6 +50,13 @@ func (a *app) saveSession() {
 		return
 	}
 	snapshot := playbackSession{Session: s}
+	if len(s.Queue) > 0 {
+		ids := make([]int64, 0, len(s.Queue))
+		for _, tr := range s.Queue {
+			ids = append(ids, tr.ID)
+		}
+		snapshot.MultiTracks = multiBridge.ExportTrackMeta(ids)
+	}
 	if r := &a.resume; s.Radio == "" && r.from > 0 && r.gen == a.pl.RadioGeneration() {
 		snapshot.Playlist = &resumeSource{ID: r.from, Songs: r.songs}
 	}
@@ -114,6 +123,8 @@ func (a *app) restoreSession() {
 		return
 	}
 	a.savedSession = string(b)
+	multiBridge.RestoreTrackMeta(s.MultiTracks)
+	multiBridge.RememberTracks(s.Queue...)
 	if !a.pl.Restore(s.Session) {
 		return
 	}

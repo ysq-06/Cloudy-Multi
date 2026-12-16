@@ -26,6 +26,12 @@ import (
 	"netease-music-mygo/internal/source/qq"
 )
 
+type sourceQoE struct {
+	emaLatency  time.Duration
+	stallCount  int
+	demoteUntil time.Time
+}
+
 // PlaybackRoute describes the resolved source, level, and format used to
 // play a track.
 type PlaybackRoute struct {
@@ -54,7 +60,13 @@ type Bridge struct {
 	tracks           map[int64]music.Track
 	neteaseTracks    map[int64]ncm.Track
 	playlists        map[int64]music.Playlist
+	qqPlaylistDirs   map[int64]int64
 	searchCache      map[searchKey]cachedSearch
+	pageSeen         map[pageSeenKey]*pageSeenState
+	artistInfo         map[int64]qq.Artist
+	artistPairs        map[int64]int64
+	artistNeteasePairs map[int64]int64
+	artistPairTried    map[int64]bool
 	searchGeneration uint64
 	countSlots       chan struct{}
 	// qqLevel 读界面的「QQ 音乐音质」，nil 时用 defaultQQLevel。
@@ -77,6 +89,8 @@ type Bridge struct {
 	probeMu         sync.RWMutex
 	probeCache      map[int64]cachedQualityProbe
 	pinnedRoutes    map[int64]pinnedRoute
+	qoeMu           sync.Mutex
+	sourceQoE       map[string]sourceQoE
 	nowFunc         func() time.Time
 }
 
@@ -93,6 +107,8 @@ type cachedSearch struct {
 	at         time.Time
 	result     ncm.SearchResult
 	perSource  [][]music.Track // only kept while some ranking totals are unresolved
+	rawNetease map[int64]ncm.Track
+	sources    []sourcePage
 	totals     [][2]commentTotal
 	retryAfter time.Time
 }
@@ -100,6 +116,29 @@ type cachedSearch struct {
 type searchKey struct {
 	query string
 	limit int
+}
+
+type pageSeenKey struct {
+	mode  string
+	query string
+	limit int
+}
+
+type pageSeenState struct {
+	ids     map[int64]bool
+	rawIDs  map[music.Source]map[string]bool
+	byTitle map[string][]ncm.Track
+	emitted int
+}
+
+type sourcePage struct {
+	source   music.Source
+	tracks   []music.Track
+	rawSongs []ncm.Track
+	total    int
+	hasTotal bool
+	paged    bool
+	err      error
 }
 
 const searchCacheTTL = 5 * time.Minute
@@ -124,6 +163,11 @@ func New(providers ...music.Provider) *Bridge {
 		neteaseTracks: make(map[int64]ncm.Track),
 		playlists:     make(map[int64]music.Playlist),
 		searchCache:   make(map[searchKey]cachedSearch),
+		pageSeen:      make(map[pageSeenKey]*pageSeenState),
+		artistInfo:         make(map[int64]qq.Artist),
+		artistPairs:        make(map[int64]int64),
+		artistNeteasePairs: make(map[int64]int64),
+		artistPairTried:    make(map[int64]bool),
 		countSlots:    make(chan struct{}, searchCountConcurrency),
 		searchMode:    ModeAll,
 		probeCache:    make(map[int64]cachedQualityProbe),
@@ -150,9 +194,12 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	mode := b.searchMode
 	generation := b.searchGeneration
 	b.mu.RUnlock()
+	if kind == ncm.SearchArtists {
+		return b.SearchArtistsPage(query, mode, limit, offset)
+	}
 	// 只有搜歌、且是第一页时才合并：音乐源的 Search 没有 offset，
 	// 翻页与非歌曲类型继续交给 Cloudy 自己的搜索，避免重复插入结果。
-	if kind != ncm.SearchSongs || offset > 0 {
+	if kind != ncm.SearchSongs {
 		if mode == ModeAll {
 			return ncm.SearchPage(query, kind, limit, offset)
 		}
@@ -162,10 +209,11 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 		}
 		return ncm.SearchResult{}, nil
 	}
-
-	// 开关只选一个源时，直接问那个源，不走合并。
 	if mode == ModeNetease || mode == ModeQQ {
-		return b.searchOne(query, mode, limit)
+		return b.searchOnePage(query, mode, limit, offset)
+	}
+	if offset > 0 {
+		return b.searchSongPage(query, mode, limit, offset)
 	}
 
 	// 同一个词短时间内复用搜索结果；评论数暂时不可用时只重试计数。
@@ -176,54 +224,33 @@ func (b *Bridge) SearchPage(query string, kind ncm.SearchType, limit, offset int
 	b.mu.RUnlock()
 	if hit && time.Since(cached.at) < searchCacheTTL {
 		if cached.perSource == nil || time.Now().Before(cached.retryAfter) {
-			return copySearchResult(cached.result), nil
+			res := copySearchResult(cached.result)
+			songs, more, total := b.finalizeSearchPage(mode, query, limit, 0, res.Songs, cached.sources)
+			res.Songs, res.More, res.Total = songs, more, total
+			return res, nil
 		}
-		return b.rankSearch(key, generation, cached.at, cached.perSource, cached.totals, true), nil
+		result := b.rankSearch(key, generation, cached.at, cached.perSource, cached.rawNetease, cached.sources, cached.totals, true)
+		songs, more, total := b.finalizeSearchPage(mode, query, limit, 0, result.Songs, cached.sources)
+		result.Songs, result.More, result.Total = songs, more, total
+		b.updateCachedSearchPage(key, generation, cached.at, result)
+		return result, nil
 	}
 
-	// 各源并发问，顺序按 providers 固定，结果才稳定。
-	fast := b.isFastSearch()
-	type outcome struct {
-		tracks []music.Track
-		err    error
-	}
-	outs := make([]outcome, len(b.providers))
-	var wg sync.WaitGroup
-	for i, p := range b.providers {
-		wg.Add(1)
-		go func(i int, p music.Provider) {
-			defer wg.Done()
-			searchCtx := ctx()
-			if fast {
-				var cancel context.CancelFunc
-				searchCtx, cancel = context.WithTimeout(searchCtx, 4*time.Second)
-				defer cancel()
-			}
-			tracks, err := p.Search(searchCtx, query, music.KindSong, limit)
-			outs[i] = outcome{tracks: tracks, err: err}
-		}(i, p)
-	}
-	wg.Wait()
-
-	var (
-		perSource = make([][]music.Track, len(b.providers))
-		errs      []string
-		ok        int
-	)
-	for i, p := range b.providers {
-		if outs[i].err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", p.Name(), outs[i].err))
-			continue
-		}
-		ok++
-		perSource[i] = outs[i].tracks
-	}
+	pages, errs, ok := b.fetchAllProviders(query, limit, 0)
 	if ok == 0 {
 		return ncm.SearchResult{}, fmt.Errorf("multi: 所有源都失败（%s）", strings.Join(errs, "；"))
 	}
+	perSource, rawNetease, metaSources := splitSourcePages(pages)
 	// 只在所有源都成功时缓存。把「QQ 被限流时的单源结果」缓存 5 分钟，
 	// 等于让界面在冷却结束后依然看不到 QQ，这正是聚合最不能接受的。
-	return b.rankSearch(key, generation, time.Now(), perSource, nil, len(errs) == 0), nil
+	now := time.Now()
+	result := b.rankSearch(key, generation, now, perSource, rawNetease, metaSources, nil, len(errs) == 0)
+	songs, more, total := b.finalizeSearchPage(mode, query, limit, 0, result.Songs, metaSources)
+	result.Songs, result.More, result.Total = songs, more, total
+	if len(errs) == 0 {
+		b.updateCachedSearchPage(key, generation, now, result)
+	}
+	return result, nil
 }
 
 func copySearchResult(result ncm.SearchResult) ncm.SearchResult {
@@ -269,6 +296,11 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 	if p == nil {
 		return nil, fmt.Errorf("multi: 没有 %s 这个源", t.Source)
 	}
+	if t.Source == "netease" && id > 0 {
+		if _, realNetease := p.(*netease.Client); realNetease {
+			return nativeSongURL(ctx, id, level)
+		}
+	}
 	s, err := p.Stream(ctx, t, qualityOf(b.levelFor(t.Source, level)))
 	if err != nil {
 		return nil, mapErr(err)
@@ -280,10 +312,27 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 			actual = "standard"
 		case music.QualityHigh:
 			actual = "exhigh"
+		case music.QualityLossless:
+			if strings.EqualFold(s.Format, "flac") {
+				actual = "lossless"
+			}
 		}
 		return &ncm.Stream{URL: s.URL, Type: s.Format, Source: "qq", Level: actual}, nil
 	}
-	return &ncm.Stream{URL: s.URL, Type: s.Format, Level: level}, nil
+	actualLevel := level
+	switch s.Quality {
+	case music.QualityStandard:
+		actualLevel = "standard"
+	case music.QualityHigh:
+		if level != "higher" {
+			actualLevel = "exhigh"
+		}
+	case music.QualityLossless:
+		if level != "hires" && level != "jymaster" {
+			actualLevel = "lossless"
+		}
+	}
+	return &ncm.Stream{URL: s.URL, Type: s.Format, Level: actualLevel}, nil
 }
 
 // SQStream only resolves a registered QQ track, never making an ordinary
@@ -365,9 +414,9 @@ func (b *Bridge) SetSearchMode(mode string) {
 	b.mu.Unlock()
 }
 
-// searchOne 在单源模式下只问一个源，把中性曲目翻回界面要的类型。
+// searchOnePage 在单源模式下只问一个源，把中性曲目翻回界面要的类型。
 // 网易云的 ID 原样透传，QQ 的仍要登记成负数合成 ID。
-func (b *Bridge) searchOne(query, mode string, limit int) (ncm.SearchResult, error) {
+func (b *Bridge) searchOnePage(query, mode string, limit, offset int) (ncm.SearchResult, error) {
 	var want music.Source = "qq"
 	if mode == ModeNetease {
 		want = "netease"
@@ -383,17 +432,156 @@ func (b *Bridge) searchOne(query, mode string, limit int) (ncm.SearchResult, err
 			searchCtx, cancel = context.WithTimeout(searchCtx, 4*time.Second)
 			defer cancel()
 		}
-		tracks, err := p.Search(searchCtx, query, music.KindSong, limit)
-		if err != nil {
-			return ncm.SearchResult{}, err
+		sp := b.searchProvider(searchCtx, p, query, limit, offset)
+		if sp.err != nil {
+			return ncm.SearchResult{}, sp.err
 		}
-		out := make([]ncm.Track, 0, len(tracks))
-		for _, t := range tracks {
-			out = append(out, b.convert(t))
+		out := append([]ncm.Track(nil), sp.rawSongs...)
+		if len(out) == 0 {
+			out = make([]ncm.Track, 0, len(sp.tracks))
+			for _, t := range sp.tracks {
+				out = append(out, b.convert(t))
+			}
 		}
-		return ncm.SearchResult{Songs: out, Total: len(out)}, nil
+		sp.rawSongs = nil
+		songs, more, total := b.finalizeSearchPage(mode, query, limit, offset, out, []sourcePage{sp})
+		return ncm.SearchResult{Songs: songs, Total: total, More: more}, nil
 	}
 	return ncm.SearchResult{}, fmt.Errorf("multi: 没有 %s 这个源", want)
+}
+
+// searchSongPage fetches matching source pages, preserving the same round-robin
+// ordering and duplicate policy as the initial aggregated results.
+func (b *Bridge) searchSongPage(query, mode string, limit, offset int) (ncm.SearchResult, error) {
+	if mode == ModeQQ || mode == ModeNetease {
+		return b.searchOnePage(query, mode, limit, offset)
+	}
+	pages, errs, ok := b.fetchAllProviders(query, limit, offset)
+	if ok == 0 {
+		return ncm.SearchResult{}, fmt.Errorf("multi: 所有源都失败（%s）", strings.Join(errs, "；"))
+	}
+	perSource, rawNetease, metaSources := splitSourcePages(pages)
+	result := b.rankSearch(searchKey{query: query, limit: limit}, 0, time.Time{}, perSource, rawNetease, nil, nil, false)
+	songs, more, total := b.finalizeSearchPage(mode, query, limit, offset, result.Songs, metaSources)
+	result.Songs, result.More, result.Total = songs, more, total
+	return result, nil
+}
+
+func (b *Bridge) fetchAllProviders(query string, limit, offset int) ([]sourcePage, []string, int) {
+	fast := b.isFastSearch()
+	pages := make([]sourcePage, len(b.providers))
+	var wg sync.WaitGroup
+	for i, p := range b.providers {
+		wg.Add(1)
+		go func(i int, p music.Provider) {
+			defer wg.Done()
+			searchCtx := ctx()
+			if fast {
+				var cancel context.CancelFunc
+				searchCtx, cancel = context.WithTimeout(searchCtx, 4*time.Second)
+				defer cancel()
+			}
+			pages[i] = b.searchProvider(searchCtx, p, query, limit, offset)
+		}(i, p)
+	}
+	wg.Wait()
+
+	var errs []string
+	ok := 0
+	for i, p := range b.providers {
+		if pages[i].err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", p.Name(), pages[i].err))
+			continue
+		}
+		ok++
+	}
+	return pages, errs, ok
+}
+
+func splitSourcePages(pages []sourcePage) ([][]music.Track, map[int64]ncm.Track, []sourcePage) {
+	perSource := make([][]music.Track, len(pages))
+	meta := make([]sourcePage, len(pages))
+	var rawNetease map[int64]ncm.Track
+	for i, sp := range pages {
+		if sp.err != nil {
+			meta[i] = sourcePage{source: sp.source}
+			continue
+		}
+		perSource[i] = sp.tracks
+		for _, tr := range sp.rawSongs {
+			if tr.ID <= 0 {
+				continue
+			}
+			if rawNetease == nil {
+				rawNetease = make(map[int64]ncm.Track)
+			}
+			rawNetease[tr.ID] = tr
+		}
+		sp.rawSongs = nil
+		meta[i] = sp
+	}
+	return perSource, rawNetease, meta
+}
+
+func (b *Bridge) updateCachedSearchPage(key searchKey, generation uint64, at time.Time, result ncm.SearchResult) {
+	b.mu.Lock()
+	if b.searchGeneration == generation {
+		if entry, ok := b.searchCache[key]; ok && entry.at.Equal(at) {
+			entry.result = copySearchResult(result)
+			b.searchCache[key] = entry
+		}
+	}
+	b.mu.Unlock()
+}
+
+type songPageProvider interface {
+	SearchPage(context.Context, string, music.Kind, int, int) ([]music.Track, error)
+}
+
+func (b *Bridge) searchProvider(searchCtx context.Context, p music.Provider, query string, limit, offset int) sourcePage {
+	if _, realNetease := p.(*netease.Client); realNetease {
+		page, err := ncm.SearchPage(query, ncm.SearchSongs, limit, offset)
+		if err != nil {
+			return sourcePage{source: p.Name(), paged: true, hasTotal: true, err: err}
+		}
+		b.RememberTracks(page.Songs...)
+		tracks := make([]music.Track, 0, len(page.Songs))
+		for _, t := range page.Songs {
+			artists := make([]string, 0, len(t.Artists))
+			for _, a := range t.Artists {
+				if a.Name != "" {
+					artists = append(artists, a.Name)
+				}
+			}
+			tracks = append(tracks, music.Track{
+				Source:   "netease",
+				ID:       strconv.FormatInt(t.ID, 10),
+				Name:     t.Name,
+				Artists:  artists,
+				Album:    t.Album.Name,
+				Duration: time.Duration(t.Duration) * time.Millisecond,
+				Cover:    t.Album.PicURL,
+				Extra:    map[string]string{"fee": strconv.Itoa(t.Fee)},
+			})
+		}
+		return sourcePage{
+			source:   p.Name(),
+			tracks:   tracks,
+			rawSongs: page.Songs,
+			total:    page.Total,
+			hasTotal: true,
+			paged:    true,
+		}
+	}
+	if paged, ok := p.(songPageProvider); ok {
+		tracks, err := paged.SearchPage(searchCtx, query, music.KindSong, limit, offset)
+		return sourcePage{source: p.Name(), tracks: tracks, paged: true, err: err}
+	}
+	if offset == 0 {
+		tracks, err := p.Search(searchCtx, query, music.KindSong, limit)
+		return sourcePage{source: p.Name(), tracks: tracks, err: err}
+	}
+	return sourcePage{source: p.Name()}
 }
 
 func (b *Bridge) SetQQCookie(cookie string) {
@@ -416,6 +604,7 @@ func (b *Bridge) SetQQSession(session qq.Session) {
 func (b *Bridge) clearSearchCacheLocked() {
 	b.searchGeneration++
 	b.searchCache = make(map[searchKey]cachedSearch)
+	b.pageSeen = make(map[pageSeenKey]*pageSeenState)
 }
 
 // SetQQLevel 让界面把「QQ 音乐音质」这个设置接进来。传 nil 恢复默认。
@@ -454,12 +643,54 @@ func (b *Bridge) Lyrics(id int64) (ncm.LyricTexts, error) {
 		return ncm.LyricTexts{}, mapErr(err)
 	}
 	if ly == nil || len(ly.Lines) == 0 {
+		if t.Source == "qq" {
+			if neLy, ok := b.fallbackNeteaseLyrics(id, t); ok {
+				return neLy, nil
+			}
+		}
 		return ncm.LyricTexts{}, nil
 	}
-	return ncm.LyricTexts{
+	texts := ncm.LyricTexts{
 		LRC:         renderLRC(ly, false),
 		Translation: renderLRC(ly, true),
-	}, nil
+	}
+	if t.Source == "qq" && strings.TrimSpace(texts.Translation) == "" && hasNonChineseLyrics(texts.LRC) {
+		if neLy, ok := b.fallbackNeteaseLyrics(id, t); ok && strings.TrimSpace(neLy.Translation) != "" {
+			return neLy, nil
+		}
+	}
+	return texts, nil
+}
+
+func hasNonChineseLyrics(lrcText string) bool {
+	for _, r := range lrcText {
+		// Hangul (Korean) or Hiragana/Katakana (Japanese) or Latin letters outside ASCII LRC tags
+		if (r >= 0xAC00 && r <= 0xD7AF) || (r >= 0x1100 && r <= 0x11FF) ||
+			(r >= 0x3040 && r <= 0x30FF) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bridge) fallbackNeteaseLyrics(id int64, t music.Track) (ncm.LyricTexts, bool) {
+	if peerID, ok := b.MergedPeerFor(id, "netease"); ok && peerID > 0 {
+		if ly, err := ncm.LyricsWithRoman(peerID); err == nil && (strings.TrimSpace(ly.Translation) != "" || strings.TrimSpace(ly.LRC) != "") {
+			return ly, true
+		}
+	}
+	fCtx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	tr := b.convert(t)
+	alt, found := b.FindAlternative(fCtx, tr)
+	if !found || alt.ID <= 0 {
+		return ncm.LyricTexts{}, false
+	}
+	ly, err := ncm.LyricsWithRoman(alt.ID)
+	if err != nil || (strings.TrimSpace(ly.Translation) == "" && strings.TrimSpace(ly.LRC) == "") {
+		return ncm.LyricTexts{}, false
+	}
+	return ly, true
 }
 
 // 这几个做成变量，测试可以不碰网络。
@@ -575,6 +806,43 @@ func (b *Bridge) playlist(id int64) (music.Playlist, bool) {
 // Track 返回登记过的曲目，供需要源信息的调用方使用。
 func (b *Bridge) Track(id int64) (music.Track, bool) { return b.lookup(id) }
 
+// ExportTrackMeta returns the registered non-NetEase music.Track entries for
+// the given track IDs so session.json can restore QQ queue items after restart.
+func (b *Bridge) ExportTrackMeta(ids []int64) map[int64]music.Track {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var out map[int64]music.Track
+	for _, id := range ids {
+		if id >= 0 {
+			continue
+		}
+		if mt, ok := b.tracks[id]; ok {
+			if out == nil {
+				out = make(map[int64]music.Track)
+			}
+			out[id] = mt
+		}
+	}
+	return out
+}
+
+// RestoreTrackMeta re-registers persisted non-NetEase tracks from session.json.
+func (b *Bridge) RestoreTrackMeta(tracks map[int64]music.Track) {
+	if len(tracks) == 0 {
+		return
+	}
+	b.mu.Lock()
+	if b.tracks == nil {
+		b.tracks = make(map[int64]music.Track, len(tracks))
+	}
+	for id, mt := range tracks {
+		if id < 0 && mt.Source != "" && mt.ID != "" {
+			b.tracks[id] = mt
+		}
+	}
+	b.mu.Unlock()
+}
+
 func (b *Bridge) primary() music.Provider { return b.providers[0] }
 
 func (b *Bridge) providerOf(s music.Source) music.Provider {
@@ -586,12 +854,56 @@ func (b *Bridge) providerOf(s music.Source) music.Provider {
 	return nil
 }
 
+// registerQQArtist stores minimal metadata for a QQ singer MID and returns
+// its deterministic negative synthetic ID so track artist credits stay clickable.
+func (b *Bridge) registerQQArtist(a qq.Artist) int64 {
+	mid := strings.TrimSpace(a.Mid)
+	name := strings.TrimSpace(a.Name)
+	if mid == "" || name == "" {
+		return 0
+	}
+	id := synth("qq", "artist:"+mid)
+	if strings.TrimSpace(a.PicURL) == "" {
+		a.PicURL = qq.ArtistCover(mid)
+	}
+	a.Mid, a.Name = mid, name
+
+	b.mu.Lock()
+	if b.artistInfo == nil {
+		b.artistInfo = make(map[int64]qq.Artist)
+	}
+	prev, exists := b.artistInfo[id]
+	if exists {
+		if a.SongNum == 0 {
+			a.SongNum = prev.SongNum
+		}
+		if len(a.Works) == 0 {
+			a.Works = prev.Works
+		}
+	}
+	b.artistInfo[id] = a
+	b.mu.Unlock()
+	return id
+}
+
 // convert 把中性曲目装成界面认的 netease.Track，并登记合成 ID。
 func (b *Bridge) convert(t music.Track) ncm.Track {
 	id := b.idOf(t)
+	var artistMids []string
+	if t.Source == "qq" {
+		if rawMids := t.Extra["artist_mids"]; rawMids != "" {
+			artistMids = strings.Split(rawMids, "\x1f")
+		}
+	}
 	artists := make([]ncm.Artist, 0, len(t.Artists))
-	for _, name := range t.Artists {
-		artists = append(artists, ncm.Artist{Name: name})
+	for i, name := range t.Artists {
+		var artistID int64
+		if t.Source == "qq" && i < len(artistMids) {
+			if mid := strings.TrimSpace(artistMids[i]); mid != "" {
+				artistID = b.registerQQArtist(qq.Artist{Mid: mid, Name: name})
+			}
+		}
+		artists = append(artists, ncm.Artist{ID: artistID, Name: name})
 	}
 	// 界面上没有"来自哪个源"的位置，暂时把源名缀在专辑后面，
 	// 否则两个源的结果混在一起分不出来。等 UI 有空位再拿掉。
@@ -707,7 +1019,7 @@ func synthID(space, id string) int64 {
 
 func qualityOf(level string) music.Quality {
 	switch level {
-	case "lossless", "hires":
+	case "jymaster", "lossless", "hires":
 		return music.QualityLossless
 	case "exhigh", "higher":
 		return music.QualityHigh

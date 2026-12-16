@@ -10,6 +10,7 @@ import (
 
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/source/multi"
 )
 
 // copyText puts text on the clipboard; tests replace it.
@@ -91,6 +92,10 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 		if ar.ID != 0 {
 			pages = append(pages, menuAction{label: "查看歌手：" + ar.Name, title: ar.Name, note: "歌手", icon: iconUser,
 				do: func() { a.openArtist(ar.ID) }})
+		} else if tr.ID < 0 && strings.TrimSpace(ar.Name) != "" {
+			name := ar.Name
+			pages = append(pages, menuAction{label: "查看歌手：" + ar.Name, title: ar.Name, note: "歌手", icon: iconUser,
+				do: func() { a.openArtistByName(name) }})
 		}
 	}
 	if tr.Album.ID != 0 {
@@ -248,46 +253,128 @@ func (a *app) songContext(el ui.Element, tr *netease.Track, pid int64) {
 	a.contextMenu(el, false, func() [][]menuAction { return a.songActions(tr, pid) }, a.songHead(tr))
 }
 
-// qualityAction is 音质 in the menu of tr, what plays: its levels, the one
-// chosen checked, each taking at once (#60). A song of the listener's cloud
-// drive streams as uploaded whatever their membership, so nothing of it is
-// locked or tagged (#253).
-func (a *app) qualityAction(tr *netease.Track) menuAction {
+func normalizeQualityTier(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "jymaster":
+		return "jymaster"
+	case "hires":
+		return "hires"
+	case "lossless", "sq", "flac", "flac24bit":
+		return "lossless"
+	case "exhigh", "320k":
+		return "exhigh"
+	case "higher", "192k":
+		return "higher"
+	case "standard", "128k":
+		return "standard"
+	default:
+		return "exhigh"
+	}
+}
+
+// qualityAction is 音质 in the menu of tr, what plays: unified quality levels
+// grouping all playable cross-source candidates under each tier. Clicking a
+// tier directly plays its highest-priority available source; hovering shows
+// every available source in that tier so the listener can pick a specific one.
+func (a *app) qualitySubGroups(tr *netease.Track) ([][]menuAction, string) {
 	cloud := tr != nil && tr.Privilege != nil && tr.Privilege.Cs
-	var sub [][]menuAction
 	note := ""
+	byTier := make(map[string][]multi.SourceQualityOption)
+	var route multi.PlaybackRoute
+	var hasRoute bool
+	anyActiveAgg := false
 
 	if tr != nil && tr.ID != 0 {
+		route, hasRoute = multiBridge.LastRoute(tr.ID)
 		if opts, ok := multiBridge.CachedTrackQualities(tr.ID); ok && len(opts) > 0 {
-			var agg []menuAction
-			route, hasRoute := multiBridge.LastRoute(tr.ID)
 			for _, opt := range opts {
 				if !opt.Available {
 					continue
 				}
-				o := opt
-				badge := formatLevelBadge(o.Level, o.Format)
-				checked := o.Active || (hasRoute && route.SourceID == o.SourceID && strings.EqualFold(route.Level, o.Level))
-				if checked && note == "" {
-					note = badge + " · " + o.SourceName
+				tier := normalizeQualityTier(opt.Level)
+				byTier[tier] = append(byTier[tier], opt)
+			}
+		}
+		if !multiBridge.HasFullTrackQualityProbe(tr.ID) {
+			a.ensureTrackQualityProbeNow(tr.ID)
+		}
+		if hasRoute && route.SourceID != "" {
+			rTier := normalizeQualityTier(route.Level)
+			seen := false
+			for _, opt := range byTier[rTier] {
+				if opt.SourceID == route.SourceID {
+					seen = true
+					break
 				}
-				agg = append(agg, menuAction{
-					label:   badge + " · " + o.SourceName,
-					checked: checked,
-					do:      func() { a.selectAggregatedQuality(*tr, o) },
+			}
+			if !seen {
+				name := route.SourceName
+				if name == "" {
+					name = route.SourceID
+				}
+				byTier[rTier] = append(byTier[rTier], multi.SourceQualityOption{
+					SourceID:   route.SourceID,
+					SourceName: name,
+					Level:      route.Level,
+					Format:     route.Format,
+					Available:  true,
+					Active:     true,
 				})
 			}
-			if len(agg) > 0 {
-				sub = append(sub, agg)
-			}
-		} else {
-			a.ensureTrackQualityProbe(tr.ID)
 		}
 	}
 
 	var levels []menuAction
 	for _, q := range qualityLevels {
-		on := q.level == a.settings.Quality
+		tierOpts := byTier[q.level]
+		lvl := q.level
+		if len(tierOpts) > 0 {
+			best := tierOpts[0]
+			var hoverItems []menuAction
+			tierActive := false
+			for _, opt := range tierOpts {
+				o := opt
+				active := o.Active || (hasRoute && route.SourceID == o.SourceID && strings.EqualFold(route.Level, o.Level))
+				if active {
+					tierActive = true
+					anyActiveAgg = true
+					if note == "" {
+						shortName := o.SourceName
+						if runes := []rune(shortName); len(runes) > 8 {
+							shortName = string(runes[:8]) + "…"
+						}
+						note = formatLevelBadge(o.Level, o.Format) + " · " + shortName
+					}
+				}
+				badge := formatLevelBadge(o.Level, o.Format)
+				if o.SourceID == "qq" && normalizeQualityTier(o.Level) == "lossless" {
+					badge = "SQ FLAC"
+				}
+				hoverItems = append(hoverItems, menuAction{
+					label:   o.SourceName,
+					note:    badge,
+					key:     fmt.Sprintf("qsrc:%s:%s", q.level, o.SourceID),
+					checked: active,
+					do:      func() { a.selectAggregatedQuality(*tr, o) },
+				})
+			}
+			rowNote := fmt.Sprintf("%d个源", len(tierOpts))
+			tag := levelNeeds(q.level)
+			if cloud {
+				tag = ""
+			}
+			levels = append(levels, menuAction{
+				label:    q.label,
+				checked:  tierActive,
+				tag:      tag,
+				note:     rowNote,
+				do:       func() { a.selectAggregatedQuality(*tr, best) },
+				hoverSub: [][]menuAction{hoverItems},
+			})
+			continue
+		}
+
+		on := q.level == a.settings.Quality && !anyActiveAgg
 		if on && note == "" {
 			note = qualityShort(q.label)
 		}
@@ -295,7 +382,6 @@ func (a *app) qualityAction(tr *netease.Track) menuAction {
 		if cloud {
 			tag, locked = "", ""
 		}
-		lvl := q.level
 		levels = append(levels, menuAction{
 			label:   q.label,
 			checked: on,
@@ -304,13 +390,27 @@ func (a *app) qualityAction(tr *netease.Track) menuAction {
 			do:      func() { a.setUnifiedQuality(tr, lvl) },
 		})
 	}
-	sub = append(sub, levels)
-	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: sub}
+	return [][]menuAction{levels}, note
+}
+
+func (a *app) qualityAction(tr *netease.Track) menuAction {
+	sub, note := a.qualitySubGroups(tr)
+	return menuAction{
+		label: "音质",
+		icon:  iconHeadset,
+		note:  note,
+		sub:   sub,
+		liveSub: func() [][]menuAction {
+			groups, _ := a.qualitySubGroups(tr)
+			return groups
+		},
+	}
 }
 
 func (a *app) setUnifiedQuality(tr *netease.Track, level string) {
 	if tr != nil && tr.ID != 0 {
 		multiBridge.ClearPinnedSource(tr.ID)
+		a.suppressRouteToastID = tr.ID
 	} else {
 		multiBridge.ClearPinnedSource(0)
 	}

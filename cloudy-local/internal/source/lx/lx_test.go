@@ -429,6 +429,15 @@ func TestVerifyStreamURL(t *testing.T) {
 	if _, fmtName, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/ogg"); err != nil || fmtName != "ogg" {
 		t.Fatalf("expected ogg verification pass, fmt=%q err=%v", fmtName, err)
 	}
+	if got := sniffAudioFormat([]byte{0xff, 0xf1, 0x50, 0x80, 0x00}); got != "aac" {
+		t.Fatalf("expected ADTS AAC sniff to return aac, got %q", got)
+	}
+	if got := sniffAudioFormat([]byte{0xff, 0xfd, 0x90, 0x00}); got != "" {
+		t.Fatalf("expected Layer 2 bytes not to sniff as mp3, got %q", got)
+	}
+	if got := sniffAudioFormat([]byte{0xff, 0xe2, 0x90, 0x00}); got != "" {
+		t.Fatalf("expected MPEG 2.5 bytes not to sniff as mp3, got %q", got)
+	}
 }
 
 func TestTrialStreamDetection(t *testing.T) {
@@ -615,5 +624,171 @@ on(EVENT_NAMES.request, () => {
 	}
 	if hits != maxJSHTTPRequests {
 		t.Fatalf("expected exactly %d HTTP hits before quota trip, got %d", maxJSHTTPRequests, hits)
+	}
+}
+
+func TestFinalizeStreamResultSkipVerify(t *testing.T) {
+	oldVerify := VerifyStreamURL
+	t.Cleanup(func() { VerifyStreamURL = oldVerify })
+
+	var verifyCalls int
+	VerifyStreamURL = func(_ context.Context, rawURL string) (string, string, int64, error) {
+		verifyCalls++
+		return rawURL, "flac", 10 * 1024 * 1024, nil
+	}
+
+	// Normal context invokes VerifyStreamURL.
+	res, err := finalizeStreamResult(context.Background(), "https://cdn.example/song.flac", "flac", 200000)
+	if err != nil || res == nil || verifyCalls != 1 {
+		t.Fatalf("expected VerifyStreamURL called once on normal context, res=%+v err=%v calls=%d", res, err, verifyCalls)
+	}
+
+	// Skip-verify context bypasses VerifyStreamURL while preserving quality/format inference.
+	res, err = finalizeStreamResult(WithSkipVerify(context.Background()), "https://cdn.example/song2.flac", "flac", 200000)
+	if err != nil || res == nil || res.Level != "lossless" || res.Format != "flac" || verifyCalls != 1 {
+		t.Fatalf("expected VerifyStreamURL skipped, res=%+v err=%v calls=%d", res, err, verifyCalls)
+	}
+
+	// Trial URLs are still rejected even with WithSkipVerify.
+	if _, err := finalizeStreamResult(WithSkipVerify(context.Background()), "https://cdn.example/audition_clip.mp3", "320k", 200000); !errors.Is(err, music.ErrNoPermission) {
+		t.Fatalf("expected ErrNoPermission for trial URL under WithSkipVerify, got %v", err)
+	}
+}
+
+func TestScriptWorkerReusesVM(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		_ = json.NewEncoder(w).Encode(map[string]any{"url": "https://cdn.example/reused-" + q + ".mp3"})
+	}))
+	defer srv.Close()
+
+	// Unique script per test run so scriptWorkerCache starts cold cleanly.
+	script := `
+globalThis.__initCount = (globalThis.__initCount || 0) + 1
+const { EVENT_NAMES, on, request } = globalThis.lx
+on(EVENT_NAMES.request, ({ info }) => {
+  return new Promise((resolve, reject) => {
+    request('` + srv.URL + `?q=' + encodeURIComponent(info.type) + '&init=' + globalThis.__initCount, (err, resp, body) => {
+      if (err) return reject(err)
+      if (globalThis.__initCount !== 1) return reject(new Error('unexpected re-init: ' + globalThis.__initCount))
+      resolve(body.url)
+    })
+  })
+})
+`
+	levels := []string{"standard", "high", "flac"}
+	errs := make(chan error, len(levels)*2)
+	for round := 0; round < 2; round++ {
+		for _, lvl := range levels {
+			lvl := lvl
+			go func() {
+				res, err := ExecuteScriptStream(context.Background(), script, "ReuseVMTest", SourceNetease, "9901", lvl, TrackMeta{Name: "Test"})
+				if err != nil || res == nil || !strings.Contains(res.URL, "reused-"+lvl) {
+					errs <- errors.New("unexpected result for " + lvl)
+					return
+				}
+				errs <- nil
+			}()
+		}
+	}
+	for i := 0; i < len(levels)*2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestVerifyStreamURLBypassCache(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "audio/flac")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("fLaC\x00\x00\x00\x22" + strings.Repeat("\x00", 32)))
+	}))
+	defer srv.Close()
+
+	// First verify populates verifyCache (hits=1).
+	if _, fmtName, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/bypass"); err != nil || fmtName != "flac" || hits != 1 {
+		t.Fatalf("expected initial verify hit=1 flac, fmt=%q hits=%d err=%v", fmtName, hits, err)
+	}
+	// Normal repeat hits verifyCache (hits remains 1).
+	if _, _, _, err := defaultVerifyStreamURL(context.Background(), srv.URL+"/bypass"); err != nil || hits != 1 {
+		t.Fatalf("expected cached verify hit=1, hits=%d err=%v", hits, err)
+	}
+	// WithBypassVerifyCache must perform a real network hit (hits advances to 2).
+	if _, _, _, err := defaultVerifyStreamURL(WithBypassVerifyCache(context.Background()), srv.URL+"/bypass"); err != nil || hits != 2 {
+		t.Fatalf("expected bypass cache verify hit=2, hits=%d err=%v", hits, err)
+	}
+}
+
+func TestEncryptedAudioURLRejected(t *testing.T) {
+	for _, u := range []string{
+		"https://aqqmusic.tc.qq.com/O8M0003Qui1q2u1Zho.mgg?guid=&vkey=abc",
+		"https://aqqmusic.tc.qq.com/F0M0003Qui1q2u1Zho.mflac?guid=&vkey=abc",
+		"https://cdn.example/track.qmcflac",
+		"https://cdn.example/track.ncm",
+	} {
+		if _, err := finalizeStreamResult(WithSkipVerify(context.Background()), u, "flac", 200000); !errors.Is(err, music.ErrNoPermission) {
+			t.Fatalf("expected encrypted URL %q rejected with ErrNoPermission, got %v", u, err)
+		}
+	}
+
+	// Random non-audio bytes served as application/octet-stream must be rejected.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte{0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0})
+	}))
+	defer srv.Close()
+	if _, _, _, err := defaultVerifyStreamURL(WithBypassVerifyCache(context.Background()), srv.URL+"/cipher.bin"); err == nil {
+		t.Fatal("expected random octet-stream payload without valid audio magic to be rejected")
+	}
+}
+
+func TestTieredSkipVerifyStandard(t *testing.T) {
+	origVerify := VerifyStreamURL
+	defer func() { VerifyStreamURL = origVerify }()
+
+	verifyCalls := 0
+	VerifyStreamURL = func(_ context.Context, rawURL string) (string, string, int64, error) {
+		verifyCalls++
+		return rawURL, "mp3", 9_000_000, nil
+	}
+
+	// 1. Lossy 320k with ambiguous URL skips CDN verification in fast probe mode.
+	res, err := finalizeStreamResult(WithSkipVerify(context.Background()), "https://cdn.example/stream/123", "320k", 240_000)
+	if err != nil {
+		t.Fatalf("lossy fast probe failed: %v", err)
+	}
+	if verifyCalls != 0 || res.Level != "exhigh" || res.Format != "mp3" {
+		t.Fatalf("expected lossy fast probe without verify, got calls=%d res=%+v", verifyCalls, res)
+	}
+
+	// 2. Explicit .flac URL skips CDN verification in fast probe mode.
+	res, err = finalizeStreamResult(WithSkipVerify(context.Background()), "https://cdn.example/F000abc.flac", "flac", 240_000)
+	if err != nil {
+		t.Fatalf("explicit flac fast probe failed: %v", err)
+	}
+	if verifyCalls != 0 || res.Level != "lossless" || res.Format != "flac" {
+		t.Fatalf("expected explicit flac without verify, got calls=%d res=%+v", verifyCalls, res)
+	}
+
+	// 3. Ambiguous URL claiming flac24bit triggers strict header check and downgrades when actually mp3.
+	res, err = finalizeStreamResult(WithSkipVerify(context.Background()), "https://cdn.example/stream/999", "flac24bit", 240_000)
+	if err != nil {
+		t.Fatalf("ambiguous hires probe failed: %v", err)
+	}
+	if verifyCalls != 1 || res.Level != "exhigh" || res.Format != "mp3" {
+		t.Fatalf("expected ambiguous hires downgraded to exhigh/mp3 after 1 verify call, got calls=%d res=%+v", verifyCalls, res)
+	}
+
+	// 4. Explicit .ogg URL claiming flac is immediately classified as lossy exhigh/ogg.
+	res, err = finalizeStreamResult(WithSkipVerify(context.Background()), "https://cdn.example/track.ogg", "flac", 240_000)
+	if err != nil {
+		t.Fatalf("ogg url probe failed: %v", err)
+	}
+	if verifyCalls != 1 || res.Level != "exhigh" || res.Format != "ogg" {
+		t.Fatalf("expected .ogg downgraded to exhigh/ogg without extra verify, got calls=%d res=%+v", verifyCalls, res)
 	}
 }

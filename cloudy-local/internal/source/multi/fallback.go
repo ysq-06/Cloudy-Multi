@@ -421,6 +421,17 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	)
 	resolveAltLXIdentity := func(baseSrc music.Source, meta ncm.Track) (music.Source, string, bool) {
 		altOnce.Do(func() {
+			if altTarget := oppositeSource(baseSrc); altTarget != "" {
+				if peerID, ok := b.MergedPeerFor(id, altTarget); ok {
+					altSrc, altSongID, _, idOK := b.lxTrackIdentity(peerID, ncm.Track{}, b.trackSource(peerID), false)
+					if idOK && altSrc != baseSrc && altSongID != "" {
+						altLXSrc = altSrc
+						altLXSongID = altSongID
+						altLXOK = true
+						return
+					}
+				}
+			}
 			if meta.Name != "" {
 				if alt, found := b.FindAlternative(ctx, meta); found {
 					altSrc, altSongID, _, ok := b.lxTrackIdentity(alt.ID, alt, b.trackSource(alt.ID), true)
@@ -511,9 +522,61 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		if pinLevel == "" {
 			pinLevel = level
 		}
+		if cachedOpts, ok := b.CachedTrackQualities(id); ok {
+			wantRank := QualityRank(pinLevel)
+			for _, opt := range cachedOpts {
+				if !opt.Available || opt.SourceID != pin.sourceID || QualityRank(opt.Level) != wantRank || strings.TrimSpace(opt.URL) == "" {
+					continue
+				}
+				streamURL := strings.TrimSpace(opt.URL)
+				fmtStr := opt.Format
+				isLXSource := pin.sourceID != lx.SourceNetease && pin.sourceID != lx.SourceQQ
+				if isLXSource && lx.VerifyStreamURL != nil {
+					finalURL, detectedFmt, _, verifyErr := lx.VerifyStreamURL(ctx, streamURL)
+					if verifyErr != nil {
+						break
+					}
+					if finalURL != "" {
+						streamURL = finalURL
+					}
+					if detectedFmt != "" {
+						fmtStr = detectedFmt
+					}
+				}
+				streamSrc := "lx"
+				notifySrc := music.Source("lx")
+				if pin.sourceID == lx.SourceNetease || pin.sourceID == lx.SourceQQ {
+					streamSrc = pin.sourceID
+					notifySrc = music.Source(pin.sourceID)
+				}
+				b.recordRoute(PlaybackRoute{
+					TrackID:    id,
+					SourceID:   pin.sourceID,
+					SourceName: opt.SourceName,
+					Level:      opt.Level,
+					Format:     fmtStr,
+					Alternate:  pin.sourceID != string(ownSrc) || hasSkip,
+				})
+				if pin.sourceID != string(ownSrc) {
+					if tr, fromSrc, ok := resolveMeta(); ok {
+						b.notifyFallback(fromSrc, notifySrc, tr)
+					}
+				}
+				return &ncm.Stream{URL: streamURL, Type: fmtStr, Source: streamSrc, Level: opt.Level}, nil
+			}
+		}
 		switch pin.sourceID {
 		case string(ownSrc):
-			if st, err := b.streamDirect(ctx, id, pinLevel); err == nil && st != nil {
+			var (
+				st  *ncm.Stream
+				err error
+			)
+			if pin.sourceID == lx.SourceQQ && (pinLevel == "lossless" || pinLevel == "sq") {
+				st, err = b.SQStream(ctx, id)
+			} else {
+				st, err = b.streamDirect(ctx, id, pinLevel)
+			}
+			if err == nil && st != nil {
 				b.recordRoute(PlaybackRoute{
 					TrackID:    id,
 					SourceID:   string(ownSrc),
@@ -527,7 +590,16 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		case lx.SourceNetease, lx.SourceQQ:
 			if tr, fromSrc, ok := resolveMeta(); ok {
 				if alt, found := b.FindAlternative(ctx, tr); found && b.trackSource(alt.ID) == music.Source(pin.sourceID) {
-					if altSt, altErr := b.streamDirect(ctx, alt.ID, pinLevel); altErr == nil && altSt != nil {
+					var (
+						altSt  *ncm.Stream
+						altErr error
+					)
+					if pin.sourceID == lx.SourceQQ && (pinLevel == "lossless" || pinLevel == "sq") {
+						altSt, altErr = b.SQStream(ctx, alt.ID)
+					} else {
+						altSt, altErr = b.streamDirect(ctx, alt.ID, pinLevel)
+					}
+					if altErr == nil && altSt != nil {
 						b.recordRoute(PlaybackRoute{
 							TrackID:    id,
 							SourceID:   pin.sourceID,
@@ -554,12 +626,12 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	if policy.LXQualityBestMatch {
 		_, merged := b.MergedPeerFor(id, oppositeSource(ownSrc))
 		allowOpposite := merged || b.isFallbackEnabled()
-		probed, meta, _ := b.probeCrossSourceStreams(ctx, id, level, policy, skipped, allowOpposite)
+		probed, meta, _ := b.probeCrossSourceFast(ctx, id, level, policy, skipped, allowOpposite)
 		if len(probed) > 0 {
 			orderIdx := sourceOrderIndex(order)
 			best := probed[0]
 			for _, cand := range probed[1:] {
-				if compareProbedForTarget(level, cand, best, orderIdx) < 0 {
+				if b.compareProbedForTarget(level, cand, best, orderIdx) < 0 {
 					best = cand
 				}
 			}
@@ -720,7 +792,7 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 		st  *ncm.Stream
 		err error
 	)
-	if skipped[string(ownSrc)] {
+	if skipped[string(ownSrc)] || policy.Unavailable[string(ownSrc)] {
 		err = music.ErrNoPermission
 	} else {
 		st, err = b.streamDirect(ctx, id, level)
@@ -743,7 +815,7 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	// Walk all remaining sources in the user's configured priority order.
 	for i := 0; i < len(order); i++ {
 		item := order[i]
-		if tried[item] || skipped[item] {
+		if tried[item] || skipped[item] || policy.Unavailable[item] {
 			continue
 		}
 		tried[item] = true

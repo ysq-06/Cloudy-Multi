@@ -43,12 +43,21 @@ func (c *Client) http() *http.Client {
 func (c *Client) Name() music.Source { return "qq" }
 
 func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limit int) ([]music.Track, error) {
+	return c.SearchPage(ctx, query, kind, limit, 0)
+}
+
+// SearchPage returns one page of song matches. offset is a zero-based result index.
+func (c *Client) SearchPage(ctx context.Context, query string, kind music.Kind, limit, offset int) ([]music.Track, error) {
 	if kind != music.KindSong {
 		return nil, music.ErrNotSupported
 	}
 	if limit <= 0 {
 		limit = 10
 	}
+	if offset < 0 {
+		offset = 0
+	}
+	page := offset/limit + 1
 	// 带登录态时走桌面版搜索；匿名时改用 Lite 客户端 + search_type=7。
 	// Rhine 插件实测：匿名搜歌用桌面版常被 2001 拦，Lite 的 7 能绕过。
 	// 注意匿名与登录的响应结构不同（song.list vs item_song），下面分别解析。
@@ -57,7 +66,7 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 	comm := map[string]any{"ct": "19", "cv": "1859", "uin": "0"}
 	searchType := 0
 	param := map[string]any{
-		"grp": 1, "num_per_page": fmt.Sprint(limit), "page_num": "1",
+		"grp": 1, "num_per_page": limit, "page_num": page,
 		"query": query, "search_type": 0,
 	}
 	if haveLogin {
@@ -74,7 +83,7 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 		param = map[string]any{
 			"search_id": searchID(), "remoteplace": "search.android.keyboard",
 			"query": query, "search_type": searchType,
-			"num_per_page": limit, "page_num": 1,
+			"num_per_page": limit, "page_num": page,
 			"highlight": 0, "nqc_flag": 0, "page_id": 1, "grp": 1,
 		}
 	}
@@ -98,6 +107,7 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 		Interval int        `json:"interval"`
 		Singer   []struct {
 			Name string `json:"name"`
+			Mid  string `json:"mid"`
 		} `json:"singer"`
 		Album struct {
 			Name string `json:"name"`
@@ -183,10 +193,21 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			continue
 		}
 		names := make([]string, 0, len(s.Singer))
+		mids := make([]string, 0, len(s.Singer))
+		hasMid := false
 		for _, g := range s.Singer {
 			if g.Name != "" {
 				names = append(names, g.Name)
+				mid := strings.TrimSpace(g.Mid)
+				mids = append(mids, mid)
+				if mid != "" {
+					hasMid = true
+				}
 			}
+		}
+		extra := withSongNumber(map[string]string{"media_mid": mediaMidOf(s.File.MediaMid, s.Mid), "album_mid": s.Album.Mid}, s.ID, s.SongID)
+		if hasMid {
+			extra["artist_mids"] = strings.Join(mids, "\x1f")
 		}
 		tracks = append(tracks, music.Track{
 			Source:   "qq",
@@ -196,7 +217,7 @@ func (c *Client) Search(ctx context.Context, query string, kind music.Kind, limi
 			Album:    s.Album.Name,
 			Duration: time.Duration(s.Interval) * time.Second,
 			Cover:    albumCover(s.Album.Mid),
-			Extra:    withSongNumber(map[string]string{"media_mid": mediaMidOf(s.File.MediaMid, s.Mid), "album_mid": s.Album.Mid}, s.ID, s.SongID),
+			Extra:    extra,
 		})
 	}
 	return tracks, nil

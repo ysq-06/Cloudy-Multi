@@ -37,6 +37,9 @@ var searchKinds = []struct {
 type searchData struct {
 	res  netease.SearchResult
 	page paged
+	// pages is how many pages have loaded, so the next page advances by
+	// pages * searchLimit instead of the merged or deduplicated result len.
+	pages int
 	// extra is how many more results res holds than the search's pages
 	// brought, which the next page starts after: the original, added,
 	// is one more, and left out of a later page as already shown, one fewer.
@@ -89,7 +92,12 @@ func (a *app) moreResults(r route, d *searchData) {
 		return
 	}
 	d.page.loading, d.page.err = true, ""
-	offset := d.res.Len() - d.extra
+	offset := d.pages * searchLimit
+	// Tests and restored pages may seed an already-loaded result without the
+	// page counter. Recover that initial cursor once, then keep fixed page steps.
+	if d.pages == 0 && d.res.Len() > 0 {
+		offset = max(0, d.res.Len()-d.extra)
+	}
 	sourceMode := a.settings.SearchSource
 	go func() {
 		res, err := searchResults(r.query, r.kind, searchLimit, offset)
@@ -98,30 +106,19 @@ func (a *app) moreResults(r route, d *searchData) {
 		if err == nil && offset == 0 && r.kind == netease.SearchSongs && sourceMode != multi.ModeQQ {
 			if origID := detectOriginalID(res.Songs); origID > 0 {
 				if i := slices.IndexFunc(res.Songs, func(t netease.Track) bool { return t.ID == origID }); i >= 0 {
-					tr := res.Songs[i]
-					copy(res.Songs[1:i+1], res.Songs[:i])
-					res.Songs[0] = tr
-					original = origID
+					if originalMatchesQuery(r.query, res.Songs[i]) {
+						tr := res.Songs[i]
+						copy(res.Songs[1:i+1], res.Songs[:i])
+						res.Songs[0] = tr
+						original = origID
+					}
 				} else {
 					needOriginalFetch = origID
 				}
 			}
 		}
 		a.post(func() {
-			d.page.loading = false
-			if err != nil {
-				d.page.err = "搜索失败，请稍后再试"
-				return
-			}
-			if offset == 0 {
-				d.original = original
-			} else if d.original != 0 {
-				res.Songs = slices.DeleteFunc(res.Songs, func(t netease.Track) bool { return t.ID == d.original })
-			}
-			d.extra += res.Len() - n
-			d.res.Append(res)
-			// A server can claim more while sending none.
-			d.page.loaded, d.page.more = true, n > 0 && d.res.Len()-d.extra < d.res.Total
+			a.applySearchPage(d, offset, n, res, original, err)
 		})
 		if needOriginalFetch > 0 {
 			found, err := trackDetails([]int64{needOriginalFetch})
@@ -129,6 +126,9 @@ func (a *app) moreResults(r route, d *searchData) {
 				return
 			}
 			origTrack := found[0]
+			if !originalMatchesQuery(r.query, origTrack) {
+				return
+			}
 			a.post(func() {
 				if a.route != r || a.searches[r] != d || d.original != 0 {
 					return
@@ -145,8 +145,32 @@ func (a *app) moreResults(r route, d *searchData) {
 	}()
 }
 
+func (a *app) applySearchPage(d *searchData, offset, n int, res netease.SearchResult, original int64, err error) {
+	d.page.loading = false
+	if err != nil {
+		d.page.err = "搜索失败，请稍后再试"
+		return
+	}
+	d.pages++
+	if offset == 0 {
+		d.original = original
+	} else if d.original != 0 {
+		res.Songs = slices.DeleteFunc(res.Songs, func(t netease.Track) bool { return t.ID == d.original })
+	}
+	d.extra += res.Len() - n
+	d.res.Append(res)
+	// A server can claim more while sending none.
+	more := n > 0 && (res.More || d.res.Len()-d.extra < d.res.Total)
+	if d.res.Total < d.res.Len()-d.extra {
+		d.res.Total = d.res.Len() - d.extra
+	}
+	d.page.loaded, d.page.more = true, more
+}
+
 // detectOriginalID returns the most frequently referenced original song ID
-// among positive-ID NetEase cover tracks in songs, or 0 if none.
+// among positive-ID NetEase cover tracks in songs when enough covers agree
+// (2+ covers, or 3+ on full pages), preventing an isolated live cover from
+// promoting an unrelated original track when searching by artist name.
 func detectOriginalID(songs []netease.Track) (original int64) {
 	covers := map[int64]int{}
 	for _, tr := range songs {
@@ -160,7 +184,34 @@ func detectOriginalID(songs []netease.Track) (original int64) {
 			original = id
 		}
 	}
+	need := 2
+	if len(songs) >= 12 {
+		need = 3
+	}
+	if covers[original] < need {
+		return 0
+	}
 	return original
+}
+
+func originalMatchesQuery(query string, tr netease.Track) bool {
+	q := strings.ToLower(strings.Join(strings.Fields(query), ""))
+	if q == "" {
+		return true
+	}
+	match := func(s string) bool {
+		c := strings.ToLower(strings.Join(strings.Fields(s), ""))
+		return c != "" && (strings.Contains(c, q) || strings.Contains(q, c))
+	}
+	if match(tr.Name) {
+		return true
+	}
+	for _, ar := range tr.Artists {
+		if match(ar.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // originalFirst puts first among a search's songs the one most of the
@@ -301,8 +352,8 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 			a.batchEntry(c)
 		}
 	})
-	// 源开关只在搜歌时出现：聚合 / 网易云 / QQ，和上面的分类同一种控件。
-	if r.kind == netease.SearchSongs {
+	// 源开关在搜歌和搜歌手时出现：聚合 / 网易云 / QQ，和上面的分类同一种控件。
+	if r.kind == netease.SearchSongs || r.kind == netease.SearchArtists {
 		ui.Row(c).Margin(0, 0, 14, 0).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "来源").FontSize(12).TextColor(a.pal.muted)
 			picked := a.searchSourceIndex()

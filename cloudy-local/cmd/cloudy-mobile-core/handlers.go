@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/source/multi"
@@ -90,6 +91,9 @@ func (s *coreState) handler(token string) http.Handler {
 	})
 	handle("GET /api/search", s.search)
 	handle("GET /api/suggest", s.suggest)
+	handle("GET /api/artist", withID(s.artistDetail))
+	handle("GET /api/artist/latest", withID(s.artistLatest))
+	handle("GET /api/artist/resolve", s.resolveArtist)
 	handle("GET /api/charts", func(*http.Request) (any, error) {
 		lists, err := s.bridge.Charts()
 		return object{"playlists": s.playlists(lists)}, err
@@ -114,6 +118,9 @@ func (s *coreState) handler(token string) http.Handler {
 		return s.playlist(*pl), nil
 	}))
 	handle("GET /api/stream", withID(s.stream))
+	handle("GET /api/stream/qualities", withID(s.streamQualities))
+	handle("POST /api/stream/pin", s.pinStream)
+	handle("POST /api/stream/stall", s.stallStream)
 	handle("POST /api/stream/skip", withID(func(_ *http.Request, id int64) (any, error) {
 		name, reset := s.bridge.SkipCurrentSource(id)
 		return object{"skippedName": name, "reset": reset}, nil
@@ -122,6 +129,10 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("GET /api/local-playlists", func(*http.Request) (any, error) {
 		return object{"playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
 	})
+	handle("POST /api/local-playlists", s.createLocalPlaylist)
+	handle("PUT /api/local-playlists/{id}", s.updateLocalPlaylist)
+	handle("DELETE /api/local-playlists/{id}", s.deleteLocalPlaylist)
+	handle("POST /api/local-playlists/resolve-link", s.resolvePlaylistLink)
 	download("GET /api/local-playlists/export", "cloudy-aggregated-playlists.json", s.bridge.ExportLocalPlaylistsJSON)
 	handle("POST /api/local-playlists/import", func(r *http.Request) (any, error) {
 		data, err := io.ReadAll(r.Body)
@@ -141,7 +152,14 @@ func (s *coreState) handler(token string) http.Handler {
 		return object{"importedPlaylists": n, "importedTracks": tracks, "playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
 	})
 	handle("POST /api/local-playlists/{id}/tracks", s.editPlaylist)
+	handle("POST /api/local-playlists/{id}/tracks/batch", s.batchAddLocalPlaylist)
 	handle("DELETE /api/local-playlists/{id}/tracks/{trackId}", s.editPlaylist)
+	handle("GET /api/qq/playlists", s.getQQPlaylists)
+	handle("POST /api/qq/playlists", s.createQQPlaylist)
+	handle("PUT /api/qq/playlists/{id}", s.renameQQPlaylist)
+	handle("DELETE /api/qq/playlists/{id}", s.deleteQQPlaylist)
+	handle("POST /api/qq/playlists/{id}/tracks", s.editQQPlaylistTracks)
+	handle("DELETE /api/qq/playlists/{id}/tracks/{trackId}", s.editQQPlaylistTracks)
 	handle("GET /api/settings", func(*http.Request) (any, error) { return s.snapshot().mobileSettings, nil })
 	handle("PUT /api/settings", s.putSettings)
 	handle("GET /api/lx/sources", func(*http.Request) (any, error) {
@@ -225,16 +243,22 @@ func withID(fn func(*http.Request, int64) (any, error)) func(*http.Request) (any
 	}
 }
 
+type artistRefView struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
 type trackView struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Artists    string `json:"artists"`
-	Album      string `json:"album"`
-	PicURL     string `json:"picUrl"`
-	DurationMS int64  `json:"durationMs"`
-	Source     string `json:"source"`
-	Fee        int    `json:"fee"`
-	Playable   bool   `json:"playable"`
+	ID         int64           `json:"id"`
+	Name       string          `json:"name"`
+	Artists    string          `json:"artists"`
+	ArtistList []artistRefView `json:"artistList,omitempty"`
+	Album      string          `json:"album"`
+	PicURL     string          `json:"picUrl"`
+	DurationMS int64           `json:"durationMs"`
+	Source     string          `json:"source"`
+	Fee        int             `json:"fee"`
+	Playable   bool            `json:"playable"`
 }
 
 func source(id int64) string {
@@ -247,8 +271,17 @@ func source(id int64) string {
 func tracks(list []netease.Track) []trackView {
 	out := make([]trackView, 0, len(list))
 	for _, t := range list {
+		var refs []artistRefView
+		if len(t.Artists) > 0 {
+			refs = make([]artistRefView, 0, len(t.Artists))
+			for _, ar := range t.Artists {
+				if ar.Name != "" {
+					refs = append(refs, artistRefView{ID: ar.ID, Name: ar.Name})
+				}
+			}
+		}
 		out = append(out, trackView{
-			ID: t.ID, Name: t.Name, Artists: t.ArtistNames(), Album: t.Album.Name,
+			ID: t.ID, Name: t.Name, Artists: t.ArtistNames(), ArtistList: refs, Album: t.Album.Name,
 			PicURL: t.Album.PicURL, DurationMS: t.Duration, Source: source(t.ID), Fee: t.Fee, Playable: t.Playable(),
 		})
 	}
@@ -259,10 +292,13 @@ func (s *coreState) playlist(p netease.Playlist) object {
 	src := source(p.ID)
 	if s.bridge.IsLocalPlaylist(p.ID) {
 		src = "local"
+	} else if s.bridge.IsQQPlaylist(p.ID) {
+		src = "qq"
 	}
 	return object{
 		"id": p.ID, "name": p.Name, "coverUrl": p.Cover(), "trackCount": max(p.TrackCount, len(p.Tracks)),
-		"playCount": int64(p.PlayCount), "source": src, "description": p.Description, "tracks": tracks(p.Tracks),
+		"playCount": int64(p.PlayCount), "source": src, "specialType": p.SpecialType,
+		"description": p.Description, "tracks": tracks(p.Tracks),
 	}
 }
 
@@ -272,6 +308,25 @@ func (s *coreState) playlists(lists []netease.Playlist) []object {
 		out = append(out, s.playlist(p))
 	}
 	return out
+}
+
+func trackFromView(v trackView) (netease.Track, error) {
+	if v.ID == 0 || v.Source != "" && v.Source != source(v.ID) {
+		return netease.Track{}, badRequest("歌曲 ID 与来源不匹配")
+	}
+	t := netease.Track{ID: v.ID, Name: v.Name, Album: netease.Album{Name: v.Album, PicURL: v.PicURL}, Duration: v.DurationMS, Fee: v.Fee}
+	for _, name := range strings.Split(v.Artists, ", ") {
+		if strings.TrimSpace(name) != "" {
+			t.Artists = append(t.Artists, netease.Artist{Name: name})
+		}
+	}
+	if t.Playable() != v.Playable {
+		t.Privilege = &netease.Privilege{ID: v.ID}
+		if v.Playable {
+			t.Privilege.Pl = 1
+		}
+	}
+	return t, nil
 }
 
 func (s *coreState) editPlaylist(r *http.Request) (any, error) {
@@ -293,30 +348,253 @@ func (s *coreState) editPlaylist(r *http.Request) (any, error) {
 	if err := decode(r, &v); err != nil {
 		return nil, err
 	}
-	if v.ID == 0 || v.Source != "" && v.Source != source(v.ID) {
-		return nil, badRequest("歌曲 ID 与来源不匹配")
-	}
-	t := netease.Track{ID: v.ID, Name: v.Name, Album: netease.Album{Name: v.Album, PicURL: v.PicURL}, Duration: v.DurationMS, Fee: v.Fee}
-	for _, name := range strings.Split(v.Artists, ", ") {
-		t.Artists = append(t.Artists, netease.Artist{Name: name})
-	}
-	if t.Playable() != v.Playable {
-		t.Privilege = &netease.Privilege{ID: v.ID}
-		if v.Playable {
-			t.Privilege.Pl = 1
-		}
+	t, err := trackFromView(v)
+	if err != nil {
+		return nil, err
 	}
 	n, err := s.bridge.AddToLocalPlaylist(pid, t)
 	return object{"added": n}, err
+}
+
+func (s *coreState) createLocalPlaylist(r *http.Request) (any, error) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	pl, err := s.bridge.CreateLocalPlaylist(body.Name)
+	if err != nil {
+		return nil, badRequest(err.Error())
+	}
+	return object{"playlist": s.playlist(pl), "playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
+}
+
+func (s *coreState) updateLocalPlaylist(r *http.Request) (any, error) {
+	pid, err := parseID(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if !s.bridge.IsLocalPlaylist(pid) {
+		return nil, apiError{404, "本地歌单不存在"}
+	}
+	var body struct {
+		Name     *string `json:"name"`
+		CoverURL *string `json:"coverUrl"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.Name != nil {
+		name := strings.TrimSpace(*body.Name)
+		if name == "" {
+			return nil, badRequest("歌单名称不能为空")
+		}
+		if err := s.bridge.RenameLocalPlaylist(pid, name); err != nil {
+			return nil, err
+		}
+	}
+	if body.CoverURL != nil {
+		if err := s.bridge.SetLocalPlaylistCover(pid, *body.CoverURL); err != nil {
+			return nil, err
+		}
+	}
+	return object{"ok": true, "playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
+}
+
+func (s *coreState) deleteLocalPlaylist(r *http.Request) (any, error) {
+	pid, err := parseID(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.bridge.DeleteLocalPlaylist(pid); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	return object{"ok": true, "playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
+}
+
+func (s *coreState) resolvePlaylistLink(r *http.Request) (any, error) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	defer cancel()
+	res, err := s.bridge.ResolvePlaylistLink(ctx, body.URL)
+	if err != nil {
+		return nil, badRequest(err.Error())
+	}
+	return object{
+		"source":      res.Source,
+		"sourceLabel": res.SourceLabel,
+		"playlistId":  res.PlaylistID,
+		"name":        res.Name,
+		"coverUrl":    res.CoverURL,
+		"tracks":      tracks(res.Tracks),
+	}, nil
+}
+
+func (s *coreState) batchAddLocalPlaylist(r *http.Request) (any, error) {
+	pid, err := parseID(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if !s.bridge.IsLocalPlaylist(pid) {
+		return nil, apiError{404, "本地歌单不存在"}
+	}
+	var body struct {
+		Tracks []trackView `json:"tracks"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	items := make([]netease.Track, 0, len(body.Tracks))
+	for _, v := range body.Tracks {
+		t, err := trackFromView(v)
+		if err != nil {
+			continue
+		}
+		items = append(items, t)
+	}
+	if len(items) == 0 {
+		return nil, badRequest("没有可添加的有效歌曲")
+	}
+	added, err := s.bridge.AddToLocalPlaylist(pid, items...)
+	if err != nil && !errors.Is(err, netease.ErrInPlaylist) {
+		return nil, err
+	}
+	return object{"added": added, "playlists": s.playlists(s.bridge.LocalPlaylists())}, nil
+}
+
+func (s *coreState) getQQPlaylists(r *http.Request) (any, error) {
+	if !s.status().QQSignedIn {
+		return object{"playlists": []object{}}, nil
+	}
+	pls, err := s.bridge.QQUserPlaylists(r.Context())
+	if err != nil {
+		if errors.Is(err, music.ErrNoPermission) {
+			return object{"playlists": []object{}}, nil
+		}
+		return nil, err
+	}
+	return object{"playlists": s.playlists(pls)}, nil
+}
+
+func (s *coreState) createQQPlaylist(r *http.Request) (any, error) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	pl, err := s.bridge.CreateQQPlaylist(r.Context(), body.Name)
+	if err != nil {
+		return nil, err
+	}
+	pls, _ := s.bridge.QQUserPlaylists(r.Context())
+	return object{"playlist": s.playlist(pl), "playlists": s.playlists(pls)}, nil
+}
+
+func (s *coreState) renameQQPlaylist(r *http.Request) (any, error) {
+	pid, err := parseID(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if err := s.bridge.RenameQQPlaylist(r.Context(), pid, body.Name); err != nil {
+		return nil, err
+	}
+	pls, _ := s.bridge.QQUserPlaylists(r.Context())
+	return object{"ok": true, "playlists": s.playlists(pls)}, nil
+}
+
+func (s *coreState) deleteQQPlaylist(r *http.Request) (any, error) {
+	pid, err := parseID(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.bridge.DeleteQQPlaylist(r.Context(), pid); err != nil {
+		return nil, err
+	}
+	pls, _ := s.bridge.QQUserPlaylists(r.Context())
+	return object{"ok": true, "playlists": s.playlists(pls)}, nil
+}
+
+func (s *coreState) editQQPlaylistTracks(r *http.Request) (any, error) {
+	pid, err := parseID(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	if !s.bridge.IsQQPlaylist(pid) {
+		return nil, apiError{404, "QQ 歌单不存在"}
+	}
+	if r.Method == http.MethodDelete {
+		tid, err := parseID(r.PathValue("trackId"))
+		if err != nil {
+			return nil, err
+		}
+		if err := s.bridge.RemoveTracksFromQQPlaylist(r.Context(), pid, []int64{tid}); err != nil {
+			return nil, err
+		}
+		return object{"ok": true}, nil
+	}
+	var v trackView
+	if err := decode(r, &v); err != nil {
+		return nil, err
+	}
+	t, err := trackFromView(v)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.bridge.AddTracksToQQPlaylist(r.Context(), pid, []netease.Track{t}); err != nil {
+		return nil, err
+	}
+	return object{"added": 1}, nil
+}
+
+type artistSummaryView struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Avatar    string `json:"avatar"`
+	MusicSize int    `json:"musicSize"`
+	AlbumSize int    `json:"albumSize"`
+	Source    string `json:"source"`
+}
+
+func artistViews(list []netease.ArtistProfile) []artistSummaryView {
+	out := make([]artistSummaryView, 0, len(list))
+	for _, a := range list {
+		avatar := a.Avatar
+		if avatar == "" {
+			avatar = a.PicURL
+		}
+		out = append(out, artistSummaryView{
+			ID:        a.ID,
+			Name:      a.Name,
+			Avatar:    avatar,
+			MusicSize: a.MusicSize,
+			AlbumSize: a.AlbumSize,
+			Source:    source(a.ID),
+		})
+	}
+	return out
 }
 
 func (s *coreState) search(r *http.Request) (any, error) {
 	params := r.URL.Query()
 	q := strings.TrimSpace(params.Get("q"))
 	mode := cmp.Or(params.Get("mode"), s.snapshot().SearchSource)
+	kindStr := cmp.Or(params.Get("kind"), "songs")
 	limit, err := strconv.Atoi(cmp.Or(params.Get("limit"), "30"))
 	offset, offsetErr := strconv.Atoi(cmp.Or(params.Get("offset"), "0"))
-	if q == "" || !validMode(mode) || err != nil || limit < 1 || limit > 500 || offsetErr != nil || offset < 0 {
+	if q == "" || !validMode(mode) || (kindStr != "songs" && kindStr != "artists") || err != nil || limit < 1 || limit > 500 || offsetErr != nil || offset < 0 {
 		return nil, badRequest("无效的搜索参数")
 	}
 	s.searchMu.Lock()
@@ -325,12 +603,71 @@ func (s *coreState) search(r *http.Request) (any, error) {
 		s.bridge.SetSearchMode(mode)
 		s.mode = mode
 	}
+	if kindStr == "artists" {
+		page, err := s.bridge.SearchPage(q, netease.SearchArtists, limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		return object{"artists": artistViews(page.Artists), "total": page.Total, "more": page.More}, nil
+	}
 	page, err := s.bridge.SearchPage(q, netease.SearchSongs, limit, offset)
 	if err != nil {
 		return nil, err
 	}
 	s.bridge.RememberTracks(page.Songs...)
-	return object{"tracks": tracks(page.Songs), "total": page.Total}, nil
+	return object{"tracks": tracks(page.Songs), "total": page.Total, "more": page.More}, nil
+}
+
+func (s *coreState) artistDetail(_ *http.Request, id int64) (any, error) {
+	ar, err := s.bridge.ArtistDetail(id)
+	if err != nil {
+		return nil, err
+	}
+	if ar == nil {
+		return nil, apiError{404, "歌手不存在"}
+	}
+	s.bridge.RememberTracks(ar.Songs...)
+	avatar := ar.Avatar
+	if avatar == "" {
+		avatar = ar.PicURL
+	}
+	return object{
+		"id":        ar.ID,
+		"name":      ar.Name,
+		"avatar":    avatar,
+		"briefDesc": ar.BriefDesc,
+		"musicSize": ar.MusicSize,
+		"albumSize": ar.AlbumSize,
+		"source":    source(ar.ID),
+		"neteaseId": s.bridge.ArtistNeteaseID(id),
+		"songs":     tracks(ar.Songs),
+	}, nil
+}
+
+func (s *coreState) artistLatest(r *http.Request, id int64) (any, error) {
+	params := r.URL.Query()
+	limit, err := strconv.Atoi(cmp.Or(params.Get("limit"), "50"))
+	offset, offsetErr := strconv.Atoi(cmp.Or(params.Get("offset"), "0"))
+	if err != nil || limit < 1 || limit > 100 || offsetErr != nil || offset < 0 {
+		return nil, badRequest("无效的歌手歌曲分页参数")
+	}
+	list, more, total, err := s.bridge.ArtistLatestSongs(id, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	s.bridge.RememberTracks(list...)
+	return object{"tracks": tracks(list), "more": more, "total": total}, nil
+}
+
+func (s *coreState) resolveArtist(r *http.Request) (any, error) {
+	params := r.URL.Query()
+	name := strings.TrimSpace(params.Get("name"))
+	if name == "" {
+		return nil, badRequest("歌手名为空")
+	}
+	preferQQ := params.Get("preferQQ") != "false" && params.Get("preferQQ") != "0"
+	id := s.bridge.ResolveArtistByName(name, preferQQ)
+	return object{"id": id}, nil
 }
 
 func (s *coreState) suggest(r *http.Request) (any, error) {
@@ -396,6 +733,107 @@ func (s *coreState) stream(r *http.Request, id int64) (any, error) {
 		return nil, err
 	}
 	v, _ := s.routes.LoadAndDelete(id)
+	route, _ := v.(multi.PlaybackRoute)
+	if st == nil || st.URL == "" {
+		return nil, netease.ErrUnavailable
+	}
+	return object{
+		"url": st.URL, "format": cmp.Or(route.Format, st.Type), "level": cmp.Or(route.Level, st.Level, level),
+		"sourceId": route.SourceID, "sourceName": route.SourceName, "alternate": route.Alternate,
+	}, nil
+}
+
+type qualityOptionView struct {
+	SourceID   string `json:"sourceId"`
+	SourceName string `json:"sourceName"`
+	Level      string `json:"level"`
+	Format     string `json:"format"`
+	Available  bool   `json:"available"`
+	Active     bool   `json:"active"`
+}
+
+func (s *coreState) streamQualities(r *http.Request, id int64) (any, error) {
+	var opts []multi.SourceQualityOption
+	if s.bridge.HasFullTrackQualityProbe(id) {
+		opts, _ = s.bridge.CachedTrackQualities(id)
+	}
+	if len(opts) == 0 {
+		opts = s.bridge.ProbeAllTrackQualities(r.Context(), id)
+	}
+	out := make([]qualityOptionView, 0, len(opts))
+	for _, o := range opts {
+		if !o.Available {
+			continue
+		}
+		out = append(out, qualityOptionView{
+			SourceID:   o.SourceID,
+			SourceName: o.SourceName,
+			Level:      o.Level,
+			Format:     o.Format,
+			Available:  o.Available,
+			Active:     o.Active,
+		})
+	}
+	return object{"options": out, "sourceOrder": s.snapshot().SourceOrder}, nil
+}
+
+func (s *coreState) stallStream(r *http.Request) (any, error) {
+	var body struct {
+		ID       int64  `json:"id"`
+		SourceID string `json:"sourceId"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.ID == 0 {
+		return nil, badRequest("无效的 ID")
+	}
+	sid := strings.TrimSpace(body.SourceID)
+	if sid == "" {
+		if route, ok := s.bridge.LastRoute(body.ID); ok {
+			sid = strings.TrimSpace(route.SourceID)
+		}
+	}
+	if sid != "" {
+		s.bridge.RecordSourceStall(sid)
+	}
+	name, reset := s.bridge.SkipCurrentSource(body.ID)
+	return object{
+		"skippedName":     name,
+		"reset":           reset,
+		"stalledSourceId": sid,
+	}, nil
+}
+
+func (s *coreState) pinStream(r *http.Request) (any, error) {
+	var body struct {
+		ID       int64  `json:"id"`
+		SourceID string `json:"sourceId"`
+		Level    string `json:"level"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.ID == 0 {
+		return nil, badRequest("无效的 ID")
+	}
+	level := cmp.Or(strings.TrimSpace(body.Level), s.snapshot().Quality)
+	if !validQuality(level) {
+		return nil, badRequest("无效的音质")
+	}
+	if sid := strings.TrimSpace(body.SourceID); sid == "" {
+		s.bridge.ClearPinnedSource(body.ID)
+	} else {
+		s.bridge.PinTrackSource(body.ID, sid, level)
+	}
+	lock := &s.streamMu[uint64(body.ID)%uint64(len(s.streamMu))]
+	lock.Lock()
+	defer lock.Unlock()
+	st, err := s.bridge.Stream(r.Context(), body.ID, level)
+	if err != nil {
+		return nil, err
+	}
+	v, _ := s.routes.LoadAndDelete(body.ID)
 	route, _ := v.(multi.PlaybackRoute)
 	if st == nil || st.URL == "" {
 		return nil, netease.ErrUnavailable
@@ -481,6 +919,26 @@ func (s *coreState) editSource(r *http.Request) (any, error) {
 		if body.ID == "" || body.Enabled == nil {
 			return nil, badRequest("缺少 id 或 enabled")
 		}
+	}
+	if r.Method != http.MethodDelete && (body.ID == lx.SourceNetease || body.ID == lx.SourceQQ) && body.Enabled != nil {
+		if *body.Enabled {
+			st := s.status()
+			if body.ID == lx.SourceNetease && !st.NeteaseSignedIn {
+				return nil, badRequest("请先登录网易云音乐后启用")
+			}
+			if body.ID == lx.SourceQQ && !st.QQSignedIn {
+				return nil, badRequest("请先登录 QQ 音乐后启用")
+			}
+		}
+		_, err := s.update(func(c *config) error {
+			if body.ID == lx.SourceNetease {
+				c.NeteaseSourceEnabled = *body.Enabled
+			} else {
+				c.QQSourceEnabled = *body.Enabled
+			}
+			return nil
+		})
+		return object{"ok": true}, err
 	}
 	_, err := s.update(func(c *config) error {
 		i := c.index(body.ID)

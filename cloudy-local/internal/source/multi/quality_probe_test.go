@@ -233,3 +233,76 @@ func TestAutoBestRespectsTargetQualityAndSourceOrderTieBreak(t *testing.T) {
 		t.Fatalf("expected exhigh target to pick qq 320k: st=%+v err=%v", stHigh, err)
 	}
 }
+
+func TestSmartSourceSelectionPrefersHealthyOfficialAndFastest(t *testing.T) {
+	srvFast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/lx-fast-320.mp3"})
+	}))
+	defer srvFast.Close()
+
+	srvSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(220 * time.Millisecond)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": "https://cdn.example/lx-slow-320.mp3"})
+	}))
+	defer srvSlow.Close()
+
+	ne := &fakeProvider{
+		name:          "netease",
+		tracks:        []music.Track{{Source: "netease", ID: "66843", Name: "优选测试", Artists: []string{"陈奕迅"}}},
+		streamURL:     "http://cdn/ne-320.mp3",
+		servedQuality: music.QualityHigh,
+	}
+	b := New(ne)
+	now := time.Unix(1_700_000_000, 0)
+	b.nowFunc = func() time.Time { return now }
+	if _, err := b.SearchPage("优选测试", ncm.SearchSongs, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:              []string{"lx-fast", "netease"},
+			LXEnabled:          true,
+			LXQualityBestMatch: true,
+			LXSources: []lx.Entry{
+				{ID: "lx-fast", Name: "快LX", BaseURL: srvFast.URL, Platforms: []string{lx.SourceNetease}, Enabled: true},
+			},
+		}
+	})
+
+	// 1. Healthy official beats healthy LX at equal quality even if LX is earlier in Order.
+	st, err := b.Stream(context.Background(), 66843, "exhigh")
+	if err != nil || st.URL != "http://cdn/ne-320.mp3" {
+		t.Fatalf("expected healthy official to win over LX at equal quality, got st=%+v err=%v", st, err)
+	}
+
+	// 2. Stalling official demotes it in favor of healthy LX for sourceStallCooldown, then recovers.
+	b.RecordSourceStall("netease")
+	stDemoted, err := b.Stream(context.Background(), 66843, "exhigh")
+	if err != nil || stDemoted.URL != "https://cdn.example/lx-fast-320.mp3" {
+		t.Fatalf("expected stalled netease demoted in favor of lx-fast, got st=%+v err=%v", stDemoted, err)
+	}
+	now = now.Add(sourceStallCooldown + time.Second)
+	stRecovered, err := b.Stream(context.Background(), 66843, "exhigh")
+	if err != nil || stRecovered.URL != "http://cdn/ne-320.mp3" {
+		t.Fatalf("expected netease recovered after stall cooldown, got st=%+v err=%v", stRecovered, err)
+	}
+
+	// 3. Between two healthy LX sources at equal quality, significantly faster (>150ms) wins over static Order.
+	ne.streamErr = music.ErrNoPermission
+	b.SetSourcePolicy(func() SourcePolicy {
+		return SourcePolicy{
+			Order:              []string{"lx-slow", "lx-fast"},
+			LXEnabled:          true,
+			LXQualityBestMatch: true,
+			LXSources: []lx.Entry{
+				{ID: "lx-slow", Name: "慢LX", BaseURL: srvSlow.URL, Platforms: []string{lx.SourceNetease}, Enabled: true},
+				{ID: "lx-fast", Name: "快LX", BaseURL: srvFast.URL, Platforms: []string{lx.SourceNetease}, Enabled: true},
+			},
+		}
+	})
+	stFast, err := b.Stream(context.Background(), 66843, "exhigh")
+	if err != nil || stFast.URL != "https://cdn.example/lx-fast-320.mp3" {
+		t.Fatalf("expected faster lx-fast to beat >200ms slower lx-slow, got st=%+v err=%v", stFast, err)
+	}
+}

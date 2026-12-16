@@ -120,14 +120,43 @@ func (c *Client) StreamURLWithMeta(ctx context.Context, source, songID, level st
 	return res, nil
 }
 
+type skipVerifyCtxKey struct{}
+
+// WithSkipVerify returns a child context that bypasses VerifyStreamURL
+// during background quality probing while retaining URL validation and trial checks.
+func WithSkipVerify(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, skipVerifyCtxKey{}, true)
+}
+
+func skipVerifyFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skip, _ := ctx.Value(skipVerifyCtxKey{}).(bool)
+	return skip
+}
+
 func finalizeStreamResult(ctx context.Context, resolved, requestedQuality string, durationMs int64) (*StreamResult, error) {
 	if isTrialURL(resolved) {
 		return nil, fmt.Errorf("lx: 检测到试听片段，已跳过 (%w)", music.ErrNoPermission)
 	}
+	if isEncryptedAudioURL(resolved) {
+		return nil, fmt.Errorf("lx: 检测到加密音频格式，已跳过 (%w)", music.ErrNoPermission)
+	}
 	totalSize := int64(-1)
 	actualQuality := inferActualQuality(resolved, requestedQuality)
 	format := inferFormat(resolved, actualQuality)
-	if VerifyStreamURL != nil {
+	needVerify := VerifyStreamURL != nil && !skipVerifyFromContext(ctx)
+	if !needVerify && VerifyStreamURL != nil && strings.HasPrefix(actualQuality, "flac") && !hasExplicitLosslessHint(resolved) {
+		// Strict standard for lossless/Hi-Res: when a URL lacks an explicit FLAC
+		// indicator during fast probing, sniff the header so lossy MP3/OGG streams
+		// cannot masquerade as FLAC/Hi-Res.
+		needVerify = true
+	}
+	if needVerify {
 		finalURL, detectedFmt, sz, err := VerifyStreamURL(ctx, resolved)
 		if err != nil {
 			return nil, err
@@ -244,6 +273,15 @@ func parseStreamResponse(body []byte) (string, error) {
 	return streamURL, nil
 }
 
+func hasExplicitLosslessHint(streamURL string) bool {
+	lower := strings.ToLower(streamURL)
+	return strings.Contains(lower, ".flac") ||
+		strings.Contains(lower, "type=flac") ||
+		strings.Contains(lower, "/f000") ||
+		strings.Contains(lower, "/rs01") ||
+		strings.Contains(lower, "/a000")
+}
+
 func inferActualQuality(streamURL, requestedQuality string) string {
 	lower := strings.ToLower(streamURL)
 	if strings.Contains(lower, ".flac") || strings.Contains(lower, "type=flac") {
@@ -253,7 +291,8 @@ func inferActualQuality(streamURL, requestedQuality string) string {
 		}
 		return "flac"
 	}
-	if strings.Contains(lower, ".mp3") || strings.Contains(lower, ".m4a") {
+	if strings.Contains(lower, ".mp3") || strings.Contains(lower, ".m4a") ||
+		strings.Contains(lower, ".ogg") || strings.Contains(lower, ".aac") {
 		if requestedQuality == "128k" || strings.Contains(lower, "128k") || strings.Contains(lower, "m500") {
 			return "128k"
 		}
@@ -264,8 +303,19 @@ func inferActualQuality(streamURL, requestedQuality string) string {
 
 func inferFormat(streamURL, lxQuality string) string {
 	lower := strings.ToLower(streamURL)
-	if strings.Contains(lower, ".flac") || strings.Contains(lower, "type=flac") ||
-		strings.HasPrefix(lxQuality, "flac") && !strings.Contains(lower, ".mp3") {
+	if strings.Contains(lower, ".flac") || strings.Contains(lower, "type=flac") {
+		return "flac"
+	}
+	if strings.Contains(lower, ".ogg") {
+		return "ogg"
+	}
+	if strings.Contains(lower, ".m4a") || strings.Contains(lower, ".aac") {
+		return "aac"
+	}
+	if strings.Contains(lower, ".mp3") {
+		return "mp3"
+	}
+	if strings.HasPrefix(lxQuality, "flac") {
 		return "flac"
 	}
 	return "mp3"

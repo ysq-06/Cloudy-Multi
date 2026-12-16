@@ -1,6 +1,7 @@
 package player
 
 import (
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -360,5 +361,63 @@ func TestStreamSizeIsNotTrusted(t *testing.T) {
 	dl.mu.Unlock()
 	if n > maxPrealloc {
 		t.Errorf("set aside %d bytes", n)
+	}
+}
+
+func TestOpenMP3StreamSkipsFalseLayer2Sync(t *testing.T) {
+	b, err := os.ReadFile("testdata/seek.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prefix valid MP3 data with a false MPEG Layer 2 sync header (0xFF 0xFD ...),
+	// which previously tripped go-mp3 with "only layer3 (want 1; got 2) is supported".
+	prefixed := append([]byte{0xff, 0xfd, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00}, b...)
+	s, err := openStream(downloaded(prefixed), 5000)
+	if err != nil {
+		t.Fatalf("expected openStream to resync past false Layer 2 header, got err: %v", err)
+	}
+	defer s.Close()
+	buf := make([]float32, 1024)
+	if n, err := s.Read(buf); err != nil && n == 0 {
+		t.Fatalf("expected decoded samples after resync, n=%d err=%v", n, err)
+	}
+}
+
+func TestMP3MidStreamResyncAndTrailingGarbage(t *testing.T) {
+	b, err := os.ReadFile("testdata/seek.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inject a bogus MPEG 2.5 frame header mid-stream AND append trailing Layer 2 bytes at EOF.
+	mid := len(b) / 2
+	corrupted := make([]byte, 0, len(b)+32)
+	corrupted = append(corrupted, b[:mid]...)
+	corrupted = append(corrupted, 0xff, 0xe2, 0x90, 0x00, 0x11, 0x22, 0x33, 0x44)
+	corrupted = append(corrupted, b[mid:]...)
+	corrupted = append(corrupted, 0xff, 0xfd, 0x90, 0x00, 0x55, 0x66, 0x77, 0x88)
+
+	s, err := openStream(downloaded(corrupted), 5000)
+	if err != nil {
+		t.Fatalf("openStream failed: %v", err)
+	}
+	defer s.Close()
+
+	buf := make([]float32, 4096)
+	var total int
+	for {
+		n, readErr := s.Read(buf)
+		total += n
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			t.Fatalf("unexpected mid-stream or trailing decode error: %v", readErr)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	if total == 0 {
+		t.Fatal("expected decoded samples before EOF")
 	}
 }

@@ -18,13 +18,15 @@ const (
 
 // Entry describes one imported or manually configured LX custom source.
 type Entry struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	BaseURL   string   `json:"baseURL,omitempty"`
-	APIKey    string   `json:"apiKey,omitempty"`
-	Script    string   `json:"script,omitempty"`
-	Platforms []string `json:"platforms,omitempty"`
-	Enabled   bool     `json:"enabled"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	BaseURL         string   `json:"baseURL,omitempty"`
+	APIKey          string   `json:"apiKey,omitempty"`
+	Script          string   `json:"script,omitempty"`
+	Platforms       []string `json:"platforms,omitempty"`
+	Enabled         bool     `json:"enabled"`
+	LastHealthOK    *bool    `json:"lastHealthOK,omitempty"`
+	LastHealthLabel string   `json:"lastHealthLabel,omitempty"`
 }
 
 // NormalizePlatforms deduplicates platform IDs and returns them in canonical

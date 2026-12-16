@@ -146,6 +146,7 @@ func (a *app) view(c *ui.Context) {
 	a.songRecognitionDialog(c)
 	a.loginDialog(c)
 	a.playlistNameDialog(c)
+	a.playlistLinkImportDialog(c)
 	a.stylePickerDialog(c)
 	a.deletePlaylistDialog(c)
 	a.downloadDeleteDialog(c)
@@ -714,6 +715,13 @@ func (a *app) pageTop(c *ui.Context, foreground float32) {
 	// The settings, left of the window's own buttons, where apps keep them;
 	// the mini window beside them, at any width (PR #11, kept in 1.3.2).
 	ui.Row(c.Key("top-settings")).Absolute().Top(0).Right(c.TitleBar().Right + 10).Height(topBar(c)).Gap(4).AlignItems(ui.Center).Opacity(foreground).Children(func() {
+		fullIcon, fullLabel := iconFullScreen, "全屏 (F11)"
+		if a.win != nil && a.win.IsFullScreen() {
+			fullIcon, fullLabel = iconLeaveFull, "退出全屏 (Esc)"
+		}
+		if iconButton(c.Key("full-screen"), fullIcon, 17, a.pal.muted, fullLabel).Clicked() {
+			a.setNpFull(a.win == nil || !a.win.IsFullScreen())
+		}
 		if iconButton(c.Key("mini"), iconMiniWin, 17, a.pal.muted, "迷你窗口").Clicked() {
 			a.showMini()
 		}

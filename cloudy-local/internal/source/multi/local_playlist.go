@@ -26,6 +26,7 @@ type localPlaylistEntry struct {
 type localPlaylistRecord struct {
 	ID        int64                `json:"id"`
 	Name      string               `json:"name"`
+	CoverURL  string               `json:"coverUrl,omitempty"`
 	Entries   []localPlaylistEntry `json:"entries,omitempty"`
 	UpdatedAt time.Time            `json:"updatedAt,omitempty"`
 }
@@ -307,8 +308,8 @@ func (b *Bridge) ImportLocalPlaylistsJSON(data []byte) (importedPlaylists int, i
 }
 
 func toNeteasePlaylistSummary(rec localPlaylistRecord) ncm.Playlist {
-	cover := ""
-	if len(rec.Entries) > 0 {
+	cover := strings.TrimSpace(rec.CoverURL)
+	if cover == "" && len(rec.Entries) > 0 {
 		cover = rec.Entries[0].Track.Album.PicURL
 	}
 	return ncm.Playlist{
@@ -477,6 +478,82 @@ func (b *Bridge) RenameLocalPlaylist(pid int64, name string) error {
 		return music.ErrNotSupported
 	}
 	b.localPlaylists.playlists[idx].Name = name
+	b.localPlaylists.playlists[idx].UpdatedAt = time.Now()
+	return b.saveLocalPlaylistsLocked()
+}
+
+// CreateLocalPlaylist creates a new local aggregated playlist and persists it.
+func (b *Bridge) CreateLocalPlaylist(name string) (ncm.Playlist, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ncm.Playlist{}, errors.New("聚合歌单名称不能为空")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureLocalPlaylistsLocked()
+	now := time.Now()
+	id := synthID("localpl", normalizedText(name)+"/"+now.Format(time.RFC3339Nano))
+	for slices.ContainsFunc(b.localPlaylists.playlists, func(r localPlaylistRecord) bool { return r.ID == id }) {
+		now = now.Add(time.Nanosecond)
+		id = synthID("localpl", normalizedText(name)+"/"+now.Format(time.RFC3339Nano))
+	}
+	rec := localPlaylistRecord{
+		ID:        id,
+		Name:      name,
+		UpdatedAt: now,
+	}
+	b.localPlaylists.playlists = append(b.localPlaylists.playlists, rec)
+	if err := b.saveLocalPlaylistsLocked(); err != nil {
+		b.localPlaylists.playlists = b.localPlaylists.playlists[:len(b.localPlaylists.playlists)-1]
+		return ncm.Playlist{}, err
+	}
+	return toNeteasePlaylistSummary(rec), nil
+}
+
+// DeleteLocalPlaylist deletes a user-created local aggregated playlist.
+// The built-in default playlist (or last remaining playlist) cannot be deleted.
+func (b *Bridge) DeleteLocalPlaylist(pid int64) error {
+	if pid == defaultLocalPlaylistID() {
+		return errors.New("默认聚合歌单不支持删除")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.ensureLocalPlaylistsLocked() {
+		return music.ErrNotSupported
+	}
+	if len(b.localPlaylists.playlists) <= 1 {
+		return errors.New("至少需要保留一个聚合歌单")
+	}
+	idx := slices.IndexFunc(b.localPlaylists.playlists, func(r localPlaylistRecord) bool { return r.ID == pid })
+	if idx < 0 {
+		return music.ErrNotSupported
+	}
+	old := slices.Clone(b.localPlaylists.playlists)
+	b.localPlaylists.playlists = slices.Delete(b.localPlaylists.playlists, idx, idx+1)
+	if err := b.saveLocalPlaylistsLocked(); err != nil {
+		b.localPlaylists.playlists = old
+		return err
+	}
+	return nil
+}
+
+// IsDefaultLocalPlaylist reports whether pid is the built-in default local playlist.
+func (b *Bridge) IsDefaultLocalPlaylist(pid int64) bool {
+	return pid == defaultLocalPlaylistID()
+}
+
+// SetLocalPlaylistCover sets (or clears when empty) an explicit cover URL on a local aggregated playlist.
+func (b *Bridge) SetLocalPlaylistCover(pid int64, coverURL string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.ensureLocalPlaylistsLocked() {
+		return music.ErrNotSupported
+	}
+	idx := slices.IndexFunc(b.localPlaylists.playlists, func(r localPlaylistRecord) bool { return r.ID == pid })
+	if idx < 0 {
+		return music.ErrNotSupported
+	}
+	b.localPlaylists.playlists[idx].CoverURL = strings.TrimSpace(coverURL)
 	b.localPlaylists.playlists[idx].UpdatedAt = time.Now()
 	return b.saveLocalPlaylistsLocked()
 }

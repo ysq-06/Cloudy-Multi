@@ -9,8 +9,55 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+type cachedVerifiedStream struct {
+	at       time.Time
+	finalURL string
+	format   string
+	size     int64
+}
+
+var (
+	verifyHTTPClient = &http.Client{
+		Timeout: 2500 * time.Millisecond,
+		Transport: &http.Transport{
+			Proxy:               http.ProxyFromEnvironment,
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 16,
+			IdleConnTimeout:     60 * time.Second,
+		},
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if len(via) > 5 {
+				return errors.New("lx: 重定向次数过多")
+			}
+			return nil
+		},
+	}
+	verifyCacheMu sync.RWMutex
+	verifyCache   = make(map[string]cachedVerifiedStream)
+)
+
+type bypassVerifyCacheCtxKey struct{}
+
+// WithBypassVerifyCache returns a child context that bypasses verifyCache so
+// stream health checks measure real remote latency instead of in-memory hits.
+func WithBypassVerifyCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, bypassVerifyCacheCtxKey{}, true)
+}
+
+func bypassVerifyCacheFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	bypass, _ := ctx.Value(bypassVerifyCacheCtxKey{}).(bool)
+	return bypass
+}
 
 // VerifyStreamURL probes a resolved audio stream URL with a tiny ranged GET to
 // confirm the origin responds with HTTP 200/206, real audio payload, and
@@ -20,6 +67,19 @@ var VerifyStreamURL = defaultVerifyStreamURL
 
 func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detectedFormat string, totalSize int64, err error) {
 	totalSize = -1
+	if isEncryptedAudioURL(rawURL) {
+		return "", "", -1, errors.New("lx: 检测到加密音频格式，已跳过")
+	}
+	now := time.Now()
+	if !bypassVerifyCacheFromContext(ctx) {
+		verifyCacheMu.RLock()
+		if c, ok := verifyCache[rawURL]; ok && now.Sub(c.at) < 2*time.Minute {
+			verifyCacheMu.RUnlock()
+			return c.finalURL, c.format, c.size, nil
+		}
+		verifyCacheMu.RUnlock()
+	}
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -33,19 +93,7 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 	req.Header.Set("Range", "bytes=0-63")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 
-	redirects := 0
-	client := &http.Client{
-		Timeout: 2500 * time.Millisecond,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			redirects = len(via)
-			if redirects > 5 {
-				return errors.New("lx: 重定向次数过多")
-			}
-			return nil
-		},
-	}
-
-	resp, err := client.Do(req)
+	resp, err := verifyHTTPClient.Do(req)
 	if err != nil {
 		return "", "", -1, fmt.Errorf("lx: 音频流不可播 (%w)", err)
 	}
@@ -90,13 +138,46 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 		}
 	}
 
+	saveVerify := func(fURL, fmtName string, sz int64) {
+		verifyCacheMu.Lock()
+		if len(verifyCache) >= 256 {
+			clear(verifyCache)
+		}
+		verifyCache[rawURL] = cachedVerifiedStream{at: time.Now(), finalURL: fURL, format: fmtName, size: sz}
+		verifyCacheMu.Unlock()
+	}
+
+	if isEncryptedAudioURL(finalURL) {
+		return "", "", -1, errors.New("lx: 检测到加密音频格式，已跳过")
+	}
 	if fmtName := sniffAudioFormat(head); fmtName != "" {
+		saveVerify(finalURL, fmtName, totalSize)
 		return finalURL, fmtName, totalSize, nil
 	}
-	if strings.HasPrefix(ct, "audio/") || strings.Contains(ct, "octet-stream") {
+	if strings.HasPrefix(ct, "audio/") {
+		saveVerify(finalURL, "", totalSize)
 		return finalURL, "", totalSize, nil
 	}
 	return "", "", -1, errors.New("lx: 返回内容非有效音频流")
+}
+
+var encryptedAudioExts = []string{
+	".mgg", ".mgg0", ".mgg1", ".mflac", ".mflac0", ".mflac1",
+	".qmc0", ".qmc2", ".qmc3", ".qmcflac", ".qmcogg",
+	".ncm", ".kgm", ".kgma", ".kwm", ".vpr", ".tm0", ".tm2", ".tm3", ".tm6",
+}
+
+func isEncryptedAudioURL(rawURL string) bool {
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	if idx := strings.IndexAny(u, "?#"); idx >= 0 {
+		u = u[:idx]
+	}
+	for _, ext := range encryptedAudioExts {
+		if strings.HasSuffix(u, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func isTrialURL(rawURL string) bool {
@@ -140,7 +221,9 @@ func sniffAudioFormat(head []byte) string {
 		return "wav"
 	case len(head) >= 8 && string(head[4:8]) == "ftyp":
 		return "m4a"
-	case bytes.HasPrefix(head, []byte("ID3")) || (head[0] == 0xFF && head[1]&0xE0 == 0xE0):
+	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xF6 == 0xF0:
+		return "aac"
+	case bytes.HasPrefix(head, []byte("ID3")) || (len(head) >= 2 && head[0] == 0xFF && head[1]&0xE0 == 0xE0 && (head[1]>>3)&3 >= 2 && (head[1]>>1)&3 == 1):
 		return "mp3"
 	default:
 		return ""

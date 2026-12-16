@@ -9,6 +9,7 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -43,9 +44,117 @@ type jsResult struct {
 	err error
 }
 
+var (
+	compiledProgramCache sync.Map // [sha256.Size]byte -> *goja.Program
+	scriptWorkerCache    sync.Map // [sha256.Size]byte -> *scriptWorker
+
+	jsHTTPTransport = &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	jsHTTPClient = &http.Client{
+		Transport: jsHTTPTransport,
+	}
+	jsHTTPClientNoRedirect = &http.Client{
+		Transport: jsHTTPTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+)
+
+const workerIdleTimeout = 5 * time.Minute
+
+type scriptJob struct {
+	ctx       context.Context
+	lxSource  string
+	songID    string
+	lxQuality string
+	meta      TrackMeta
+
+	replyCh    chan jsResult
+	doneOnce   sync.Once
+	mu         sync.Mutex
+	reqCount   int
+	reqCancels map[int]context.CancelFunc
+	nextReqID  int
+}
+
+func newScriptJob(ctx context.Context, lxSource, songID, lxQuality string, meta TrackMeta) *scriptJob {
+	return &scriptJob{
+		ctx:        ctx,
+		lxSource:   lxSource,
+		songID:     songID,
+		lxQuality:  lxQuality,
+		meta:       meta,
+		replyCh:    make(chan jsResult, 1),
+		reqCancels: make(map[int]context.CancelFunc),
+		nextReqID:  1,
+	}
+}
+
+func (j *scriptJob) finish(streamURL string, err error) {
+	j.doneOnce.Do(func() {
+		j.mu.Lock()
+		for id, fn := range j.reqCancels {
+			fn()
+			delete(j.reqCancels, id)
+		}
+		j.mu.Unlock()
+		j.replyCh <- jsResult{url: streamURL, err: err}
+	})
+}
+
+type scriptWorker struct {
+	key        [sha256.Size]byte
+	scriptName string
+	script     string
+	jobs       chan *scriptJob
+	stopCh     chan struct{}
+}
+
+func getOrStartScriptWorker(scriptName, script string) *scriptWorker {
+	key := sha256.Sum256([]byte(script))
+	if v, ok := scriptWorkerCache.Load(key); ok {
+		return v.(*scriptWorker)
+	}
+	w := &scriptWorker{
+		key:        key,
+		scriptName: scriptName,
+		script:     script,
+		jobs:       make(chan *scriptJob, 64),
+		stopCh:     make(chan struct{}),
+	}
+	actual, loaded := scriptWorkerCache.LoadOrStore(key, w)
+	if loaded {
+		return actual.(*scriptWorker)
+	}
+	go w.run()
+	return w
+}
+
+func compileLXProgram(scriptName, script string) (*goja.Program, error) {
+	key := sha256.Sum256([]byte(script))
+	if v, ok := compiledProgramCache.Load(key); ok {
+		return v.(*goja.Program), nil
+	}
+	name := strings.TrimSpace(scriptName)
+	if name == "" {
+		name = "lx-source.js"
+	}
+	prog, err := goja.Compile(name, script, false)
+	if err != nil {
+		return nil, err
+	}
+	compiledProgramCache.Store(key, prog)
+	return prog, nil
+}
+
 // ExecuteScriptStream executes an LX Music standard JS custom source script in
-// a pure-Go goja sandbox (providing globalThis.lx, request, fetch, Promise,
-// timers, Buffer, and utils) and resolves a playable stream URL.
+// a persistent pure-Go goja worker (reusing VM initialization across calls while
+// keeping per-request HTTP quotas and cancellation isolated) and resolves a
+// playable stream URL.
 func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, songID, lxQuality string, meta TrackMeta) (*StreamResult, error) {
 	if strings.TrimSpace(script) == "" {
 		return nil, errors.New("lx: 空的 JS 音源脚本")
@@ -56,140 +165,36 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 	execCtx, cancelExec := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelExec()
 
-	tasks := make(chan func(), 256)
-	stopCh := make(chan struct{})
-	resCh := make(chan jsResult, 1)
-	var stopOnce sync.Once
-
 	var (
-		mu          sync.Mutex
-		timers      = make(map[int]*time.Timer)
-		reqCancels  = make(map[int]context.CancelFunc)
-		nextTimerID = 1
-		nextReqID   = 1
-		reqCount    = 0
+		out jsResult
+		got bool
 	)
-
-	cleanupAll := func() {
-		mu.Lock()
-		for id, tm := range timers {
-			tm.Stop()
-			delete(timers, id)
-		}
-		for id, fn := range reqCancels {
-			fn()
-			delete(reqCancels, id)
-		}
-		mu.Unlock()
-	}
-
-	finish := func(streamURL string, err error) {
-		stopOnce.Do(func() {
-			close(stopCh)
-			cleanupAll()
-			resCh <- jsResult{url: streamURL, err: err}
-		})
-	}
-
-	post := func(fn func()) {
+	for attempt := 0; attempt < 2; attempt++ {
+		job := newScriptJob(execCtx, lxSource, songID, lxQuality, meta)
+		w := getOrStartScriptWorker(scriptName, script)
 		select {
-		case <-stopCh:
-			return
-		default:
-		}
-		select {
-		case tasks <- fn:
-		case <-stopCh:
-		}
-	}
-
-	go func() {
-		vm := goja.New()
-		vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
-
-		// Interrupt JS execution if the context is canceled or times out.
-		go func() {
+		case w.jobs <- job:
 			select {
+			case out = <-job.replyCh:
+				got = true
 			case <-execCtx.Done():
-				vm.Interrupt("timeout")
-				finish("", execCtx.Err())
-			case <-stopCh:
+				job.finish("", execCtx.Err())
+				out = <-job.replyCh
+				got = true
 			}
-		}()
-
-		var reqHandler goja.Callable
-		installJSGlobals(vm, execCtx, post, &mu, timers, reqCancels, &nextTimerID, &nextReqID, &reqCount, script, scriptName, func(fn goja.Callable) {
-			reqHandler = fn
-		})
-
-		if _, err := vm.RunString(script); err != nil {
-			finish("", fmt.Errorf("lx-js: 脚本初始化失败: %w", err))
-			return
+		case <-w.stopCh:
+			scriptWorkerCache.CompareAndDelete(w.key, w)
+			continue
+		case <-execCtx.Done():
+			return nil, execCtx.Err()
 		}
-
-		invokeRequest := func() {
-			if reqHandler == nil {
-				finish("", errors.New("lx-js: 脚本未注册 request 监听回调"))
-				return
-			}
-			payload := map[string]any{
-				"source": lxSource,
-				"action": "musicUrl",
-				"info": map[string]any{
-					"type": lxQuality,
-					"musicInfo": map[string]any{
-						"id":          songID,
-						"songmid":     songID,
-						"mid":         songID,
-						"strMediaMid": songID,
-						"hash":        songID,
-						"copyrightId": songID,
-						"rid":         songID,
-						"name":        meta.Name,
-						"singer":      meta.Artist,
-						"albumName":   meta.Album,
-						"album":       meta.Album,
-						"source":      lxSource,
-					},
-				},
-			}
-			ret, err := reqHandler(goja.Undefined(), vm.ToValue(payload))
-			if err != nil {
-				finish("", fmt.Errorf("lx-js: 取流调用失败: %w", err))
-				return
-			}
-			handleJSReturn(vm, ret, finish)
+		if got {
+			break
 		}
-
-		var waitAsync func(attempts int)
-		waitAsync = func(attempts int) {
-			if reqHandler != nil || attempts >= 16 {
-				invokeRequest()
-				return
-			}
-			tm := time.AfterFunc(50*time.Millisecond, func() {
-				post(func() { waitAsync(attempts + 1) })
-			})
-			mu.Lock()
-			timers[nextTimerID] = tm
-			nextTimerID++
-			mu.Unlock()
-		}
-		waitAsync(0)
-
-		for {
-			select {
-			case <-stopCh:
-				return
-			case fn := <-tasks:
-				if fn != nil {
-					fn()
-				}
-			}
-		}
-	}()
-
-	out := <-resCh
+	}
+	if !got {
+		return nil, context.Canceled
+	}
 	if out.err != nil {
 		return nil, out.err
 	}
@@ -198,6 +203,217 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 		return nil, music.ErrNoPermission
 	}
 	return finalizeStreamResult(ctx, streamURL, lxQuality, meta.DurationMs)
+}
+
+func (w *scriptWorker) run() {
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	tasks := make(chan func(), 512)
+	workerDone := make(chan struct{})
+
+	var (
+		timerMu     sync.Mutex
+		timers      = make(map[int]*time.Timer)
+		nextTimerID = 1
+
+		initMu         sync.Mutex
+		initReqCancels = make(map[int]context.CancelFunc)
+		initNextReqID  = 1
+		initReqCount   = 0
+	)
+
+	var exitErr error
+	defer func() {
+		if r := recover(); r != nil {
+			exitErr = fmt.Errorf("lx-js: worker panic: %v", r)
+		}
+		if exitErr == nil {
+			exitErr = errors.New("lx-js: worker stopped")
+		}
+		scriptWorkerCache.CompareAndDelete(w.key, w)
+		close(workerDone)
+		close(w.stopCh)
+		cancelBase()
+		timerMu.Lock()
+		for id, tm := range timers {
+			tm.Stop()
+			delete(timers, id)
+		}
+		timerMu.Unlock()
+		initMu.Lock()
+		for id, fn := range initReqCancels {
+			fn()
+			delete(initReqCancels, id)
+		}
+		initMu.Unlock()
+		for {
+			select {
+			case pending := <-w.jobs:
+				if pending != nil {
+					pending.finish("", exitErr)
+				}
+			default:
+				return
+			}
+		}
+	}()
+
+	post := func(fn func()) {
+		if fn == nil {
+			return
+		}
+		select {
+		case <-workerDone:
+			return
+		default:
+		}
+		select {
+		case tasks <- fn:
+		case <-workerDone:
+		}
+	}
+
+	vm := goja.New()
+	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
+
+	var activeJob *scriptJob
+	withJob := func(job *scriptJob, fn func()) {
+		prev := activeJob
+		activeJob = job
+		defer func() { activeJob = prev }()
+		fn()
+	}
+
+	var reqHandler goja.Callable
+	installJSGlobals(
+		vm,
+		baseCtx,
+		post,
+		&timerMu,
+		timers,
+		&nextTimerID,
+		&initMu,
+		initReqCancels,
+		&initNextReqID,
+		&initReqCount,
+		func() *scriptJob { return activeJob },
+		withJob,
+		w.script,
+		w.scriptName,
+		func(fn goja.Callable) {
+			reqHandler = fn
+		},
+	)
+
+	prog, err := compileLXProgram(w.scriptName, w.script)
+	if err != nil {
+		exitErr = fmt.Errorf("lx-js: 脚本编译失败: %w", err)
+		return
+	}
+
+	initGuard := time.AfterFunc(5*time.Second, func() {
+		vm.Interrupt("init timeout")
+	})
+	_, runErr := vm.RunProgram(prog)
+	initGuard.Stop()
+	if runErr != nil {
+		exitErr = fmt.Errorf("lx-js: 脚本初始化失败: %w", runErr)
+		return
+	}
+
+	// Wait briefly (up to 800ms) for scripts that register lx.on('request') asynchronously.
+	for attempts := 0; reqHandler == nil && attempts < 16; attempts++ {
+		tm := time.NewTimer(50 * time.Millisecond)
+	drainInit:
+		for {
+			select {
+			case fn := <-tasks:
+				if fn != nil {
+					fn()
+				}
+			case <-tm.C:
+				break drainInit
+			}
+		}
+		tm.Stop()
+	}
+	if reqHandler == nil {
+		exitErr = errors.New("lx-js: 脚本未注册 request 监听回调")
+		return
+	}
+
+	dispatchJob := func(job *scriptJob) {
+		if job == nil {
+			return
+		}
+		if err := job.ctx.Err(); err != nil {
+			job.finish("", err)
+			return
+		}
+		stopWatch := context.AfterFunc(job.ctx, func() {
+			job.finish("", job.ctx.Err())
+		})
+		jobFinish := func(streamURL string, err error) {
+			stopWatch()
+			job.finish(streamURL, err)
+		}
+		withJob(job, func() {
+			payload := map[string]any{
+				"source": job.lxSource,
+				"action": "musicUrl",
+				"info": map[string]any{
+					"type": job.lxQuality,
+					"musicInfo": map[string]any{
+						"id":          job.songID,
+						"songmid":     job.songID,
+						"mid":         job.songID,
+						"strMediaMid": job.songID,
+						"hash":        job.songID,
+						"copyrightId": job.songID,
+						"rid":         job.songID,
+						"name":        job.meta.Name,
+						"singer":      job.meta.Artist,
+						"albumName":   job.meta.Album,
+						"album":       job.meta.Album,
+						"source":      job.lxSource,
+					},
+				},
+			}
+			ret, err := reqHandler(goja.Undefined(), vm.ToValue(payload))
+			if err != nil {
+				jobFinish("", fmt.Errorf("lx-js: 取流调用失败: %w", err))
+				return
+			}
+			handleJSReturn(vm, ret, jobFinish)
+		})
+	}
+
+	idle := time.NewTimer(workerIdleTimeout)
+	defer idle.Stop()
+	resetIdle := func() {
+		if !idle.Stop() {
+			select {
+			case <-idle.C:
+			default:
+			}
+		}
+		idle.Reset(workerIdleTimeout)
+	}
+
+	for {
+		select {
+		case fn := <-tasks:
+			if fn != nil {
+				fn()
+			}
+			resetIdle()
+		case job := <-w.jobs:
+			dispatchJob(job)
+			resetIdle()
+		case <-idle.C:
+			scriptWorkerCache.CompareAndDelete(w.key, w)
+			return
+		}
+	}
 }
 
 func handleJSReturn(vm *goja.Runtime, ret goja.Value, finish func(string, error)) {
@@ -266,12 +482,16 @@ const maxJSHTTPRequests = 12
 
 func installJSGlobals(
 	vm *goja.Runtime,
-	execCtx context.Context,
+	baseCtx context.Context,
 	post func(func()),
-	mu *sync.Mutex,
+	timerMu *sync.Mutex,
 	timers map[int]*time.Timer,
-	reqCancels map[int]context.CancelFunc,
-	nextTimerID, nextReqID, reqCount *int,
+	nextTimerID *int,
+	initMu *sync.Mutex,
+	initReqCancels map[int]context.CancelFunc,
+	initNextReqID, initReqCount *int,
+	currentJob func() *scriptJob,
+	withJob func(*scriptJob, func()),
 	script, scriptName string,
 	onRegisterRequest func(goja.Callable),
 ) {
@@ -304,36 +524,42 @@ func installJSGlobals(
 		if len(call.Arguments) > 2 {
 			args = append(args, call.Arguments[2:]...)
 		}
+		job := currentJob()
 
-		mu.Lock()
+		timerMu.Lock()
 		id := *nextTimerID
 		*nextTimerID++
 		var tm *time.Timer
 		tm = time.AfterFunc(time.Duration(delayMs)*time.Millisecond, func() {
 			post(func() {
-				mu.Lock()
+				timerMu.Lock()
 				cur, alive := timers[id]
 				if !alive || cur != tm {
-					mu.Unlock()
+					timerMu.Unlock()
 					return
 				}
 				delete(timers, id)
-				mu.Unlock()
-				_, _ = fn(goja.Undefined(), args...)
+				timerMu.Unlock()
+				if job != nil && job.ctx.Err() != nil {
+					return
+				}
+				withJob(job, func() {
+					_, _ = fn(goja.Undefined(), args...)
+				})
 			})
 		})
 		timers[id] = tm
-		mu.Unlock()
+		timerMu.Unlock()
 		return vm.ToValue(id)
 	})
 	_ = vm.Set("clearTimeout", func(call goja.FunctionCall) goja.Value {
 		id := int(call.Argument(0).ToInteger())
-		mu.Lock()
+		timerMu.Lock()
 		if tm, ok := timers[id]; ok {
 			tm.Stop()
 			delete(timers, id)
 		}
-		mu.Unlock()
+		timerMu.Unlock()
 		return goja.Undefined()
 	})
 
@@ -431,41 +657,54 @@ func installJSGlobals(
 	})
 
 	// Browser-like fetch(url, init) returning a Promise
+	httpTarget := func(job *scriptJob) (context.Context, *sync.Mutex, map[int]context.CancelFunc, *int, *int) {
+		if job != nil {
+			return job.ctx, &job.mu, job.reqCancels, &job.nextReqID, &job.reqCount
+		}
+		return baseCtx, initMu, initReqCancels, initNextReqID, initReqCount
+	}
 	_ = vm.Set("fetch", func(call goja.FunctionCall) goja.Value {
 		targetURL := strings.TrimSpace(call.Argument(0).String())
 		opts := extractOptionsMap(vm, call.Argument(1))
 		p, resolve, reject := vm.NewPromise()
-		startHTTPAsync(execCtx, mu, reqCancels, nextReqID, reqCount, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
+		job := currentJob()
+		reqCtx, reqMu, cancels, nextIDPtr, countPtr := httpTarget(job)
+		startHTTPAsync(reqCtx, reqMu, cancels, nextIDPtr, countPtr, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
 			post(func() {
-				if err != nil {
-					_ = reject(vm.ToValue(err.Error()))
-					_, _ = vm.RunString("void 0")
+				if job != nil && job.ctx.Err() != nil {
 					return
 				}
-				_ = resolve(map[string]any{
-					"ok":         status >= 200 && status < 300,
-					"status":     status,
-					"statusText": statusMsg,
-					"headers": map[string]any{
-						"get": func(c goja.FunctionCall) goja.Value {
-							if v, ok := hdrs[strings.ToLower(c.Argument(0).String())]; ok {
-								return vm.ToValue(v)
-							}
-							return goja.Null()
+				withJob(job, func() {
+					if err != nil {
+						_ = reject(vm.ToValue(err.Error()))
+						_, _ = vm.RunString("void 0")
+						return
+					}
+					_ = resolve(map[string]any{
+						"ok":         status >= 200 && status < 300,
+						"status":     status,
+						"statusText": statusMsg,
+						"headers": map[string]any{
+							"get": func(c goja.FunctionCall) goja.Value {
+								if v, ok := hdrs[strings.ToLower(c.Argument(0).String())]; ok {
+									return vm.ToValue(v)
+								}
+								return goja.Null()
+							},
 						},
-					},
-					"json": func(goja.FunctionCall) goja.Value {
-						jp, jRes, _ := vm.NewPromise()
-						_ = jRes(bodyAny)
-						return vm.ToValue(jp)
-					},
-					"text": func(goja.FunctionCall) goja.Value {
-						tp, tRes, _ := vm.NewPromise()
-						_ = tRes(rawStr)
-						return vm.ToValue(tp)
-					},
+						"json": func(goja.FunctionCall) goja.Value {
+							jp, jRes, _ := vm.NewPromise()
+							_ = jRes(bodyAny)
+							return vm.ToValue(jp)
+						},
+						"text": func(goja.FunctionCall) goja.Value {
+							tp, tRes, _ := vm.NewPromise()
+							_ = tRes(rawStr)
+							return vm.ToValue(tp)
+						},
+					})
+					_, _ = vm.RunString("void 0")
 				})
-				_, _ = vm.RunString("void 0")
 			})
 		})
 		return vm.ToValue(p)
@@ -521,24 +760,31 @@ func installJSGlobals(
 			} else if len(call.Arguments) == 2 {
 				cb, _ = goja.AssertFunction(call.Argument(1))
 			}
-			cancel := startHTTPAsync(execCtx, mu, reqCancels, nextReqID, reqCount, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
+			job := currentJob()
+			reqCtx, reqMu, cancels, nextIDPtr, countPtr := httpTarget(job)
+			cancel := startHTTPAsync(reqCtx, reqMu, cancels, nextIDPtr, countPtr, targetURL, opts, func(err error, status int, statusMsg string, hdrs map[string]string, bodyAny any, rawStr string) {
 				if cb == nil {
 					return
 				}
 				post(func() {
-					if err != nil {
-						_, _ = cb(goja.Undefined(), vm.ToValue(map[string]any{"message": err.Error()}), goja.Null(), goja.Null())
+					if job != nil && job.ctx.Err() != nil {
 						return
 					}
-					respObj := map[string]any{
-						"statusCode":    status,
-						"statusMessage": statusMsg,
-						"headers":       hdrs,
-						"bytes":         len(rawStr),
-						"body":          bodyAny,
-						"raw":           makeJSBuffer(vm, []byte(rawStr)),
-					}
-					_, _ = cb(goja.Undefined(), goja.Null(), vm.ToValue(respObj), vm.ToValue(bodyAny))
+					withJob(job, func() {
+						if err != nil {
+							_, _ = cb(goja.Undefined(), vm.ToValue(map[string]any{"message": err.Error()}), goja.Null(), goja.Null())
+							return
+						}
+						respObj := map[string]any{
+							"statusCode":    status,
+							"statusMessage": statusMsg,
+							"headers":       hdrs,
+							"bytes":         len(rawStr),
+							"body":          bodyAny,
+							"raw":           makeJSBuffer(vm, []byte(rawStr)),
+						}
+						_, _ = cb(goja.Undefined(), goja.Null(), vm.ToValue(respObj), vm.ToValue(bodyAny))
+					})
 				})
 			})
 			return vm.ToValue(func(goja.FunctionCall) goja.Value {
@@ -755,7 +1001,7 @@ func startHTTPAsync(
 			req.Header.Set("User-Agent", "lx-music-request/2.0.0")
 		}
 
-		client := &http.Client{Timeout: timeout}
+		client := jsHTTPClient
 		if opts != nil {
 			if fm, ok := opts["follow_max"]; ok {
 				disableRedirect := false
@@ -766,9 +1012,7 @@ func startHTTPAsync(
 					disableRedirect = n <= 0
 				}
 				if disableRedirect {
-					client.CheckRedirect = func(*http.Request, []*http.Request) error {
-						return http.ErrUseLastResponse
-					}
+					client = jsHTTPClientNoRedirect
 				}
 			}
 		}

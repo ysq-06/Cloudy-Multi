@@ -538,6 +538,10 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist,
 		})
 		if mine && iconButton(c.Key("new"), iconPlus, 13, p.faint, "新建歌单").Size(26, 26).Radius(8).Clicked() {
 			a.newPlaylist(nil)
+		} else if title == "QQ 歌单" && iconButton(c.Key("new-qq"), iconPlus, 13, p.faint, "新建 QQ 歌单").Size(26, 26).Radius(8).Clicked() {
+			a.newQQPlaylist(nil)
+		} else if title == "聚合歌单" && iconButton(c.Key("new-local"), iconPlus, 13, p.faint, "新建聚合歌单").Size(26, 26).Radius(8).Clicked() {
+			a.newLocalPlaylist(nil)
 		}
 	})
 	if *collapsed {
@@ -557,7 +561,11 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist,
 			shown := a.sideShown(len(lists))
 			a.playlistRows(c, lists[:shown], false)
 			if shown < len(lists) {
-				a.sideMore(c, len(lists), mineSaved)
+				moreKind := mineSaved
+				if title == "QQ 歌单" {
+					moreKind = mineQQ
+				}
+				a.sideMore(c, len(lists), moreKind)
 			}
 		})
 	}
@@ -603,9 +611,9 @@ func (a *app) playlistButton(c *ui.Context, pl *netease.Playlist, mine, sortable
 		}
 	})
 	switch {
-	case mine && pl.SpecialType != 5:
+	case (mine || multiBridge.IsQQEditablePlaylist(pl.ID) || multiBridge.IsLocalPlaylist(pl.ID)) && pl.SpecialType != 5:
 		a.contextMenu(b, false, func() [][]menuAction { return a.playlistMenu(pl) }, a.playlistDetailsHead(pl))
-	case !mine:
+	case !mine && !multiBridge.IsQQPlaylist(pl.ID):
 		a.contextMenu(b, false, func() [][]menuAction {
 			return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleSaved(*pl) }}, a.shareAction(pl)}}
 		}, a.playlistDetailsHead(pl))

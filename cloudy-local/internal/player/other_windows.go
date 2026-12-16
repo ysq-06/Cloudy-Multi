@@ -5,7 +5,7 @@ package player
 // and WMA.
 func openOther(dl *download, durationMs int64, format string) (stream, error) {
 	switch format {
-	case "AAC (M4A)", "AAC", "WMA":
+	case "AAC (M4A)", "AAC", "WMA", "MPEG":
 		return openMFStream(dl, durationMs, format)
 	}
 	return nil, &UnsupportedError{Format: format}

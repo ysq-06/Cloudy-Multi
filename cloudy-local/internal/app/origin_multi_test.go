@@ -83,3 +83,58 @@ func TestOriginalFirstAggregatedAndNegativeIDSafety(t *testing.T) {
 		t.Fatalf("ModeQQ should not promote NetEase original, got orig=%d details=%v", d.original, detailAsked)
 	}
 }
+
+func TestIsolatedCoverDoesNotPromoteUnrelatedOriginal(t *testing.T) {
+	oldDetails := trackDetails
+	oldSearch := searchResults
+	t.Cleanup(func() {
+		trackDetails = oldDetails
+		searchResults = oldSearch
+	})
+
+	detailCalled := false
+	trackDetails = func(ids []int64) ([]netease.Track, error) {
+		detailCalled = true
+		return []netease.Track{{
+			ID:      ids[0],
+			Name:    "默",
+			Artists: []netease.Artist{{ID: 10559, Name: "那英"}},
+		}}, nil
+	}
+
+	liveCover := netease.Track{
+		ID:      18701234,
+		Name:    "默 (Live)",
+		Artists: []netease.Artist{{ID: 4292, Name: "李荣浩"}, {ID: 6452, Name: "周杰伦"}},
+	}
+	liveCover.Origin = &struct {
+		ID int64 `json:"songId"`
+	}{32102855}
+
+	if got := detectOriginalID([]netease.Track{{ID: 1, Name: "布拉格广场"}, liveCover, {ID: -2, Name: "发如雪"}}); got != 0 {
+		t.Fatalf("isolated cover should not win detectOriginalID, got %d", got)
+	}
+	if originalMatchesQuery("周杰伦", netease.Track{Name: "默", Artists: []netease.Artist{{Name: "那英"}}}) {
+		t.Fatal("unrelated original should not match query 周杰伦")
+	}
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.SearchSource = multi.ModeAll
+	done := make(chan struct{}, 1)
+	searchResults = func(q string, kind netease.SearchType, limit, offset int) (netease.SearchResult, error) {
+		defer func() { done <- struct{}{} }()
+		return netease.SearchResult{
+			Songs: []netease.Track{{ID: 1, Name: "布拉格广场"}, liveCover, {ID: -2, Name: "发如雪"}},
+			Total: 3,
+		}, nil
+	}
+	r := route{page: pageSearch, query: "周杰伦", kind: netease.SearchSongs}
+	d := &searchData{}
+	a.searches[r] = d
+	a.moreResults(r, d)
+	<-done
+	if d.original != 0 || detailCalled {
+		t.Fatalf("searching 周杰伦 must not promote unrelated 默: original=%d detailCalled=%v", d.original, detailCalled)
+	}
+}

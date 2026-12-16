@@ -1,13 +1,16 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/source/multi"
 )
 
 // artistLinks shows a track's artists as its credits read, each a link to
@@ -27,6 +30,11 @@ func (a *app) artistLinks(c *ui.Context, tr *netease.Track, color, hover ui.Colo
 				a.link(c.Key(i), ar.Name, color, hover, podcast)
 			case ar.ID != 0:
 				a.link(c.Key(i), ar.Name, color, hover, route{page: pageArtist, id: ar.ID})
+			case tr.ID < 0 && strings.TrimSpace(ar.Name) != "":
+				name := ar.Name
+				a.linkDo(c.Key(i), ar.Name, color, hover, func() {
+					a.openArtistByName(name)
+				})
 			default:
 				ui.Text(c, ar.Name)
 			}
@@ -36,7 +44,7 @@ func (a *app) artistLinks(c *ui.Context, tr *netease.Track, color, hover ui.Colo
 			switch {
 			case tr.PodcastID != 0:
 				a.link(c.Key("album"), tr.Album.Name, color, hover, podcast)
-			case tr.Album.ID != 0:
+			case tr.Album.ID > 0:
 				a.link(c.Key("album"), tr.Album.Name, color, hover, route{page: pageAlbum, id: tr.Album.ID})
 			default:
 				ui.Text(c, tr.Album.Name)
@@ -47,12 +55,34 @@ func (a *app) artistLinks(c *ui.Context, tr *netease.Track, color, hover ui.Colo
 
 // link is text in a RichText that opens a page.
 func (a *app) link(c *ui.Context, text string, color, hover ui.Color, r route) {
+	a.linkDo(c, text, color, hover, func() { a.openPage(r) })
+}
+
+func (a *app) linkDo(c *ui.Context, text string, color, hover ui.Color, do func()) {
 	link := ui.Link(c, text, "").TextColor(color)
 	if link.Hovered() {
 		link.TextColor(hover)
 	}
 	// Once built: a song's row is in a list, which a new page resets.
-	link.OnClick(func() { a.openPage(r) })
+	link.OnClick(do)
+}
+
+func (a *app) openArtistByName(name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	go func() {
+		id := resolveArtistByName(name, true)
+		a.post(func() {
+			if id == 0 {
+				a.toast = fmt.Sprintf("未找到歌手「%s」的主页", name)
+				a.redraw()
+				return
+			}
+			a.openArtist(id)
+		})
+	}()
 }
 
 // openPage opens a page in the main window, from wherever a link to it
@@ -64,17 +94,170 @@ func (a *app) openPage(r route) {
 }
 
 // openArtist opens an artist's page in the main window.
-func (a *app) openArtist(id int64) { a.openPage(route{page: pageArtist, id: id}) }
+func (a *app) openArtist(id int64) {
+	if id == 0 {
+		return
+	}
+	a.openPage(route{page: pageArtist, id: id})
+}
 
 // These load an artist, their songs, albums and events from NetEase, and
-// follow them; tests replace them.
+// follow them; tests replace them. artistDetailOf and artistLatestSongsOf
+// default to NetEase and are bound to multiBridge in multi_source.go.
 var (
-	artistDetail      = netease.ArtistDetail
-	artistLatestSongs = netease.ArtistLatestSongs
-	albumsBy          = netease.ArtistAlbums
-	accountEvents     = netease.Events
-	followArtist      = netease.FollowArtist
+	artistDetail        = netease.ArtistDetail
+	artistDetailOf      = netease.ArtistDetail
+	artistLatestSongs   = netease.ArtistLatestSongs
+	artistLatestSongsOf = netease.ArtistLatestSongs
+	artistNeteaseIDOf   = func(int64) int64 { return 0 }
+	resolveArtistByName = func(string, bool) int64 { return 0 }
+	albumsBy            = netease.ArtistAlbums
+	accountEvents       = netease.Events
+	followArtist        = netease.FollowArtist
 )
+
+func effectiveNeteaseArtistID(id int64) int64 {
+	if id > 0 {
+		return id
+	}
+	if id < 0 && artistNeteaseIDOf != nil {
+		return artistNeteaseIDOf(id)
+	}
+	return 0
+}
+
+func sameArtistFunc(a, b any) bool {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if !va.IsValid() || !vb.IsValid() || va.Kind() != reflect.Func || vb.Kind() != reflect.Func {
+		return false
+	}
+	if va.IsNil() || vb.IsNil() {
+		return va.IsNil() && vb.IsNil()
+	}
+	return va.Pointer() == vb.Pointer()
+}
+
+// fetchArtistDetail preserves legacy artistDetail mocks while letting
+// artistDetailOf route through multiBridge, never calling NetEase with a
+// negative synthetic QQ artist ID.
+func fetchArtistDetail(id int64) (*netease.ArtistProfile, error) {
+	if artistDetail == nil {
+		return nil, errors.New("歌手加载失败")
+	}
+	if !sameArtistFunc(artistDetail, netease.ArtistDetail) {
+		return artistDetail(id)
+	}
+	if artistDetailOf == nil {
+		return nil, errors.New("歌手加载失败")
+	}
+	if id <= 0 && sameArtistFunc(artistDetailOf, netease.ArtistDetail) {
+		return nil, errors.New("未知 QQ 歌手")
+	}
+	return artistDetailOf(id)
+}
+
+// fetchArtistLatestSongs preserves legacy artistLatestSongs mocks while
+// letting artistLatestSongsOf route through multiBridge, never calling NetEase
+// with a negative synthetic QQ artist ID.
+func fetchArtistLatestSongs(id int64, limit, offset int) ([]netease.Track, bool, int, error) {
+	if artistLatestSongs == nil {
+		return nil, false, 0, errors.New("歌曲加载失败")
+	}
+	if !sameArtistFunc(artistLatestSongs, netease.ArtistLatestSongs) {
+		return artistLatestSongs(id, limit, offset)
+	}
+	if artistLatestSongsOf == nil {
+		return nil, false, 0, errors.New("歌曲加载失败")
+	}
+	if id <= 0 && sameArtistFunc(artistLatestSongsOf, netease.ArtistLatestSongs) {
+		return nil, false, 0, errors.New("未知 QQ 歌手")
+	}
+	return artistLatestSongsOf(id, limit, offset)
+}
+
+func artistSongTitleKey(s string) string {
+	key := strings.ToLower(strings.Join(strings.Fields(s), " "))
+	return strings.TrimSuffix(strings.TrimSuffix(key, " · qq"), " · netease")
+}
+
+func artistSongHasAlbum(t netease.Track) bool {
+	s := strings.TrimSpace(t.Album.Name)
+	if t.ID < 0 {
+		if strings.EqualFold(s, "qq") {
+			return false
+		}
+		s = strings.TrimSpace(multi.StripSourceSuffix(s, "qq"))
+	}
+	return s != ""
+}
+
+func preferArtistSong(a, b netease.Track) bool {
+	if a.Playable() != b.Playable() {
+		return a.Playable()
+	}
+	if artistSongHasAlbum(a) != artistSongHasAlbum(b) {
+		return artistSongHasAlbum(a)
+	}
+	return a.ID > 0
+}
+
+// mergeArtistTracks appends incoming to base, dropping duplicate track IDs and
+// cross-source duplicates. When replace is true, a better match from incoming
+// replaces the earlier entry in base.
+func mergeArtistTracks(base, incoming []netease.Track, replace bool) ([]netease.Track, int) {
+	out := make([]netease.Track, len(base), len(base)+len(incoming))
+	copy(out, base)
+	seenID := make(map[int64]int, len(base)+len(incoming))
+	byTitle := make(map[string][]int, len(base)+len(incoming))
+	for i, tr := range out {
+		if tr.ID != 0 {
+			seenID[tr.ID] = i
+		}
+		if title := artistSongTitleKey(tr.Name); title != "" {
+			byTitle[title] = append(byTitle[title], i)
+		}
+	}
+	added := 0
+	for _, tr := range incoming {
+		if tr.ID != 0 {
+			if _, ok := seenID[tr.ID]; ok {
+				continue
+			}
+		}
+		title := artistSongTitleKey(tr.Name)
+		dup := -1
+		if title != "" {
+			for _, idx := range byTitle[title] {
+				if multi.SameSongAcrossSources(out[idx], tr) {
+					dup = idx
+					break
+				}
+			}
+		}
+		if dup >= 0 {
+			if replace && preferArtistSong(tr, out[dup]) {
+				if oldID := out[dup].ID; oldID != 0 {
+					delete(seenID, oldID)
+				}
+				out[dup] = tr
+				if tr.ID != 0 {
+					seenID[tr.ID] = dup
+				}
+			}
+			continue
+		}
+		pos := len(out)
+		out = append(out, tr)
+		if tr.ID != 0 {
+			seenID[tr.ID] = pos
+		}
+		if title != "" {
+			byTitle[title] = append(byTitle[title], pos)
+		}
+		added++
+	}
+	return out, added
+}
 
 // artistData is what the app has of an artist: who they are, with their
 // most popular songs, and their newest songs, albums and events once
@@ -86,6 +269,7 @@ type artistData struct {
 	latest        []netease.Track
 	latestLoading bool
 	latestErr     string
+	latestPages   int   // number of latest pages loaded so far
 	latestPage    paged // the pages of the newest songs after the first
 	latestTotal   int   // how many songs NetEase says they have, 0 unknown
 	albums        []netease.AlbumProfile
@@ -114,6 +298,9 @@ const (
 )
 
 func (a *app) artist(id int64) *artistData {
+	if a.artists == nil {
+		a.artists = map[int64]*artistData{}
+	}
 	d := a.artists[id]
 	if d == nil {
 		d = &artistData{}
@@ -124,33 +311,45 @@ func (a *app) artist(id int64) *artistData {
 
 // loadArtist loads an artist's page, and what it lists.
 func (a *app) loadArtist(id int64) {
+	if id == 0 {
+		return
+	}
+	neID := effectiveNeteaseArtistID(id)
+	if neID <= 0 && a.artistTab > artistLatest {
+		a.artistTab = artistHot
+	}
 	d := a.artist(id)
 	switch a.artistTab {
 	case artistLatest:
 		a.loadLatest(id)
 	case artistAlbums:
-		if !d.albumsPage.loaded {
+		if !d.albumsPage.loaded && neID > 0 {
 			a.loadAlbums(id)
 		}
 	}
 	if d.profile != nil || d.loading {
-		if a.artistTab == artistEvents && !d.eventsPage.loaded {
+		if neID > 0 && a.artistTab == artistEvents && !d.eventsPage.loaded {
 			a.loadEvents(id)
 		}
 		return
 	}
 	d.loading, d.err = true, ""
 	go func() {
-		ar, err := artistDetail(id)
+		ar, err := fetchArtistDetail(id)
 		a.post(func() {
 			d.loading = false
-			if err != nil {
+			if err != nil || ar == nil {
 				d.err = "歌手加载失败"
 				return
 			}
+			ar.Songs, _ = mergeArtistTracks(nil, ar.Songs, true)
 			d.profile = ar
+			resolvedNEID := effectiveNeteaseArtistID(id)
+			if resolvedNEID > 0 && a.artistTab == artistAlbums && !d.albumsPage.loaded {
+				a.loadAlbums(id)
+			}
 			// Their events are their account's, which their profile names.
-			if a.artistTab == artistEvents && a.route == (route{page: pageArtist, id: id}) {
+			if resolvedNEID > 0 && a.artistTab == artistEvents && a.route == (route{page: pageArtist, id: id}) {
 				a.loadEvents(id)
 			}
 		})
@@ -160,6 +359,9 @@ func (a *app) loadArtist(id int64) {
 // loadLatest loads the first page of an artist's newest songs, and once
 // they are listed, the next (#268: all of them, not the first 100 only).
 func (a *app) loadLatest(id int64) {
+	if id == 0 {
+		return
+	}
 	d := a.artist(id)
 	if d.latestLoading || d.latestPage.loading {
 		return
@@ -170,12 +372,16 @@ func (a *app) loadLatest(id int64) {
 	}
 	if first {
 		d.latestLoading, d.latestErr = true, ""
+		d.latestPages = 0
 	} else {
 		d.latestPage.loading, d.latestPage.err = true, ""
 	}
-	offset := len(d.latest)
+	offset := d.latestPages * latestCount
+	if d.latestPages == 0 && len(d.latest) > 0 {
+		offset = len(d.latest)
+	}
 	go func() {
-		songs, more, total, err := artistLatestSongs(id, latestCount, offset)
+		songs, more, total, err := fetchArtistLatestSongs(id, latestCount, offset)
 		a.post(func() {
 			if first {
 				d.latestLoading = false
@@ -183,8 +389,10 @@ func (a *app) loadLatest(id int64) {
 					d.latestErr = "歌曲加载失败"
 					return
 				}
-				d.latest, d.latestTotal = songs, total
-				d.latestPage = paged{loaded: true, more: more}
+				d.latestPages = 1
+				deduped, _ := mergeArtistTracks(nil, songs, true)
+				d.latest, d.latestTotal = deduped, total
+				d.latestPage = paged{loaded: true, more: more && len(deduped) > 0}
 				return
 			}
 			d.latestPage.loading = false
@@ -192,23 +400,12 @@ func (a *app) loadLatest(id int64) {
 				d.latestPage.err = "歌曲加载失败"
 				return
 			}
+			d.latestPages++
 			if total > 0 {
 				d.latestTotal = total
 			}
-			// A song out since the last page shifts the rest by one: what
-			// came again is listed once.
-			seen := make(map[int64]bool, len(d.latest))
-			for _, t := range d.latest {
-				seen[t.ID] = true
-			}
-			added := 0
-			for _, t := range songs {
-				if !seen[t.ID] {
-					seen[t.ID] = true
-					d.latest = append(d.latest, t)
-					added++
-				}
-			}
+			var added int
+			d.latest, added = mergeArtistTracks(d.latest, songs, false)
 			d.latestPage.more = more && added > 0
 		})
 	}()
@@ -231,13 +428,18 @@ func (a *app) artistSongsInAll(tracks []netease.Track) (int, bool) {
 // loadAlbums loads the next page of an artist's albums.
 func (a *app) loadAlbums(id int64) {
 	d := a.artist(id)
+	neID := effectiveNeteaseArtistID(id)
+	if neID <= 0 {
+		d.albumsPage.loading, d.albumsPage.loaded, d.albumsPage.more, d.albumsPage.err = false, true, false, ""
+		return
+	}
 	if d.albumsPage.loading {
 		return
 	}
 	d.albumsPage.loading, d.albumsPage.err = true, ""
 	offset := len(d.albums)
 	go func() {
-		albums, more, err := albumsBy(id, albumsPage, offset)
+		albums, more, err := albumsBy(neID, albumsPage, offset)
 		a.post(func() {
 			d.albumsPage.loading = false
 			if err != nil {
@@ -253,6 +455,9 @@ func (a *app) loadAlbums(id int64) {
 // loadEvents loads the next page of an artist's events, once their profile
 // says whose they are.
 func (a *app) loadEvents(id int64) {
+	if effectiveNeteaseArtistID(id) <= 0 {
+		return
+	}
 	d := a.artist(id)
 	if d.profile == nil || d.profile.AccountID == 0 || d.eventsPage.loading {
 		return
@@ -282,6 +487,10 @@ func (a *app) loadEvents(id int64) {
 // toggleFollow follows an artist, or unfollows them, at once, going back if
 // NetEase refuses. Signed out, it asks the listener to sign in.
 func (a *app) toggleFollow(id int64) {
+	neID := effectiveNeteaseArtistID(id)
+	if neID <= 0 {
+		return
+	}
 	d := a.artist(id)
 	if d.profile == nil || d.following {
 		return
@@ -294,7 +503,7 @@ func (a *app) toggleFollow(id int64) {
 	follow := !ar.Followed
 	ar.Followed, d.following = follow, true
 	go func() {
-		err := followArtist(id, follow)
+		err := followArtist(neID, follow)
 		a.post(func() {
 			d.following = false
 			switch {
@@ -314,6 +523,10 @@ func (a *app) toggleFollow(id int64) {
 // the newest, their albums or their events.
 func (a *app) artistPage(c *ui.Context) {
 	id := a.route.id
+	neID := effectiveNeteaseArtistID(id)
+	if neID <= 0 && a.artistTab > artistLatest {
+		a.artistTab = artistHot
+	}
 	d := a.artist(id)
 	if d.profile == nil {
 		if !d.loading {
@@ -343,6 +556,10 @@ func (a *app) artistPage(c *ui.Context) {
 		})
 		return
 	}
+	targetID := d.profile.ID
+	if targetID == 0 {
+		targetID = id
+	}
 	songs := d.profile.Songs
 	if a.artistTab == artistLatest {
 		switch {
@@ -358,7 +575,7 @@ func (a *app) artistPage(c *ui.Context) {
 				ui.Column(c).Padding(40, 0).Gap(12).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, d.latestErr).TextColor(a.pal.muted).FontSize(13)
 					if ui.Button(c.Key("retry"), "重试").Clicked() {
-						a.loadLatest(d.profile.ID)
+						a.loadLatest(targetID)
 					}
 				})
 			}
@@ -366,7 +583,10 @@ func (a *app) artistPage(c *ui.Context) {
 	}
 	if a.artistTab == artistLatest && d.latest != nil {
 		a.toolRows(c, songs, true, header, func(c *ui.Context) {
-			a.pageFoot(c, &d.latestPage, func() { a.loadLatest(d.profile.ID) })
+			a.pageFoot(c, &d.latestPage, func() { a.loadLatest(targetID) })
+			if d.latestPage.loaded && len(d.latest) == 0 {
+				a.empty(c, "暂无歌曲")
+			}
 		})
 		return
 	}
@@ -398,6 +618,10 @@ const artistPhotoSize = 212
 func (a *app) artistHeader(c *ui.Context, d *artistData) {
 	p := a.pal
 	ar := d.profile
+	artistID := ar.ID
+	if artistID == 0 {
+		artistID = a.route.id
+	}
 	// What the buttons play: the songs listed, or else the most popular.
 	songs := ar.Songs
 	if a.artistTab == artistLatest && d.latest != nil {
@@ -427,7 +651,8 @@ func (a *app) artistHeader(c *ui.Context, d *artistData) {
 				meta = append(meta, fmt.Sprintf("%d 张专辑", ar.AlbumSize))
 			}
 			ui.Text(c, strings.Join(meta, " · ")).FontSize(13).TextColor(p.muted)
-			a.introLine(c, ar.Name+" 的介绍", ar.BriefDesc, ar.ID)
+			neID := effectiveNeteaseArtistID(artistID)
+			a.introLine(c, ar.Name+" 的介绍", ar.BriefDesc, neID)
 			ui.Row(c).Gap(10).Margin(10, 0, 0, 0).Children(func() {
 				if pillButton(c.Key("play"), iconPlay, "播放", p.accent, p.onAccent).Clicked() {
 					a.playList(songs, false)
@@ -435,12 +660,14 @@ func (a *app) artistHeader(c *ui.Context, d *artistData) {
 				if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
 					a.playList(songs, true)
 				}
-				icon, label := iconPlus, "关注"
-				if ar.Followed {
-					icon, label = iconCheck, "已关注"
-				}
-				if pillButton(c.Key("follow"), icon, label, p.hover.Over(p.bg), p.text).Clicked() {
-					a.toggleFollow(ar.ID)
+				if neID > 0 {
+					icon, label := iconPlus, "关注"
+					if ar.Followed {
+						icon, label = iconCheck, "已关注"
+					}
+					if pillButton(c.Key("follow"), icon, label, p.hover.Over(p.bg), p.text).Clicked() {
+						a.toggleFollow(artistID)
+					}
 				}
 			})
 		})
@@ -448,8 +675,14 @@ func (a *app) artistHeader(c *ui.Context, d *artistData) {
 	ui.Row(c).AlignItems(ui.Center).Margin(34, 0, 14, 0).Children(func() {
 		ui.Text(c, artistTabTitles[a.artistTab]).FontSize(19).FontWeight(700).LetterSpacing(-0.3)
 		ui.Spacer(c)
-		if a.segmented(c.Key("tab"), &a.artistTab, "热门", "最新", "专辑", "动态") {
-			a.loadArtist(ar.ID)
+		if effectiveNeteaseArtistID(artistID) <= 0 {
+			tab := max(0, min(a.artistTab, artistLatest))
+			if a.segmented(c.Key("tab"), &tab, "热门", "最新") {
+				a.artistTab = tab
+				a.loadArtist(artistID)
+			}
+		} else if a.segmented(c.Key("tab"), &a.artistTab, "热门", "最新", "专辑", "动态") {
+			a.loadArtist(artistID)
 		}
 	})
 }

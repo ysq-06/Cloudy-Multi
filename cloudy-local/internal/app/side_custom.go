@@ -38,6 +38,8 @@ var sideItems = []sideItem{
 	{id: "mine", label: "我的歌单", icon: iconNote, group: true},
 	{id: "saved", label: "收藏的歌单", icon: iconNote, group: true},
 	{id: "albums", label: "我的专辑", icon: iconAlbum, group: true},
+	{id: "qq", label: "QQ 歌单", icon: iconNote, group: true},
+	{id: "aggregated", label: "聚合歌单", icon: iconNote, group: true},
 }
 
 // sideItemOf returns the item of id.
@@ -88,6 +90,7 @@ func (s settings) sideFolded(id string) bool { return slices.Contains(s.SideFold
 func (a *app) sideFold() {
 	s := &a.settings
 	a.mineCollapsed, a.savedCollapsed, a.albumsCollapsed = s.sideFolded("mine"), s.sideFolded("saved"), s.sideFolded("albums")
+	a.qqPlCollapsed, a.localPlCollapsed = s.sideFolded("qq"), s.sideFolded("aggregated")
 }
 
 // setSideShown shows id in the sidebar, or hides it.
@@ -118,6 +121,10 @@ func (a *app) setSideFolded(id string, folded bool) {
 		a.savedCollapsed = folded
 	case "albums":
 		a.albumsCollapsed = folded
+	case "qq":
+		a.qqPlCollapsed = folded
+	case "aggregated":
+		a.localPlCollapsed = folded
 	}
 	a.changed()
 }
@@ -181,10 +188,15 @@ func (a *app) sideList(c *ui.Context) {
 			a.myPlaylists(c, it.label, a.saved, false, &a.savedCollapsed)
 		case "albums":
 			a.myAlbumsSection(c)
+		case "qq":
+			if len(a.qqPlaylists) > 0 {
+				a.myPlaylists(c, it.label, a.qqPlaylists, false, &a.qqPlCollapsed)
+			}
+		case "aggregated":
+			if pls := multiBridge.LocalPlaylists(); len(pls) > 0 {
+				a.myPlaylists(c, it.label, pls, false, &a.localPlCollapsed)
+			}
 		}
-	}
-	if pls := multiBridge.LocalPlaylists(); len(pls) > 0 {
-		a.myPlaylists(c, "聚合歌单", pls, false, &a.localPlCollapsed)
 	}
 	search()
 }
@@ -204,6 +216,9 @@ func (a *app) sideMenu(label string) [][]menuAction {
 		return [][]menuAction{{edit}}
 	}
 	var mine []menuAction
+	if it.id == "aggregated" {
+		mine = append(mine, menuAction{label: "新建聚合歌单…", icon: iconPlus, do: func() { a.newLocalPlaylist(nil) }})
+	}
 	if !it.fixed {
 		id := it.id
 		mine = append(mine, menuAction{label: "从侧栏隐藏「" + it.label + "」", icon: iconEyeOff, do: func() {

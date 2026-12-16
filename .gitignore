@@ -1,0 +1,36 @@
+# ---- 构建产物（一律不入库，用 scripts/ 下脚本生成）----
+*.exe
+*.msi
+*.apk
+*.aab
+*.so
+*.syso
+/build/
+/cloudy-local/build/
+/cloudy-local/installer/build/
+/cloudy-android/build/
+/cloudy-android/app/build/
+/cloudy-android/.gradle/
+/cloudy-android/.kotlin/
+/cloudy-android/.cxx/
+/cloudy-android/.externalNativeBuild/
+/cloudy-android/captures/
+/cloudy-android/local.properties
+.mygo/
+node_modules/
+
+# ---- 本机/编辑器 ----
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ---- 凭据与运行时数据：绝对不要提交 ----
+.env
+.env.*
+*-cookie
+*.pem
+*.jks
+*.keystore
+keystore.properties
+*.bak-*

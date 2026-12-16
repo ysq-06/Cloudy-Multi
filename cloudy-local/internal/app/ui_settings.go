@@ -944,8 +944,8 @@ func (a *app) scrobbleRow(k *settingsKit) {
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.c, &a.settings
 	k.group("音质", func() {
-		k.rowOf(settingRow{label: "播放音质", desc: "网易云的曲目用这档。无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，切换后立即生效",
-			tip: "会员不够时，播放所能播放的最高音质"}, func() {
+		k.rowOf(settingRow{label: "播放音质", desc: "默认优先请求的音质档位（切换后立即生效）。网易云官方高音质需要对应会员，未登录或无会员时也可选择并通过可用音源播放",
+			tip: "当前音源无法提供所选音质时，自动播放所能播放的最高音质"}, func() {
 			labels := make([]string, len(qualityLevels))
 			chosen := qualityLevels[2].label
 			for i, q := range qualityLevels {

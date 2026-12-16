@@ -89,10 +89,12 @@ type download struct {
 	// the stream plays on, grown while its connection is slower than the
 	// song. hurried counts the jumps that end a wait for one, and waiting
 	// is since when the stream that plays waits for bytes, or zero.
-	pace    pace
-	cushion time.Duration
-	hurried int
-	waiting time.Time
+	pace         pace
+	cushion      time.Duration
+	hurried      int
+	waiting      time.Time
+	trackID      int64
+	slowNotified bool
 }
 
 // A pace is where a connection had got, and when.
@@ -999,6 +1001,10 @@ func (d *download) starved(pos int64) {
 			d.slowGivenUp = true
 			netease.DiagNote("STREAM slow: %.0f KB/s for a song of %.0f KB/s at %d/%d bytes, host=%s; not reconnecting again", rate/1024, need/1024, pos, d.size, urlHost(d.url))
 		}
+		if !d.slowNotified && d.trackID != 0 && OnStreamSlow != nil {
+			d.slowNotified = true
+			go OnStreamSlow(d.trackID)
+		}
 		return
 	}
 	if now.Sub(d.lastCut) < slowGap {
@@ -1007,6 +1013,10 @@ func (d *download) starved(pos int64) {
 	d.slowCuts++
 	d.lastCut = now
 	d.starves = d.starves[:0]
+	if d.slowCuts >= 2 && !d.slowNotified && d.trackID != 0 && OnStreamSlow != nil {
+		d.slowNotified = true
+		go OnStreamSlow(d.trackID)
+	}
 	which := "head"
 	if f != d.head {
 		which = "ahead"
@@ -1150,7 +1160,13 @@ func openStream(dl *download, durationMs int64) (stream, error) {
 		}
 		return nil, &UnsupportedError{Format: format}
 	}
-	return openMP3Stream(dl, durationMs)
+	s, err := openMP3Stream(dl, durationMs)
+	if err != nil {
+		if mf, mfErr := openOther(dl, durationMs, "MPEG"); mfErr == nil {
+			return mf, nil
+		}
+	}
+	return s, err
 }
 
 // UnsupportedError is audio in a format the player cannot decode. The MP3
@@ -1236,6 +1252,8 @@ func (d *download) spectrum(rate int, frames int64) *spectrum {
 // visualizers.
 type mp3Stream struct {
 	dl      *download
+	dr      *downloadReader
+	br      *bufio.Reader
 	dec     *gomp3.Decoder
 	rate    int
 	frames  int64       // the song's length in frames, from its duration
@@ -1243,6 +1261,7 @@ type mp3Stream struct {
 	toc     []seekPoint // a VBR file's table of contents, or nil
 	pos     int64       // the frame decoded next
 	skip    int         // bytes of decoded audio to drop after a seek
+	resyncs int         // mid-stream resync attempts on damaged/foreign bytes
 	buf     []byte
 	spec    *spectrum
 	drop    func() // lets the download go, as the stream closes
@@ -1252,12 +1271,26 @@ type mp3Stream struct {
 func openMP3Stream(dl *download, durationMs int64) (*mp3Stream, error) {
 	start := id3Size(dl)
 	dr := &downloadReader{d: dl, pos: start}
-	dec, err := gomp3.NewDecoder(bufio.NewReaderSize(dr, 64<<10))
+	br := bufio.NewReaderSize(dr, 64<<10)
+	dec, err := gomp3.NewDecoder(br)
 	if err != nil {
-		return nil, err
+		if aligned := findFrame(dl, start); aligned > start {
+			drAligned := &downloadReader{d: dl, pos: aligned}
+			brAligned := bufio.NewReaderSize(drAligned, 64<<10)
+			if decAligned, errAligned := gomp3.NewDecoder(brAligned); errAligned == nil {
+				start = aligned
+				dr = drAligned
+				br = brAligned
+				dec = decAligned
+				err = nil
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	dr.rebuffer = dl.parent == nil
-	s := &mp3Stream{dl: dl, dec: dec, rate: dec.SampleRate(), start: start, drop: dl.Close}
+	s := &mp3Stream{dl: dl, dr: dr, br: br, dec: dec, rate: dec.SampleRate(), start: start, drop: dl.Close}
 	s.frames = durationMs * int64(s.rate) / 1000
 	s.toc = vbrTOC(dl, start)
 	s.spec = dl.spectrum(s.rate, s.frames)
@@ -1303,33 +1336,61 @@ func (s *mp3Stream) Read(dst []float32) (int, error) {
 		s.buf = make([]byte, n)
 	}
 	b := s.buf[:n]
-	for s.skip > 0 {
-		got, err := io.ReadFull(s.dec, b[:min(n, s.skip)])
-		s.skip -= got
-		if err != nil {
-			s.skip = 0
-			if err == io.ErrUnexpectedEOF {
-				err = io.EOF
+	for {
+		for s.skip > 0 {
+			got, err := io.ReadFull(s.dec, b[:min(n, s.skip)])
+			s.skip -= got
+			if err != nil {
+				s.skip = 0
+				if err == io.ErrUnexpectedEOF {
+					err = io.EOF
+				}
+				return 0, err
 			}
-			return 0, err
 		}
+		got, err := io.ReadFull(s.dec, b)
+		got -= got % 4
+		samples := got / 2
+		for i := range samples {
+			dst[i] = float32(int16(binary.LittleEndian.Uint16(b[2*i:]))) / (1 << 15)
+		}
+		frames := int64(samples / 2)
+		s.spec.feed(s.pos, dst[:samples])
+		s.pos += frames
+		if samples > 0 {
+			return samples, nil
+		}
+		if err == io.ErrUnexpectedEOF || err == nil {
+			return 0, io.EOF
+		}
+		if err != io.EOF && s.dl != nil && s.dr != nil && s.br != nil {
+			s.dl.mu.Lock()
+			dlErr := s.dl.err
+			s.dl.mu.Unlock()
+			if dlErr == nil {
+				curPos := s.dr.pos - int64(s.br.Buffered())
+				if curPos < s.start {
+					curPos = s.start
+				}
+				if s.resyncs < 32 {
+					nextOff := findFrame(s.dl, curPos+1)
+					if nextOff > curPos && frameSize(s.dl.peek(nextOff, 4)) > 0 {
+						dr2 := &downloadReader{d: s.dl, pos: nextOff, rebuffer: s.dl.parent == nil}
+						br2 := bufio.NewReaderSize(dr2, 64<<10)
+						if dec2, err2 := gomp3.NewDecoder(br2); err2 == nil {
+							s.dr, s.br, s.dec = dr2, br2, dec2
+							s.resyncs++
+							continue
+						}
+					}
+				}
+				if s.pos > 0 {
+					return 0, io.EOF
+				}
+			}
+		}
+		return 0, err
 	}
-	got, err := io.ReadFull(s.dec, b)
-	got -= got % 4
-	samples := got / 2
-	for i := range samples {
-		dst[i] = float32(int16(binary.LittleEndian.Uint16(b[2*i:]))) / (1 << 15)
-	}
-	frames := int64(samples / 2)
-	s.spec.feed(s.pos, dst[:samples])
-	s.pos += frames
-	if samples > 0 {
-		return samples, nil
-	}
-	if err == io.ErrUnexpectedEOF || err == nil {
-		err = io.EOF
-	}
-	return 0, err
 }
 
 // preroll is how many frames of sound a seek decodes before the one asked
@@ -1358,12 +1419,14 @@ func (s *mp3Stream) SetPosition(frame int64) error {
 		}
 	}
 	dr := &downloadReader{d: s.dl, pos: off}
-	dec, err := gomp3.NewDecoder(bufio.NewReaderSize(dr, 64<<10))
+	br := bufio.NewReaderSize(dr, 64<<10)
+	dec, err := gomp3.NewDecoder(br)
 	if err != nil {
 		return err
 	}
 	dr.rebuffer = s.dl.parent == nil
-	s.dec, s.pos = dec, frame
+	s.dr, s.br, s.dec, s.pos = dr, br, dec, frame
+	s.resyncs = 0
 	// Drop what comes before frame: the preroll, or near the start, all
 	// of it from there.
 	s.skip = int(min(frame, preroll)) * 4

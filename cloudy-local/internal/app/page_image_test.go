@@ -73,11 +73,19 @@ func TestPageImageShowsBehindPages(t *testing.T) {
 	}
 }
 
+// Choosing 100% used to snap the picture back to 90%.
+func TestPageImageShowFull(t *testing.T) {
+	s := settings{PageImageShow: 1.0}
+	if got := s.pageImageShowOf(); got != 1.0 {
+		t.Errorf("pageImageShowOf() = %v, want 1.0", got)
+	}
+}
+
 // A blurred picture keeps its shape, small; a sharp one is no larger than
 // pageImageLong across.
 func TestPageImageSizes(t *testing.T) {
 	wide := image.NewRGBA(image.Rect(0, 0, 4000, 2000))
-	if b := blurPageImage(wide).Bounds(); b.Dx() != 160 || b.Dy() != 80 {
+	if b := blurPageImage(wide).Bounds(); b.Dx() != blurPageImageLong || b.Dy() != blurPageImageLong/2 {
 		t.Errorf("blurred: %v", b)
 	}
 	if b := fitImage(wide, pageImageLong).Bounds(); b.Dx() != pageImageLong || b.Dy() != pageImageLong/2 {
@@ -220,7 +228,7 @@ func TestPageImageFrames(t *testing.T) {
 			pic, blur bool
 			show      float64
 			sideGlass bool
-		}{{"none", false, false, 0, true}, {"sharp", true, false, 0, true}, {"sharp-70", true, false, 0.7, true}, {"blur", true, true, 0, true}} {
+		}{{"none", false, false, 0, true}, {"sharp", true, false, 0, true}, {"sharp-70", true, false, 0.7, true}, {"sharp-100", true, false, 1, true}, {"blur", true, true, 0, true}} {
 			a := playerBarLayoutApp()
 			a.route = route{page: pageHome}
 			if c.pic {

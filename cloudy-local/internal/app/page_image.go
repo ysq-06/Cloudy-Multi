@@ -18,16 +18,16 @@ import (
 // pageImageName is the copy's name in the app's data, its extension kept.
 const pageImageName = "page-background"
 
-// pageImageLong is the most pixels across the picture keeps, sharp: a
-// window as large as a 4K screen at 150 %, no more held on the GPU.
-const pageImageLong = 2560
+// Limit the longer side of sharp pictures to 4K and use a smaller copy for blur.
+const pageImageLong = 3840
+const blurPageImageLong = 480
 
 // pageImageShow is how much of the picture shows through its veil by
 // default, and the least and most the listener can choose.
 const (
 	pageImageShowDefault = 0.3
 	pageImageShowMin     = 0.1
-	pageImageShowMax     = 0.9
+	pageImageShowMax     = 1.0
 )
 
 // pageImageRetry is how long a load of the picture may take before it is
@@ -139,10 +139,9 @@ func fitImage(img image.Image, long int) image.Image {
 	return out
 }
 
-// blurPageImage is img shrunk to 160 across its longer side and blurred,
-// its shape kept: drawn large, it is a soft field of its colors.
+// blurPageImage softens a smaller copy while keeping the picture's shape.
 func blurPageImage(img image.Image) *image.RGBA {
-	small := fitImage(img, 160)
+	small := fitImage(img, blurPageImageLong)
 	b := small.Bounds()
 	w, h := b.Dx(), b.Dy()
 	px := make([][3]float64, w*h)
@@ -153,7 +152,7 @@ func blurPageImage(img image.Image) *image.RGBA {
 		}
 	}
 	tmp := make([][3]float64, w*h)
-	for range 3 {
+	for range 2 {
 		boxBlurRect(px, tmp, w, h, 4)
 	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -218,9 +217,10 @@ func (a *app) imagePageBackdrop(page ui.Element) {
 		p.Clip(r, 0, func() {
 			p.ImageRegion(bmp, ui.Rect{}, coverRect(r, w, h), ui.ImageOptions{Tint: white.Alpha(show)})
 		})
-		// The bars over the top and the foot read on it as on the page.
-		p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: min(120, r.H/3)}, ui.LinearGradient{Angle: 180, From: bg.Alpha(0.35), To: bg.Alpha(0)}, 0)
+		// Thin the veil behind the bars as the picture shows past 70%.
+		veil := float32(1) - 0.75*float32(max(0, (float64(show)-0.7)/0.3))
+		p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: min(120, r.H/3)}, ui.LinearGradient{Angle: 180, From: bg.Alpha(0.35 * veil), To: bg.Alpha(0)}, 0)
 		foot := min(140, r.H/3)
-		p.FillGradient(ui.Rect{X: r.X, Y: r.Y + r.H - foot, W: r.W, H: foot}, ui.LinearGradient{Angle: 180, From: bg.Alpha(0), To: bg.Alpha(0.4)}, 0)
+		p.FillGradient(ui.Rect{X: r.X, Y: r.Y + r.H - foot, W: r.W, H: foot}, ui.LinearGradient{Angle: 180, From: bg.Alpha(0), To: bg.Alpha(0.4 * veil)}, 0)
 	})
 }

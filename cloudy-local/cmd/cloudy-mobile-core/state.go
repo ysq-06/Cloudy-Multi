@@ -24,8 +24,10 @@ type mobileSettings struct {
 	QQQuality           string   `json:"qqQuality"`
 	SearchSource        string   `json:"searchSource"`
 	CrossSourceFallback bool     `json:"crossSourceFallback"`
-	DimVIPTracks        bool     `json:"dimVipTracks"`
-	LXSourceEnabled     bool     `json:"lxSourceEnabled"`
+	DimVIPTracks         bool     `json:"dimVipTracks"`
+	NeteaseSourceEnabled bool     `json:"neteaseSourceEnabled"`
+	QQSourceEnabled      bool     `json:"qqSourceEnabled"`
+	LXSourceEnabled      bool     `json:"lxSourceEnabled"`
 	LXManualHealthCheck bool     `json:"lxManualHealthCheck"`
 	LXQualityBestMatch  bool     `json:"lxQualityBestMatch"`
 	LXMirrorURL         string   `json:"lxMirrorUrl"`
@@ -180,6 +182,7 @@ func (s *coreState) load() error {
 	defaults := config{mobileSettings: mobileSettings{
 		Quality: "exhigh", QQQuality: "exhigh", SearchSource: multi.ModeAll,
 		CrossSourceFallback: true, DimVIPTracks: true,
+		NeteaseSourceEnabled: true, QQSourceEnabled: true,
 	}, Entries: []lx.Entry{}}
 	for _, path := range []string{s.path, s.path + ".bak"} {
 		raw, err := os.ReadFile(path)
@@ -195,6 +198,15 @@ func (s *coreState) load() error {
 		}
 		c.SourceOrder = lx.NormalizeSourceOrder(c.SourceOrder, c.Entries)
 		s.cfg = c
+		for _, e := range c.Entries {
+			if e.LastHealthOK != nil {
+				s.health[e.ID] = lxHealth{
+					Checked: true,
+					OK:      *e.LastHealthOK,
+					Label:   e.LastHealthLabel,
+				}
+			}
+		}
 		if path != s.path {
 			return writeFileAtomic(s.path, raw)
 		}
@@ -315,6 +327,9 @@ func (s *coreState) sourcePolicy() multi.SourcePolicy {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	c := s.cfg
+	neteaseSignedIn := s.profile != nil
+	qqSignedIn := s.qqSession.Cookie != "" && !s.qqSession.Expired(time.Now())
+	hasEnabledLX := false
 	p := multi.SourcePolicy{
 		Order: c.SourceOrder, LXSources: c.Entries, LXEnabled: c.LXSourceEnabled,
 		LXQualityBestMatch: c.LXQualityBestMatch, Unavailable: make(map[string]bool),
@@ -322,10 +337,16 @@ func (s *coreState) sourcePolicy() multi.SourcePolicy {
 	}
 	for _, e := range c.Entries {
 		h := s.health[e.ID]
-		p.Unavailable[e.ID] = h.Checked && !h.OK
+		unavail := h.Checked && !h.OK
+		p.Unavailable[e.ID] = unavail
 		p.ResolvedURLs[e.ID] = h.ResolvedURL
 		p.SupportedPlatforms[e.ID] = e.Platforms
+		if c.LXSourceEnabled && e.Enabled && !unavail {
+			hasEnabledLX = true
+		}
 	}
+	p.Unavailable[lx.SourceNetease] = !c.NeteaseSourceEnabled || (!neteaseSignedIn && hasEnabledLX)
+	p.Unavailable[lx.SourceQQ] = !c.QQSourceEnabled || (!qqSignedIn && hasEnabledLX)
 	return p
 }
 
@@ -414,12 +435,19 @@ func (s *coreState) checkHealth(ctx context.Context, id string, auto bool) error
 			h = lxHealth{Checked: true, OK: r.OK, Label: label, ResolvedURL: r.ResolvedURL}
 			s.bridge.ResetLXCircuit(e.ID)
 			ps := lx.NormalizePlatforms(r.Platforms)
-			if r.OK && len(ps) > 0 && !slices.Equal(next.Entries[j].Platforms, ps) {
+			okVal := r.OK
+			healthChanged := next.Entries[j].LastHealthOK == nil || *next.Entries[j].LastHealthOK != okVal || next.Entries[j].LastHealthLabel != label
+			platChanged := r.OK && len(ps) > 0 && !slices.Equal(next.Entries[j].Platforms, ps)
+			if healthChanged || platChanged {
 				if !changed {
 					next.Entries = slices.Clone(next.Entries)
 					changed = true
 				}
-				next.Entries[j].Platforms = ps
+				next.Entries[j].LastHealthOK = &okVal
+				next.Entries[j].LastHealthLabel = label
+				if platChanged {
+					next.Entries[j].Platforms = ps
+				}
 			}
 		}
 		s.health[e.ID] = h
