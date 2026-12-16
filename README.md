@@ -12,7 +12,7 @@
 | `cloudy-android/` | Android PE（Kotlin / Compose），通过 `libcloudycore.so` 复用 Go 核心 |
 | `mygo-local/` | 本地 MyGo UI 框架副本（MIT），`cloudy-local/go.mod` 以 `replace => ../mygo-local` 引用 |
 | `changelogs/` | 按版本拆分的更新日志（SDD 规格记录） |
-| `docs/` | 历史交接文档 |
+| `docs/` | 使用文档与历史交接文档（新手请先看 [PC 版使用说明书](docs/PC-USER-GUIDE.md)） |
 | `scripts/` | 统一的构建脚本（PC 安装版 / Android 核心库 / 测试） |
 
 ## 快速开始
