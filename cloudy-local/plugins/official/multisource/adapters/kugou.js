@@ -105,14 +105,28 @@ function mapSong(item) {
   };
 }
 
+function readKugouCookie() {
+  try {
+    return (cloudy.secrets && cloudy.secrets.get('kugou_cookie')) || '';
+  } catch (e) {
+    return '';
+  }
+}
+
 function buildQualityCandidates(track, requested) {
   var ex = (track && track.extra) || {};
+  var resHash = ex.resHash || '';
   var sqHash = ex.sqHash || ex.resHash || '';
   var hqHash = ex.hqHash || '';
   var stdHash = ex.hash || track.id || '';
 
   var list = [];
-  if (requested === 'lossless') {
+  if (requested === 'hires') {
+    if (resHash) list.push({ hash: resHash, qParam: 'flac', tier: 'hires', format: 'flac' });
+    if (sqHash) list.push({ hash: sqHash, qParam: 'flac', tier: 'lossless', format: 'flac' });
+    if (hqHash) list.push({ hash: hqHash, qParam: '320', tier: 'high', format: 'mp3' });
+    if (stdHash) list.push({ hash: stdHash, qParam: '128', tier: 'standard', format: 'mp3' });
+  } else if (requested === 'lossless') {
     if (sqHash) list.push({ hash: sqHash, qParam: 'flac', tier: 'lossless', format: 'flac' });
     if (hqHash) list.push({ hash: hqHash, qParam: '320', tier: 'high', format: 'mp3' });
     if (stdHash) list.push({ hash: stdHash, qParam: '128', tier: 'standard', format: 'mp3' });
@@ -133,14 +147,16 @@ exports.createAdapter = function (config) {
   var lyricsBase = (config && config.kugouLyricsBase) || LYRICS_ORIGIN;
 
   return {
-    search: async function (query, kind, limit) {
+    search: async function (query, kind, limit, offset) {
       if (kind !== 'song') return [];
+      var pageSize = Math.min(Math.max(Number(limit) || 20, 1), 30);
+      var pageNum = Math.floor((Number(offset) || 0) / pageSize) + 1;
       var mid = ensureDeviceMid();
       var built = buildGatewayParams(
         {
           keyword: String(query || '').trim(),
-          page: '1',
-          pagesize: String(Math.min(Math.max(Number(limit) || 20, 1), 30)),
+          page: String(pageNum),
+          pagesize: String(pageSize),
           platform: 'AndroidFilter',
           iscorrection: '1',
           privilegefilter: '0',
@@ -150,41 +166,54 @@ exports.createAdapter = function (config) {
         mid,
         CLIENT_VER
       );
+      var headers = {
+        'User-Agent': UA,
+        'x-router': 'complexsearch.kugou.com',
+        dfid: '-',
+        mid: mid,
+        clienttime: built.clienttime,
+        'kg-rc': '1',
+        'kg-thash': '5d816a0',
+        'kg-rec': '1',
+        'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
+      };
+      var cookie = readKugouCookie();
+      if (cookie) headers.Cookie = cookie;
       var resp = await cloudy.http.request({
         url: gatewayBase + '/v2/search/song',
         method: 'GET',
         query: built.params,
-        headers: {
-          'User-Agent': UA,
-          'x-router': 'complexsearch.kugou.com',
-          dfid: '-',
-          mid: mid,
-          clienttime: built.clienttime,
-          'kg-rc': '1',
-          'kg-thash': '5d816a0',
-          'kg-rec': '1',
-          'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
-        },
+        headers: headers,
         timeoutMs: 8000,
       });
+      if (resp.status === 429) {
+        throw { code: 'RATE_LIMITED', message: '酷狗搜索请求过于频繁', retryAfterMs: 3000 };
+      }
       if (resp.status < 200 || resp.status >= 300) {
-        throw { code: 503, message: '酷狗搜索接口异常 (' + resp.status + ')' };
+        throw { code: 'UPSTREAM_ERROR', message: '酷狗搜索接口异常 (' + resp.status + ')' };
       }
       var parsed = JSON.parse(resp.body || '{}');
       var rows = (parsed && parsed.data && parsed.data.lists) || [];
+      var total = Number((parsed && parsed.data && parsed.data.total) || rows.length);
       var out = [];
       for (var i = 0; i < rows.length; i++) {
         var mapped = mapSong(rows[i]);
         if (mapped) out.push(mapped);
       }
-      return out;
+      return {
+        items: out,
+        total: total,
+        hasMore: (pageNum - 1) * pageSize + rows.length < total,
+      };
     },
 
     getStream: async function (track, quality) {
+      var effectiveQuality = quality || (config && config.preferredQuality) || 'lossless';
       var mid = ensureDeviceMid();
       var ex = (track && track.extra) || {};
-      var cands = buildQualityCandidates(track, quality);
+      var cands = buildQualityCandidates(track, effectiveQuality);
       var lastErr = '';
+      var cookie = readKugouCookie();
 
       for (var i = 0; i < cands.length; i++) {
         var c = cands[i];
@@ -212,17 +241,19 @@ exports.createAdapter = function (config) {
           mid,
           STREAM_CLIENT_VER
         );
+        var headers = {
+          'User-Agent': UA,
+          'x-router': 'trackercdn.kugou.com',
+          dfid: '-',
+          mid: mid,
+          clienttime: built.clienttime,
+        };
+        if (cookie) headers.Cookie = cookie;
         var resp = await cloudy.http.request({
           url: gatewayBase + '/v5/url',
           method: 'GET',
           query: built.params,
-          headers: {
-            'User-Agent': UA,
-            'x-router': 'trackercdn.kugou.com',
-            dfid: '-',
-            mid: mid,
-            clienttime: built.clienttime,
-          },
+          headers: headers,
           timeoutMs: 8000,
         });
         if (resp.status < 200 || resp.status >= 300) {
@@ -233,17 +264,20 @@ exports.createAdapter = function (config) {
         var urls = Array.isArray(data && data.url) ? data.url : [];
         if (urls.length > 0 && urls[0]) {
           var ext = String(data.extName || c.format || 'mp3').toLowerCase();
+          var qOut = c.tier;
+          if (ext === 'flac' && qOut !== 'hires') qOut = 'lossless';
           return {
             url: String(urls[0]),
             format: ext,
-            quality: ext === 'flac' ? 'lossless' : c.tier,
+            quality: qOut,
+            size: Number(data.fileSize || 0),
           };
         }
         if (data && data.status === 0 && data.priv_status !== undefined) {
           lastErr = '需要酷狗付费或版权受限';
         }
       }
-      throw { code: 403, message: lastErr || '酷狗音乐暂无该歌曲可用播放源' };
+      throw { code: 'COPYRIGHT_RESTRICTED', message: lastErr || '酷狗音乐暂无该歌曲可用播放源' };
     },
 
     getLyrics: async function (track) {

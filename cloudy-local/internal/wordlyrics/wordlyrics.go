@@ -55,6 +55,44 @@ func NormalizePriority(p string) Priority {
 // also enrich s with discovered peer IDs when available.
 type CrossSourceFunc func(ctx context.Context, s *Song) ([]lyrics.Line, string)
 
+// ExternalLyricFunc resolves lyrics for s from an external plugin lyric provider.
+type ExternalLyricFunc func(ctx context.Context, s Song) ([]lyrics.Line, string, error)
+
+var (
+	extMu        sync.RWMutex
+	extProviders = make(map[string]ExternalLyricFunc)
+)
+
+// RegisterExternalProvider mounts an external (plugin) lyric provider by id.
+func RegisterExternalProvider(id string, fn ExternalLyricFunc) {
+	if id == "" || fn == nil {
+		return
+	}
+	extMu.Lock()
+	extProviders[id] = fn
+	extMu.Unlock()
+}
+
+// UnregisterExternalProvider removes a previously mounted external lyric provider.
+func UnregisterExternalProvider(id string) {
+	if id == "" {
+		return
+	}
+	extMu.Lock()
+	delete(extProviders, id)
+	extMu.Unlock()
+}
+
+func externalProvidersSnapshot() []ExternalLyricFunc {
+	extMu.RLock()
+	out := make([]ExternalLyricFunc, 0, len(extProviders))
+	for _, fn := range extProviders {
+		out = append(out, fn)
+	}
+	extMu.RUnlock()
+	return out
+}
+
 // Options controls multi-source lyric fetching, fusion, and ranking.
 type Options struct {
 	Priority      Priority
@@ -218,6 +256,22 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 			defer wg.Done()
 			if lines, err := lrclib(ctx, s); err == nil && len(lines) > 0 {
 				add(lines, "LRCLIB", 5)
+			}
+		}()
+	}
+
+	for _, extFn := range externalProvidersSnapshot() {
+		extFn := extFn
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			extCtx, extCancel := context.WithTimeout(ctx, 4*time.Second)
+			defer extCancel()
+			if lines, srcName, err := extFn(extCtx, s); err == nil && len(lines) > 0 {
+				if srcName == "" {
+					srcName = "扩展歌词源"
+				}
+				add(lines, srcName, 9)
 			}
 		}()
 	}

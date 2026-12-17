@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -31,26 +32,39 @@ var pluginHTTPTransport = netproxy.RegisterTransport(&http.Transport{
 	IdleConnTimeout:     90 * time.Second,
 })
 
+var pluginSafeHTTPTransport = netproxy.RegisterTransport(&http.Transport{
+	MaxIdleConns:        64,
+	MaxIdleConnsPerHost: 16,
+	IdleConnTimeout:     90 * time.Second,
+	DialContext:         safeDialContext,
+})
+
+type noRedirectCtxKey struct{}
+
 // HTTPRequest describes an outbound HTTP call requested by a plugin via `cloudy.http.request`.
 type HTTPRequest struct {
-	URL       string            `json:"url"`
-	Method    string            `json:"method"`
-	Query     map[string]string `json:"query"`
-	Headers   map[string]string `json:"headers"`
-	Body      string            `json:"body"`
-	TimeoutMs int               `json:"timeoutMs"`
+	URL             string            `json:"url"`
+	Method          string            `json:"method"`
+	Query           map[string]string `json:"query"`
+	Headers         map[string]string `json:"headers"`
+	Body            string            `json:"body"`
+	TimeoutMs       int               `json:"timeoutMs"`
+	FollowRedirects *bool             `json:"followRedirects,omitempty"`
+	ResponseType    string            `json:"responseType,omitempty"` // "text" (default) | "base64"
 }
 
 // HTTPResponse is returned to the plugin after a controlled HTTP request finishes.
 type HTTPResponse struct {
-	Status  int               `json:"status"`
-	Headers map[string]string `json:"headers"`
-	Body    string            `json:"body"`
-	URL     string            `json:"url"`
+	Status     int                 `json:"status"`
+	Headers    map[string]string   `json:"headers"`
+	RawHeaders map[string][]string `json:"rawHeaders,omitempty"`
+	Cookies    []string            `json:"cookies,omitempty"`
+	Body       string              `json:"body"`
+	URL        string              `json:"url"`
 }
 
 // ControlledHTTP performs outbound HTTP requests on behalf of a single plugin,
-// enforcing declared permissions, host globs, redirect validation, SSRF guards,
+// enforcing declared permissions, host globs, redirect validation, DNS-rebinding SSRF guards,
 // and bounded timeouts/body sizes.
 type ControlledHTTP struct {
 	allowed       bool
@@ -66,9 +80,16 @@ func NewControlledHTTP(m Manifest, allowLoopback bool) *ControlledHTTP {
 		allowedHosts:  append([]string(nil), m.AllowedHosts...),
 		allowLoopback: allowLoopback,
 	}
+	tr := pluginSafeHTTPTransport
+	if allowLoopback {
+		tr = pluginHTTPTransport
+	}
 	c.client = &http.Client{
-		Transport: pluginHTTPTransport,
+		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if noRedir, _ := req.Context().Value(noRedirectCtxKey{}).(bool); noRedir {
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
 			}
@@ -118,6 +139,9 @@ func (c *ControlledHTTP) Do(ctx context.Context, req HTTPRequest) (*HTTPResponse
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if req.FollowRedirects != nil && !*req.FollowRedirects {
+		reqCtx = context.WithValue(reqCtx, noRedirectCtxKey{}, true)
+	}
 
 	var bodyReader io.Reader
 	if req.Body != "" {
@@ -153,16 +177,30 @@ func (c *ControlledHTTP) Do(ctx context.Context, req HTTPRequest) (*HTTPResponse
 	}
 
 	hdrs := make(map[string]string, len(resp.Header))
+	rawHdrs := make(map[string][]string, len(resp.Header))
 	for k, vals := range resp.Header {
 		if len(vals) > 0 {
-			hdrs[strings.ToLower(k)] = vals[0]
+			lk := strings.ToLower(k)
+			hdrs[lk] = vals[0]
+			rawHdrs[lk] = append([]string(nil), vals...)
 		}
 	}
+	cookies := append([]string(nil), resp.Header.Values("Set-Cookie")...)
+	bodyStr := string(limited)
+	if strings.EqualFold(strings.TrimSpace(req.ResponseType), "base64") {
+		bodyStr = base64.StdEncoding.EncodeToString(limited)
+	}
+	finalURL := req.URL
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
 	return &HTTPResponse{
-		Status:  resp.StatusCode,
-		Headers: hdrs,
-		Body:    string(limited),
-		URL:     resp.Request.URL.String(),
+		Status:     resp.StatusCode,
+		Headers:    hdrs,
+		RawHeaders: rawHdrs,
+		Cookies:    cookies,
+		Body:       bodyStr,
+		URL:        finalURL,
 	}, nil
 }
 
@@ -192,6 +230,13 @@ func (c *ControlledHTTP) validateTargetURL(u *url.URL) error {
 	return fmt.Errorf("%w: host %q is not permitted", ErrHostNotAllowed, host)
 }
 
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
 func isPrivateOrLoopbackHost(host string) bool {
 	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return true
@@ -200,7 +245,36 @@ func isPrivateOrLoopbackHost(host string) bool {
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	return isBlockedIP(ip)
+}
+
+func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if isPrivateOrLoopbackHost(strings.ToLower(strings.TrimSuffix(host, "."))) {
+		return nil, fmt.Errorf("%w: private or loopback host %q blocked", ErrHostNotAllowed, host)
+	}
+	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	if ip := net.ParseIP(host); ip != nil {
+		return dialer.DialContext(ctx, network, addr)
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var allowed []net.IP
+	for _, entry := range ips {
+		if isBlockedIP(entry.IP) {
+			return nil, fmt.Errorf("%w: resolved private/loopback IP %s for %q blocked", ErrHostNotAllowed, entry.IP.String(), host)
+		}
+		allowed = append(allowed, entry.IP)
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("%w: no public IP resolved for %q", ErrHostNotAllowed, host)
+	}
+	return dialer.DialContext(ctx, network, net.JoinHostPort(allowed[0].String(), port))
 }
 
 func matchHostGlob(pattern, host string) bool {

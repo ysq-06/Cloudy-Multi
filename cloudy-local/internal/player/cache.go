@@ -208,8 +208,9 @@ func (c *Cache) part(st *netease.Stream) *os.File {
 	c.mu.Lock()
 	limit, dir := c.limit, c.dir
 	c.mu.Unlock()
-	// A song of more than a quarter of it would push out too many.
-	if limit <= 0 || st.Size > limit/4 {
+	// A song of more than a quarter of it would push out too many, and trial/preview
+	// snippets must never be persisted as complete cached tracks.
+	if limit <= 0 || st.IsPreview || st.Size > limit/4 {
 		return nil
 	}
 	if os.MkdirAll(dir, 0o700) != nil {

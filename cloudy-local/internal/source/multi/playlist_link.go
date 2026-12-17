@@ -163,12 +163,86 @@ func resolveRedirectURL(ctx context.Context, raw string) (string, error) {
 	return raw, nil
 }
 
-// ResolvePlaylistLink parses a shared NetEase or QQ Music playlist URL and
+// ResolvedURLImport is returned by plugin URL importers when they match an input link.
+type ResolvedURLImport struct {
+	Source      string
+	SourceLabel string
+	PlaylistID  string
+	Name        string
+	CoverURL    string
+	Tracks      []music.Track
+}
+
+// URLImporterFunc resolves a user-pasted URL/share text into importable tracks,
+// returning (nil, false, nil) when the input does not belong to this importer.
+type URLImporterFunc func(ctx context.Context, rawInput string) (*ResolvedURLImport, bool, error)
+
+// RegisterURLImporter mounts a plugin playlist/track link importer under id.
+func (b *Bridge) RegisterURLImporter(id string, fn URLImporterFunc) {
+	if b == nil || id == "" || fn == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.urlImporters == nil {
+		b.urlImporters = make(map[string]URLImporterFunc)
+	}
+	b.urlImporters[id] = fn
+	b.mu.Unlock()
+}
+
+// UnregisterURLImporter removes a previously registered URL importer.
+func (b *Bridge) UnregisterURLImporter(id string) {
+	if b == nil || id == "" {
+		return
+	}
+	b.mu.Lock()
+	delete(b.urlImporters, id)
+	b.mu.Unlock()
+}
+
+func (b *Bridge) urlImportersSnapshot() []URLImporterFunc {
+	b.mu.RLock()
+	out := make([]URLImporterFunc, 0, len(b.urlImporters))
+	for _, fn := range b.urlImporters {
+		out = append(out, fn)
+	}
+	b.mu.RUnlock()
+	return out
+}
+
+// ResolvePlaylistLink parses a shared NetEase, QQ Music, or plugin-supported URL and
 // fetches its tracks without writing them to disk, so the user can review and
 // fine-tune the track list before importing.
 func (b *Bridge) ResolvePlaylistLink(ctx context.Context, rawInput string) (*ResolvedPlaylistImport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	parsed, err := ParsePlaylistLink(ctx, rawInput)
 	if err != nil {
+		for _, fn := range b.urlImportersSnapshot() {
+			impRes, matched, impErr := fn(ctx, rawInput)
+			if !matched {
+				continue
+			}
+			if impErr != nil {
+				return nil, impErr
+			}
+			if impRes == nil || len(impRes.Tracks) == 0 {
+				return nil, errors.New("该链接未识别到可导入的歌曲")
+			}
+			converted := make([]ncm.Track, 0, len(impRes.Tracks))
+			for _, tr := range impRes.Tracks {
+				converted = append(converted, b.convert(tr))
+			}
+			return &ResolvedPlaylistImport{
+				Source:      impRes.Source,
+				SourceLabel: impRes.SourceLabel,
+				PlaylistID:  impRes.PlaylistID,
+				Name:        strings.TrimSpace(impRes.Name),
+				CoverURL:    impRes.CoverURL,
+				Tracks:      converted,
+			}, nil
+		}
 		return nil, err
 	}
 	switch parsed.Source {

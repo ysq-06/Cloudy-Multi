@@ -35,24 +35,57 @@ func (p *PluginMusicProvider) Name() music.Source { return music.Source(p.desc.I
 func (p *PluginMusicProvider) Descriptor() SourceContribution { return p.desc }
 
 func (p *PluginMusicProvider) Search(ctx context.Context, query string, kind music.Kind, limit int) ([]music.Track, error) {
+	res, err := p.SearchPaged(ctx, query, kind, limit, 0)
+	if err != nil {
+		return nil, err
+	}
+	return res.Items, nil
+}
+
+func (p *PluginMusicProvider) SearchPaged(ctx context.Context, query string, kind music.Kind, limit, offset int) (music.SearchPageResult, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	val, err := p.rt.CallObjectMethod(ctx, p.adapter, "search", query, kindString(kind), limit)
+	if offset < 0 {
+		offset = 0
+	}
+	val, err := p.rt.CallObjectMethod(ctx, p.adapter, "search", query, kindString(kind), limit, offset)
 	if err != nil {
-		return nil, err
+		return music.SearchPageResult{}, err
 	}
 	if val == nil {
-		return nil, nil
+		return music.SearchPageResult{}, nil
 	}
-	var items []jsTrack
 	raw, err := json.Marshal(val)
 	if err != nil {
-		return nil, err
+		return music.SearchPageResult{}, err
 	}
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, err
+
+	var items []jsTrack
+	var total int
+	var hasMore bool
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "{") {
+		var page jsSearchPage
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return music.SearchPageResult{}, err
+		}
+		items = page.Items
+		total = page.Total
+		hasMore = page.HasMore
+	} else {
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return music.SearchPageResult{}, err
+		}
 	}
+	return music.SearchPageResult{
+		Items:   convertJSTracks(p.Name(), items),
+		Total:   total,
+		HasMore: hasMore,
+	}, nil
+}
+
+func convertJSTracks(src music.Source, items []jsTrack) []music.Track {
 	out := make([]music.Track, 0, len(items))
 	for _, it := range items {
 		id := strings.TrimSpace(it.ID)
@@ -61,7 +94,7 @@ func (p *PluginMusicProvider) Search(ctx context.Context, query string, kind mus
 			continue
 		}
 		out = append(out, music.Track{
-			Source:   p.Name(),
+			Source:   src,
 			ID:       id,
 			Name:     name,
 			Artists:  it.Artists,
@@ -71,7 +104,7 @@ func (p *PluginMusicProvider) Search(ctx context.Context, query string, kind mus
 			Extra:    it.Extra,
 		})
 	}
-	return out, nil
+	return out
 }
 
 func (p *PluginMusicProvider) Stream(ctx context.Context, t music.Track, q music.Quality) (*music.Stream, error) {
@@ -108,11 +141,19 @@ func (p *PluginMusicProvider) Stream(ctx context.Context, t music.Track, q music
 	if format == "" {
 		format = "mp3"
 	}
+	var expires time.Time
+	if js.ExpiresAt > 0 {
+		expires = time.UnixMilli(js.ExpiresAt)
+	}
 	return &music.Stream{
-		URL:     streamURL,
-		Format:  format,
-		Quality: parseQualityString(js.Quality, q),
-		Headers: js.Headers,
+		URL:       streamURL,
+		Format:    format,
+		Quality:   parseQualityString(js.Quality, q),
+		Bitrate:   js.Bitrate,
+		Size:      js.Size,
+		Expires:   expires,
+		IsPreview: js.IsPreview,
+		Headers:   js.Headers,
 	}, nil
 }
 
@@ -136,11 +177,15 @@ func (p *PluginMusicProvider) Lyrics(ctx context.Context, t music.Track) (*music
 	if val == nil {
 		return &music.Lyrics{}, nil
 	}
-	var js jsLyrics
 	raw, err := json.Marshal(val)
 	if err != nil {
 		return nil, err
 	}
+	return parseJSLyricsPayload(raw)
+}
+
+func parseJSLyricsPayload(raw []byte) (*music.Lyrics, error) {
+	var js jsLyrics
 	if err := json.Unmarshal(raw, &js); err != nil {
 		return nil, err
 	}
@@ -158,10 +203,23 @@ func (p *PluginMusicProvider) Lyrics(ctx context.Context, t music.Track) (*music
 	if len(js.Lines) > 0 {
 		out := &music.Lyrics{Lines: make([]music.LyricLine, 0, len(js.Lines))}
 		for _, ln := range js.Lines {
+			var words []music.LyricWord
+			if len(ln.Words) > 0 {
+				words = make([]music.LyricWord, 0, len(ln.Words))
+				for _, w := range ln.Words {
+					words = append(words, music.LyricWord{
+						At:       time.Duration(w.AtMs) * time.Millisecond,
+						Duration: time.Duration(w.DurationMs) * time.Millisecond,
+						Text:     w.Text,
+					})
+				}
+			}
 			out.Lines = append(out.Lines, music.LyricLine{
 				At:    time.Duration(ln.AtMs) * time.Millisecond,
 				Text:  ln.Text,
 				Trans: ln.Trans,
+				Roma:  ln.Roma,
+				Words: words,
 			})
 		}
 		return out, nil
@@ -250,6 +308,46 @@ func (p *PluginMusicProvider) PlaylistTracks(ctx context.Context, pl music.Playl
 	return out, nil
 }
 
+// Charts implements optional music.ChartSource for plugin adapters exposing `getCharts()`.
+func (p *PluginMusicProvider) Charts(ctx context.Context) ([]music.Playlist, error) {
+	val, err := p.rt.CallObjectMethod(ctx, p.adapter, "getCharts")
+	if err != nil {
+		return nil, err
+	}
+	if val == nil {
+		return nil, nil
+	}
+	var items []jsPlaylist
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	out := make([]music.Playlist, 0, len(items))
+	for _, it := range items {
+		if it.ID == "" {
+			continue
+		}
+		out = append(out, music.Playlist{
+			Source: p.Name(),
+			ID:     it.ID,
+			Name:   it.Name,
+			Cover:  it.Cover,
+			Count:  it.Count,
+			Owner:  it.Owner,
+		})
+	}
+	return out, nil
+}
+
+type jsSearchPage struct {
+	Items   []jsTrack `json:"items"`
+	Total   int       `json:"total"`
+	HasMore bool      `json:"hasMore"`
+}
+
 type jsTrack struct {
 	ID         string            `json:"id"`
 	Name       string            `json:"name"`
@@ -261,10 +359,20 @@ type jsTrack struct {
 }
 
 type jsStream struct {
-	URL     string            `json:"url"`
-	Format  string            `json:"format"`
-	Quality string            `json:"quality"`
-	Headers map[string]string `json:"headers"`
+	URL       string            `json:"url"`
+	Format    string            `json:"format"`
+	Quality   string            `json:"quality"`
+	Bitrate   int               `json:"bitrate"`
+	Size      int64             `json:"size"`
+	ExpiresAt int64             `json:"expiresAt"`
+	IsPreview bool              `json:"isPreview"`
+	Headers   map[string]string `json:"headers"`
+}
+
+type jsLyricWord struct {
+	AtMs       int64  `json:"atMs"`
+	DurationMs int64  `json:"durationMs"`
+	Text       string `json:"text"`
 }
 
 type jsLyrics struct {
@@ -272,9 +380,11 @@ type jsLyrics struct {
 	Trans string `json:"trans"`
 	KRC   string `json:"krc"`
 	Lines []struct {
-		AtMs  int64  `json:"atMs"`
-		Text  string `json:"text"`
-		Trans string `json:"trans"`
+		AtMs  int64         `json:"atMs"`
+		Text  string        `json:"text"`
+		Trans string        `json:"trans"`
+		Roma  string        `json:"roma"`
+		Words []jsLyricWord `json:"words"`
 	} `json:"lines"`
 }
 
@@ -291,12 +401,17 @@ func fromInternalLyrics(lines []lyrics.Line) *music.Lyrics {
 	for _, ln := range lines {
 		words := make([]music.LyricWord, 0, len(ln.Words))
 		for _, w := range ln.Words {
-			words = append(words, music.LyricWord{At: w.Start, Text: w.Text})
+			var dur time.Duration
+			if w.End > w.Start {
+				dur = w.End - w.Start
+			}
+			words = append(words, music.LyricWord{At: w.Start, Duration: dur, Text: w.Text})
 		}
 		out.Lines = append(out.Lines, music.LyricLine{
 			At:    ln.At,
 			Text:  ln.Text,
 			Trans: ln.Translation,
+			Roma:  ln.Roman,
 			Words: words,
 		})
 	}
@@ -322,6 +437,8 @@ func qualityString(q music.Quality) string {
 		return "high"
 	case music.QualityLossless:
 		return "lossless"
+	case music.QualityHiRes:
+		return "hires"
 	default:
 		return "standard"
 	}
@@ -333,8 +450,10 @@ func parseQualityString(raw string, fallback music.Quality) music.Quality {
 		return music.QualityStandard
 	case "high", "exhigh", "320":
 		return music.QualityHigh
-	case "lossless", "flac", "hires", "sq", "master":
+	case "lossless", "flac", "sq":
 		return music.QualityLossless
+	case "hires", "hi-res", "master", "jymaster":
+		return music.QualityHiRes
 	default:
 		return fallback
 	}

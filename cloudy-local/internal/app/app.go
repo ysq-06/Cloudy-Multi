@@ -440,6 +440,7 @@ type app struct {
 	lyricDownload lyricDownloadState
 	progressAt    progressShown // what the taskbar button last showed of the song
 	plugins       *plugin.Manager
+	pluginUI      pluginUIState
 }
 
 // post runs fn on the main thread and redraws both windows. Without a

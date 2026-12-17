@@ -107,8 +107,16 @@ function mapTrack(wire) {
   };
 }
 
+function readBodianCookie() {
+  try {
+    return (cloudy.secrets && cloudy.secrets.get('bodian_cookie')) || '';
+  } catch (e) {
+    return '';
+  }
+}
+
 function qualityCascade(requested) {
-  if (requested === 'lossless') {
+  if (requested === 'lossless' || requested === 'hires') {
     return [
       { quality: 'lossless', format: 'flac', br: '2000' },
       { quality: 'high', format: 'mp3', br: '320' },
@@ -135,55 +143,69 @@ exports.createAdapter = function (config) {
       params.timestamp = String(Date.now());
       params.sign = signQuery(path, params, false);
     }
+    var headers = bodianHeaders(devid, options && options.native);
+    var cookie = readBodianCookie();
+    if (cookie) headers.Cookie = cookie;
     var resp = await cloudy.http.request({
       url: apiOrigin + String(path || '').replace(/^\/+/, ''),
       method: 'GET',
       query: params,
-      headers: bodianHeaders(devid, options && options.native),
+      headers: headers,
       timeoutMs: 9000,
     });
+    if (resp.status === 429) {
+      throw { code: 'RATE_LIMITED', message: '波点音乐接口限流', retryAfterMs: 3000 };
+    }
     if (resp.status < 200 || resp.status >= 300) {
-      throw { code: 503, message: '波点音乐接口异常 (' + resp.status + ')' };
+      throw { code: 'UPSTREAM_ERROR', message: '波点音乐接口异常 (' + resp.status + ')' };
     }
     var envelope = JSON.parse(resp.body || '{}');
     var code = Number(envelope && envelope.code);
     if (code !== 200) {
       if (code === -101 || code === 11012) {
-        throw { code: 401, message: '波点音乐登录状态已失效' };
+        throw { code: 'AUTH_REQUIRED', message: '波点音乐登录状态已失效' };
       }
       if (code === 20012 || code === 20018 || code === 20019) {
-        throw { code: 403, message: '波点音乐暂不提供该曲目完整版播放权限' };
+        throw { code: 'COPYRIGHT_RESTRICTED', message: '波点音乐暂不提供该曲目完整版播放权限' };
       }
-      throw { code: 502, message: '波点音乐返回错误 (' + code + ')' };
+      throw { code: 'UPSTREAM_ERROR', message: '波点音乐返回错误 (' + code + ')' };
     }
     return (envelope && envelope.data) || {};
   }
 
   return {
-    search: async function (query, kind, limit) {
+    search: async function (query, kind, limit, offset) {
       if (kind !== 'song') return [];
+      var rn = Math.min(Math.max(Number(limit) || 20, 1), 30);
+      var pn = Math.floor((Number(offset) || 0) / rn);
       var data = await apiGet('search/music/list', {
         keyword: String(query || '').trim(),
-        pn: '0',
-        rn: String(Math.min(Math.max(Number(limit) || 20, 1), 30)),
+        pn: String(pn),
+        rn: String(rn),
         correct: '1',
       });
       var raw = Array.isArray(data && data.resultList) ? data.resultList : [];
+      var total = Number((data && data.total) || raw.length);
       var out = [];
       for (var i = 0; i < raw.length; i++) {
         var tr = mapTrack(raw[i]);
         if (tr) out.push(tr);
       }
-      return out;
+      return {
+        items: out,
+        total: total,
+        hasMore: (pn + 1) * rn < total && raw.length >= rn,
+      };
     },
 
     getStream: async function (track, quality) {
+      var effectiveQuality = quality || (config && config.preferredQuality) || 'lossless';
       var devid = ensureDeviceID();
       var songId = String((track && track.id) || '').trim();
       if (!/^\d+$/.test(songId)) {
-        throw { code: 404, message: '波点音乐曲目 ID 无效' };
+        throw { code: 'NOT_FOUND', message: '波点音乐曲目 ID 无效' };
       }
-      var cands = qualityCascade(quality);
+      var cands = qualityCascade(effectiveQuality);
       for (var i = 0; i < cands.length; i++) {
         var cand = cands[i];
         try {
@@ -201,6 +223,8 @@ exports.createAdapter = function (config) {
               url: audioUrl,
               format: fmt,
               quality: fmt === 'flac' ? 'lossless' : Number(data.bitrate) >= 320 ? 'high' : 'standard',
+              bitrate: Number(data.bitrate) || undefined,
+              isPreview: false,
             };
           }
         } catch (err) {
@@ -208,7 +232,7 @@ exports.createAdapter = function (config) {
         }
       }
 
-      // Audition trial fallback via signed checkRight.
+      // Audition trial fallback via signed checkRight (explicitly marked as preview).
       var check = await apiGet(
         'play/music/v2/checkRight',
         { musicId: songId, freeSign: '' },
@@ -217,12 +241,13 @@ exports.createAdapter = function (config) {
       var audition = (check && check.audition) || {};
       var trialUrl = normalizeUrl(audition.https || audition.url || audition.car_url_https || '');
       if (!trialUrl) {
-        throw { code: 403, message: '当前波点音乐曲目需要会员或无可用试听源' };
+        throw { code: 'COPYRIGHT_RESTRICTED', message: '当前波点音乐曲目需要会员或无可用试听源' };
       }
       return {
         url: trialUrl,
         format: 'mp3',
         quality: 'standard',
+        isPreview: true,
       };
     },
 

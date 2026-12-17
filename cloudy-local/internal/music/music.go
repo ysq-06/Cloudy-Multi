@@ -17,6 +17,7 @@ const (
 	QualityStandard Quality = iota // 128k 上下
 	QualityHigh                    // 320k
 	QualityLossless                // FLAC，源支持且账号有权限才有
+	QualityHiRes                   // Hi-Res / 超清母带（>= 24bit）
 )
 
 func (q Quality) String() string {
@@ -25,6 +26,8 @@ func (q Quality) String() string {
 		return "320k"
 	case QualityLossless:
 		return "无损"
+	case QualityHiRes:
+		return "Hi-Res"
 	default:
 		return "标准"
 	}
@@ -72,8 +75,12 @@ type Stream struct {
 	URL     string
 	Format  string // mp3 / flac / m4a
 	Quality Quality
+	Bitrate int
+	Size    int64
 	// Expires 为零值时表示不适用。
 	Expires time.Time
+	// IsPreview 标记该音频流仅为试听片段（不可长期缓存，跨源可用时应继续优选完整版）。
+	IsPreview bool
 	// Headers 为播放/下载请求附带的自定义 HTTP 请求头（如 B 站音频 CDN 所需的 Referer）。
 	Headers map[string]string
 }
@@ -87,13 +94,15 @@ type LyricLine struct {
 	At    time.Duration
 	Text  string
 	Trans string // 翻译，可能为空
+	Roma  string // 音译 / 罗马音，可能为空
 	// Words 是行内的逐字时间，没有就是整行。
 	Words []LyricWord
 }
 
 type LyricWord struct {
-	At   time.Duration
-	Text string
+	At       time.Duration
+	Duration time.Duration
+	Text     string
 }
 
 // Kind 是搜索的类型。
@@ -136,6 +145,19 @@ type Provider interface {
 
 	// PlaylistTracks 取一个歌单里的歌。
 	PlaylistTracks(ctx context.Context, p Playlist) ([]Track, error)
+}
+
+// SearchPageResult carries paginated search results returned by PagedSearchProvider.
+type SearchPageResult struct {
+	Items   []Track
+	Total   int
+	HasMore bool
+}
+
+// PagedSearchProvider is an optional interface for sources supporting offset-based
+// paginated search with total/hasMore metadata.
+type PagedSearchProvider interface {
+	SearchPaged(ctx context.Context, query string, kind Kind, limit, offset int) (SearchPageResult, error)
 }
 
 // PlaylistSource 是可选能力：能描述一个歌单并一次给出其中曲目。

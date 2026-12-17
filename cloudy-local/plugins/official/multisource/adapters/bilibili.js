@@ -17,9 +17,17 @@ var AUDIO_STREAMS = {
   30216: { option: '64', quality: 'standard', format: 'm4a' },
   30232: { option: '132', quality: 'standard', format: 'm4a' },
   30280: { option: '192', quality: 'high', format: 'm4a' },
-  30250: { option: 'dolby', quality: 'lossless', format: 'm4a' },
-  30251: { option: 'flac', quality: 'lossless', format: 'flac' },
+  30250: { option: 'dolby', quality: 'hires', format: 'm4a' },
+  30251: { option: 'flac', quality: 'hires', format: 'flac' },
 };
+
+function readBiliCookie() {
+  try {
+    return (cloudy.secrets && cloudy.secrets.get('bilibili_cookie')) || '';
+  } catch (e) {
+    return '';
+  }
+}
 
 function normalizeUrl(raw) {
   var u = String(raw || '').trim();
@@ -65,35 +73,53 @@ function formatLrcTimestamp(secFloat) {
 
 exports.createAdapter = function (config) {
   var apiOrigin = (config && config.bilibiliApiOrigin) || API_ORIGIN;
-  var wbiState = { key: '', at: 0 };
-  var viewCache = {};
-  var playurlCache = {};
+  var cacheKeyPrefix = 'bili:' + apiOrigin + ':';
+
+  function cacheGet(key) {
+    return cloudy.cache ? cloudy.cache.get(cacheKeyPrefix + key) : undefined;
+  }
+
+  function cacheSet(key, val, ttlMs) {
+    if (cloudy.cache) cloudy.cache.set(cacheKeyPrefix + key, val, ttlMs);
+  }
+
+  function requestHeaders() {
+    var h = { 'User-Agent': UA, Referer: REFERER };
+    var ck = readBiliCookie();
+    if (ck) h.Cookie = ck;
+    return h;
+  }
 
   async function ensureWbi() {
-    if (wbiState.key && Date.now() - wbiState.at < 10 * 60 * 1000) {
-      return wbiState.key;
+    var cached = cacheGet('wbi_key');
+    if (typeof cached === 'string' && cached.length >= 16) {
+      return cached;
     }
     var resp = await cloudy.http.request({
       url: apiOrigin + '/x/web-interface/nav',
       method: 'GET',
-      headers: { 'User-Agent': UA, Referer: REFERER },
+      headers: requestHeaders(),
       timeoutMs: 8000,
     });
+    if (resp.status === 412 || resp.status === 429) {
+      throw { code: 'RATE_LIMITED', message: 'B 站风控限流，请稍后再试', retryAfterMs: 3000 };
+    }
     if (resp.status !== 200) {
-      throw { code: 503, message: '无法获取 B 站 WBI 密钥 (' + resp.status + ')' };
+      throw { code: 'UPSTREAM_ERROR', message: '无法获取 B 站 WBI 密钥 (' + resp.status + ')' };
     }
     var json = JSON.parse(resp.body || '{}');
     var img = (json && json.data && json.data.wbi_img && json.data.wbi_img.img_url) || '';
     var sub = (json && json.data && json.data.wbi_img && json.data.wbi_img.sub_url) || '';
     if (!img || !sub) {
-      throw { code: 502, message: 'B 站 nav 接口未返回 WBI 图像信息' };
+      throw { code: 'UPSTREAM_ERROR', message: 'B 站 nav 接口未返回 WBI 图像信息' };
     }
     var base = function (u) {
       var seg = String(u).split('/').pop() || '';
       return seg.split('.')[0] || '';
     };
-    wbiState = { key: mixinKey(base(img) + base(sub)), at: Date.now() };
-    return wbiState.key;
+    var key = mixinKey(base(img) + base(sub));
+    cacheSet('wbi_key', key, 10 * 60 * 1000);
+    return key;
   }
 
   function signWbiParams(params, key) {
@@ -121,52 +147,51 @@ exports.createAdapter = function (config) {
     var resp = await cloudy.http.request({
       url: url,
       method: 'GET',
-      headers: { 'User-Agent': UA, Referer: REFERER },
+      headers: requestHeaders(),
       timeoutMs: 9000,
     });
     if (resp.status === 412 || resp.status === 429) {
-      throw { code: 429, message: 'B 站风控限流，请稍后再试' };
+      throw { code: 'RATE_LIMITED', message: 'B 站风控限流，请稍后再试', retryAfterMs: 3000 };
     }
     if (resp.status < 200 || resp.status >= 300) {
-      throw { code: 503, message: 'B 站接口不可用 (' + resp.status + ')' };
+      throw { code: 'UPSTREAM_ERROR', message: 'B 站接口不可用 (' + resp.status + ')' };
     }
     var json = JSON.parse(resp.body || '{}');
     var code = Number(json && json.code);
     if (code === -352 || code === -412) {
-      throw { code: 429, message: 'B 站风控拦截 (' + code + ')' };
+      throw { code: 'RATE_LIMITED', message: 'B 站风控拦截 (' + code + ')', retryAfterMs: 3000 };
     }
     if (code === -101) {
-      throw { code: 401, message: 'B 站账号未登录或登录失效' };
+      throw { code: 'AUTH_REQUIRED', message: 'B 站账号未登录或登录失效' };
     }
     if (code === -404 || code === 10003 || code === 62002 || code === 62003) {
-      throw { code: 404, message: 'B 站视频不存在或已失效' };
+      throw { code: 'NOT_FOUND', message: 'B 站视频不存在或已失效' };
     }
     if (code !== 0) {
-      throw { code: 502, message: (json && json.message) || 'B 站接口返回错误 (' + code + ')' };
+      throw { code: 'UPSTREAM_ERROR', message: (json && json.message) || 'B 站接口返回错误 (' + code + ')' };
     }
     return json.data || {};
   }
 
   async function resolveVideo(idOrBvid) {
     var key = String(idOrBvid || '').trim();
-    var cached = viewCache[key];
-    if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.data;
+    var cached = cacheGet('view:' + key);
+    if (cached && cached.bvid) return cached;
     var query = /^\d+$/.test(key) ? { aid: key } : { bvid: key };
     var data = await biliGet('/x/web-interface/view', query, false);
     if (!data || !data.bvid) {
-      throw { code: 404, message: '视频不存在或已下架' };
+      throw { code: 'NOT_FOUND', message: '视频不存在或已下架' };
     }
-    var entry = { at: Date.now(), data: data };
-    viewCache[key] = entry;
-    viewCache[String(data.bvid)] = entry;
-    if (data.aid) viewCache[String(data.aid)] = entry;
+    cacheSet('view:' + key, data, 10 * 60 * 1000);
+    cacheSet('view:' + String(data.bvid), data, 10 * 60 * 1000);
+    if (data.aid) cacheSet('view:' + String(data.aid), data, 10 * 60 * 1000);
     return data;
   }
 
   async function resolvePlayurl(bvid, cid) {
-    var cacheKey = bvid + ':' + cid;
-    var cached = playurlCache[cacheKey];
-    if (cached && Date.now() - cached.at < 60 * 1000) return cached.data;
+    var cacheKey = 'playurl:' + bvid + ':' + cid;
+    var cached = cacheGet(cacheKey);
+    if (cached) return cached;
     var data = await biliGet(
       '/x/player/wbi/playurl',
       {
@@ -180,8 +205,7 @@ exports.createAdapter = function (config) {
       },
       true
     );
-    if (Object.keys(playurlCache).length > 50) playurlCache = {};
-    playurlCache[cacheKey] = { at: Date.now(), data: data };
+    cacheSet(cacheKey, data, 60 * 1000);
     return data;
   }
 
@@ -205,7 +229,7 @@ exports.createAdapter = function (config) {
 
   function pickDashAudio(streams, requestedQuality) {
     if (!streams.length) return null;
-    var rank = { standard: 1, high: 2, lossless: 3 };
+    var rank = { standard: 1, high: 2, lossless: 3, hires: 4 };
     var mapped = streams.map(function (st) {
       var id = Number(st.id || 0);
       var meta = AUDIO_STREAMS[id] || {
@@ -227,25 +251,27 @@ exports.createAdapter = function (config) {
   }
 
   return {
-    search: async function (query, kind, limit) {
+    search: async function (query, kind, limit, offset) {
       if (kind !== 'song') return [];
       var kw = String(query || '').trim().slice(0, 80);
       if (!kw) return [];
-      var pageSize = String(Math.min(Math.max(Number(limit) || 20, 1), 25));
+      var pageSize = Math.min(Math.max(Number(limit) || 20, 1), 25);
+      var pageNum = Math.floor((Number(offset) || 0) / pageSize) + 1;
       var data = await biliGet(
         '/x/web-interface/wbi/search/type',
-        { search_type: 'video', keyword: kw, page: '1', page_size: pageSize, order: 'totalrank', tids: '3' },
+        { search_type: 'video', keyword: kw, page: String(pageNum), page_size: String(pageSize), order: 'totalrank', tids: '3' },
         true
       );
       var raw = Array.isArray(data && data.result) ? data.result : [];
-      if (raw.length === 0) {
+      if (raw.length === 0 && pageNum === 1) {
         data = await biliGet(
           '/x/web-interface/wbi/search/type',
-          { search_type: 'video', keyword: kw, page: '1', page_size: pageSize, order: 'totalrank' },
+          { search_type: 'video', keyword: kw, page: '1', page_size: String(pageSize), order: 'totalrank' },
           true
         );
         raw = Array.isArray(data && data.result) ? data.result : [];
       }
+      var total = Number((data && data.numResults) || raw.length);
       var out = [];
       for (var i = 0; i < raw.length; i++) {
         var it = raw[i];
@@ -267,23 +293,86 @@ exports.createAdapter = function (config) {
           },
         });
       }
-      return out;
+      return {
+        items: out,
+        total: total,
+        hasMore: pageNum * pageSize < total && raw.length >= pageSize,
+      };
+    },
+
+    resolveLink: async function (rawInput) {
+      var input = String(rawInput || '').trim();
+      if (!input) return { matched: false, tracks: [] };
+      var m = input.match(/(BV[0-9A-Za-z]{8,})/i);
+      if (!m && /b23\.tv\//i.test(input)) {
+        var uMatch = input.match(/https?:\/\/[^\s"'<>]+/i);
+        if (uMatch) {
+          var r = await cloudy.http.request({
+            url: uMatch[0],
+            method: 'GET',
+            followRedirects: true,
+            timeoutMs: 6000,
+          });
+          m = String(r.url || '').match(/(BV[0-9A-Za-z]{8,})/i);
+        }
+      }
+      if (!m) return { matched: false, tracks: [] };
+      var bvid = m[1];
+      var video = await resolveVideo(bvid);
+      var pages = Array.isArray(video.pages) && video.pages.length ? video.pages : [{ cid: video.cid || 0, page: 1, part: video.title, duration: video.duration }];
+      var owner = (video.owner && video.owner.name) || '哔哩哔哩UP主';
+      var cover = normalizeUrl(video.pic || '');
+      var tracks = [];
+      for (var i = 0; i < pages.length; i++) {
+        var pg = pages[i];
+        var partName = matcher.cleanHtml(pages.length > 1 ? (pg.part || video.title) : video.title);
+        tracks.push({
+          id: String(video.bvid) + (pg.cid ? ('#' + pg.cid) : ''),
+          name: partName || ('P' + (i + 1)),
+          artists: [matcher.cleanHtml(owner)],
+          album: matcher.cleanHtml(video.title || '哔哩哔哩'),
+          durationMs: parseDurationMs(pg.duration || video.duration),
+          cover: cover,
+          extra: {
+            bvid: String(video.bvid),
+            aid: String(video.aid || ''),
+            cid: String(pg.cid || ''),
+          },
+        });
+      }
+      return {
+        matched: tracks.length > 0,
+        source: 'bilibili',
+        sourceLabel: '哔哩哔哩',
+        playlistId: String(video.bvid),
+        name: matcher.cleanHtml(video.title || video.bvid),
+        cover: cover,
+        tracks: tracks,
+      };
     },
 
     getStream: async function (track, quality) {
+      var effectiveQuality = quality || (config && config.preferredQuality) || 'lossless';
       var ref = (track && track.extra && track.extra.bvid) || (track && track.id) || '';
+      var refCid = (track && track.extra && track.extra.cid) || '';
+      if (ref.indexOf('#') >= 0) {
+        var parts = ref.split('#');
+        ref = parts[0];
+        if (!refCid) refCid = parts[1] || '';
+      }
       var video = await resolveVideo(ref);
-      var cid = video && Array.isArray(video.pages) && video.pages[0] ? video.pages[0].cid : 0;
+      var cid = Number(refCid) || (video && Array.isArray(video.pages) && video.pages[0] ? video.pages[0].cid : 0);
       if (!cid) {
-        throw { code: 404, message: 'B 站视频缺少可用播放分片 (cid)' };
+        throw { code: 'NOT_FOUND', message: 'B 站视频缺少可用播放分片 (cid)' };
       }
       var payload = await resolvePlayurl(video.bvid, cid);
-      var picked = pickDashAudio(collectDashAudios(payload.dash), quality);
+      var picked = pickDashAudio(collectDashAudios(payload.dash), effectiveQuality);
       if (picked) {
         return {
           url: normalizeUrl(picked.stream.baseUrl || picked.stream.base_url),
           format: picked.meta.format,
           quality: picked.meta.quality,
+          bitrate: Number(picked.stream.bandwidth || 0) || undefined,
           headers: {
             Referer: REFERER,
             'User-Agent': UA,
@@ -293,7 +382,7 @@ exports.createAdapter = function (config) {
       var durl = Array.isArray(payload.durl) ? payload.durl[0] : null;
       var mp4Url = normalizeUrl((durl && (durl.url || (Array.isArray(durl.backup_url) ? durl.backup_url[0] : ''))) || '');
       if (!mp4Url) {
-        throw { code: 404, message: '该 B 站视频未提供可用音频流' };
+        throw { code: 'NOT_FOUND', message: '该 B 站视频未提供可用音频流' };
       }
       return {
         url: mp4Url,
@@ -308,9 +397,15 @@ exports.createAdapter = function (config) {
 
     getLyrics: async function (track) {
       var ref = (track && track.extra && track.extra.bvid) || (track && track.id) || '';
+      var refCid = (track && track.extra && track.extra.cid) || '';
+      if (ref.indexOf('#') >= 0) {
+        var parts = ref.split('#');
+        ref = parts[0];
+        if (!refCid) refCid = parts[1] || '';
+      }
       if (!ref) return null;
       var video = await resolveVideo(ref);
-      var cid = video && Array.isArray(video.pages) && video.pages[0] ? video.pages[0].cid : 0;
+      var cid = Number(refCid) || (video && Array.isArray(video.pages) && video.pages[0] ? video.pages[0].cid : 0);
       if (!cid) return null;
 
       var v2 = await biliGet('/x/player/wbi/v2', { aid: String(video.aid || ''), bvid: String(video.bvid), cid: String(cid) }, true);

@@ -1,11 +1,16 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -14,6 +19,20 @@ import (
 	"netease-music-mygo/internal/source/multi"
 	"netease-music-mygo/plugins"
 )
+
+type pluginUIState struct {
+	expandedConfigID string
+	configDrafts     map[string]map[string]*string
+	authSourceID     string
+	authCookieDraft  string
+	authStatuses     map[string]plugin.PluginAuthStatus
+
+	registryURLDraft string
+	registryIndices  map[string]*plugin.RegistryIndex
+	registryErrors   map[string]string
+	registryBusy     bool
+	installingID     string
+}
 
 func (a *app) pluginsRootDir() string {
 	if a.settings.path != "" {
@@ -40,7 +59,7 @@ func clonePluginConfigs(src map[string]map[string]any) map[string]map[string]any
 	return out
 }
 
-// initPlugins mounts the v1.10 Plugin Manager without blocking window startup,
+// initPlugins mounts the Plugin Manager without blocking window startup,
 // extracting bundled official plugins on first launch and scanning local plugins.
 func (a *app) initPlugins() {
 	if a.plugins != nil {
@@ -64,7 +83,11 @@ func (a *app) initPlugins() {
 		if err := m.ScanAndLoad(); err != nil {
 			log.Printf("[plugin] scan plugins: %v", err)
 		}
-		a.post(a.redraw)
+		a.syncPluginPlayerState()
+		a.post(func() {
+			a.refreshAllPluginAuthStatuses()
+			a.redraw()
+		})
 	}()
 }
 
@@ -74,6 +97,48 @@ func (a *app) unloadPlugins() {
 		return
 	}
 	a.plugins.UnloadAll()
+}
+
+func (a *app) syncPluginPlayerState() {
+	if a.plugins == nil || a.pl == nil {
+		return
+	}
+	var snap plugin.PlayerSnapshot
+	if tr := a.pl.Current(); tr != nil {
+		artists := make([]string, 0, len(tr.Artists))
+		for _, ar := range tr.Artists {
+			if s := strings.TrimSpace(ar.Name); s != "" {
+				artists = append(artists, s)
+			}
+		}
+		src := "netease"
+		if tr.LocalPath != "" {
+			src = "local"
+		} else if route, ok := multiBridge.LastRoute(tr.ID); ok && route.SourceID != "" {
+			src = route.SourceID
+		} else if multiBridge.IsQQTrack(tr.ID) {
+			src = "qq"
+		} else if multiBridge.IsExternalTrack(tr.ID) {
+			src = "external"
+		}
+		durMs := tr.Duration
+		if d := a.pl.Duration(); d > 0 {
+			durMs = d.Milliseconds()
+		}
+		snap = plugin.PlayerSnapshot{
+			TrackID:    tr.ID,
+			Title:      tr.Name,
+			Artist:     strings.Join(artists, " / "),
+			Album:      tr.Album.Name,
+			Source:     src,
+			DurationMs: durMs,
+			PositionMs: a.pl.Position().Milliseconds(),
+			Playing:    a.pl.Playing(),
+			Loading:    a.pl.Loading(),
+			Paused:     !a.pl.Playing() && !a.pl.Loading(),
+		}
+	}
+	a.plugins.UpdatePlayerSnapshot(snap)
 }
 
 func (a *app) pluginInfos() []plugin.PluginInfo {
@@ -119,6 +184,7 @@ func (a *app) togglePlugin(id string, enable bool) {
 			a.toast = "启用插件失败：" + err.Error()
 		} else {
 			a.toast = "已启用插件 " + id
+			a.refreshAllPluginAuthStatuses()
 		}
 	} else {
 		if err := a.plugins.Disable(id); err != nil {
@@ -153,6 +219,7 @@ func (a *app) reloadPlugin(id string) {
 		a.toast = "重载插件失败：" + err.Error()
 	} else {
 		a.toast = "已重载插件 " + id
+		a.refreshAllPluginAuthStatuses()
 	}
 	a.redraw()
 }
@@ -171,6 +238,7 @@ func (a *app) rescanPlugins() {
 		a.toast = "扫描插件失败：" + err.Error()
 	} else {
 		a.toast = "插件目录已重新扫描"
+		a.refreshAllPluginAuthStatuses()
 	}
 	a.redraw()
 }
@@ -189,4 +257,264 @@ func (a *app) openPluginsDir() {
 		a.toast = "打开插件目录失败：" + err.Error()
 		a.redraw()
 	}
+}
+
+func (a *app) pluginConfigValue(pluginID string, field plugin.ConfigField) any {
+	if a.settings.PluginConfigs != nil {
+		if m := a.settings.PluginConfigs[pluginID]; m != nil {
+			if val, ok := m[field.Key]; ok {
+				return val
+			}
+		}
+	}
+	return field.Default
+}
+
+func (a *app) pluginConfigBool(pluginID string, field plugin.ConfigField) bool {
+	if v, ok := a.pluginConfigValue(pluginID, field).(bool); ok {
+		return v
+	}
+	return false
+}
+
+func (a *app) pluginConfigString(pluginID string, field plugin.ConfigField) string {
+	val := a.pluginConfigValue(pluginID, field)
+	if val == nil {
+		return ""
+	}
+	return fmt.Sprint(val)
+}
+
+func (a *app) pluginConfigDraftPtr(pluginID string, field plugin.ConfigField) *string {
+	if a.pluginUI.configDrafts == nil {
+		a.pluginUI.configDrafts = make(map[string]map[string]*string)
+	}
+	m := a.pluginUI.configDrafts[pluginID]
+	if m == nil {
+		m = make(map[string]*string)
+		a.pluginUI.configDrafts[pluginID] = m
+	}
+	ptr, ok := m[field.Key]
+	if !ok {
+		initial := a.pluginConfigString(pluginID, field)
+		ptr = &initial
+		m[field.Key] = ptr
+	}
+	return ptr
+}
+
+func (a *app) savePluginConfigField(pluginID string, field plugin.ConfigField, val any) {
+	if field.Type == "number" {
+		if s, ok := val.(string); ok {
+			if n, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+				val = n
+			} else {
+				a.toast = field.Label + " 需要有效的数字"
+				a.redraw()
+				return
+			}
+		}
+	}
+	if a.settings.PluginConfigs == nil {
+		a.settings.PluginConfigs = make(map[string]map[string]any)
+	}
+	if a.settings.PluginConfigs[pluginID] == nil {
+		a.settings.PluginConfigs[pluginID] = make(map[string]any)
+	}
+	a.settings.PluginConfigs[pluginID][field.Key] = val
+	a.changed()
+	if a.plugins != nil {
+		a.plugins.SetPluginConfig(pluginID, map[string]any{field.Key: val})
+		if !a.searchSourceAvailable(a.settings.SearchSource) {
+			a.setSearchSource(multi.ModeAll)
+		}
+	}
+	a.toast = "已保存扩展配置：" + field.Label
+	a.redraw()
+}
+
+func (a *app) refreshAllPluginAuthStatuses() {
+	if a.plugins == nil {
+		return
+	}
+	if a.pluginUI.authStatuses == nil {
+		a.pluginUI.authStatuses = make(map[string]plugin.PluginAuthStatus)
+	}
+	cards := a.plugins.Sources()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	for _, sc := range cards {
+		if !sc.Active || !a.plugins.HasAuth(sc.Source.ID) {
+			continue
+		}
+		if st, err := a.plugins.AuthStatus(ctx, sc.Source.ID); err == nil {
+			a.pluginUI.authStatuses[sc.Source.ID] = st
+		}
+	}
+}
+
+func (a *app) savePluginAuthCookie(sourceID string) {
+	if a.plugins == nil {
+		return
+	}
+	raw := strings.TrimSpace(a.pluginUI.authCookieDraft)
+	if raw == "" {
+		a.toast = "Cookie 不能为空"
+		a.redraw()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.plugins.SetAuthCookie(ctx, sourceID, raw); err != nil {
+		a.toast = "保存 Cookie 失败：" + err.Error()
+		a.redraw()
+		return
+	}
+	if st, err := a.plugins.AuthStatus(ctx, sourceID); err == nil {
+		if a.pluginUI.authStatuses == nil {
+			a.pluginUI.authStatuses = make(map[string]plugin.PluginAuthStatus)
+		}
+		a.pluginUI.authStatuses[sourceID] = st
+	}
+	a.pluginUI.authCookieDraft = ""
+	a.pluginUI.authSourceID = ""
+	a.toast = "已保存 " + strings.ToUpper(sourceID) + " 登录凭据"
+	a.redraw()
+}
+
+func (a *app) logoutPluginAuth(sourceID string) {
+	if a.plugins == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.plugins.LogoutAuth(ctx, sourceID); err != nil {
+		a.toast = "清除凭据失败：" + err.Error()
+		a.redraw()
+		return
+	}
+	if a.pluginUI.authStatuses == nil {
+		a.pluginUI.authStatuses = make(map[string]plugin.PluginAuthStatus)
+	}
+	a.pluginUI.authStatuses[sourceID] = plugin.PluginAuthStatus{SourceID: sourceID, LoggedIn: false}
+	if a.pluginUI.authSourceID == sourceID {
+		a.pluginUI.authSourceID = ""
+		a.pluginUI.authCookieDraft = ""
+	}
+	a.toast = "已清除 " + strings.ToUpper(sourceID) + " 登录凭据"
+	a.redraw()
+}
+
+func (a *app) addPluginRegistry() {
+	raw := strings.TrimSpace(a.pluginUI.registryURLDraft)
+	if raw == "" || (!strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://")) {
+		a.toast = "请输入合法的 http:// 或 https:// 插件源 JSON 链接"
+		a.redraw()
+		return
+	}
+	if !slices.Contains(a.settings.PluginRegistries, raw) {
+		a.settings.PluginRegistries = append(a.settings.PluginRegistries, raw)
+		a.changed()
+	}
+	a.pluginUI.registryURLDraft = ""
+	a.refreshPluginRegistries()
+}
+
+func (a *app) removePluginRegistry(regURL string) {
+	idx := slices.Index(a.settings.PluginRegistries, regURL)
+	if idx >= 0 {
+		a.settings.PluginRegistries = slices.Delete(a.settings.PluginRegistries, idx, idx+1)
+		a.changed()
+	}
+	delete(a.pluginUI.registryIndices, regURL)
+	delete(a.pluginUI.registryErrors, regURL)
+	a.redraw()
+}
+
+func (a *app) refreshPluginRegistrySync(ctx context.Context, urls []string) {
+	indices := make(map[string]*plugin.RegistryIndex, len(urls))
+	errs := make(map[string]string)
+	for _, u := range urls {
+		idx, err := plugin.FetchRegistry(ctx, u)
+		if err != nil {
+			errs[u] = err.Error()
+		} else {
+			indices[u] = idx
+		}
+	}
+	a.pluginUI.registryIndices = indices
+	a.pluginUI.registryErrors = errs
+	a.pluginUI.registryBusy = false
+}
+
+func (a *app) refreshPluginRegistries() {
+	urls := slices.Clone(a.settings.PluginRegistries)
+	if len(urls) == 0 {
+		a.toast = "请先添加远程插件源 URL"
+		a.redraw()
+		return
+	}
+	a.pluginUI.registryBusy = true
+	a.redraw()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+		defer cancel()
+		indices := make(map[string]*plugin.RegistryIndex, len(urls))
+		errs := make(map[string]string)
+		for _, u := range urls {
+			idx, err := plugin.FetchRegistry(ctx, u)
+			if err != nil {
+				errs[u] = err.Error()
+			} else {
+				indices[u] = idx
+			}
+		}
+		a.post(func() {
+			a.pluginUI.registryIndices = indices
+			a.pluginUI.registryErrors = errs
+			a.pluginUI.registryBusy = false
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) installRegistryEntrySync(ctx context.Context, entry plugin.RegistryEntry) error {
+	pDir := a.pluginsRootDir()
+	if a.plugins != nil && a.plugins.PluginsDir() != "" {
+		pDir = a.plugins.PluginsDir()
+	}
+	m, err := plugin.InstallFromURL(ctx, entry.DownloadURL, entry.SHA256, pDir)
+	if err != nil {
+		return err
+	}
+	if a.plugins != nil {
+		_ = a.plugins.LoadDir(filepath.Join(pDir, m.ID))
+		if !a.isPluginDisabled(m.ID) {
+			_ = a.plugins.Enable(m.ID)
+		}
+	}
+	return nil
+}
+
+func (a *app) installPluginFromRegistry(entry plugin.RegistryEntry) {
+	if a.pluginUI.installingID != "" {
+		return
+	}
+	a.pluginUI.installingID = entry.ID
+	a.redraw()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err := a.installRegistryEntrySync(ctx, entry)
+		a.post(func() {
+			a.pluginUI.installingID = ""
+			if err != nil {
+				a.toast = "安装插件失败：" + err.Error()
+			} else {
+				a.toast = "已安装并加载插件：" + entry.Name
+				a.refreshAllPluginAuthStatuses()
+			}
+			a.redraw()
+		})
+	}()
 }

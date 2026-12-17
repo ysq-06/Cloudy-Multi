@@ -37,3 +37,19 @@
   - 支持插件独立启停切换（`DisabledPlugins` 持久化到 `settings.json`）、一键重载、重新扫描本地插件目录与快捷打开插件文件夹，程序退出时统一调用 `UnloadAll` 清理资源。
 - **动态搜索来源栏**（[multi_source.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_source.go)、[ui_search.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_search.go)）：
   - 搜索歌曲页按已启用/待激活插件动态追加「酷狗」「波点」「B站」来源切换选项；停用对应插件时自动清理并回退至「聚合」模式。
+
+
+---
+
+## 四、Plugin API v1.1 全面完善（P0 工程加固 + P1 音乐契约 + P2 通用扩展生态）
+
+- **P0 稳定性与安全边界加固**（[errors.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/errors.go)、[http_client.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/http_client.go)、[runtime.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/runtime.go)、[manager.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/manager.go)）：
+  - 新增结构化业务错误码 `ErrorCode`（`RATE_LIMITED` / `AUTH_REQUIRED` / `COPYRIGHT_RESTRICTED` / `GEO_BLOCKED` / `NOT_FOUND` / `UPSTREAM_ERROR` / `INVALID_ARGUMENT`）与 `*PluginError`，限流或版权受限等正常业务态不再触发 3 次熔断隔离。
+  - `cloudy.http.request` 支持 `followRedirects`、`responseType: "base64"`、完整多值 `rawHeaders` / `cookies`（保留多条 `Set-Cookie`），并通过安全 `DialContext` 防御 DNS Rebinding SSRF；`Runtime` 绑定 `lifecycleCtx` 与 `activeCallCtx`，超时或 `Close()` 立即中断在途 HTTP 请求，并修复 `CallHook` 跨协程访问 VM 竞态。
+- **P1 音乐源与鉴权契约升级**（[music.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/music/music.go)、[cache.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/player/cache.go)、[fallback.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/source/multi/fallback.go)、[secrets.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/secrets.go)）：
+  - 支持分页检索 `PagedSearchProvider`、`QualityHiRes`（`hires`）档位、`Stream.IsPreview`（试听流不落永久歌曲缓存，且跨源可用时继续优选完整版）、逐字歌词时间区间与音译字段 `roma`/`words`。
+  - 新增受权限 `secrets:local` 保护的本地加密凭据存储（Windows 桌面采用 DPAPI，移动端/非 Windows 采用 AES-256-GCM）及 `cloudy.auth.register` 统一认证适配器契约。
+- **P2 通用扩展生态与设置 UI 闭环**（[extensions.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/extensions.go)、[cache.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/cache.go)、[ui_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_plugins.go)、[multisource v1.1.0](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/official/multisource/manifest.json)）：
+  - 扩充通用 `cloudy.crypto`（`hmacSha256`、`aesEncrypt`/`aesDecrypt`、`zlibInflate`、`gzipDecompress`、`hexEncode`/`hexDecode`）与进程内有界 TTL 缓存 `cloudy.cache`。
+  - 开放外部歌词源扩展点 `cloudy.lyrics.registerProvider`（接入 `wordlyrics.Enhance`）、链接导入扩展点 `cloudy.importers.register`（支持 B 站 BV 视频与多 P 曲目导入）及只读播放态订阅 `cloudy.player`（`player:read`）。
+  - 在「设置 → 插件与扩展」落地 `configSchema` 动态配置表单、音源卡片内联 Cookie 登录配置，以及远程 `RegistryIndex` JSON 订阅与 SHA-256 一键安装。

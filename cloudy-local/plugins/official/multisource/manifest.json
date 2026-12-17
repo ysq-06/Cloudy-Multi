@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "apiVersion": "1.0",
+  "apiVersion": "1.1",
   "id": "cloudy.official.multisource",
   "name": "Cloudy 官方多音源扩展（酷狗 / 波点 / B站）",
-  "version": "1.0.0",
-  "description": "严格基于 v1.0 公开插件 API 实现的官方多音源聚合扩展，接入酷狗音乐、波点音乐与哔哩哔哩音乐。",
+  "version": "1.1.0",
+  "description": "严格基于 v1.1 公开插件 API 实现的官方多音源聚合扩展，接入酷狗、波点与哔哩哔哩音乐、链接导入与 Cookie 凭据管理。",
   "author": "Cloudy Multi",
   "license": "AGPL-3.0-or-later",
   "kind": "official",
@@ -23,7 +23,10 @@
     "network:http",
     "source:register",
     "storage:local",
-    "events:subscribe"
+    "secrets:local",
+    "events:subscribe",
+    "importer:register",
+    "auth:register"
   ],
   "allowedHosts": [
     "gateway.kugou.com",
@@ -35,6 +38,7 @@
     "mlyric.kuwo.cn",
     "api.bilibili.com",
     "*.bilibili.com",
+    "b23.tv",
     "*.bilivideo.com",
     "*.bilivideo.cn",
     "*.hdslb.com",
@@ -47,9 +51,9 @@
         "id": "kugou",
         "name": "酷狗音乐",
         "label": "KUGOU",
-        "detail": "搜索 · KRC 逐字歌词 · 多档音质取流",
-        "qualities": ["standard", "high", "lossless"],
-        "capabilities": ["search", "playback", "lyrics"]
+        "detail": "搜索 · KRC 逐字歌词 · Hi-Res/无损取流",
+        "qualities": ["standard", "high", "lossless", "hires"],
+        "capabilities": ["search", "playback", "lyrics", "auth"]
       },
       {
         "id": "bodian",
@@ -57,15 +61,22 @@
         "label": "BODIAN",
         "detail": "搜索 · 播放 · 试听兜底 · LRC 歌词",
         "qualities": ["standard", "high", "lossless"],
-        "capabilities": ["search", "playback", "preview", "lyrics"]
+        "capabilities": ["search", "playback", "preview", "lyrics", "auth"]
       },
       {
         "id": "bilibili",
         "name": "哔哩哔哩音乐",
         "label": "BILIBILI",
-        "detail": "B 站音乐 · 视频音轨 · 原生 Referer 无损取流 · CC 字幕歌词",
-        "qualities": ["standard", "high", "lossless"],
-        "capabilities": ["search", "playback", "lyrics"]
+        "detail": "B 站音乐 · 视频音轨 · Hi-Res/无损 · CC 字幕 · 链接导入",
+        "qualities": ["standard", "high", "lossless", "hires"],
+        "capabilities": ["search", "playback", "lyrics", "importer", "auth"]
+      }
+    ],
+    "importers": [
+      {
+        "id": "multisource-link",
+        "name": "B站 / 酷狗 / 波点视频与歌曲链接导入",
+        "patterns": ["bilibili.com/video/BV", "b23.tv", "kugou.com", "bodian"]
       }
     ]
   },
@@ -87,6 +98,19 @@
       "type": "boolean",
       "label": "启用哔哩哔哩音乐",
       "default": true
+    },
+    {
+      "key": "preferredQuality",
+      "type": "select",
+      "label": "扩展音源默认请求音质",
+      "description": "作用于酷狗、波点与 B 站音轨解析",
+      "default": "lossless",
+      "options": [
+        { "value": "hires", "label": "Hi-Res / 至臻" },
+        { "value": "lossless", "label": "无损 FLAC" },
+        { "value": "high", "label": "高品质 320k" },
+        { "value": "standard", "label": "标准 128k" }
+      ]
     }
   ]
 }

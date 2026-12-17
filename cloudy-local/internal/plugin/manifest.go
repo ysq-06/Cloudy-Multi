@@ -16,24 +16,43 @@ import (
 
 const (
 	// CurrentAPIVersion is the version of the host `cloudy` JS contract.
-	CurrentAPIVersion = "1.0"
+	CurrentAPIVersion = "1.1"
 	// CurrentHostVersion is the host SemVer used when evaluating `engines.cloudy`.
 	CurrentHostVersion = "1.10.0"
 )
 
 // Permission identifiers declared in manifest.json.
 const (
-	PermNetworkHTTP    = "network:http"
-	PermSourceRegister = "source:register"
-	PermStorageLocal   = "storage:local"
-	PermEventsSub      = "events:subscribe"
+	PermNetworkHTTP      = "network:http"
+	PermSourceRegister   = "source:register"
+	PermStorageLocal     = "storage:local"
+	PermSecretsLocal     = "secrets:local"
+	PermEventsSub        = "events:subscribe"
+	PermPlayerRead       = "player:read"
+	PermLyricsRegister   = "lyrics:register"
+	PermImporterRegister = "importer:register"
+	PermAuthRegister     = "auth:register"
 )
 
 var validPermissions = map[string]bool{
-	PermNetworkHTTP:    true,
-	PermSourceRegister: true,
-	PermStorageLocal:   true,
-	PermEventsSub:      true,
+	PermNetworkHTTP:      true,
+	PermSourceRegister:   true,
+	PermStorageLocal:     true,
+	PermSecretsLocal:     true,
+	PermEventsSub:        true,
+	PermPlayerRead:       true,
+	PermLyricsRegister:   true,
+	PermImporterRegister: true,
+	PermAuthRegister:     true,
+}
+
+func isSupportedAPIVersion(v string) bool {
+	switch strings.TrimSpace(v) {
+	case "1.0", "1.1":
+		return true
+	default:
+		return false
+	}
 }
 
 var idRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$`)
@@ -43,13 +62,21 @@ type Engines struct {
 	Cloudy string `json:"cloudy,omitempty"`
 }
 
+// ConfigOption describes one dropdown option for a "select" ConfigField.
+type ConfigOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
 // ConfigField describes a user-editable configuration item declared by a plugin.
 type ConfigField struct {
-	Key         string `json:"key"`
-	Type        string `json:"type"` // "boolean" | "string" | "number"
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
-	Default     any    `json:"default,omitempty"`
+	Key         string         `json:"key"`
+	Type        string         `json:"type"` // "boolean" | "string" | "number" | "select" | "secret"
+	Label       string         `json:"label"`
+	Description string         `json:"description,omitempty"`
+	Placeholder string         `json:"placeholder,omitempty"`
+	Default     any            `json:"default,omitempty"`
+	Options     []ConfigOption `json:"options,omitempty"`
 }
 
 // SourceContribution declares a music source contributed by the plugin.
@@ -62,9 +89,24 @@ type SourceContribution struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
+// LyricContribution declares an external lyric provider contributed by the plugin.
+type LyricContribution struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ImporterContribution declares a playlist/track URL importer contributed by the plugin.
+type ImporterContribution struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Patterns []string `json:"patterns,omitempty"`
+}
+
 // Contributions groups declarative extension points.
 type Contributions struct {
-	Sources []SourceContribution `json:"sources,omitempty"`
+	Sources   []SourceContribution   `json:"sources,omitempty"`
+	Lyrics    []LyricContribution    `json:"lyrics,omitempty"`
+	Importers []ImporterContribution `json:"importers,omitempty"`
 }
 
 // Manifest is the declarative descriptor (`manifest.json`) of a Cloudy plugin.
@@ -114,8 +156,8 @@ func ValidateManifest(m Manifest) error {
 	if m.SchemaVersion != 1 {
 		return fmt.Errorf("%w: unsupported schemaVersion %d (expected 1)", ErrInvalidManifest, m.SchemaVersion)
 	}
-	if strings.TrimSpace(m.APIVersion) != CurrentAPIVersion {
-		return fmt.Errorf("%w: unsupported apiVersion %q (expected %s)", ErrInvalidManifest, m.APIVersion, CurrentAPIVersion)
+	if !isSupportedAPIVersion(m.APIVersion) {
+		return fmt.Errorf("%w: unsupported apiVersion %q (expected 1.0 or 1.1)", ErrInvalidManifest, m.APIVersion)
 	}
 	if !idRegexp.MatchString(m.ID) {
 		return fmt.Errorf("%w: invalid id %q", ErrInvalidManifest, m.ID)

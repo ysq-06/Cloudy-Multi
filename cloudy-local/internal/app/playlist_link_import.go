@@ -145,12 +145,12 @@ func (a *app) playlistLinkImportDialog(c *ui.Context) {
 		a.dialogPane(panel, 26, false)
 		panel.Width(580).TextColor(a.inkOn(false).text)
 		ink := a.inkOn(false)
-		dialogHeader(c, ink, "从链接导入歌单", "粘贴网易云音乐或 QQ 音乐歌单链接，识别后可勾选微调曲目再导入", func() { d.open = false })
+		dialogHeader(c, ink, "从链接导入歌单", "支持网易云音乐、QQ 音乐歌单及扩展插件链接（如 B 站视频 BV 号）", func() { d.open = false })
 
 		ui.Column(c).Padding(0, 28).Gap(12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				in := ui.TextInput(c.Key("link-input"), &d.rawLink).
-					Placeholder("粘贴网易云 / QQ 音乐歌单链接或分享文案…").
+					Placeholder("粘贴网易云 / QQ 歌单链接或 B 站视频 BV 链接…").
 					Label("歌单链接").FontSize(13).Grow(1).AutoFocus()
 				if in.Submitted() {
 					a.startResolvePlaylistLink()

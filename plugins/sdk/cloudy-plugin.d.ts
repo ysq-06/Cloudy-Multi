@@ -1,5 +1,5 @@
 /**
- * Cloudy Multi Plugin SDK Type Definitions (API v1.0)
+ * Cloudy Multi Plugin SDK Type Definitions (API v1.1, backward-compatible with v1.0)
  *
  * Plugins run inside an isolated goja JavaScript sandbox and communicate
  * exclusively through the global `cloudy` object and exported lifecycle hooks.
@@ -9,9 +9,29 @@ export type Permission =
   | 'network:http'
   | 'source:register'
   | 'storage:local'
-  | 'events:subscribe';
+  | 'secrets:local'
+  | 'events:subscribe'
+  | 'player:read'
+  | 'lyrics:register'
+  | 'importer:register'
+  | 'auth:register';
 
-export type QualityTier = 'standard' | 'high' | 'lossless';
+export type ErrorCode =
+  | 'RATE_LIMITED'
+  | 'AUTH_REQUIRED'
+  | 'COPYRIGHT_RESTRICTED'
+  | 'GEO_BLOCKED'
+  | 'NOT_FOUND'
+  | 'UPSTREAM_ERROR'
+  | 'INVALID_ARGUMENT';
+
+export interface PluginErrorShape {
+  code: ErrorCode;
+  message: string;
+  retryAfterMs?: number;
+}
+
+export type QualityTier = 'standard' | 'high' | 'lossless' | 'hires';
 
 export type SearchKind = 'song' | 'album' | 'artist' | 'playlist';
 
@@ -27,6 +47,21 @@ export interface PluginContext {
   };
 }
 
+export interface ConfigOption {
+  value: string;
+  label: string;
+}
+
+export interface ConfigField {
+  key: string;
+  type: 'boolean' | 'string' | 'number' | 'select' | 'secret';
+  label: string;
+  description?: string;
+  placeholder?: string;
+  default?: unknown;
+  options?: ConfigOption[];
+}
+
 export interface HttpRequestOptions {
   url: string;
   method?: 'GET' | 'POST' | 'HEAD' | 'PUT' | 'DELETE';
@@ -34,11 +69,15 @@ export interface HttpRequestOptions {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  followRedirects?: boolean;
+  responseType?: 'text' | 'base64';
 }
 
 export interface HttpResponse {
   status: number;
   headers: Record<string, string>;
+  rawHeaders?: Record<string, string[]>;
+  cookies?: string[];
   body: string;
   url: string;
 }
@@ -62,6 +101,12 @@ export interface TrackItem {
   extra?: Record<string, string>;
 }
 
+export interface SearchPageResult {
+  items: TrackItem[];
+  total?: number;
+  hasMore?: boolean;
+}
+
 export interface StreamRequestTrack extends TrackItem {
   source: string;
 }
@@ -70,18 +115,32 @@ export interface StreamResult {
   url: string;
   format?: string;
   quality?: QualityTier;
+  bitrate?: number;
+  size?: number;
+  expiresAt?: number;
+  isPreview?: boolean;
   headers?: Record<string, string>;
+}
+
+export interface LyricWordItem {
+  atMs: number;
+  durationMs?: number;
+  text: string;
+}
+
+export interface LyricLineItem {
+  atMs: number;
+  text: string;
+  trans?: string;
+  roma?: string;
+  words?: LyricWordItem[];
 }
 
 export interface LyricResult {
   lrc?: string;
   trans?: string;
   krc?: string;
-  lines?: Array<{
-    atMs: number;
-    text: string;
-    trans?: string;
-  }>;
+  lines?: LyricLineItem[];
 }
 
 export interface PlaylistItem {
@@ -93,15 +152,89 @@ export interface PlaylistItem {
 }
 
 export interface MusicSourceAdapter {
-  search(query: string, kind: SearchKind, limit: number): Promise<TrackItem[]> | TrackItem[];
+  search(
+    query: string,
+    kind: SearchKind,
+    limit: number,
+    offset?: number
+  ): Promise<TrackItem[] | SearchPageResult> | TrackItem[] | SearchPageResult;
   getStream(track: StreamRequestTrack, quality: QualityTier): Promise<StreamResult> | StreamResult;
   getLyrics?(track: StreamRequestTrack): Promise<LyricResult | null> | LyricResult | null;
   getUserPlaylists?(): Promise<PlaylistItem[]> | PlaylistItem[];
   getPlaylistTracks?(playlist: PlaylistItem): Promise<TrackItem[]> | TrackItem[];
+  getCharts?(): Promise<PlaylistItem[]> | PlaylistItem[];
+}
+
+export interface LyricDescriptor {
+  id: string;
+  name?: string;
+}
+
+export interface LyricLookupSong {
+  id: number;
+  qqMid?: string;
+  name: string;
+  artists: string[];
+  durationMs: number;
+}
+
+export interface LyricProviderAdapter {
+  getLyrics(song: LyricLookupSong): Promise<LyricResult | null> | LyricResult | null;
+}
+
+export interface ImporterDescriptor {
+  id: string;
+  name: string;
+  patterns?: string[];
+}
+
+export interface ImportedPlaylistResult {
+  matched: boolean;
+  source?: string;
+  sourceLabel?: string;
+  playlistId?: string;
+  name?: string;
+  cover?: string;
+  tracks: TrackItem[];
+}
+
+export interface URLImporterAdapter {
+  canHandle?(rawInput: string): Promise<boolean> | boolean;
+  resolve(rawInput: string): Promise<ImportedPlaylistResult | null> | ImportedPlaylistResult | null;
+}
+
+export interface AuthStatusResult {
+  loggedIn: boolean;
+  accountName?: string;
+  avatarUrl?: string;
+  supportsCookie?: boolean;
+  supportsQr?: boolean;
+  error?: string;
+}
+
+export interface AuthAdapter {
+  getStatus(): Promise<AuthStatusResult> | AuthStatusResult;
+  setCookie?(rawCookie: string): Promise<void> | void;
+  startQrLogin?(): Promise<{ url: string; ticket: string }> | { url: string; ticket: string };
+  pollQrLogin?(ticket: string): Promise<{ done: boolean; status?: string }> | { done: boolean; status?: string };
+  logout?(): Promise<void> | void;
+}
+
+export interface PlayerSnapshot {
+  trackId: number;
+  title: string;
+  artist: string;
+  album: string;
+  source: string;
+  durationMs: number;
+  positionMs: number;
+  playing: boolean;
+  loading: boolean;
+  paused: boolean;
 }
 
 export interface CloudyHostAPI {
-  readonly apiVersion: '1.0';
+  readonly apiVersion: '1.0' | '1.1';
   readonly hostVersion: string;
   readonly http: {
     request(options: HttpRequestOptions): Promise<HttpResponse>;
@@ -109,8 +242,15 @@ export interface CloudyHostAPI {
   readonly crypto: {
     md5(text: string): string;
     sha256(text: string): string;
+    hmacSha256(key: string, message: string): string;
     base64Encode(text: string): string;
     base64Decode(encoded: string): string;
+    hexEncode(text: string): string;
+    hexDecode(hexText: string): string;
+    aesEncrypt(plain: string, key: string, iv?: string, mode?: 'cbc' | 'ecb'): string;
+    aesDecrypt(cipherBase64: string, key: string, iv?: string, mode?: 'cbc' | 'ecb'): string;
+    zlibInflate(base64Data: string): string;
+    gzipDecompress(base64Data: string): string;
     xorBase64(plain: string, key: string): string;
     randomHex(bytes?: number): string;
     krcDecode(raw: string): string;
@@ -119,6 +259,18 @@ export interface CloudyHostAPI {
     get<T = unknown>(key: string): T | undefined;
     set(key: string, value: unknown): void;
     delete(key: string): void;
+  };
+  readonly secrets: {
+    get(key: string): string | undefined;
+    has(key: string): boolean;
+    set(key: string, value: string): void;
+    delete(key: string): void;
+  };
+  readonly cache: {
+    get<T = unknown>(key: string): T | undefined;
+    set(key: string, value: unknown, ttlMs?: number): void;
+    delete(key: string): void;
+    clear(): void;
   };
   readonly config: {
     get<T = unknown>(key: string, fallback?: T): T;
@@ -136,6 +288,21 @@ export interface CloudyHostAPI {
   };
   readonly sources: {
     register(descriptor: SourceDescriptor, adapter: MusicSourceAdapter): Disposable;
+  };
+  readonly lyrics: {
+    registerProvider(descriptor: LyricDescriptor, adapter: LyricProviderAdapter): Disposable;
+  };
+  readonly importers: {
+    register(descriptor: ImporterDescriptor, adapter: URLImporterAdapter): Disposable;
+  };
+  readonly auth: {
+    register(sourceId: string, adapter: AuthAdapter): Disposable;
+  };
+  readonly player: {
+    getCurrentTrack(): PlayerSnapshot | null;
+    getState(): PlayerSnapshot;
+    onTrackChange(cb: (snapshot: PlayerSnapshot) => void): Disposable;
+    onStateChange(cb: (snapshot: PlayerSnapshot) => void): Disposable;
   };
   readonly log: {
     log(...args: unknown[]): void;

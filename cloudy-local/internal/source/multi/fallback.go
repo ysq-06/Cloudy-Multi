@@ -796,25 +796,29 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 	}
 
 	var (
-		st  *ncm.Stream
-		err error
+		st              *ncm.Stream
+		previewFallback *ncm.Stream
+		err             error
 	)
 	if skipped[string(ownSrc)] || policy.Unavailable[string(ownSrc)] {
 		err = music.ErrNoPermission
 	} else {
 		st, err = b.streamDirect(ctx, id, level)
-		if err == nil {
-			b.recordRoute(PlaybackRoute{
-				TrackID:    id,
-				SourceID:   string(ownSrc),
-				SourceName: sourceDisplayName(ownSrc),
-				Level:      st.Level,
-				Format:     st.Type,
-				Alternate:  hasSkip,
-			})
-			return st, nil
-		}
-		if !isFallbackEligible(err) {
+		if err == nil && st != nil {
+			if !st.IsPreview || !b.isFallbackEnabled() {
+				b.recordRoute(PlaybackRoute{
+					TrackID:    id,
+					SourceID:   string(ownSrc),
+					SourceName: sourceDisplayName(ownSrc),
+					Level:      st.Level,
+					Format:     st.Type,
+					Alternate:  hasSkip,
+				})
+				return st, nil
+			}
+			previewFallback = st
+			err = music.ErrNoPermission
+		} else if err != nil && !isFallbackEligible(err) {
 			return st, err
 		}
 	}
@@ -839,7 +843,13 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 			if !found || b.trackSource(alt.ID) != music.Source(item) {
 				continue
 			}
-			if altSt, altErr := b.streamDirect(ctx, alt.ID, level); altErr == nil {
+			if altSt, altErr := b.streamDirect(ctx, alt.ID, level); altErr == nil && altSt != nil {
+				if altSt.IsPreview {
+					if previewFallback == nil {
+						previewFallback = altSt
+					}
+					continue
+				}
 				b.recordRoute(PlaybackRoute{
 					TrackID:    id,
 					SourceID:   item,
@@ -899,7 +909,13 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 					if m.Confidence != songmatch.Sure && !SameSongAcrossSources(tr, *m.Track) {
 						continue
 					}
-					if altSt, altErr := b.streamDirect(ctx, m.Track.ID, level); altErr == nil {
+					if altSt, altErr := b.streamDirect(ctx, m.Track.ID, level); altErr == nil && altSt != nil {
+						if altSt.IsPreview {
+							if previewFallback == nil {
+								previewFallback = altSt
+							}
+							continue
+						}
 						b.recordRoute(PlaybackRoute{
 							TrackID:    id,
 							SourceID:   src,
@@ -914,6 +930,17 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 				}
 			}
 		}
+	}
+	if previewFallback != nil {
+		b.recordRoute(PlaybackRoute{
+			TrackID:    id,
+			SourceID:   string(ownSrc),
+			SourceName: sourceDisplayName(ownSrc),
+			Level:      previewFallback.Level,
+			Format:     previewFallback.Type,
+			Alternate:  hasSkip,
+		})
+		return previewFallback, nil
 	}
 	if hasSkip {
 		b.ClearSkippedSources(id)

@@ -14,6 +14,7 @@ import (
 
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/source/multi"
+	"netease-music-mygo/internal/wordlyrics"
 )
 
 // PluginStatus represents the lifecycle state of a discovered plugin.
@@ -70,13 +71,22 @@ type managedPlugin struct {
 	config          map[string]any
 }
 
+type authRegistration struct {
+	pluginID string
+	adapter  AuthAdapter
+}
+
 // Manager discovers, validates, activates, isolates, and disposes plugins cleanly.
 type Manager struct {
-	mu       sync.RWMutex
-	cfg      ManagerConfig
-	bus      *EventBus
-	plugins  map[string]*managedPlugin
-	order    []string
+	mu      sync.RWMutex
+	cfg     ManagerConfig
+	bus     *EventBus
+	plugins map[string]*managedPlugin
+	order   []string
+	auths   map[string]authRegistration
+
+	playerMu   sync.RWMutex
+	playerSnap PlayerSnapshot
 }
 
 // NewManager creates a Plugin Manager wired to cfg.Bridge (optional).
@@ -91,6 +101,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		cfg:     cfg,
 		bus:     NewEventBus(),
 		plugins: make(map[string]*managedPlugin),
+		auths:   make(map[string]authRegistration),
 	}
 	if cfg.Bridge != nil {
 		cfg.Bridge.SetActivationHook(func(event string) {
@@ -268,6 +279,7 @@ func (m *Manager) activatePlugin(id string) error {
 		HostVersion:   m.cfg.HostVersion,
 		EventBus:      m.bus,
 		Config:        &managerConfigView{mgr: m, pluginID: manifest.ID},
+		Player:        m,
 		AllowLoopback: m.cfg.AllowLoopback,
 		CallTimeout:   m.cfg.CallTimeout,
 		RegisterSrc: func(p music.Provider) Disposable {
@@ -287,6 +299,34 @@ func (m *Manager) activatePlugin(id string) error {
 				m.mu.Lock()
 				if cur := m.plugins[manifest.ID]; cur != nil {
 					cur.sourcesMounted = slices.DeleteFunc(cur.sourcesMounted, func(s music.Source) bool { return s == p.Name() })
+				}
+				m.mu.Unlock()
+			})
+		},
+		RegisterLyrics: func(regID string, fn wordlyrics.ExternalLyricFunc) Disposable {
+			wordlyrics.RegisterExternalProvider(regID, fn)
+			return DisposableFunc(func() {
+				wordlyrics.UnregisterExternalProvider(regID)
+			})
+		},
+		RegisterImp: func(regID string, fn multi.URLImporterFunc) Disposable {
+			if m.cfg.Bridge != nil {
+				m.cfg.Bridge.RegisterURLImporter(regID, fn)
+			}
+			return DisposableFunc(func() {
+				if m.cfg.Bridge != nil {
+					m.cfg.Bridge.UnregisterURLImporter(regID)
+				}
+			})
+		},
+		RegisterAuth: func(sourceID string, adapter AuthAdapter) Disposable {
+			m.mu.Lock()
+			m.auths[sourceID] = authRegistration{pluginID: manifest.ID, adapter: adapter}
+			m.mu.Unlock()
+			return DisposableFunc(func() {
+				m.mu.Lock()
+				if cur, ok := m.auths[sourceID]; ok && cur.pluginID == manifest.ID {
+					delete(m.auths, sourceID)
 				}
 				m.mu.Unlock()
 			})
@@ -496,7 +536,7 @@ func (m *Manager) Sources() []SourceCardInfo {
 }
 
 func (m *Manager) recordFailure(id string, err error) {
-	if err == nil {
+	if err == nil || IsBusinessError(err) {
 		return
 	}
 	m.mu.Lock()
@@ -574,6 +614,9 @@ func (p *isolatedProvider) observe(err error) error {
 		p.mgr.recordSuccess(p.pluginID)
 		return nil
 	}
+	if IsBusinessError(err) {
+		return err
+	}
 	if errors.Is(err, ErrPluginTimeout) || errors.Is(err, ErrPluginCrash) || errors.Is(err, ErrPluginClosed) {
 		p.mgr.recordFailure(p.pluginID, err)
 	}
@@ -620,6 +663,98 @@ func (p *isolatedProvider) Playlists(ctx context.Context) (pls []music.Playlist,
 	return pls, p.observe(err)
 }
 
+// Snapshot returns the most recent playback snapshot published by the host.
+func (m *Manager) Snapshot() PlayerSnapshot {
+	m.playerMu.RLock()
+	snap := m.playerSnap
+	m.playerMu.RUnlock()
+	return snap
+}
+
+// UpdatePlayerSnapshot pushes playback state changes to any enabled `player:read` plugins.
+func (m *Manager) UpdatePlayerSnapshot(next PlayerSnapshot) {
+	m.playerMu.Lock()
+	prev := m.playerSnap
+	changed := prev != next
+	trackChanged := prev.TrackID != next.TrackID
+	m.playerSnap = next
+	m.playerMu.Unlock()
+	if !changed {
+		return
+	}
+	m.mu.RLock()
+	var rts []*Runtime
+	for _, id := range m.order {
+		if mp := m.plugins[id]; mp != nil && mp.rt != nil && mp.info.Status == StatusEnabled {
+			rts = append(rts, mp.rt)
+		}
+	}
+	m.mu.RUnlock()
+	for _, rt := range rts {
+		rt.NotifyPlayerSnapshot(trackChanged, next)
+	}
+}
+
+// HasAuth reports whether sourceID currently has a registered plugin auth adapter.
+func (m *Manager) HasAuth(sourceID string) bool {
+	m.mu.RLock()
+	_, ok := m.auths[sourceID]
+	m.mu.RUnlock()
+	return ok
+}
+
+func (m *Manager) authFor(sourceID string) (AuthAdapter, string, bool) {
+	m.mu.RLock()
+	reg, ok := m.auths[sourceID]
+	m.mu.RUnlock()
+	return reg.adapter, reg.pluginID, ok
+}
+
+// AuthStatus queries the current account authentication status for sourceID.
+func (m *Manager) AuthStatus(ctx context.Context, sourceID string) (PluginAuthStatus, error) {
+	ad, _, ok := m.authFor(sourceID)
+	if !ok {
+		return PluginAuthStatus{SourceID: sourceID}, music.ErrNotSupported
+	}
+	return ad.GetStatus(ctx)
+}
+
+// SetAuthCookie passes a raw cookie string to sourceID's plugin auth adapter.
+func (m *Manager) SetAuthCookie(ctx context.Context, sourceID, rawCookie string) error {
+	ad, _, ok := m.authFor(sourceID)
+	if !ok {
+		return music.ErrNotSupported
+	}
+	return ad.SetCookie(ctx, rawCookie)
+}
+
+// StartAuthQR initiates QR-code login for sourceID when supported.
+func (m *Manager) StartAuthQR(ctx context.Context, sourceID string) (string, string, error) {
+	ad, _, ok := m.authFor(sourceID)
+	if !ok {
+		return "", "", music.ErrNotSupported
+	}
+	return ad.StartQR(ctx)
+}
+
+// PollAuthQR checks QR-code login progress for sourceID.
+func (m *Manager) PollAuthQR(ctx context.Context, sourceID, ticket string) (bool, string, error) {
+	ad, _, ok := m.authFor(sourceID)
+	if !ok {
+		return false, "", music.ErrNotSupported
+	}
+	return ad.PollQR(ctx, ticket)
+}
+
+// LogoutAuth clears plugin credentials for sourceID.
+func (m *Manager) LogoutAuth(ctx context.Context, sourceID string) error {
+	ad, _, ok := m.authFor(sourceID)
+	if !ok {
+		return music.ErrNotSupported
+	}
+	return ad.Logout(ctx)
+}
+
 func (p *isolatedProvider) PlaylistTracks(ctx context.Context, pl music.Playlist) (tracks []music.Track, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -628,4 +763,35 @@ func (p *isolatedProvider) PlaylistTracks(ctx context.Context, pl music.Playlist
 	}()
 	tracks, err = p.inner.PlaylistTracks(ctx, pl)
 	return tracks, p.observe(err)
+}
+
+func (p *isolatedProvider) SearchPaged(ctx context.Context, query string, kind music.Kind, limit, offset int) (res music.SearchPageResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = p.observe(fmt.Errorf("%w: %v", ErrPluginCrash, r))
+		}
+	}()
+	if paged, ok := p.inner.(music.PagedSearchProvider); ok {
+		res, err = paged.SearchPaged(ctx, query, kind, limit, offset)
+		return res, p.observe(err)
+	}
+	if offset > 0 {
+		return music.SearchPageResult{}, nil
+	}
+	items, err := p.inner.Search(ctx, query, kind, limit)
+	return music.SearchPageResult{Items: items}, p.observe(err)
+}
+
+func (p *isolatedProvider) Charts(ctx context.Context) (pls []music.Playlist, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = p.observe(fmt.Errorf("%w: %v", ErrPluginCrash, r))
+		}
+	}()
+	cs, ok := p.inner.(music.ChartSource)
+	if !ok {
+		return nil, music.ErrNotSupported
+	}
+	pls, err = cs.Charts(ctx)
+	return pls, p.observe(err)
 }

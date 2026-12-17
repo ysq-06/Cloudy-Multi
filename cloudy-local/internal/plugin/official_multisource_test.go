@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,7 @@ func encodeTestKRC(plain string) string {
 func TestOfficialMultiSourcePluginAdapters(t *testing.T) {
 	// Deterministic local HTTP mock servers for Kugou, Bodian, and Bilibili APIs.
 	var biliSrvURL string
+	var biliNavHits atomic.Int32
 
 	kugouSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -103,12 +105,18 @@ func TestOfficialMultiSourcePluginAdapters(t *testing.T) {
 	bodianSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/search/music/list":
+			songID := 123456
+			songName := "夜曲"
+			if r.URL.Query().Get("keyword") == "夜曲VIP" {
+				songID = 999999
+				songName = "夜曲VIP"
+			}
 			json.NewEncoder(w).Encode(map[string]any{
 				"code": 200,
 				"data": map[string]any{
 					"resultList": []map[string]any{{
-						"id":       123456,
-						"name":     "夜曲",
+						"id":       songID,
+						"name":     songName,
 						"artist":   "周杰伦",
 						"album":    "十一月的萧邦",
 						"albumPic": "http://img.kuwo.cn/mock/cover.webp",
@@ -117,12 +125,28 @@ func TestOfficialMultiSourcePluginAdapters(t *testing.T) {
 				},
 			})
 		case "/play/music/v2/audioUrl":
+			if r.URL.Query().Get("musicId") == "999999" {
+				json.NewEncoder(w).Encode(map[string]any{
+					"code": 20012,
+					"msg":  "vip only",
+				})
+				return
+			}
 			json.NewEncoder(w).Encode(map[string]any{
 				"code": 200,
 				"data": map[string]any{
 					"audioHttpsUrl": "https://cdn.kuwo.cn/bd-lossless.flac",
 					"format":        "flac",
 					"bitrate":       2000,
+				},
+			})
+		case "/play/music/v2/checkRight":
+			json.NewEncoder(w).Encode(map[string]any{
+				"code": 200,
+				"data": map[string]any{
+					"audition": map[string]any{
+						"https": "https://cdn.kuwo.cn/bd-trial.mp3",
+					},
 				},
 			})
 		case "/mobi.s":
@@ -146,6 +170,7 @@ func TestOfficialMultiSourcePluginAdapters(t *testing.T) {
 	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/x/web-interface/nav":
+			biliNavHits.Add(1)
 			json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
 				"data": map[string]any{
@@ -308,7 +333,7 @@ func TestOfficialMultiSourcePluginAdapters(t *testing.T) {
 		t.Fatalf("bodian lyrics failed: %+v err=%v", bdLyric, err)
 	}
 
-	// Verify 3: Bilibili WBI search, Hi-Res FLAC stream with Referer header, and CC subtitle lyrics.
+	// Verify 3: Bilibili WBI search (and cache reuse), Hi-Res FLAC stream with Referer header, and CC subtitle lyrics.
 	bridge.SetSearchMode("bilibili")
 	biRes, err := bridge.SearchPage("海阔天空", 1, 10, 0)
 	if err != nil || len(biRes.Songs) != 1 {
@@ -317,14 +342,43 @@ func TestOfficialMultiSourcePluginAdapters(t *testing.T) {
 	if strings.Contains(biRes.Songs[0].Name, "<em>") || !strings.HasPrefix(biRes.Songs[0].Album.PicURL, "https://") {
 		t.Fatalf("unexpected bilibili normalized track: %+v", biRes.Songs[0])
 	}
-	biStream, err := bridge.Stream(context.Background(), biRes.Songs[0].ID, "lossless")
+	biStream, err := bridge.Stream(context.Background(), biRes.Songs[0].ID, "hires")
 	if err != nil || biStream.URL != "https://upos.bilivideo.com/mock-hires.flac" || biStream.Headers["Referer"] != "https://www.bilibili.com/" {
-		t.Fatalf("bilibili stream failed: st=%+v err=%v", biStream, err)
+		t.Fatalf("bilibili hires stream failed: st=%+v err=%v", biStream, err)
+	}
+	if biliNavHits.Load() != 1 {
+		t.Fatalf("expected WBI key cached via cloudy.cache (1 nav hit), got %d", biliNavHits.Load())
 	}
 	biLyric, err := bridge.Lyrics(biRes.Songs[0].ID)
 	if err != nil || !strings.Contains(biLyric.LRC, "今天我寒夜里看雪飘过") {
 		t.Fatalf("bilibili subtitle lyrics failed: %+v err=%v", biLyric, err)
 	}
+
+	// Verify 3b: Bilibili video BV link importer via ResolvePlaylistLink.
+	imp, err := bridge.ResolvePlaylistLink(context.Background(), "https://www.bilibili.com/video/BV1xx411c7mD")
+	if err != nil || imp.Source != "bilibili" || len(imp.Tracks) != 1 {
+		t.Fatalf("bilibili BV link importer failed: imp=%+v err=%v", imp, err)
+	}
+
+	// Verify 3c: Bodian checkRight audition trial marks IsPreview=true.
+	bridge.SetSearchMode("bodian")
+	bdVipRes, err := bridge.SearchPage("夜曲VIP", 1, 10, 0)
+	if err != nil || len(bdVipRes.Songs) != 1 {
+		t.Fatalf("bodian VIP search failed: %+v err=%v", bdVipRes, err)
+	}
+	trialSt, err := bridge.Stream(context.Background(), bdVipRes.Songs[0].ID, "standard")
+	if err != nil || !trialSt.IsPreview || trialSt.URL != "https://cdn.kuwo.cn/bd-trial.mp3" {
+		t.Fatalf("expected bodian trial stream with IsPreview=true, got st=%+v err=%v", trialSt, err)
+	}
+
+	// Verify 3d: Cookie auth adapter via Manager + secrets store.
+	if err := mgr.SetAuthCookie(context.Background(), "bilibili", "SESSDATA=mock_bili"); err != nil {
+		t.Fatal(err)
+	}
+	if authSt, err := mgr.AuthStatus(context.Background(), "bilibili"); err != nil || !authSt.LoggedIn {
+		t.Fatalf("expected bilibili cookie auth active, got %+v err=%v", authSt, err)
+	}
+	_ = mgr.LogoutAuth(context.Background(), "bilibili")
 
 	// Verify 4: Disable cleanly unregisters all 3 plugin sources.
 	if err := mgr.Disable("cloudy.official.multisource"); err != nil {

@@ -41,15 +41,19 @@ type ConfigAccessor interface {
 
 // RuntimeOptions configures an isolated goja worker for one plugin.
 type RuntimeOptions struct {
-	Manifest      Manifest
-	Dir           string
-	DataDir       string
-	HostVersion   string
-	EventBus      *EventBus
-	RegisterSrc   RegisterSourceFunc
-	Config        ConfigAccessor
-	AllowLoopback bool
-	CallTimeout   time.Duration
+	Manifest       Manifest
+	Dir            string
+	DataDir        string
+	HostVersion    string
+	EventBus       *EventBus
+	RegisterSrc    RegisterSourceFunc
+	RegisterLyrics RegisterLyricsFunc
+	RegisterImp    RegisterImporterFunc
+	RegisterAuth   RegisterAuthFunc
+	Player         PlayerSnapshotAccessor
+	Config         ConfigAccessor
+	AllowLoopback  bool
+	CallTimeout    time.Duration
 }
 
 type vmTask struct {
@@ -63,6 +67,8 @@ type Runtime struct {
 	opts        RuntimeOptions
 	bag         *DisposableBag
 	storage     *Storage
+	secrets     *SecretStore
+	cache       *MemoryCache
 	httpClient  *ControlledHTTP
 	vm          *goja.Runtime
 	exports     *goja.Object
@@ -72,9 +78,17 @@ type Runtime struct {
 	stopCh chan struct{}
 	closed atomic.Bool
 
-	timerMu     sync.Mutex
-	activeTimer int
-	configCbs   []goja.Callable
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	activeCallCtx   context.Context
+	activeCallSeq   uint64
+
+	timerMu        sync.Mutex
+	activeTimer    int
+	listenerSeq    uint64
+	configCbs      []goja.Callable
+	playerTrackCbs []playerListener
+	playerStateCbs []playerListener
 
 	callTimeout time.Duration
 }
@@ -86,15 +100,20 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 	if timeout <= 0 {
 		timeout = defaultCallTimeout
 	}
+	lCtx, lCancel := context.WithCancel(context.Background())
 	rt := &Runtime{
-		opts:        opts,
-		bag:         &DisposableBag{},
-		storage:     newStorage(opts.DataDir, opts.Manifest.ID),
-		httpClient:  NewControlledHTTP(opts.Manifest, opts.AllowLoopback),
-		moduleCache: make(map[string]goja.Value),
-		tasks:       make(chan vmTask, 64),
-		stopCh:      make(chan struct{}),
-		callTimeout: timeout,
+		opts:            opts,
+		bag:             &DisposableBag{},
+		storage:         newStorage(opts.DataDir, opts.Manifest.ID),
+		secrets:         newSecretStore(opts.DataDir, opts.Manifest.ID),
+		cache:           newMemoryCache(),
+		httpClient:      NewControlledHTTP(opts.Manifest, opts.AllowLoopback),
+		moduleCache:     make(map[string]goja.Value),
+		tasks:           make(chan vmTask, 64),
+		stopCh:          make(chan struct{}),
+		lifecycleCtx:    lCtx,
+		lifecycleCancel: lCancel,
+		callTimeout:     timeout,
 	}
 
 	ready := make(chan error, 1)
@@ -167,10 +186,7 @@ func (r *Runtime) NotifyConfigChanged() {
 
 // CallHook invokes a lifecycle export (`onLoad`, `onEnable`, `onDisable`, `onUnload`) if exported.
 func (r *Runtime) CallHook(ctx context.Context, name string) error {
-	_, err := r.CallExport(ctx, name, map[string]any{
-		"pluginId":      r.opts.Manifest.ID,
-		"subscriptions": r.makeSubscriptionsAPI(r.vm), // updated safely inside worker in CallExport
-	})
+	_, err := r.CallExport(ctx, name, nil)
 	return err
 }
 
@@ -270,10 +286,21 @@ func (r *Runtime) invokeCallable(ctx context.Context, vm *goja.Runtime, fn goja.
 	stopWatch := context.AfterFunc(ctx, func() {
 		vm.Interrupt(ErrPluginTimeout)
 	})
+	r.activeCallSeq++
+	callSeq := r.activeCallSeq
+	prevCallCtx := r.activeCallCtx
+	r.activeCallCtx = ctx
+	isAsync := false
 	defer func() {
+		if !isAsync && r.activeCallSeq == callSeq {
+			r.activeCallCtx = prevCallCtx
+		}
 		if rec := recover(); rec != nil {
 			stopWatch()
 			vm.ClearInterrupt()
+			if r.activeCallSeq == callSeq {
+				r.activeCallCtx = prevCallCtx
+			}
 			resCh <- callResult{err: fmt.Errorf("%w: %v", ErrPluginCrash, rec)}
 		}
 	}()
@@ -287,7 +314,7 @@ func (r *Runtime) invokeCallable(ctx context.Context, vm *goja.Runtime, fn goja.
 			resCh <- callResult{err: ErrPluginTimeout}
 			return
 		}
-		resCh <- callResult{err: mapJSError(err)}
+		resCh <- callResult{err: mapJSError(vm, err)}
 		return
 	}
 
@@ -295,9 +322,13 @@ func (r *Runtime) invokeCallable(ctx context.Context, vm *goja.Runtime, fn goja.
 		if obj := ret.ToObject(vm); obj != nil {
 			if thenVal := obj.Get("then"); thenVal != nil {
 				if thenFn, ok := goja.AssertFunction(thenVal); ok {
+					isAsync = true
 					var settled atomic.Bool
 					resolve := vm.ToValue(func(call goja.FunctionCall) goja.Value {
 						if settled.CompareAndSwap(false, true) {
+							if r.activeCallSeq == callSeq {
+								r.activeCallCtx = prevCallCtx
+							}
 							var val any
 							if len(call.Arguments) > 0 && call.Arguments[0] != nil {
 								val = call.Arguments[0].Export()
@@ -308,9 +339,16 @@ func (r *Runtime) invokeCallable(ctx context.Context, vm *goja.Runtime, fn goja.
 					})
 					reject := vm.ToValue(func(call goja.FunctionCall) goja.Value {
 						if settled.CompareAndSwap(false, true) {
+							if r.activeCallSeq == callSeq {
+								r.activeCallCtx = prevCallCtx
+							}
 							var reason any = "promise rejected"
 							if len(call.Arguments) > 0 && call.Arguments[0] != nil {
-								reason = call.Arguments[0].Export()
+								if errObj := call.Arguments[0].ToObject(vm); errObj != nil {
+									reason = extractJSErrorObject(errObj, call.Arguments[0].Export())
+								} else {
+									reason = call.Arguments[0].Export()
+								}
 							}
 							resCh <- callResult{err: parseRejectedReason(reason)}
 						}
@@ -318,7 +356,10 @@ func (r *Runtime) invokeCallable(ctx context.Context, vm *goja.Runtime, fn goja.
 					})
 					if _, thenErr := thenFn(obj, resolve, reject); thenErr != nil {
 						if settled.CompareAndSwap(false, true) {
-							resCh <- callResult{err: mapJSError(thenErr)}
+							if r.activeCallSeq == callSeq {
+								r.activeCallCtx = prevCallCtx
+							}
+							resCh <- callResult{err: mapJSError(vm, thenErr)}
 						}
 					}
 					return
@@ -360,10 +401,12 @@ func (r *Runtime) postAsync(fn func(vm *goja.Runtime)) error {
 	}
 }
 
-// ClearHandlers resets config listeners (called when disabled/unloaded).
+// ClearHandlers resets config & player listeners (called when disabled/unloaded).
 func (r *Runtime) ClearHandlers() {
 	r.timerMu.Lock()
 	r.configCbs = nil
+	r.playerTrackCbs = nil
+	r.playerStateCbs = nil
 	r.timerMu.Unlock()
 }
 
@@ -371,6 +414,9 @@ func (r *Runtime) ClearHandlers() {
 func (r *Runtime) Close() {
 	if !r.closed.CompareAndSwap(false, true) {
 		return
+	}
+	if r.lifecycleCancel != nil {
+		r.lifecycleCancel()
 	}
 	r.ClearHandlers()
 	r.bag.DisposeAll()
@@ -500,17 +546,23 @@ URLSearchParams.prototype.toString = function() {
 	_ = consoleObj.Set("error", logFn("ERROR"))
 	_ = vm.Set("console", consoleObj)
 
-	// Host `cloudy` API v1.0
+	// Host `cloudy` API v1.1 (backward compatible with v1.0)
 	cloudyObj := vm.NewObject()
 	_ = cloudyObj.Set("apiVersion", CurrentAPIVersion)
 	_ = cloudyObj.Set("hostVersion", r.opts.HostVersion)
 	_ = cloudyObj.Set("http", r.makeHTTPAPI(vm))
 	_ = cloudyObj.Set("crypto", r.makeCryptoAPI(vm))
 	_ = cloudyObj.Set("storage", r.makeStorageAPI(vm))
+	_ = cloudyObj.Set("secrets", r.makeSecretsAPI(vm))
+	_ = cloudyObj.Set("cache", r.makeCacheAPI(vm))
 	_ = cloudyObj.Set("config", r.makeConfigAPI(vm))
 	_ = cloudyObj.Set("events", r.makeEventsAPI(vm))
 	_ = cloudyObj.Set("timers", r.makeTimersAPI(vm))
 	_ = cloudyObj.Set("sources", r.makeSourcesAPI(vm))
+	_ = cloudyObj.Set("lyrics", r.makeLyricsAPI(vm))
+	_ = cloudyObj.Set("importers", r.makeImportersAPI(vm))
+	_ = cloudyObj.Set("auth", r.makeAuthAPI(vm))
+	_ = cloudyObj.Set("player", r.makePlayerAPI(vm))
 	_ = cloudyObj.Set("log", consoleObj)
 	_ = vm.Set("cloudy", cloudyObj)
 	return nil
@@ -601,7 +653,7 @@ func (r *Runtime) loadModule(vm *goja.Runtime, filePath string, depth int) (goja
 	}
 	if _, err := fn(exportsObj, exportsObj, vm.ToValue(reqFn), modObj, vm.ToValue(absFile), vm.ToValue(curDir)); err != nil {
 		delete(r.moduleCache, absFile)
-		return nil, mapJSError(err)
+		return nil, mapJSError(vm, err)
 	}
 	finalExports := modObj.Get("exports")
 	r.moduleCache[absFile] = finalExports
@@ -621,21 +673,39 @@ func (r *Runtime) makeHTTPAPI(vm *goja.Runtime) *goja.Object {
 		if raw, err := json.Marshal(exported); err == nil {
 			_ = json.Unmarshal(raw, &req)
 		}
+		parentCtx := r.activeCallCtx
+		if parentCtx == nil {
+			parentCtx = r.lifecycleCtx
+		}
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
 		go func() {
-			resp, err := r.httpClient.Do(context.Background(), req)
+			reqCtx, cancel := context.WithCancel(parentCtx)
+			stopLife := func() bool { return false }
+			if r.lifecycleCtx != nil && parentCtx != r.lifecycleCtx {
+				stopLife = context.AfterFunc(r.lifecycleCtx, cancel)
+			}
+			defer func() {
+				_ = stopLife()
+				cancel()
+			}()
+			resp, err := r.httpClient.Do(reqCtx, req)
 			_ = r.postAsync(func(vm *goja.Runtime) {
 				if err != nil {
 					_ = reject(vm.ToValue(map[string]any{
+						"code":    string(ErrCodeUpstreamError),
 						"message": err.Error(),
-						"code":    502,
 					}))
 					return
 				}
 				_ = resolve(vm.ToValue(map[string]any{
-					"status":  resp.Status,
-					"headers": resp.Headers,
-					"body":    resp.Body,
-					"url":     resp.URL,
+					"status":     resp.Status,
+					"headers":    resp.Headers,
+					"rawHeaders": resp.RawHeaders,
+					"cookies":    resp.Cookies,
+					"body":       resp.Body,
+					"url":        resp.URL,
 				}))
 			})
 		}()
@@ -648,6 +718,7 @@ func (r *Runtime) makeCryptoAPI(vm *goja.Runtime) *goja.Object {
 	obj := vm.NewObject()
 	_ = obj.Set("md5", func(s string) string { return md5Hex(s) })
 	_ = obj.Set("sha256", func(s string) string { return sha256Hex(s) })
+	_ = obj.Set("hmacSha256", func(key, msg string) string { return hmacSha256Hex(key, msg) })
 	_ = obj.Set("base64Encode", func(s string) string { return base64Encode(s) })
 	_ = obj.Set("base64Decode", func(s string) string {
 		decoded, err := base64Decode(s)
@@ -655,6 +726,56 @@ func (r *Runtime) makeCryptoAPI(vm *goja.Runtime) *goja.Object {
 			panic(vm.ToValue(err.Error()))
 		}
 		return decoded
+	})
+	_ = obj.Set("hexEncode", func(s string) string { return hexEncode(s) })
+	_ = obj.Set("hexDecode", func(s string) string {
+		decoded, err := hexDecode(s)
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		return decoded
+	})
+	_ = obj.Set("aesEncrypt", func(plain, key string, rest ...string) string {
+		iv, mode := "", "cbc"
+		if len(rest) > 0 {
+			iv = rest[0]
+		}
+		if len(rest) > 1 && rest[1] != "" {
+			mode = rest[1]
+		}
+		out, err := aesEncryptBase64(plain, key, iv, mode)
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		return out
+	})
+	_ = obj.Set("aesDecrypt", func(cipherB64, key string, rest ...string) string {
+		iv, mode := "", "cbc"
+		if len(rest) > 0 {
+			iv = rest[0]
+		}
+		if len(rest) > 1 && rest[1] != "" {
+			mode = rest[1]
+		}
+		out, err := aesDecryptBase64(cipherB64, key, iv, mode)
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		return out
+	})
+	_ = obj.Set("zlibInflate", func(b64 string) string {
+		out, err := zlibInflateBase64(b64)
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		return out
+	})
+	_ = obj.Set("gzipDecompress", func(b64 string) string {
+		out, err := gzipDecompressBase64(b64)
+		if err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
+		return out
 	})
 	_ = obj.Set("xorBase64", func(plain, key string) string { return xorBase64(plain, key) })
 	_ = obj.Set("randomHex", func(n int) string { return randomHex(n) })
@@ -924,13 +1045,44 @@ func (r *Runtime) declaresSource(id string) bool {
 	return false
 }
 
-func mapJSError(err error) error {
+func extractJSErrorObject(obj *goja.Object, exported any) map[string]any {
+	out := make(map[string]any)
+	if m, ok := exported.(map[string]any); ok {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	if obj == nil {
+		return out
+	}
+	for _, key := range []string{"code", "message", "msg", "retryAfterMs"} {
+		if v := obj.Get(key); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			out[key] = v.Export()
+		}
+	}
+	return out
+}
+
+func mapJSError(vm *goja.Runtime, err error) error {
 	if err == nil {
 		return nil
 	}
 	if exc, ok := err.(*goja.Exception); ok {
 		val := exc.Value()
 		if val != nil {
+			if vm != nil {
+				if obj := val.ToObject(vm); obj != nil {
+					fields := extractJSErrorObject(obj, val.Export())
+					if len(fields) > 0 && (fields["code"] != nil || fields["message"] != nil || fields["msg"] != nil) {
+						parsed := parseRejectedReason(fields)
+						var pe *PluginError
+						if errors.As(parsed, &pe) || errors.Is(parsed, music.ErrNeedLogin) || errors.Is(parsed, music.ErrNoPermission) || errors.Is(parsed, music.ErrNotSupported) {
+							return parsed
+						}
+						return fmt.Errorf("%w: %s", ErrPluginCrash, parsed.Error())
+					}
+				}
+			}
 			if m, isMap := val.Export().(map[string]any); isMap {
 				return parseRejectedReason(m)
 			}
@@ -943,20 +1095,26 @@ func mapJSError(err error) error {
 func parseRejectedReason(reason any) error {
 	switch v := reason.(type) {
 	case map[string]any:
-		code := toInt(v["code"])
 		msg := toString(v["message"])
 		if msg == "" {
 			msg = toString(v["msg"])
 		}
+		if ec := ParseErrorCode(toString(v["code"])); ec != "" {
+			return NewPluginError(ec, msg, toInt(v["retryAfterMs"]))
+		}
+		code := toInt(v["code"])
 		if code == 401 {
-			return music.ErrNeedLogin
+			return NewPluginError(ErrCodeAuthRequired, msg, 0)
 		}
 		if code == 403 {
-			return music.ErrNoPermission
+			return NewPluginError(ErrCodeCopyrightRestricted, msg, 0)
+		}
+		if code == 429 {
+			return NewPluginError(ErrCodeRateLimited, msg, toInt(v["retryAfterMs"]))
 		}
 		if code == 404 {
 			if msg != "" {
-				return errors.New(msg)
+				return NewPluginError(ErrCodeNotFound, msg, 0)
 			}
 			return music.ErrNotSupported
 		}

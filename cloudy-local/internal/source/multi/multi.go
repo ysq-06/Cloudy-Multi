@@ -94,6 +94,7 @@ type Bridge struct {
 	qoeMu           sync.Mutex
 	sourceQoE       map[string]sourceQoE
 	activationHook  func(event string)
+	urlImporters    map[string]URLImporterFunc
 	nowFunc         func() time.Time
 }
 
@@ -370,8 +371,10 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 					if level != "hires" && level != "jymaster" {
 						actualLevel = "lossless"
 					}
+				case music.QualityHiRes:
+					actualLevel = "hires"
 				}
-				return &ncm.Stream{URL: s.URL, Type: s.Format, Level: actualLevel, Headers: maps.Clone(s.Headers)}, nil
+				return &ncm.Stream{URL: s.URL, Size: s.Size, Type: s.Format, Level: actualLevel, IsPreview: s.IsPreview, Headers: maps.Clone(s.Headers)}, nil
 			}
 		}
 		return nativeSongURL(ctx, id, level)
@@ -386,7 +389,7 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 			return nativeSongURL(ctx, id, level)
 		}
 	}
-	s, err := p.Stream(ctx, t, qualityOf(b.levelFor(t.Source, level)))
+	s, err := p.Stream(ctx, t, qualityForSource(t.Source, b.levelFor(t.Source, level)))
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -397,12 +400,12 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 			actual = "standard"
 		case music.QualityHigh:
 			actual = "exhigh"
-		case music.QualityLossless:
+		case music.QualityLossless, music.QualityHiRes:
 			if strings.EqualFold(s.Format, "flac") {
 				actual = "lossless"
 			}
 		}
-		return &ncm.Stream{URL: s.URL, Type: s.Format, Source: "qq", Level: actual, Headers: maps.Clone(s.Headers)}, nil
+		return &ncm.Stream{URL: s.URL, Size: s.Size, Type: s.Format, Source: "qq", Level: actual, IsPreview: s.IsPreview, Headers: maps.Clone(s.Headers)}, nil
 	}
 	actualLevel := level
 	switch s.Quality {
@@ -416,8 +419,10 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 		if level != "hires" && level != "jymaster" {
 			actualLevel = "lossless"
 		}
+	case music.QualityHiRes:
+		actualLevel = "hires"
 	}
-	return &ncm.Stream{URL: s.URL, Type: s.Format, Source: string(t.Source), Level: actualLevel, Headers: maps.Clone(s.Headers)}, nil
+	return &ncm.Stream{URL: s.URL, Size: s.Size, Type: s.Format, Source: string(t.Source), Level: actualLevel, IsPreview: s.IsPreview, Headers: maps.Clone(s.Headers)}, nil
 }
 
 // SQStream only resolves a registered QQ track, never making an ordinary
@@ -659,6 +664,17 @@ func (b *Bridge) searchProvider(searchCtx context.Context, p music.Provider, que
 			total:    page.Total,
 			hasTotal: true,
 			paged:    true,
+		}
+	}
+	if pagedRes, ok := p.(music.PagedSearchProvider); ok {
+		res, err := pagedRes.SearchPaged(searchCtx, query, music.KindSong, limit, offset)
+		return sourcePage{
+			source:   p.Name(),
+			tracks:   res.Items,
+			total:    res.Total,
+			hasTotal: res.Total > 0,
+			paged:    res.HasMore || res.Total > offset+len(res.Items),
+			err:      err,
 		}
 	}
 	if paged, ok := p.(songPageProvider); ok {
@@ -1174,6 +1190,13 @@ func synthID(space, id string) int64 {
 		v = 1
 	}
 	return -v
+}
+
+func qualityForSource(src music.Source, level string) music.Quality {
+	if src != "netease" && src != "qq" && (level == "hires" || level == "jymaster") {
+		return music.QualityHiRes
+	}
+	return qualityOf(level)
 }
 
 func qualityOf(level string) music.Quality {
