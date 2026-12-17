@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,11 @@ type RuntimeOptions struct {
 	CallTimeout    time.Duration
 }
 
+type configListener struct {
+	id uint64
+	fn goja.Callable
+}
+
 type vmTask struct {
 	fn   func(vm *goja.Runtime)
 	done chan struct{}
@@ -86,7 +92,7 @@ type Runtime struct {
 	timerMu        sync.Mutex
 	activeTimer    int
 	listenerSeq    uint64
-	configCbs      []goja.Callable
+	configCbs      []configListener
 	playerTrackCbs []playerListener
 	playerStateCbs []playerListener
 
@@ -178,11 +184,20 @@ func (r *Runtime) NotifyConfigChanged() {
 	if err := r.postAsync(func(vm *goja.Runtime) {
 		defer close(done)
 		r.timerMu.Lock()
-		cbs := append([]goja.Callable(nil), r.configCbs...)
+		cbs := slices.Clone(r.configCbs)
 		r.timerMu.Unlock()
-		snapshot := vm.ToValue(r.opts.Config.All())
+		if len(cbs) == 0 {
+			return
+		}
+		var values map[string]any
+		if r.opts.Config != nil {
+			values = r.opts.Config.All()
+		} else {
+			values = map[string]any{}
+		}
+		snapshot := vm.ToValue(values)
 		for _, cb := range cbs {
-			_, _ = cb(goja.Undefined(), snapshot)
+			_, _ = cb.fn(goja.Undefined(), snapshot)
 		}
 	}); err != nil {
 		return
@@ -868,11 +883,15 @@ func (r *Runtime) makeConfigAPI(vm *goja.Runtime) *goja.Object {
 			panic(vm.NewTypeError("config.onChange: function required"))
 		}
 		r.timerMu.Lock()
-		r.configCbs = append(r.configCbs, cb)
+		r.listenerSeq++
+		id := r.listenerSeq
+		r.configCbs = append(r.configCbs, configListener{id: id, fn: cb})
 		r.timerMu.Unlock()
 		d := vm.NewObject()
 		_ = d.Set("dispose", func() {
-			r.ClearHandlers()
+			r.timerMu.Lock()
+			r.configCbs = slices.DeleteFunc(r.configCbs, func(c configListener) bool { return c.id == id })
+			r.timerMu.Unlock()
 		})
 		return d
 	})
@@ -1035,14 +1054,14 @@ func (r *Runtime) makeSourcesAPI(vm *goja.Runtime) *goja.Object {
 		}
 		bridge := newPluginMusicProvider(r, desc, adapterObj)
 		disp := r.opts.RegisterSrc(bridge)
-		r.bag.Add(disp)
-
 		d := vm.NewObject()
-		_ = d.Set("dispose", func() {
-			if disp != nil {
-				disp.Dispose()
-			}
-		})
+		dispose := func() {}
+		if disp != nil {
+			// Manual unmount and runtime teardown share a single cleanup.
+			dispose = sync.OnceFunc(disp.Dispose)
+			r.bag.Add(DisposableFunc(dispose))
+		}
+		_ = d.Set("dispose", dispose)
 		return d
 	})
 	return obj

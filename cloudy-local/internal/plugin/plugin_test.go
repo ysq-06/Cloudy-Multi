@@ -49,6 +49,54 @@ func writePluginFiles(t *testing.T, root, id string, m Manifest, files map[strin
 	return dir
 }
 
+// Disposing a config subscription used to silence unrelated config and player listeners.
+func TestConfigDisposeIsScoped(t *testing.T) {
+	m := Manifest{ID: "listeners", Main: "index.js", APIVersion: "1.1", Permissions: []string{PermPlayerRead}}
+	dir := writePluginFiles(t, t.TempDir(), m.ID, m, map[string]string{m.Main: `
+var seen = '';
+var first = cloudy.config.onChange(function() { seen += 'removed'; });
+cloudy.config.onChange(function() { seen += 'config'; });
+cloudy.player.onTrackChange(function() { seen += 'track'; });
+first.dispose();
+first.dispose();
+exports.seen = function() { return seen; };
+`})
+	rt, err := NewRuntime(RuntimeOptions{Manifest: m, Dir: dir, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	rt.NotifyConfigChanged()
+	rt.NotifyPlayerSnapshot(true, PlayerSnapshot{})
+	if got, err := rt.CallExport(context.Background(), "seen"); err != nil || got != "configtrack" {
+		t.Fatalf("callbacks = %v, err = %v", got, err)
+	}
+}
+
+// Runtime shutdown used to unregister a manually disposed source a second time.
+func TestSourceCleanupOnce(t *testing.T) {
+	m := Manifest{
+		ID: "cleanup", Main: "index.js", APIVersion: "1.1",
+		Permissions: []string{PermSourceRegister},
+		Contributes: Contributions{Sources: []SourceContribution{{ID: "demo"}}},
+	}
+	dir := writePluginFiles(t, t.TempDir(), m.ID, m, map[string]string{m.Main: `
+cloudy.sources.register({id: 'demo'}, {}).dispose();
+`})
+	var calls atomic.Int32
+	rt, err := NewRuntime(RuntimeOptions{Manifest: m, Dir: dir, DataDir: t.TempDir(), RegisterSrc: func(music.Provider) Disposable {
+		return DisposableFunc(func() { calls.Add(1) })
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	rt.Close()
+	if before != 1 || calls.Load() != 1 {
+		t.Fatalf("cleanup calls before close = %d, after = %d", before, calls.Load())
+	}
+}
+
 func TestManifestValidationAndSemVer(t *testing.T) {
 	okCases := []struct{ host, req string; want bool }{
 		{"1.10.0", ">=1.10.0 <2.0.0", true},

@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netproxy"
+	"netease-music-mygo/internal/source/qq"
 )
 
 type settingsCategory int
@@ -876,12 +877,15 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 					ui.PrimaryButton(c.Key("qq-waiting"), "等待登录…").Disabled(true).Opacity(0.6)
 				})
 		case a.qqLogin.expired:
-			desc := "保存的 QQ 音乐登录凭据已到期，请在浏览器中重新登录"
+			desc := "保存的 QQ 音乐登录凭据已到期，请使用 QQ / 微信扫码或浏览器重新登录"
 			if a.qqLogin.err != "" {
 				desc = a.qqLogin.err
 			}
 			k.stateRow("登录已过期", desc, func() {
-				if ui.PrimaryButton(c.Key("qq-login"), "重新登录").Clicked() {
+				if ui.PrimaryButton(c.Key("qq-qr-relogin"), "扫码登录").Clicked() {
+					a.openQQQRLogin(qq.QRChannelQQ)
+				}
+				if ui.Button(c.Key("qq-login"), "浏览器登录（备用）").Clicked() {
 					a.startQQLogin()
 				}
 				if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {
@@ -890,12 +894,15 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 				}
 			})
 		case a.qqLogin.uin == "":
-			desc := "登录后可以搜索并播放 QQ 音乐的曲目；不登录也能用，但 QQ 的结果会被服务端限流"
+			desc := "优先支持 QQ / 微信直接扫码登录，保留浏览器 / WebView 登录备用；不登录也能搜索，但结果可能被限流"
 			if a.qqLogin.err != "" {
 				desc = a.qqLogin.err
 			}
 			k.stateRow("未登录", desc, func() {
-				if ui.PrimaryButton(c.Key("qq-login"), "登录").Clicked() {
+				if ui.PrimaryButton(c.Key("qq-qr-login"), "扫码登录").Clicked() {
+					a.openQQQRLogin(qq.QRChannelQQ)
+				}
+				if ui.Button(c.Key("qq-login"), "浏览器登录（备用）").Clicked() {
 					a.startQQLogin()
 				}
 			})
@@ -907,7 +914,10 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 						ui.Text(c, "QQ "+uin).FontSize(16).FontWeight(700).SingleLine()
 						ui.Text(c, "已保存 QQ 登录凭据（未验证服务端状态）").FontSize(12.5).TextColor(ink.muted)
 					})
-					if ui.Button(c.Key("qq-relogin"), "重新登录").Clicked() {
+					if ui.Button(c.Key("qq-qr-relogin"), "重新扫码").Clicked() {
+						a.openQQQRLogin(qq.QRChannelQQ)
+					}
+					if ui.Button(c.Key("qq-relogin"), "浏览器备用").Clicked() {
 						a.startQQLogin()
 					}
 					if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {

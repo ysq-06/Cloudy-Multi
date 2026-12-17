@@ -159,6 +159,7 @@ func (a *app) view(c *ui.Context) {
 	a.downloadConfirmDialog(c)
 	a.cloudDeleteDialog(c)
 	a.settingsPanel(c)
+	a.qqQRDialog(c)
 	a.pluginQRDialog(c)
 	a.privateMessagesPanel(c)
 	a.globalGlassDialog(c)

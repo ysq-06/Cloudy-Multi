@@ -43,7 +43,6 @@ var SOURCE_SPECS = [
   },
 ];
 
-var activeCtx = null;
 var commonSubs = [];
 var sourceSubs = {};
 var authHandlers = {};
@@ -73,12 +72,13 @@ function syncSources() {
   var cfg = cloudy.config.all();
   var requireLogin = cfg.requireLoginToEnable === true;
   var quality = String(cfg.preferredQuality || 'lossless');
+  var mountSig = quality + '|' + String(requireLogin);
 
   for (var i = 0; i < SOURCE_SPECS.length; i++) {
     var spec = SOURCE_SPECS[i];
     var enabled = cfg[spec.cfgKey] !== false;
     var loggedIn = true;
-    if (requireLogin) {
+    if (enabled && requireLogin) {
       var auth = authHandlers[spec.id];
       try {
         loggedIn = Boolean(auth && typeof auth.getStatus === 'function' && auth.getStatus().loggedIn);
@@ -90,7 +90,6 @@ function syncSources() {
       disposeSource(spec.id);
       continue;
     }
-    var mountSig = quality + '|' + String(requireLogin);
     if (sourceSubs[spec.id] && mountedKeys[spec.id] === mountSig) {
       continue;
     }
@@ -99,9 +98,6 @@ function syncSources() {
     var reg = cloudy.sources.register(spec.desc, adapter);
     sourceSubs[spec.id] = reg;
     mountedKeys[spec.id] = mountSig;
-    if (activeCtx && activeCtx.subscriptions && reg) {
-      activeCtx.subscriptions.push(reg);
-    }
   }
 }
 
@@ -156,7 +152,6 @@ exports.onLoad = function () {
 };
 
 exports.onEnable = function (ctx) {
-  activeCtx = ctx;
   mountCommon(ctx);
   syncSources();
   var cfgDisp = cloudy.config.onChange(function () {
@@ -169,7 +164,6 @@ exports.onEnable = function (ctx) {
 
 exports.onDisable = function () {
   disposeAll();
-  activeCtx = null;
 };
 
 exports.onUnload = function () {

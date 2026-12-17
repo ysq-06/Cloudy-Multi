@@ -100,6 +100,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.CallTimeout <= 0 {
 		cfg.CallTimeout = defaultCallTimeout
 	}
+	cfg.DisabledIDs = slices.Clone(cfg.DisabledIDs)
 	m := &Manager{
 		cfg:              cfg,
 		bus:              NewEventBus(),
@@ -185,11 +186,9 @@ func (m *Manager) LoadDir(dir string) error {
 		return err
 	}
 
+	m.mu.RLock()
 	disabled := slices.Contains(m.cfg.DisabledIDs, manifest.ID)
-	var cfgMap map[string]any
-	if m.cfg.Configs != nil && m.cfg.Configs[manifest.ID] != nil {
-		cfgMap = maps.Clone(m.cfg.Configs[manifest.ID])
-	}
+	m.mu.RUnlock()
 
 	mp := &managedPlugin{
 		info: PluginInfo{
@@ -199,7 +198,7 @@ func (m *Manager) LoadDir(dir string) error {
 			Sources:  append([]SourceContribution(nil), manifest.Contributes.Sources...),
 		},
 		userDisabled: disabled,
-		config:       cfgMap,
+		config:       maps.Clone(m.cfg.Configs[manifest.ID]),
 	}
 
 	if err := CheckHostCompatibility(manifest, m.cfg.HostVersion); err != nil {
@@ -316,10 +315,10 @@ func (m *Manager) activatePlugin(id string) error {
 				if cur.mountedDescs == nil {
 					cur.mountedDescs = make(map[music.Source]SourceContribution)
 				}
-				cur.mountedDescs[p.Name()] = desc
-				if !slices.Contains(cur.sourcesMounted, p.Name()) {
+				if _, mounted := cur.mountedDescs[p.Name()]; !mounted {
 					cur.sourcesMounted = append(cur.sourcesMounted, p.Name())
 				}
+				cur.mountedDescs[p.Name()] = desc
 			}
 			m.mu.Unlock()
 			m.emitSourcesChanged()
@@ -561,7 +560,8 @@ func (m *Manager) Sources() []SourceCardInfo {
 			continue
 		}
 		for _, sc := range mp.info.Sources {
-			active := mp.info.Status == StatusEnabled && slices.Contains(mp.sourcesMounted, music.Source(sc.ID))
+			_, mounted := mp.mountedDescs[music.Source(sc.ID)]
+			active := mp.info.Status == StatusEnabled && mounted
 			out = append(out, SourceCardInfo{
 				PluginID:     mp.info.Manifest.ID,
 				PluginStatus: mp.info.Status,

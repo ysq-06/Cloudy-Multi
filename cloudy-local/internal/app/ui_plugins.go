@@ -8,6 +8,7 @@ import (
 
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/plugin"
+	"netease-music-mygo/internal/source/qq"
 )
 
 var iconPlugins = strokeIcon(`<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>`)
@@ -305,12 +306,15 @@ func (a *app) buildSourceOverviewCards() []sourceOverviewCard {
 
 	cards := []sourceOverviewCard{
 		{
-			sourceID: "qq",
-			tag:      "QQ MUSIC",
-			name:     "QQ 音乐",
-			desc:     "全类搜索 · 每日推荐 · 歌单与跨源匹配",
-			status:   qqStatus,
-			active:   qqActive,
+			sourceID:   "qq",
+			tag:        "QQ MUSIC",
+			name:       "QQ 音乐",
+			desc:       "全类搜索 · 每日推荐 · 歌单与跨源匹配",
+			status:     qqStatus,
+			active:     qqActive,
+			hasAuth:    true,
+			loggedIn:   qqActive,
+			supportsQR: true,
 		},
 		{
 			sourceID: "local",
@@ -422,7 +426,13 @@ func (a *app) renderSourceOverviewCard(c *ui.Context, ink paneInk, card sourceOv
 					ui.Text(c, actLabel).FontSize(10.5).FontWeight(600).TextColor(ink.text).SingleLine()
 				})
 				if b.Clicked() {
-					if card.loggedIn {
+					if card.sourceID == "qq" {
+						if card.loggedIn {
+							a.signOutQQ()
+						} else {
+							a.openQQQRLogin(qq.QRChannelQQ)
+						}
+					} else if card.loggedIn {
 						a.logoutPluginAuth(card.sourceID)
 					} else {
 						a.openPluginLogin(card.sourceID, card.name)

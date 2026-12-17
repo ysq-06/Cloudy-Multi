@@ -54,7 +54,75 @@ type pluginUIState struct {
 	installingID     string
 }
 
+const officialMultisourcePluginID = "cloudy.official.multisource"
+
+var executablePath = os.Executable
+
+func isUnderTempDir(p string) bool {
+	if p == "" {
+		return false
+	}
+	cleanP := filepath.Clean(p)
+	cleanTmp := filepath.Clean(os.TempDir())
+	if cleanTmp == "" {
+		return false
+	}
+	rel, err := filepath.Rel(cleanTmp, cleanP)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, "..") && rel != "")
+}
+
+func isWritableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".write-probe-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func isGoTempExecutable(exe string) bool {
+	if !isUnderTempDir(exe) {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(exe))
+	dir := strings.ToLower(filepath.Base(filepath.Dir(exe)))
+	return strings.HasPrefix(dir, "go-build") || strings.Contains(base, ".test")
+}
+
+func installPluginsDir() (string, bool) {
+	exe, err := executablePath()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return "", false
+	}
+	if isGoTempExecutable(exe) {
+		return "", false
+	}
+	cand := filepath.Join(filepath.Dir(exe), "plugins")
+	if !isWritableDir(cand) {
+		return "", false
+	}
+	return cand, true
+}
+
 func (a *app) pluginsRootDir() string {
+	// Keep explicit temporary test sandboxes isolated per test.
+	if a.settings.path != "" && isUnderTempDir(a.settings.path) {
+		return filepath.Join(filepath.Dir(a.settings.path), "plugins")
+	}
+	if dir, ok := installPluginsDir(); ok {
+		return dir
+	}
 	if a.settings.path != "" {
 		return filepath.Join(filepath.Dir(a.settings.path), "plugins")
 	}
@@ -65,7 +133,13 @@ func (a *app) pluginsRootDir() string {
 }
 
 func (a *app) pluginDataDir() string {
-	return filepath.Join(filepath.Dir(a.pluginsRootDir()), "plugin-data")
+	if a.settings.path != "" {
+		return filepath.Join(filepath.Dir(a.settings.path), "plugin-data")
+	}
+	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
+		return filepath.Join(dir, "plugin-data")
+	}
+	return filepath.Join(os.TempDir(), "cloudy-plugin-data")
 }
 
 func clonePluginConfigs(src map[string]map[string]any) map[string]map[string]any {
@@ -211,6 +285,9 @@ func (a *app) setPluginDisabledSetting(id string, disabled bool) {
 	idx := slices.Index(a.settings.DisabledPlugins, id)
 	if idx >= 0 {
 		a.settings.DisabledPlugins = slices.Delete(a.settings.DisabledPlugins, idx, idx+1)
+	}
+	if a.settings.DisabledPlugins == nil {
+		a.settings.DisabledPlugins = []string{}
 	}
 }
 

@@ -186,9 +186,11 @@ func (c *ControlledHTTP) Do(ctx context.Context, req HTTPRequest) (*HTTPResponse
 		}
 	}
 	cookies := append([]string(nil), resp.Header.Values("Set-Cookie")...)
-	bodyStr := string(limited)
+	var bodyStr string
 	if strings.EqualFold(strings.TrimSpace(req.ResponseType), "base64") {
 		bodyStr = base64.StdEncoding.EncodeToString(limited)
+	} else {
+		bodyStr = string(limited)
 	}
 	finalURL := req.URL
 	if resp.Request != nil && resp.Request.URL != nil {
@@ -264,17 +266,15 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	var allowed []net.IP
 	for _, entry := range ips {
 		if isBlockedIP(entry.IP) {
 			return nil, fmt.Errorf("%w: resolved private/loopback IP %s for %q blocked", ErrHostNotAllowed, entry.IP.String(), host)
 		}
-		allowed = append(allowed, entry.IP)
 	}
-	if len(allowed) == 0 {
+	if len(ips) == 0 {
 		return nil, fmt.Errorf("%w: no public IP resolved for %q", ErrHostNotAllowed, host)
 	}
-	return dialer.DialContext(ctx, network, net.JoinHostPort(allowed[0].String(), port))
+	return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
 }
 
 func matchHostGlob(pattern, host string) bool {

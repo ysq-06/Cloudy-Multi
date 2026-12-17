@@ -7,11 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
@@ -19,6 +24,7 @@ import (
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/multi"
+	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/plugins"
 )
 
@@ -326,5 +332,137 @@ func TestPluginDynamicSourceMountOnConfigAndLogin(t *testing.T) {
 	}
 	if a.settings.SearchSource != multi.ModeAll {
 		t.Fatalf("expected SearchSource reset to %q after active source unmount, got %q", multi.ModeAll, a.settings.SearchSource)
+	}
+}
+
+func TestOfficialPluginDisabledByDefaultAndPersistsEnable(t *testing.T) {
+	a := newTestApp()
+	tmp := t.TempDir()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(tmp, "settings.json")
+
+	if !slices.Contains(a.settings.DisabledPlugins, officialMultisourcePluginID) {
+		t.Fatalf("expected official plugin in default DisabledPlugins, got %v", a.settings.DisabledPlugins)
+	}
+
+	pDir := a.pluginsRootDir()
+	if err := plugins.EnsureOfficialPlugins(pDir); err != nil {
+		t.Fatalf("EnsureOfficialPlugins: %v", err)
+	}
+	m := plugin.NewManager(plugin.ManagerConfig{
+		HostVersion: plugin.CurrentHostVersion,
+		PluginsDir:  pDir,
+		DataDir:     a.pluginDataDir(),
+		Bridge:      multiBridge,
+		DisabledIDs: slices.Clone(a.settings.DisabledPlugins),
+		OnSourcesChanged: func() {
+			a.onPluginSourcesChanged()
+		},
+	})
+	if err := m.ScanAndLoad(); err != nil {
+		t.Fatalf("ScanAndLoad: %v", err)
+	}
+	a.plugins = m
+	t.Cleanup(func() {
+		a.unloadPlugins()
+		multiBridge.SetSearchMode(multi.ModeAll)
+	})
+
+	infos := a.pluginInfos()
+	idx := slices.IndexFunc(infos, func(p plugin.PluginInfo) bool { return p.Manifest.ID == officialMultisourcePluginID })
+	if idx < 0 || infos[idx].Status != plugin.StatusDisabled {
+		t.Fatalf("expected official plugin disabled by default, got infos=%+v", infos)
+	}
+	if len(m.MountedSources()) != 0 {
+		t.Fatalf("expected zero mounted plugin sources while official plugin is disabled, got %+v", m.MountedSources())
+	}
+
+	// Enable official plugin and verify empty DisabledPlugins persists over default-off on reload.
+	a.togglePlugin(officialMultisourcePluginID, true)
+	reloaded := loadSettingsFrom(a.settings.path)
+	if slices.Contains(reloaded.DisabledPlugins, officialMultisourcePluginID) {
+		t.Fatalf("expected official plugin stay enabled after settings reload, got %v", reloaded.DisabledPlugins)
+	}
+	if len(m.MountedSources()) == 0 {
+		t.Fatalf("expected official sources mounted after enabling plugin")
+	}
+}
+
+func TestPluginsRootDirUsesInstallDirWithFallback(t *testing.T) {
+	installDir := filepath.Join(t.TempDir(), "Cloudy-Multi-App")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldExe := executablePath
+	executablePath = func() (string, error) {
+		return filepath.Join(installDir, "Cloudy-Multi.exe"), nil
+	}
+	t.Cleanup(func() { executablePath = oldExe })
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	// Without a temp settings path, pluginsRootDir uses <installDir>/plugins.
+	got := a.pluginsRootDir()
+	want := filepath.Join(installDir, "plugins")
+	if filepath.Clean(got) != filepath.Clean(want) {
+		t.Fatalf("pluginsRootDir()=%q, want install dir %q", got, want)
+	}
+	// If executable resolves inside a go-build temp binary dir, it must NOT use that temp exe dir as install dir.
+	goBuildBin := filepath.Join(t.TempDir(), "go-build12345", "b001", "cloudy-local.test.exe")
+	executablePath = func() (string, error) { return goBuildBin, nil }
+	gotFallback := a.pluginsRootDir()
+	if filepath.Clean(filepath.Dir(gotFallback)) == filepath.Clean(filepath.Dir(goBuildBin)) {
+		t.Fatalf("pluginsRootDir() should skip go-build temp exe dir, got %q", gotFallback)
+	}
+}
+
+func TestQQQRDialogRendersDualChannelsAndBrowserFallback(t *testing.T) {
+	a := newTestApp()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(2, 2, color.Black)
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	oldStart := startQQQRLogin
+	startQQQRLogin = func(_ context.Context, ch qq.QRChannel) (*qq.QRSession, error) {
+		return &qq.QRSession{
+			Channel:      ch,
+			ImagePNG:     pngBuf.Bytes(),
+			Token:        "tok-" + string(ch),
+			PollInterval: 5 * time.Second,
+		}, nil
+	}
+	t.Cleanup(func() { startQQQRLogin = oldStart })
+
+	a.openQQQRLogin(qq.QRChannelQQ)
+	tt := ui.NewTester(a.view, 900, 680)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	for range 15 {
+		tt.Advance(20 * time.Millisecond)
+		if a.qqLogin.qr.bmp != nil {
+			break
+		}
+	}
+	tt.Frame()
+
+	for _, want := range []string{"QQ 音乐扫码登录", "QQ 扫码", "微信扫码", "请使用手机 QQ 扫描二维码", "使用浏览器 / WebView 登录（备用）"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in QQ QR dialog", want)
+		}
+	}
+	if err := tt.Click("微信扫码"); err != nil {
+		t.Fatal(err)
+	}
+	for range 15 {
+		tt.Advance(20 * time.Millisecond)
+		if a.qqLogin.qr.channel == qq.QRChannelWeChat && a.qqLogin.qr.session != nil && a.qqLogin.qr.session.Token == "tok-wechat" {
+			break
+		}
+	}
+	tt.Frame()
+	if !tt.HasText("请使用微信扫描二维码") {
+		t.Fatalf("expected prompt to switch to WeChat QR scan instruction")
 	}
 }
