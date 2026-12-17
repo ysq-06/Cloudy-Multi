@@ -24,7 +24,22 @@ const (
 var (
 	ErrPermissionDenied = errors.New("plugin: permission denied")
 	ErrHostNotAllowed   = errors.New("plugin: host not in allowedHosts or blocked")
+	ErrNetworkDisabled  = errors.New("plugin: outbound network disabled in offline/test mode")
 )
+
+// HTTPDoer executes controlled outbound HTTP requests for a plugin runtime.
+type HTTPDoer interface {
+	Do(ctx context.Context, req HTTPRequest) (*HTTPResponse, error)
+}
+
+type blockedHTTPClient struct{}
+
+// NewBlockedHTTP returns an HTTPDoer that refuses every network request (used by offline tests).
+func NewBlockedHTTP() HTTPDoer { return blockedHTTPClient{} }
+
+func (blockedHTTPClient) Do(context.Context, HTTPRequest) (*HTTPResponse, error) {
+	return nil, ErrNetworkDisabled
+}
 
 var pluginHTTPTransport = netproxy.RegisterTransport(&http.Transport{
 	MaxIdleConns:        64,

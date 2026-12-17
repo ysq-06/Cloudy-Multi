@@ -74,6 +74,18 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 				warn:  isWarn,
 				keep:  true,
 			}, func() {
+				permLbl := "权限"
+				if a.pluginUI.expandedPermsID == info.Manifest.ID {
+					permLbl = "收起权限"
+				}
+				if b := k.button("plugin-perm-"+info.Manifest.ID, permLbl, nil, false, false); b.Clicked() {
+					if a.pluginUI.expandedPermsID == info.Manifest.ID {
+						a.pluginUI.expandedPermsID = ""
+					} else {
+						a.pluginUI.expandedPermsID = info.Manifest.ID
+					}
+					a.redraw()
+				}
 				if len(info.Manifest.ConfigSchema) > 0 {
 					lbl := "配置"
 					if a.pluginUI.expandedConfigID == info.Manifest.ID {
@@ -99,6 +111,10 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 					a.togglePlugin(info.Manifest.ID, enabled)
 				}
 			})
+
+			if a.pluginUI.expandedPermsID == info.Manifest.ID {
+				a.renderPluginPermissionsRows(k, info)
+			}
 
 			if a.pluginUI.expandedConfigID == info.Manifest.ID && len(info.Manifest.ConfigSchema) > 0 {
 				a.renderPluginConfigSchemaRows(k, info)
@@ -163,6 +179,93 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 			ui.Box(c.Key("plugin-api-pill")).Height(22).PaddingX(10).Radius(999).Center().Background(ink.hover).Border(0.5, ink.line).Children(func() {
 				ui.Text(c, "API v"+plugin.CurrentAPIVersion).FontSize(11.5).FontWeight(600).TextColor(ink.muted)
 			})
+		})
+	})
+}
+
+func pluginProvenanceSummary(info plugin.PluginInfo) (label, desc string) {
+	p := info.Provenance
+	switch p.Basis {
+	case plugin.ProvenanceBasisBundled:
+		return "随安装包内置（宿主确认）", "由当前应用程序安装包自带并列入宿主内置清单（不依赖 manifest.kind 字段声明；仍受沙盒约束）"
+	case plugin.ProvenanceBasisRegistryRecord:
+		desc = "依据宿主在安装时记录的注册表数据（不信任包内自述文件）：" + p.RegistryURL
+		if p.SHA256 != "" {
+			short := p.SHA256
+			if len(short) > 16 {
+				short = short[:16] + "…"
+			}
+			desc += "\nSHA-256：" + short + "（仅证明安装包字节与索引记录一致，不构成安全或无害证明）"
+		}
+		if p.UnverifiedSignature != "" {
+			sigPreview := p.UnverifiedSignature
+			if len(sigPreview) > 24 {
+				sigPreview = sigPreview[:24] + "…"
+			}
+			desc += "\n未验证签名数据（仅供展示，当前宿主尚未执行验签）：" + sigPreview
+		}
+		return "远程插件源记录（未验签）", desc
+	default:
+		desc = "按安装目录位置推断来源：" + info.Dir + "（缺乏可信安装记录；请勿仅凭 manifest.kind 判断是否为官方插件）"
+		if strings.EqualFold(strings.TrimSpace(info.Manifest.Kind), "official") {
+			desc += "\n提示：该插件包自称 kind=official，但不在宿主内置清单中，请谨慎确认实际文件来源。"
+		}
+		return "安装路径推断（本地/未知来源）", desc
+	}
+}
+
+func pluginRiskLabel(risk plugin.PermissionRisk) string {
+	switch risk {
+	case plugin.RiskHigh:
+		return "高风险"
+	case plugin.RiskMedium:
+		return "中风险"
+	default:
+		return "低风险"
+	}
+}
+
+func (a *app) renderPluginPermissionsRows(k *settingsKit, info plugin.PluginInfo) {
+	c, ink := k.c, k.ink
+	pid := info.Manifest.ID
+	originLabel, originDesc := pluginProvenanceSummary(info)
+	k.sub("来源与溯源", originDesc, true, func() {
+		ui.Text(c.Key("perm-origin-"+pid), originLabel).FontSize(12).TextColor(ink.muted)
+	})
+
+	perms := plugin.ManifestPermissions(info.Manifest)
+	if len(perms) == 0 {
+		k.sub("声明权限", "该插件未申请任何受控权限", true, func() {
+			ui.Text(c.Key("perm-none-"+pid), "仅最小运行环境").FontSize(12).TextColor(ink.faint)
+		})
+	} else {
+		for _, perm := range perms {
+			perm := perm
+			desc := perm.ID + "（API v" + perm.Since + "+）· " + perm.Description
+			k.sub(perm.Title, desc, true, func() {
+				color := ink.muted
+				if perm.Risk == plugin.RiskHigh {
+					color = dangerColor
+				}
+				ui.Text(c.Key("perm-risk-"+pid+"-"+perm.ID), pluginRiskLabel(perm.Risk)).FontSize(12).FontWeight(600).TextColor(color)
+			})
+		}
+	}
+
+	if len(info.Manifest.AllowedHosts) > 0 {
+		hostsText := strings.Join(info.Manifest.AllowedHosts, ", ")
+		k.sub("网络域名白名单", hostsText, true, func() {
+			ui.Text(c.Key("perm-hosts-"+pid), fmt.Sprintf("%d 项规则", len(info.Manifest.AllowedHosts))).FontSize(12).TextColor(ink.muted)
+		})
+	}
+
+	k.sub("权限控制范围", "权限随插件整体启用生效，当前暂不支持逐项单独撤销；如需收回任意权限请直接停用该插件", true, func() {
+		ui.Text(c.Key("perm-scope-"+pid), "整体授权").FontSize(12).TextColor(ink.faint)
+	})
+
+	k.sub("本地存储与加密凭据", "清空该插件保存的 KV 数据、隔离凭据与内存缓存，不影响宿主及其他插件", true, func() {
+		k.confirm("plugin-clear-data-"+pid, "清除数据", false, func() {
+			a.clearPluginData(pid)
 		})
 	})
 }
@@ -301,7 +404,10 @@ func (a *app) renderPluginRegistryGroup(k *settingsKit) {
 					installedVer := installedVers[ent.ID]
 					btnLabel := "安装"
 					disabled := a.pluginUI.installingID != ""
-					if a.pluginUI.installingID == ent.ID {
+					if ent.Revoked {
+						btnLabel = "已撤销"
+						disabled = true
+					} else if a.pluginUI.installingID == ent.ID {
 						btnLabel = "安装中…"
 					} else if installedVer != "" && installedVer == ent.Version {
 						btnLabel = "已安装"
@@ -313,12 +419,31 @@ func (a *app) renderPluginRegistryGroup(k *settingsKit) {
 					if ent.Author != "" {
 						entDesc += " · " + ent.Author
 					}
+					if len(ent.Permissions) > 0 {
+						entDesc += fmt.Sprintf(" · 申请 %d 项权限 (%s)", len(ent.Permissions), strings.Join(ent.Permissions, ", "))
+					}
+					if strings.TrimSpace(ent.UnverifiedSignature) != "" {
+						entDesc += " · 含未验证签名数据（当前未验签）"
+					}
+					if ent.Revoked {
+						reason := strings.TrimSpace(ent.RevokedReason)
+						if reason == "" {
+							reason = "已被插件源撤销"
+						}
+						entDesc += "\n警告：" + reason
+					} else if ent.Deprecated {
+						reason := strings.TrimSpace(ent.DeprecatedReason)
+						if reason == "" {
+							reason = "作者已标记弃用"
+						}
+						entDesc += "\n提示：" + reason
+					}
 					if ent.Description != "" {
-						entDesc += " · " + ent.Description
+						entDesc += "\n" + ent.Description
 					}
 					k.sub(ent.Name, entDesc, true, func() {
 						if settingButton(c.Key("install-"+ent.ID), ink, btnLabel, iconDownload, disabled, false).Clicked() {
-							a.installPluginFromRegistry(ent)
+							a.installPluginFromRegistry(regURL, ent)
 						}
 					})
 				}

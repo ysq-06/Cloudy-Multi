@@ -12,6 +12,11 @@ import (
 	"netease-music-mygo/internal/music"
 )
 
+const (
+	maxCommandsPerPlugin     = 16
+	maxTrackActionsPerPlugin = 16
+)
+
 type PluginCommand struct {
 	FullID, PluginID, ID, Title, Description string
 	Run                                      func(context.Context) error
@@ -111,11 +116,16 @@ func (r *Runtime) bindCommands(vm *goja.Runtime, ui *goja.Object) {
 		_ = target.Set("run", c.Argument(1))
 		return desc, target
 	}
-	track := func(d Disposable) *goja.Object {
+	track := func(d Disposable, onDispose func()) *goja.Object {
 		if d == nil {
 			panic(hostError(vm, music.ErrNotSupported))
 		}
-		dispose := sync.OnceFunc(d.Dispose)
+		dispose := sync.OnceFunc(func() {
+			d.Dispose()
+			if onDispose != nil {
+				onDispose()
+			}
+		})
 		r.bag.Add(DisposableFunc(dispose))
 		obj := vm.NewObject()
 		_ = obj.Set("dispose", dispose)
@@ -126,25 +136,59 @@ func (r *Runtime) bindCommands(vm *goja.Runtime, ui *goja.Object) {
 		if strings.TrimSpace(desc.Title) == "" {
 			panic(vm.NewTypeError("descriptor.title is required"))
 		}
-		return track(r.opts.RegisterCommand(PluginCommand{
-			FullID: pluginID + ":" + desc.ID, PluginID: pluginID, ID: desc.ID, Title: desc.Title, Description: desc.Description,
+		fullID := pluginID + ":" + desc.ID
+		r.timerMu.Lock()
+		if r.activeCommands == nil {
+			r.activeCommands = make(map[string]bool)
+		}
+		if !r.activeCommands[fullID] && len(r.activeCommands) >= maxCommandsPerPlugin {
+			r.timerMu.Unlock()
+			return nil, ErrQuotaExceeded
+		}
+		r.activeCommands[fullID] = true
+		r.timerMu.Unlock()
+
+		reg := r.opts.RegisterCommand(PluginCommand{
+			FullID: fullID, PluginID: pluginID, ID: desc.ID, Title: desc.Title, Description: desc.Description,
 			Run: func(ctx context.Context) error {
 				_, err := r.CallObjectMethod(ctx, target, "run")
 				return err
 			},
-		})), nil
+		})
+		return track(reg, func() {
+			r.timerMu.Lock()
+			delete(r.activeCommands, fullID)
+			r.timerMu.Unlock()
+		}), nil
 	})
 	bind("registerTrackAction", r.opts.RegisterTrackAction != nil, func(c goja.FunctionCall) (any, error) {
 		desc, target := parse(c)
 		if strings.TrimSpace(desc.Label) == "" {
 			panic(vm.NewTypeError("descriptor.label is required"))
 		}
-		return track(r.opts.RegisterTrackAction(PluginTrackAction{
-			FullID: pluginID + ":" + desc.ID, PluginID: pluginID, ID: desc.ID, Label: desc.Label,
+		fullID := pluginID + ":" + desc.ID
+		r.timerMu.Lock()
+		if r.activeActions == nil {
+			r.activeActions = make(map[string]bool)
+		}
+		if !r.activeActions[fullID] && len(r.activeActions) >= maxTrackActionsPerPlugin {
+			r.timerMu.Unlock()
+			return nil, ErrQuotaExceeded
+		}
+		r.activeActions[fullID] = true
+		r.timerMu.Unlock()
+
+		reg := r.opts.RegisterTrackAction(PluginTrackAction{
+			FullID: fullID, PluginID: pluginID, ID: desc.ID, Label: desc.Label,
 			Run: func(ctx context.Context, t HostTrack) error {
 				_, err := r.CallObjectMethod(ctx, target, "run", hostValue(t))
 				return err
 			},
-		})), nil
+		})
+		return track(reg, func() {
+			r.timerMu.Lock()
+			delete(r.activeActions, fullID)
+			r.timerMu.Unlock()
+		}), nil
 	})
 }

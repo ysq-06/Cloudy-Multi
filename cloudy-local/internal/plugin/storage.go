@@ -9,7 +9,10 @@ import (
 	"sync"
 )
 
-const maxStorageEntries = 512
+const (
+	maxStorageEntries    = 512
+	maxStorageValueBytes = 64 << 10 // 64 KiB per key
+)
 
 // Storage provides per-plugin isolated key-value persistence under `<dataDir>/<pluginID>.json`.
 type Storage struct {
@@ -60,6 +63,15 @@ func (s *Storage) Get(key string) any {
 func (s *Storage) Set(key string, val any) error {
 	if key == "" {
 		return nil
+	}
+	if val != nil {
+		encoded, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		if len(encoded) > maxStorageValueBytes {
+			return ErrValueTooLarge
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

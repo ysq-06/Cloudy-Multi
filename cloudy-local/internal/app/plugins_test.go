@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,6 +45,7 @@ func setupAppWithOfficialPlugins(t *testing.T) *app {
 		PluginsDir:  pDir,
 		DataDir:     a.pluginDataDir(),
 		Bridge:      multiBridge,
+		BundledIDs:  []string{officialMultisourcePluginID},
 		OnSourcesChanged: func() {
 			a.onPluginSourcesChanged()
 		},
@@ -194,11 +196,16 @@ func TestPluginConfigSchemaUIAndRegistryInstall(t *testing.T) {
 	if idx == nil || len(idx.Plugins) != 1 {
 		t.Fatalf("expected fetched registry index, got %+v errs=%v", idx, a.pluginUI.registryErrors)
 	}
-	if err := a.installRegistryEntrySync(context.Background(), idx.Plugins[0]); err != nil {
+	if err := a.installRegistryEntrySync(context.Background(), srv.URL+"/index.json", idx.Plugins[0]); err != nil {
 		t.Fatalf("installRegistryEntrySync failed: %v", err)
 	}
-	if !slices.ContainsFunc(a.pluginInfos(), func(p plugin.PluginInfo) bool { return p.Manifest.ID == "market.sample" }) {
+	idxInfo := slices.IndexFunc(a.pluginInfos(), func(p plugin.PluginInfo) bool { return p.Manifest.ID == "market.sample" })
+	if idxInfo < 0 {
 		t.Fatalf("expected market.sample mounted in plugin manager")
+	}
+	prov := a.pluginInfos()[idxInfo].Provenance
+	if prov.Origin != plugin.OriginRemote || prov.RegistryURL != srv.URL+"/index.json" {
+		t.Fatalf("expected remote provenance recorded, got %+v", prov)
 	}
 }
 
@@ -354,6 +361,7 @@ func TestOfficialPluginDisabledByDefaultAndPersistsEnable(t *testing.T) {
 		PluginsDir:  pDir,
 		DataDir:     a.pluginDataDir(),
 		Bridge:      multiBridge,
+		BundledIDs:  []string{officialMultisourcePluginID},
 		DisabledIDs: slices.Clone(a.settings.DisabledPlugins),
 		OnSourcesChanged: func() {
 			a.onPluginSourcesChanged()
@@ -637,5 +645,73 @@ exports.onEnable = function () {
 	}
 	if hasMenuAction(a.songActions(&tr, 0), "插件检查曲目") {
 		t.Fatal("expected plugin track action removed from songActions after disable")
+	}
+}
+
+// TestPluginPermissionsPanelAndClearData checks permission/provenance disclosure and plugin data clearing.
+func TestPluginPermissionsPanelAndClearData(t *testing.T) {
+	a := setupAppWithOfficialPlugins(t)
+	ctx := context.Background()
+	if err := a.plugins.SetAuthCookie(ctx, "bilibili", "SESSDATA=demo_sess"); err != nil {
+		t.Fatalf("SetAuthCookie: %v", err)
+	}
+	a.refreshAllPluginAuthStatuses()
+	if st := a.pluginUI.authStatuses["bilibili"]; !st.LoggedIn {
+		t.Fatalf("expected bilibili loggedIn before clearing data, got %+v", st)
+	}
+
+	a.settingsView.open = true
+	a.settingsView.tab = settingsPlugins
+	a.pluginUI.expandedPermsID = officialMultisourcePluginID
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+
+	for _, want := range []string{"来源与溯源", "随安装包内置", "网络域名白名单", "高风险", "清除数据"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in expanded plugin permissions view, texts=%q", want, tt.Texts())
+		}
+	}
+
+	a.clearPluginData(officialMultisourcePluginID)
+	if st := a.pluginUI.authStatuses["bilibili"]; st.LoggedIn {
+		t.Fatalf("expected bilibili credentials cleared after clearPluginData, got %+v", st)
+	}
+	if !tt.HasText("整体授权") {
+		// Re-render once to ensure permission scope disclosure row renders.
+		tt.Frame()
+		if !tt.HasText("整体授权") {
+			t.Fatalf("expected all-or-nothing permission scope notice in UI")
+		}
+	}
+
+	// Error during ClearPluginData must NOT report success toast.
+	a.clearPluginData("INVALID ID WITH SPACES")
+	if strings.Contains(a.toast, "已清除插件") {
+		t.Fatalf("expected failure toast instead of success toast on invalid ClearPluginData, got %q", a.toast)
+	}
+
+	// Verify provenance display avoids trusting forged manifest.kind and marks signature unverified.
+	lblFake, descFake := pluginProvenanceSummary(plugin.PluginInfo{
+		Manifest:   plugin.Manifest{ID: "fake.id", Kind: "official"},
+		Dir:        filepath.Join(t.TempDir(), "fake.id"),
+		Provenance: plugin.PluginProvenance{Origin: plugin.OriginLocal, Basis: plugin.ProvenanceBasisPathInferred},
+	})
+	if !strings.Contains(lblFake, "路径推断") || !strings.Contains(descFake, "kind=official") {
+		t.Fatalf("unexpected forged kind summary: %q %q", lblFake, descFake)
+	}
+	lblRem, descRem := pluginProvenanceSummary(plugin.PluginInfo{
+		Manifest: plugin.Manifest{ID: "rem.id"},
+		Provenance: plugin.PluginProvenance{
+			Origin:              plugin.OriginRemote,
+			Basis:               plugin.ProvenanceBasisRegistryRecord,
+			RegistryURL:         "https://example.invalid/reg.json",
+			SHA256:              "abcdef0123456789abcdef",
+			UnverifiedSignature: "ed25519:raw",
+			SignatureStatus:     plugin.SignatureUnverified,
+		},
+	})
+	if !strings.Contains(lblRem, "未验签") || !strings.Contains(descRem, "未验证签名数据") {
+		t.Fatalf("expected unverified signature disclosure, got %q %q", lblRem, descRem)
 	}
 }

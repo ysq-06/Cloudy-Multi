@@ -411,6 +411,94 @@ func (r *Runtime) bindHostAPIs(vm *goja.Runtime, cloudy *goja.Object) {
 	})
 }
 
+func (r *Runtime) capabilityList() []string {
+	h := optionalHost(r.opts.Host)
+	caps := []string{
+		"api:1.0",
+		"api:1.1",
+		"api:1.2",
+	}
+	if !r.opts.DisableNetwork {
+		if _, blocked := r.httpClient.(blockedHTTPClient); !blocked {
+			caps = append(caps, "http")
+		}
+	}
+	caps = append(caps,
+		"crypto",
+		"storage",
+		"secrets",
+		"cache",
+		"config",
+		"events",
+		"timers",
+		"app:info",
+	)
+	if r.opts.RegisterSrc != nil {
+		caps = append(caps, "sources")
+	}
+	if r.opts.RegisterLyrics != nil {
+		caps = append(caps, "lyrics")
+	}
+	if r.opts.RegisterImp != nil {
+		caps = append(caps, "importers")
+	}
+	if r.opts.RegisterAuth != nil {
+		caps = append(caps, "auth")
+	}
+	if r.opts.Player != nil || h.PlayerControl != nil {
+		caps = append(caps, "player:read")
+	}
+	if h.PlayerControl != nil && (h.PlayerControl.Play != nil || h.PlayerControl.PlayTracks != nil || h.PlayerControl.SetVolume != nil) {
+		caps = append(caps, "player:control")
+	}
+	if h.Library != nil {
+		if h.Library.Playlists != nil || h.Library.LocalPlaylists != nil || h.Library.RecentTracks != nil {
+			caps = append(caps, "library:read")
+		}
+		if h.Library.CreateLocalPlaylist != nil || h.Library.AddTracksToLocalPlaylist != nil {
+			caps = append(caps, "library:write")
+		}
+	}
+	if h.Catalog != nil && (h.Catalog.Sources != nil || h.Catalog.Search != nil || h.Catalog.ResolveTrack != nil) {
+		caps = append(caps, "catalog:read")
+	}
+	if h.UI != nil {
+		if h.UI.Toast != nil {
+			caps = append(caps, "ui:notify")
+		}
+		if h.UI.GetRoute != nil || h.UI.Navigate != nil || h.UI.SetNowPlaying != nil {
+			caps = append(caps, "ui:navigate")
+		}
+	}
+	if r.opts.RegisterCommand != nil || r.opts.RegisterTrackAction != nil {
+		caps = append(caps, "ui:commands")
+	}
+	if h.Settings != nil && h.Settings.Snapshot != nil {
+		caps = append(caps, "settings:read")
+	}
+	return caps
+}
+
+func (r *Runtime) makeCapabilitiesAPI(vm *goja.Runtime) *goja.Object {
+	obj := vm.NewObject()
+	_ = obj.Set("list", func() []string {
+		return r.capabilityList()
+	})
+	_ = obj.Set("has", func(name string) bool {
+		want := strings.TrimSpace(name)
+		if want == "" {
+			return false
+		}
+		for _, c := range r.capabilityList() {
+			if c == want {
+				return true
+			}
+		}
+		return false
+	})
+	return obj
+}
+
 type searchOptions struct {
 	Query, Source, Kind string
 	Limit, Offset       int

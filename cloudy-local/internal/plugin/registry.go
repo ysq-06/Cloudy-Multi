@@ -28,21 +28,61 @@ type RegistryIndex struct {
 
 // RegistryEntry describes one downloadable plugin package inside a RegistryIndex.
 type RegistryEntry struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	Description   string   `json:"description,omitempty"`
-	Author        string   `json:"author,omitempty"`
-	Engines       Engines  `json:"engines,omitempty"`
-	DownloadURL   string   `json:"downloadUrl"`
-	SHA256        string   `json:"sha256"`
-	Permissions   []string `json:"permissions,omitempty"`
-	ContributedBy []string `json:"sources,omitempty"`
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	Version             string   `json:"version"`
+	APIVersion          string   `json:"apiVersion,omitempty"`
+	Description         string   `json:"description,omitempty"`
+	Author              string   `json:"author,omitempty"`
+	License             string   `json:"license,omitempty"`
+	Homepage            string   `json:"homepage,omitempty"`
+	Repository          string   `json:"repository,omitempty"`
+	PublishedAt         string   `json:"publishedAt,omitempty"`
+	Engines             Engines  `json:"engines,omitempty"`
+	DownloadURL         string   `json:"downloadUrl"`
+	SHA256              string   `json:"sha256"`
+	UnverifiedSignature string   `json:"signature,omitempty"`
+	Deprecated          bool     `json:"deprecated,omitempty"`
+	DeprecatedReason    string   `json:"deprecatedReason,omitempty"`
+	Revoked             bool     `json:"revoked,omitempty"`
+	RevokedReason       string   `json:"revokedReason,omitempty"`
+	Permissions         []string `json:"permissions,omitempty"`
+	ContributedBy       []string `json:"sources,omitempty"`
 }
+
+// RegistryInstallOptions configures host-validated installation from a RegistryEntry.
+type RegistryInstallOptions struct {
+	RegistryURL string
+	TargetRoot  string
+	DataDir     string
+	HostVersion string
+}
+
+const (
+	maxRegistryJSONBytes      = 2 << 20  // 2 MiB
+	maxArchiveDownloadBytes   = 16 << 20 // 16 MiB
+	maxArchiveSingleFileBytes = 8 << 20  // 8 MiB per extracted file
+	maxArchiveFiles           = 256
+	maxArchiveTotalBytes      = 32 << 20 // 32 MiB extracted total
+)
+
+// ErrPluginRevoked indicates a registry entry was marked revoked and cannot be installed.
+var ErrPluginRevoked = errors.New("plugin install: package has been revoked by its registry")
 
 var registryHTTPClient = &http.Client{
 	Transport: pluginHTTPTransport,
 	Timeout:   15 * time.Second,
+}
+
+func readAllStrictLimit(r io.Reader, limit int64, label string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s exceeds %d byte limit", label, limit)
+	}
+	return data, nil
 }
 
 // FetchRegistry downloads and parses a remote RegistryIndex JSON document.
@@ -60,7 +100,7 @@ func FetchRegistry(ctx context.Context, registryURL string) (*RegistryIndex, err
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("registry: HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := readAllStrictLimit(resp.Body, maxRegistryJSONBytes, "registry: index")
 	if err != nil {
 		return nil, err
 	}
@@ -75,73 +115,187 @@ func FetchRegistry(ctx context.Context, registryURL string) (*RegistryIndex, err
 }
 
 // InstallFromURL downloads a plugin ZIP archive from archiveURL, verifies SHA-256
-// when expectedSHA256 is non-empty, safely extracts it (blocking zip-slip), validates
-// its manifest.json, and installs it under targetRoot/<manifest.ID>.
+// when expectedSHA256 is non-empty, safely extracts and validates everything in staging
+// before swapping into targetRoot/<manifest.ID>.
 func InstallFromURL(ctx context.Context, archiveURL, expectedSHA256, targetRoot string) (Manifest, error) {
+	m, _, err := installFromArchiveURL(ctx, archiveURL, expectedSHA256, installPackageOptions{
+		TargetRoot:  targetRoot,
+		HostVersion: CurrentHostVersion,
+	})
+	return m, err
+}
+
+// InstallRegistryEntry blocks revoked entries, downloads and validates everything in an
+// isolated staging directory (archive safety, manifest, ID, version, apiVersion, host range)
+// BEFORE touching any existing plugin installation, then atomically swaps and records provenance.
+func InstallRegistryEntry(ctx context.Context, opts RegistryInstallOptions, entry RegistryEntry) (Manifest, error) {
+	if entry.Revoked {
+		if msg := strings.TrimSpace(entry.RevokedReason); msg != "" {
+			return Manifest{}, fmt.Errorf("%w: %s", ErrPluginRevoked, msg)
+		}
+		return Manifest{}, ErrPluginRevoked
+	}
+	hostVer := strings.TrimSpace(opts.HostVersion)
+	if hostVer == "" {
+		hostVer = CurrentHostVersion
+	}
+	var prov *PluginProvenance
+	if strings.TrimSpace(opts.DataDir) != "" {
+		prov = &PluginProvenance{
+			Origin:              OriginRemote,
+			Basis:               ProvenanceBasisRegistryRecord,
+			RegistryURL:         strings.TrimSpace(opts.RegistryURL),
+			DownloadURL:         strings.TrimSpace(entry.DownloadURL),
+			InstalledAt:         time.Now().UTC().Format(time.RFC3339),
+			UnverifiedSignature: strings.TrimSpace(entry.UnverifiedSignature),
+		}
+	}
+	m, _, err := installFromArchiveURL(ctx, entry.DownloadURL, entry.SHA256, installPackageOptions{
+		TargetRoot:       opts.TargetRoot,
+		DataDir:          opts.DataDir,
+		HostVersion:      hostVer,
+		ExpectedID:       strings.TrimSpace(entry.ID),
+		ExpectedVersion:  strings.TrimSpace(entry.Version),
+		ExpectedAPIVer:   strings.TrimSpace(entry.APIVersion),
+		HostProvenanceIn: prov,
+	})
+	return m, err
+}
+
+type installPackageOptions struct {
+	TargetRoot       string
+	DataDir          string
+	HostVersion      string
+	ExpectedID       string
+	ExpectedVersion  string
+	ExpectedAPIVer   string
+	HostProvenanceIn *PluginProvenance
+}
+
+func validateArchiveEntryPath(rawName string) (string, error) {
+	if rawName == "" || strings.ContainsRune(rawName, 0) {
+		return "", fmt.Errorf("plugin install: unsafe archive path %q", rawName)
+	}
+	if strings.HasPrefix(rawName, "/") || strings.HasPrefix(rawName, "\\") {
+		return "", fmt.Errorf("plugin install: unsafe archive path %q", rawName)
+	}
+	if vol := filepath.VolumeName(rawName); vol != "" {
+		return "", fmt.Errorf("plugin install: unsafe archive path %q", rawName)
+	}
+	slash := strings.ReplaceAll(rawName, "\\", "/")
+	clean := filepath.Clean(filepath.FromSlash(slash))
+	if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+		return "", fmt.Errorf("plugin install: unsafe archive path %q", rawName)
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(clean), "/") {
+		if seg == ".." || seg == "." || seg == "" {
+			continue
+		}
+		if seg == provenanceFileName {
+			return "", fmt.Errorf("plugin install: forbidden archive entry %q", rawName)
+		}
+	}
+	return clean, nil
+}
+
+func installFromArchiveURL(ctx context.Context, archiveURL, expectedSHA256 string, opts installPackageOptions) (Manifest, string, error) {
+	if strings.TrimSpace(opts.TargetRoot) == "" {
+		return Manifest{}, "", errors.New("plugin install: targetRoot is required")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, "", err
 	}
 	req.Header.Set("User-Agent", "Cloudy-Multi-PluginRegistry/1.0")
 	resp, err := registryHTTPClient.Do(req)
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Manifest{}, fmt.Errorf("plugin install: HTTP %d", resp.StatusCode)
+		return Manifest{}, "", fmt.Errorf("plugin install: HTTP %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	raw, err := readAllStrictLimit(resp.Body, maxArchiveDownloadBytes, "plugin install: archive")
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, "", err
 	}
-	if expectedSHA256 != "" {
-		sum := sha256.Sum256(raw)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), strings.TrimSpace(expectedSHA256)) {
-			return Manifest{}, errors.New("plugin install: sha256 verification failed")
-		}
+	sum := sha256.Sum256(raw)
+	actualSHA := hex.EncodeToString(sum[:])
+	if expectedSHA256 != "" && !strings.EqualFold(actualSHA, strings.TrimSpace(expectedSHA256)) {
+		return Manifest{}, "", errors.New("plugin install: sha256 verification failed")
 	}
 
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
-		return Manifest{}, fmt.Errorf("plugin install: invalid zip archive: %w", err)
+		return Manifest{}, "", fmt.Errorf("plugin install: invalid zip archive: %w", err)
+	}
+	if len(zr.File) > maxArchiveFiles {
+		return Manifest{}, "", fmt.Errorf("plugin install: archive exceeds %d file limit", maxArchiveFiles)
 	}
 
 	stageDir, err := os.MkdirTemp("", "cloudy-plugin-install-*")
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, "", err
 	}
 	defer os.RemoveAll(stageDir)
 
+	seenPaths := make(map[string]bool, len(zr.File))
+	var extractedTotal int64
 	for _, f := range zr.File {
-		clean := filepath.Clean(filepath.FromSlash(f.Name))
-		if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-			return Manifest{}, fmt.Errorf("plugin install: unsafe archive path %q", f.Name)
+		clean, err := validateArchiveEntryPath(f.Name)
+		if err != nil {
+			return Manifest{}, "", err
 		}
+		normKey := strings.ToLower(filepath.ToSlash(clean))
+		if seenPaths[normKey] {
+			return Manifest{}, "", fmt.Errorf("plugin install: duplicate archive path %q", f.Name)
+		}
+		seenPaths[normKey] = true
+
 		dst := filepath.Join(stageDir, clean)
-		if rel, err := filepath.Rel(stageDir, dst); err != nil || strings.HasPrefix(rel, "..") {
-			return Manifest{}, fmt.Errorf("plugin install: unsafe archive path %q", f.Name)
+		if rel, err := filepath.Rel(stageDir, dst); err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			return Manifest{}, "", fmt.Errorf("plugin install: unsafe archive path %q", f.Name)
 		}
-		if f.FileInfo().IsDir() {
+
+		mode := f.Mode()
+		isDir := f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/")
+		if isDir {
+			if mode&os.ModeType != 0 && !mode.IsDir() {
+				return Manifest{}, "", fmt.Errorf("plugin install: unsupported special file type %q", f.Name)
+			}
 			if err := os.MkdirAll(dst, 0o755); err != nil {
-				return Manifest{}, err
+				return Manifest{}, "", err
 			}
 			continue
 		}
+		// Reject symlinks, FIFOs, devices, sockets, and any non-regular file mode.
+		if mode&os.ModeType != 0 && !mode.IsRegular() {
+			return Manifest{}, "", fmt.Errorf("plugin install: forbidden non-regular file %q", f.Name)
+		}
+		if f.UncompressedSize64 > uint64(maxArchiveSingleFileBytes) {
+			return Manifest{}, "", fmt.Errorf("plugin install: file %q exceeds %d MiB limit", f.Name, maxArchiveSingleFileBytes>>20)
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return Manifest{}, err
+			return Manifest{}, "", err
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return Manifest{}, err
+			return Manifest{}, "", err
 		}
-		data, rerr := io.ReadAll(io.LimitReader(rc, 8<<20))
+		data, rerr := readAllStrictLimit(rc, maxArchiveSingleFileBytes, "plugin install: file "+f.Name)
 		rc.Close()
 		if rerr != nil {
-			return Manifest{}, rerr
+			return Manifest{}, "", rerr
+		}
+		if uint64(len(data)) != f.UncompressedSize64 {
+			return Manifest{}, "", fmt.Errorf("plugin install: file %q size %d does not match zip metadata %d", f.Name, len(data), f.UncompressedSize64)
+		}
+		extractedTotal += int64(len(data))
+		if extractedTotal > maxArchiveTotalBytes {
+			return Manifest{}, "", fmt.Errorf("plugin install: extracted content exceeds %d MiB limit", maxArchiveTotalBytes>>20)
 		}
 		if err := os.WriteFile(dst, data, 0o644); err != nil {
-			return Manifest{}, err
+			return Manifest{}, "", err
 		}
 	}
 
@@ -153,20 +307,81 @@ func InstallFromURL(ctx context.Context, archiveURL, expectedSHA256, targetRoot 
 			srcRoot = filepath.Join(stageDir, entries[0].Name())
 		}
 	}
+
 	m, err := ParseManifest(filepath.Join(srcRoot, "manifest.json"))
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, "", err
+	}
+	entryAbs := filepath.Clean(filepath.Join(srcRoot, filepath.FromSlash(strings.TrimSpace(m.Main))))
+	if rel, err := filepath.Rel(srcRoot, entryAbs); err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return Manifest{}, "", fmt.Errorf("plugin install: entry %q escapes plugin directory", m.Main)
+	}
+	if st, err := os.Stat(entryAbs); err != nil || !st.Mode().IsRegular() {
+		return Manifest{}, "", fmt.Errorf("plugin install: missing or invalid main entry %q", m.Main)
+	}
+	if opts.HostVersion != "" {
+		if err := CheckHostCompatibility(m, opts.HostVersion); err != nil {
+			return Manifest{}, "", err
+		}
+	}
+	if opts.ExpectedID != "" && opts.ExpectedID != m.ID {
+		return Manifest{}, "", fmt.Errorf("plugin install: manifest id %q does not match registry id %q", m.ID, opts.ExpectedID)
+	}
+	if opts.ExpectedVersion != "" && opts.ExpectedVersion != m.Version {
+		return Manifest{}, "", fmt.Errorf("plugin install: manifest version %q does not match registry version %q", m.Version, opts.ExpectedVersion)
+	}
+	if opts.ExpectedAPIVer != "" && opts.ExpectedAPIVer != m.APIVersion {
+		return Manifest{}, "", fmt.Errorf("plugin install: manifest apiVersion %q does not match registry apiVersion %q", m.APIVersion, opts.ExpectedAPIVer)
 	}
 
-	finalDir := filepath.Join(targetRoot, m.ID)
-	_ = os.RemoveAll(finalDir)
-	if err := os.MkdirAll(finalDir, 0o755); err != nil {
-		return Manifest{}, err
+	if err := os.MkdirAll(opts.TargetRoot, 0o755); err != nil {
+		return Manifest{}, "", err
 	}
-	if err := copyDir(srcRoot, finalDir); err != nil {
-		return Manifest{}, err
+	stageTarget, err := os.MkdirTemp(opts.TargetRoot, ".staging-"+m.ID+"-*")
+	if err != nil {
+		return Manifest{}, "", err
 	}
-	return m, nil
+	defer os.RemoveAll(stageTarget)
+	if err := copyDir(srcRoot, stageTarget); err != nil {
+		return Manifest{}, "", err
+	}
+
+	finalDir := filepath.Join(opts.TargetRoot, m.ID)
+	backupDir := filepath.Join(opts.TargetRoot, fmt.Sprintf(".backup-%s-%d", m.ID, time.Now().UnixNano()))
+	hasBackup := false
+	if _, statErr := os.Stat(finalDir); statErr == nil {
+		if err := os.Rename(finalDir, backupDir); err != nil {
+			return Manifest{}, "", fmt.Errorf("plugin install: stage existing install failed: %w", err)
+		}
+		hasBackup = true
+	}
+
+	rollback := func() {
+		_ = os.RemoveAll(finalDir)
+		if hasBackup {
+			_ = os.Rename(backupDir, finalDir)
+		}
+	}
+
+	if err := os.Rename(stageTarget, finalDir); err != nil {
+		rollback()
+		return Manifest{}, "", fmt.Errorf("plugin install: promote staged install failed: %w", err)
+	}
+
+	if opts.HostProvenanceIn != nil {
+		prov := *opts.HostProvenanceIn
+		prov.SHA256 = actualSHA
+		prov.Version = m.Version
+		if err := writeHostProvenance(opts.DataDir, m.ID, prov); err != nil {
+			rollback()
+			return Manifest{}, "", fmt.Errorf("plugin install: failed to persist provenance: %w", err)
+		}
+	}
+
+	if hasBackup {
+		_ = os.RemoveAll(backupDir)
+	}
+	return m, actualSHA, nil
 }
 
 func copyDir(src, dst string) error {

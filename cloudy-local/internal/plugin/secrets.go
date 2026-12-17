@@ -9,7 +9,10 @@ import (
 	"sync"
 )
 
-const maxSecretEntries = 128
+const (
+	maxSecretEntries    = 128
+	maxSecretValueBytes = 16 << 10 // 16 KiB per credential
+)
 
 // SecretStore persists per-plugin sensitive credentials (cookies, tokens, API keys)
 // encrypted on disk under `<dataDir>/<pluginID>.secrets.bin`.
@@ -91,6 +94,9 @@ func (s *SecretStore) Set(key, val string) error {
 	if key == "" {
 		return nil
 	}
+	if len(val) > maxSecretValueBytes {
+		return ErrValueTooLarge
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
@@ -110,6 +116,20 @@ func (s *SecretStore) Set(key, val string) error {
 
 func (s *SecretStore) Delete(key string) error {
 	return s.Set(key, "")
+}
+
+// Clear deletes all stored credentials and removes the backing file.
+func (s *SecretStore) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path != "" {
+		if err := os.Remove(s.path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	clear(s.data)
+	s.loaded = true
+	return nil
 }
 
 func (s *SecretStore) flushLocked() error {

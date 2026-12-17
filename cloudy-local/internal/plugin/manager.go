@@ -34,13 +34,14 @@ const quarantineFailureLimit = 3
 
 // PluginInfo is an immutable snapshot of a plugin's state for UI & diagnostics.
 type PluginInfo struct {
-	Manifest  Manifest
-	Dir       string
-	Status    PluginStatus
-	LastError string
-	FailCount int
-	Sources   []SourceContribution
-	LoadedAt  time.Time
+	Manifest   Manifest
+	Dir        string
+	Status     PluginStatus
+	LastError  string
+	FailCount  int
+	Sources    []SourceContribution
+	Provenance PluginProvenance
+	LoadedAt   time.Time
 }
 
 // SourceCardInfo summarizes a music source contributed by an installed plugin.
@@ -59,7 +60,10 @@ type ManagerConfig struct {
 	DataDir          string
 	Bridge           *multi.Bridge
 	AllowLoopback    bool
+	DisableNetwork   bool
+	HTTPClient       HTTPDoer
 	CallTimeout      time.Duration
+	BundledIDs       []string
 	DisabledIDs      []string
 	Configs          map[string]map[string]any
 	OnSourcesChanged func()
@@ -103,6 +107,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.CallTimeout <= 0 {
 		cfg.CallTimeout = defaultCallTimeout
 	}
+	cfg.BundledIDs = slices.Clone(cfg.BundledIDs)
 	cfg.DisabledIDs = slices.Clone(cfg.DisabledIDs)
 	m := &Manager{
 		cfg:              cfg,
@@ -197,10 +202,11 @@ func (m *Manager) LoadDir(dir string) error {
 
 	mp := &managedPlugin{
 		info: PluginInfo{
-			Manifest: manifest,
-			Dir:      dir,
-			Status:   StatusDiscovered,
-			Sources:  append([]SourceContribution(nil), manifest.Contributes.Sources...),
+			Manifest:   manifest,
+			Dir:        dir,
+			Status:     StatusDiscovered,
+			Sources:    append([]SourceContribution(nil), manifest.Contributes.Sources...),
+			Provenance: resolveHostProvenance(m.cfg.DataDir, m.cfg.BundledIDs, manifest),
 		},
 		userDisabled: disabled,
 		config:       maps.Clone(m.cfg.Configs[manifest.ID]),
@@ -308,6 +314,8 @@ func (m *Manager) activatePlugin(id string) error {
 		Config:              &managerConfigView{mgr: m, pluginID: manifest.ID},
 		Player:              m,
 		AllowLoopback:       m.cfg.AllowLoopback,
+		DisableNetwork:      m.cfg.DisableNetwork,
+		HTTPClient:          m.cfg.HTTPClient,
 		CallTimeout:         m.cfg.CallTimeout,
 		RegisterSrc: func(p music.Provider) Disposable {
 			wrapped := &isolatedProvider{mgr: m, pluginID: manifest.ID, inner: p}
@@ -488,6 +496,40 @@ func (m *Manager) Reload(id string) error {
 		m.unloadRuntime(rt)
 	}
 	return m.LoadDir(dir)
+}
+
+// ClearPluginData deletes persisted KV storage, encrypted credentials, and active memory caches for plugin id.
+func (m *Manager) ClearPluginData(id string) error {
+	if !idRegexp.MatchString(id) {
+		return fmt.Errorf("%w: invalid plugin id %q", ErrInvalidManifest, id)
+	}
+	m.mu.RLock()
+	mp := m.plugins[id]
+	var rt *Runtime
+	if mp != nil {
+		rt = mp.rt
+	}
+	dataDir := m.cfg.DataDir
+	m.mu.RUnlock()
+
+	if rt != nil {
+		if err := rt.storage.Clear(); err != nil {
+			return err
+		}
+		if err := rt.secrets.Clear(); err != nil {
+			return err
+		}
+		if rt.cache != nil {
+			rt.cache.Clear()
+		}
+	}
+	if err := newStorage(dataDir, id).Clear(); err != nil {
+		return err
+	}
+	if err := newSecretStore(dataDir, id).Clear(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // UnloadAll cleanly disables and tears down every active plugin (called on host shutdown).

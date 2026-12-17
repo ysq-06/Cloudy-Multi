@@ -409,9 +409,38 @@ export interface PluginTrackActionDescriptor {
   label: string;
 }
 
+export interface RegistryEntry {
+  id: string;
+  name: string;
+  version: string;
+  apiVersion?: string;
+  description?: string;
+  author?: string;
+  license?: string;
+  homepage?: string;
+  repository?: string;
+  publishedAt?: string;
+  engines?: { cloudy?: string };
+  downloadUrl: string;
+  /** Integrity digest of the ZIP archive against the index entry only; does NOT attest safety. */
+  sha256: string;
+  /** Unverified publisher signature string for display only (signature verification is NOT yet implemented). */
+  signature?: string;
+  deprecated?: boolean;
+  deprecatedReason?: string;
+  revoked?: boolean;
+  revokedReason?: string;
+  permissions?: Permission[];
+  sources?: string[];
+}
+
 export interface CloudyHostAPI {
   readonly apiVersion: '1.0' | '1.1' | '1.2';
   readonly hostVersion: string;
+  readonly capabilities: {
+    has(name: string): boolean;
+    list(): string[];
+  };
   readonly http: {
     request(options: HttpRequestOptions): Promise<HttpResponse>;
   };

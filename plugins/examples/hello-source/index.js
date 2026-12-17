@@ -26,7 +26,7 @@ exports.onEnable = function (ctx) {
         ].slice(0, limit);
       },
       getStream: function () {
-        throw { code: 403, message: '示例音源仅供演示，无实际音频流' };
+        throw { code: 'NOT_SUPPORTED', message: '示例音源仅供演示，无实际音频流' };
       },
       getLyrics: function () {
         return { lrc: '[00:00.00]Hello from Cloudy Plugin SDK' };

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": "1.2",
+  "id": "cloudy.example.quick-command",
+  "name": "Quick Command & Track Action Example",
+  "version": "1.0.0",
+  "description": "Demonstrates API v1.2 capability probing, global commands, track context actions, and local library reads without network permissions.",
+  "author": "Cloudy Multi",
+  "license": "MIT",
+  "kind": "community",
+  "engines": {
+    "cloudy": ">=1.11.0 <2.0.0"
+  },
+  "main": "index.js",
+  "activationEvents": ["onStartup"],
+  "permissions": [
+    "player:read",
+    "library:read",
+    "ui:notify",
+    "ui:commands"
+  ]
+}

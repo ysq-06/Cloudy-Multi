@@ -3,7 +3,8 @@
 本文档整理了 Cloudy Multi 当前版本（宿主 `1.11.0`，契约 `apiVersion: "1.2"`，向下完全兼容 `"1.0"` 与 `"1.1"`）开放给插件与社区开发者的全部目录规范、Manifest 声明、生命周期、`cloudy` 运行时全局接口、错误码约定、动态挂载模式与远程仓库（`RegistryIndex`）发布标准。
 
 - **TypeScript 类型定义**：[cloudy-plugin.d.ts](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/sdk/cloudy-plugin.d.ts)
-- **最小示例插件**：[hello-source](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/examples/hello-source/index.js)
+- **最小示例插件**：[hello-source](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/examples/hello-source/index.js) · [quick-command](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/examples/quick-command/index.js)
+- **生态规划与安全边界说明**：[PLUGIN-ECOSYSTEM-ROADMAP.md](file:///D:/Cloudy-Multi/cloudy-multi-repo/docs/PLUGIN-ECOSYSTEM-ROADMAP.md)
 - **官方多音源插件参考**：[multisource](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/official/multisource/index.js)
 
 ---
@@ -187,10 +188,11 @@ exports.onUnload = function () {
 
 ## 四、`cloudy` 全局 API 完整参考
 
-### 4.1 基础与日志
+### 4.1 基础、能力探测与日志
 
 - `cloudy.apiVersion`：`"1.0"` / `"1.1"` / `"1.2"`（当前运行时导出 `"1.2"`，向后兼容 `"1.0"` / `"1.1"` 插件）
 - `cloudy.hostVersion`：宿主版本（当前 `"1.11.0"`）
+- `cloudy.capabilities.has(name)` / `cloudy.capabilities.list()`（无需额外权限）：运行期探测当前宿主实例开放了哪些适配器（例如 `'ui:commands'`、`'player:control'`、`'library:write'`、`'sources'` 等），避免在不完整/受限环境中盲调报错。
 - `cloudy.app.getInfo()`（无需额外权限）：返回 `{ name, version, apiVersion, platform, arch, locale }` 运行环境元信息
 - `cloudy.log.log(...args)` / `info(...args)` / `warn(...args)` / `error(...args)`
 
@@ -234,10 +236,12 @@ var resp = await cloudy.http.request({
 
 ### 4.4 本地存储、加密凭据、缓存与配置
 
+- **安全性提示（未实现逐项授权/撤销）**：在当前第一阶段中，插件的权限列表随插件**整体启用/停用**一同生效，尚不支持逐项单独开关某一高风险权限。如需收回某插件权限，请在设置页直接停用该插件。
+
 1. **`cloudy.storage`**（需权限 `storage:local`）
-   - `get(key)` / `set(key, value)` / `delete(key)` / `keys()` / `clear()` — 存为 JSON，适用于普通插件偏好与非敏感状态；`keys()` 返回按字典序排列的键名数组副本，`clear()` 清空全部条目并同步删除磁盘文件。
+   - `get(key)` / `set(key, value)` / `delete(key)` / `keys()` / `clear()` — 存为 JSON，适用于普通插件偏好与非敏感状态；单插件上限 512 键、**单值序列化上限 64 KiB**；`keys()` 返回按字典序排列的键名数组副本，`clear()` 清空全部条目并同步删除磁盘文件。
 2. **`cloudy.secrets`**（需权限 `secrets:local`）
-   - `get(key)` / `has(key)` / `set(key, value)` / `delete(key)` / `keys()` — 专用于存放 Cookie、Refresh Token 等敏感字符串凭据（上限 128 条；Windows DPAPI / 非 Windows AES-256-GCM 加密）；`keys()` 仅返回有序键名列表，永不泄露明文值。
+   - `get(key)` / `has(key)` / `set(key, value)` / `delete(key)` / `keys()` — 专用于存放 Cookie、Refresh Token 等敏感字符串凭据（上限 128 条、**单值上限 16 KiB**；Windows DPAPI / 非 Windows AES-256-GCM 加密）；`keys()` 仅返回有序键名列表，永不泄露明文值。用户可在「设置 → 插件与扩展 → 权限 → 清除数据」同时清空该插件的 KV 存储、隔离凭据与内存 TTL 缓存。
 3. **`cloudy.cache`**（进程内有界 TTL 缓存，无需额外权限）
    - `get(key)` / `set(key, value, ttlMs?)` / `delete(key)` / `clear()` — 默认 TTL 5 分钟，最大 24 小时，单插件上限 512 条，适合缓存 WBI 密钥、临时签名盐等。
 4. **`cloudy.config`**
@@ -398,9 +402,11 @@ cloudy.auth.register('demo', {
   - `playTracks(tracks, startIndex?)`：用传入的 `HostTrack[]` 替换当前播放队列并起播
   - `addToQueue(tracks)` -> `number`：追加曲目到当前队列并返回实际添加数量
 - **`cloudy.events`**（需权限 `events:subscribe`）
-  - `on(eventName, handler)` -> `Disposable`，`emit(eventName, payload?)`
+  - `on(eventName, handler)` -> `Disposable`（单插件最多同时持有 **32** 个订阅句柄）
+  - `emit(eventName, payload?)`（同样校验 `events:subscribe` 权限，且禁止发送宿主保留前缀 `plugin:*`；事件递归深度上限 8）
 - **`cloudy.timers`**
-  - `setTimeout(fn, delayMs)` / `setInterval(fn, intervalMs)` -> 返回 `Disposable`（支持 `clear(disp)` 或随 `ctx.subscriptions` 自动销毁）
+  - `setTimeout(fn, delayMs)` / `setInterval(fn, intervalMs)` -> 返回 `Disposable`（单插件最多同时活动 **16** 个定时器，最小间隔 `50ms`，支持 `clear(disp)` 或随 `ctx.subscriptions` 自动销毁）
+  - 命令与曲目动作（`ui.registerCommand` / `ui.registerTrackAction`）单插件上限各 **16** 项。
 
 ### 4.9 曲库与本地聚合歌单（`cloudy.library`，`v1.2+`）
 
@@ -650,12 +656,34 @@ exports.onDisable = function () {
 }
 ```
 
-### 7.2 插件 ZIP 打包要求
+### 7.2 插件校验、离线测试与可复现打包（`cloudy-plugin` CLI）
 
-- ZIP 包内可直接包含 `manifest.json` + `index.js`（或整体包在一层目录内），宿主会自动校验 `manifest.json` 合法性并拒绝任何 `..` 路径穿越条目；最大下载体积上限 **16 MiB**。
-- Windows PowerShell 生成 ZIP 并计算 `sha256`：
+仓库内置命令行工具 [cmd/cloudy-plugin](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/cmd/cloudy-plugin/main.go)，无需真实账号或桌面客户端即可完成开发闭环：
 
 ```powershell
-Compress-Archive -Path .\community.example.source\* -DestinationPath .\community.example.source.zip -Force
-(Get-FileHash -Algorithm SHA256 .\community.example.source.zip).Hash.ToLower()
+# 在 cloudy-local 目录下执行
+# 1. 创建插件脚手架（template: command | source）
+go run ./cmd/cloudy-plugin init ../plugins/examples/my-plugin --id community.demo.tool --name "我的插件" --template command
+
+# 2. 静态审计清单、权限、allowedHosts、configSchema 与文件体积（不执行 JS）
+go run ./cmd/cloudy-plugin validate ../plugins/examples/my-plugin
+
+# 3. 使用离线 MockHost（Zero-Account 模拟数据）运行插件 JS、生命周期与清理检查
+#    安全提示：`test` 会实际执行插件 JS，不适合用于审查未知来源插件（未知插件请先运行 `validate`）。
+#    默认模式阻断一切外部 HTTP 请求；确需联调外部网络时需显式追加 `--allow-network`。
+go run ./cmd/cloudy-plugin test ../plugins/examples/my-plugin --run-commands
+
+# 4. 校验通过后生成可复现 ZIP（过滤 .git / node_modules）并输出 SHA-256 与 RegistryEntry 片段
+go run ./cmd/cloudy-plugin pack ../plugins/examples/my-plugin --out ./my-plugin.zip
 ```
+
+### 7.3 来源标注与校验边界
+
+- **宿主独占溯源存储**：通过远程 `Registry JSON` 安装时，仅在全部解压、清单/版本/兼容性校验与暂存切换完成后，才由宿主在自有数据目录（`<DataDir>/provenance/<pluginId>.json`）写入安装记录，**不会把插件目录内的自述文件或 `manifest.kind: "official"` 当作可信来源依据**。设置页区分「随安装包内置（宿主确认）」「远程插件源记录（未验签）」与「安装路径推断（本地/未知来源）」。
+- **安全与签名边界**：`sha256` 仅证明下载到的 ZIP 与当前索引条目字节一致；`signature` 字段当前仅作为未验证签名数据展示，**尚未实现密码学验签**，绝不显示“已验证”。索引维护方可通过 `revoked: true` / `deprecated: true` 标记失效或问题版本，客户端会阻断安装已撤销条目。
+
+### 7.4 API 弃用与版本迁移策略
+
+1. **向后兼容窗口**：同一主版本（`1.x`）内新增命名空间与方法保持 `apiVersion: "1.0"` / `"1.1"` 插件可无修改继续加载；新特性须通过新增字段或 `cloudy.capabilities.has(...)` 检测。
+2. **弃用流程**：计划移除的接口需先在文档与 `cloudy-plugin validate` 中保留至少一个大版本警告期，且不静默破坏旧版契约。
+3. **升级建议**：社区新插件建议在 `manifest.json` 设置 `"apiVersion": "1.2"`，并通过 `engines.cloudy`（如 `">=1.11.0 <2.0.0"`）声明兼容范围。

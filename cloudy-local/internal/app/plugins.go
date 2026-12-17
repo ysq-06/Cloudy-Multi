@@ -41,6 +41,7 @@ type pluginQRState struct {
 
 type pluginUIState struct {
 	expandedConfigID string
+	expandedPermsID  string
 	configDrafts     map[string]map[string]*string
 	authSourceID     string
 	authCookieDraft  string
@@ -169,6 +170,7 @@ func (a *app) initPlugins() {
 		DataDir:     dDir,
 		Bridge:      multiBridge,
 		Host:        a.pluginHostBridge(),
+		BundledIDs:  []string{officialMultisourcePluginID},
 		DisabledIDs: slices.Clone(a.settings.DisabledPlugins),
 		Configs:     clonePluginConfigs(a.settings.PluginConfigs),
 		OnSourcesChanged: func() {
@@ -777,12 +779,31 @@ func (a *app) refreshPluginRegistries() {
 	}()
 }
 
-func (a *app) installRegistryEntrySync(ctx context.Context, entry plugin.RegistryEntry) error {
+func (a *app) clearPluginData(id string) {
+	if a.plugins == nil {
+		return
+	}
+	if err := a.plugins.ClearPluginData(id); err != nil {
+		a.toast = "清除插件数据失败：" + err.Error()
+		a.redraw()
+		return
+	}
+	a.toast = "已清除插件 " + id + " 的本地数据与凭据"
+	a.refreshAllPluginAuthStatuses()
+	a.redraw()
+}
+
+func (a *app) installRegistryEntrySync(ctx context.Context, regURL string, entry plugin.RegistryEntry) error {
 	pDir := a.pluginsRootDir()
 	if a.plugins != nil && a.plugins.PluginsDir() != "" {
 		pDir = a.plugins.PluginsDir()
 	}
-	m, err := plugin.InstallFromURL(ctx, entry.DownloadURL, entry.SHA256, pDir)
+	m, err := plugin.InstallRegistryEntry(ctx, plugin.RegistryInstallOptions{
+		RegistryURL: regURL,
+		TargetRoot:  pDir,
+		DataDir:     a.pluginDataDir(),
+		HostVersion: plugin.CurrentHostVersion,
+	}, entry)
 	if err != nil {
 		return err
 	}
@@ -795,7 +816,7 @@ func (a *app) installRegistryEntrySync(ctx context.Context, entry plugin.Registr
 	return nil
 }
 
-func (a *app) installPluginFromRegistry(entry plugin.RegistryEntry) {
+func (a *app) installPluginFromRegistry(regURL string, entry plugin.RegistryEntry) {
 	if a.pluginUI.installingID != "" {
 		return
 	}
@@ -804,7 +825,7 @@ func (a *app) installPluginFromRegistry(entry plugin.RegistryEntry) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		err := a.installRegistryEntrySync(ctx, entry)
+		err := a.installRegistryEntrySync(ctx, regURL, entry)
 		a.post(func() {
 			a.pluginUI.installingID = ""
 			if err != nil {

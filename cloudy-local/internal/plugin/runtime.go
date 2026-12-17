@@ -26,9 +26,10 @@ var (
 )
 
 const (
-	defaultCallTimeout = 12 * time.Second
-	maxPluginTimers    = 64
-	minTimerIntervalMs = 50
+	defaultCallTimeout    = 12 * time.Second
+	maxPluginTimers       = 16
+	minTimerIntervalMs    = 50
+	maxEventSubsPerPlugin = 32
 )
 
 // RegisterSourceFunc mounts a plugin-provided music.Provider into the host registry/bridge.
@@ -57,6 +58,8 @@ type RuntimeOptions struct {
 	Player              PlayerSnapshotAccessor
 	Config              ConfigAccessor
 	AllowLoopback       bool
+	DisableNetwork      bool
+	HTTPClient          HTTPDoer
 	CallTimeout         time.Duration
 }
 
@@ -78,7 +81,7 @@ type Runtime struct {
 	storage     *Storage
 	secrets     *SecretStore
 	cache       *MemoryCache
-	httpClient  *ControlledHTTP
+	httpClient  HTTPDoer
 	vm          *goja.Runtime
 	exports     *goja.Object
 	moduleCache map[string]goja.Value
@@ -92,13 +95,16 @@ type Runtime struct {
 	activeCallCtx   context.Context
 	activeCallSeq   uint64
 
-	timerMu        sync.Mutex
-	activeTimer    int
-	listenerSeq    uint64
-	configCbs      []configListener
-	playerTrackCbs []playerListener
-	playerStateCbs []playerListener
-	playerQueueCbs []playerListener
+	timerMu         sync.Mutex
+	activeTimer     int
+	activeEventSubs int
+	activeCommands  map[string]bool
+	activeActions   map[string]bool
+	listenerSeq     uint64
+	configCbs       []configListener
+	playerTrackCbs  []playerListener
+	playerStateCbs  []playerListener
+	playerQueueCbs  []playerListener
 
 	callTimeout time.Duration
 }
@@ -111,13 +117,21 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		timeout = defaultCallTimeout
 	}
 	lCtx, lCancel := context.WithCancel(context.Background())
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		if opts.DisableNetwork {
+			httpClient = NewBlockedHTTP()
+		} else {
+			httpClient = NewControlledHTTP(opts.Manifest, opts.AllowLoopback)
+		}
+	}
 	rt := &Runtime{
 		opts:            opts,
 		bag:             &DisposableBag{},
 		storage:         newStorage(opts.DataDir, opts.Manifest.ID),
 		secrets:         newSecretStore(opts.DataDir, opts.Manifest.ID),
 		cache:           newMemoryCache(),
-		httpClient:      NewControlledHTTP(opts.Manifest, opts.AllowLoopback),
+		httpClient:      httpClient,
 		moduleCache:     make(map[string]goja.Value),
 		tasks:           make(chan vmTask, 64),
 		stopCh:          make(chan struct{}),
@@ -439,6 +453,9 @@ func (r *Runtime) ClearHandlers() {
 	r.playerTrackCbs = nil
 	r.playerStateCbs = nil
 	r.playerQueueCbs = nil
+	r.activeEventSubs = 0
+	r.activeCommands = nil
+	r.activeActions = nil
 	r.timerMu.Unlock()
 }
 
@@ -596,6 +613,7 @@ URLSearchParams.prototype.toString = function() {
 	_ = cloudyObj.Set("auth", r.makeAuthAPI(vm))
 	_ = cloudyObj.Set("player", r.makePlayerAPI(vm))
 	r.bindHostAPIs(vm, cloudyObj)
+	_ = cloudyObj.Set("capabilities", r.makeCapabilitiesAPI(vm))
 	_ = cloudyObj.Set("log", consoleObj)
 	_ = vm.Set("cloudy", cloudyObj)
 	return nil
@@ -916,37 +934,72 @@ func (r *Runtime) makeConfigAPI(vm *goja.Runtime) *goja.Object {
 
 func (r *Runtime) makeEventsAPI(vm *goja.Runtime) *goja.Object {
 	obj := vm.NewObject()
-	_ = obj.Set("on", func(call goja.FunctionCall) goja.Value {
+	checkPerm := func() {
 		if !r.opts.Manifest.HasPermission(PermEventsSub) {
 			panic(vm.ToValue(ErrPermissionDenied.Error() + ": " + PermEventsSub))
 		}
+	}
+	_ = obj.Set("on", func(call goja.FunctionCall) goja.Value {
+		checkPerm()
 		if len(call.Arguments) < 2 || r.opts.EventBus == nil {
 			return vm.ToValue(map[string]any{"dispose": func() {}})
 		}
-		eventName := call.Arguments[0].String()
+		eventName := strings.TrimSpace(call.Arguments[0].String())
+		if eventName == "" {
+			panic(vm.NewTypeError("events.on: event name is required"))
+		}
 		cb, ok := goja.AssertFunction(call.Arguments[1])
 		if !ok {
 			panic(vm.NewTypeError("events.on: callback function required"))
 		}
+		r.timerMu.Lock()
+		if r.activeEventSubs >= maxEventSubsPerPlugin {
+			r.timerMu.Unlock()
+			panic(vm.ToValue(ErrQuotaExceeded.Error() + ": too many event subscriptions"))
+		}
+		r.activeEventSubs++
+		r.timerMu.Unlock()
+
 		sub := r.opts.EventBus.Subscribe(eventName, func(ev string, payload any) {
 			_ = r.postAsync(func(vm *goja.Runtime) {
 				_, _ = cb(goja.Undefined(), vm.ToValue(payload), vm.ToValue(ev))
 			})
 		})
-		r.bag.Add(sub)
+		dispose := sync.OnceFunc(func() {
+			sub.Dispose()
+			r.timerMu.Lock()
+			if r.activeEventSubs > 0 {
+				r.activeEventSubs--
+			}
+			r.timerMu.Unlock()
+		})
+		disp := DisposableFunc(dispose)
+		r.bag.Add(disp)
 		d := vm.NewObject()
-		_ = d.Set("dispose", func() { sub.Dispose() })
+		_ = d.Set("dispose", dispose)
 		return d
 	})
-	_ = obj.Set("emit", func(eventName string, payload ...any) {
+	_ = obj.Set("emit", func(call goja.FunctionCall) goja.Value {
+		checkPerm()
+		if len(call.Arguments) == 0 {
+			panic(vm.NewTypeError("events.emit: event name is required"))
+		}
+		eventName := strings.TrimSpace(call.Arguments[0].String())
+		if eventName == "" {
+			panic(vm.NewTypeError("events.emit: event name is required"))
+		}
+		if strings.HasPrefix(eventName, "plugin:") {
+			panic(vm.ToValue(ErrPermissionDenied.Error() + ": reserved host event namespace plugin:*"))
+		}
 		if r.opts.EventBus == nil {
-			return
+			return goja.Undefined()
 		}
 		var data any
-		if len(payload) > 0 {
-			data = payload[0]
+		if len(call.Arguments) > 1 {
+			data = call.Arguments[1].Export()
 		}
 		r.opts.EventBus.Emit(eventName, data)
+		return goja.Undefined()
 	})
 	return obj
 }

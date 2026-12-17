@@ -20,6 +20,14 @@ const (
 	ErrCodeNotFound            ErrorCode = "NOT_FOUND"
 	ErrCodeUpstreamError       ErrorCode = "UPSTREAM_ERROR"
 	ErrCodeInvalidArgument     ErrorCode = "INVALID_ARGUMENT"
+	ErrCodeNotSupported        ErrorCode = "NOT_SUPPORTED"
+)
+
+var (
+	// ErrValueTooLarge is returned when storage or secret payloads exceed per-key quotas.
+	ErrValueTooLarge = errors.New("plugin: value exceeds storage quota")
+	// ErrQuotaExceeded is returned when a plugin exceeds active registration/subscription caps.
+	ErrQuotaExceeded = errors.New("plugin: active resource quota exceeded")
 )
 
 // PluginError represents a structured error thrown or rejected by a plugin.
