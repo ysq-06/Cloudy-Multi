@@ -4,6 +4,7 @@ var matcher = require('../lib/matcher.js');
 
 var API_ORIGIN = 'https://bd-api.kuwo.cn/api/';
 var LYRIC_ORIGIN = 'https://mlyric.kuwo.cn/mobi.s';
+var QR_CONTENT_PREFIX = 'https://bodian-oia.kuwo.cn/bodian/download.html?pageName=login_pc&pt=3';
 var USER_AGENT = 'Dart/3.3 (dart:io)';
 var NATIVE_USER_AGENT = 'BoDianMusic/5.9.1 (Android; cn.wenyu.bodian)';
 var NATIVE_KEY = 'bd2025@';
@@ -28,7 +29,38 @@ function normalizeCover(raw) {
   return normalizeUrl(raw).replace(/\.webp(?=$|[?#])/i, '.jpg');
 }
 
-function signQuery(apiPath, paramsObj, kpkMode) {
+function readBodianSession() {
+  try {
+    if (!cloudy.secrets) return { uid: '', token: '' };
+    var raw = cloudy.secrets.get('bodian_session');
+    if (raw) {
+      var s = JSON.parse(raw);
+      if (s && s.uid && s.token) return s;
+    }
+    var ck = cloudy.secrets.get('bodian_cookie') || '';
+    if (ck) {
+      var mUid = ck.match(/(?:^|;\s*)bodian_uid=([^;]+)/);
+      var mTok = ck.match(/(?:^|;\s*)bodian_token=([^;]+)/);
+      if (mUid && mTok) {
+        return { uid: mUid[1].trim(), token: mTok[1].trim(), nickname: '波点用户 ' + mUid[1].trim(), avatar: '' };
+      }
+    }
+  } catch (e) {}
+  return { uid: '', token: '' };
+}
+
+function saveBodianSession(sess) {
+  if (!cloudy.secrets) return;
+  if (!sess || !sess.uid || !sess.token) {
+    cloudy.secrets.delete('bodian_session');
+    cloudy.secrets.delete('bodian_cookie');
+    return;
+  }
+  cloudy.secrets.set('bodian_session', JSON.stringify(sess));
+  cloudy.secrets.set('bodian_cookie', 'bodian_uid=' + sess.uid + '; bodian_token=' + sess.token);
+}
+
+function signQuery(apiPath, paramsObj, bodyText) {
   var sp = new URLSearchParams(paramsObj);
   var qStr = sp.toString();
   var chars = [];
@@ -37,12 +69,14 @@ function signQuery(apiPath, paramsObj, kpkMode) {
     if (/[a-z0-9]/i.test(ch)) chars.push(ch);
   }
   chars.sort();
-  var seed = SIGN_SEED + chars.join('');
+  var bodyDigest = bodyText ? cloudy.crypto.md5(bodyText + SIGN_SEED) : '';
+  var seed = SIGN_SEED + chars.join('') + bodyDigest;
   var signedPath = '/api/' + String(apiPath || '').replace(/^\/+/, '');
   return cloudy.crypto.md5(seed + signedPath);
 }
 
-function bodianHeaders(devid, nativeMode) {
+function bodianHeaders(devid, nativeMode, sess) {
+  var s = sess || readBodianSession();
   if (nativeMode) {
     var payload = JSON.stringify({
       devId: devid,
@@ -55,8 +89,8 @@ function bodianHeaders(devid, nativeMode) {
       h265supported: 0,
       svrVer: 50,
       currentOsVersion: 35,
-      uid: '',
-      token: '',
+      uid: s.uid || '',
+      token: s.token || '',
     });
     return {
       Accept: 'application/json',
@@ -67,7 +101,7 @@ function bodianHeaders(devid, nativeMode) {
       'User-Agent': NATIVE_USER_AGENT,
     };
   }
-  return {
+  var h = {
     'User-Agent': USER_AGENT,
     plat: 'win',
     channel: 'W1',
@@ -79,6 +113,11 @@ function bodianHeaders(devid, nativeMode) {
     devid: devid,
     qimei36: devid,
   };
+  if (s.uid && s.token) {
+    h.uid = String(s.uid);
+    h.token = String(s.token);
+  }
+  return h;
 }
 
 function mapTrack(wire) {
@@ -132,25 +171,37 @@ function qualityCascade(requested) {
   return [{ quality: 'standard', format: 'mp3', br: '128' }];
 }
 
-exports.createAdapter = function (config) {
+function createBodianTransport(config) {
   var apiOrigin = (config && config.bodianApiOrigin) || API_ORIGIN;
-  var lyricOrigin = (config && config.bodianLyricOrigin) || LYRIC_ORIGIN;
 
-  async function apiGet(path, query, options) {
+  return async function apiRequest(path, query, options) {
     var devid = ensureDeviceID();
-    var params = Object.assign({ uid: '-1', token: '' }, query || {});
+    var sess = readBodianSession();
+    var params = Object.assign({
+      uid: sess.uid && sess.token ? String(sess.uid) : '-1',
+      token: sess.uid && sess.token ? String(sess.token) : '',
+    }, query || {});
+    var bodyText = '';
+    if (options && options.body !== undefined) {
+      bodyText = JSON.stringify(options.body);
+    }
     if (options && options.signed) {
       params.timestamp = String(Date.now());
-      params.sign = signQuery(path, params, false);
+      params.sign = signQuery(path, params, bodyText);
     }
-    var headers = bodianHeaders(devid, options && options.native);
+    var headers = bodianHeaders(devid, options && options.native, sess);
     var cookie = readBodianCookie();
     if (cookie) headers.Cookie = cookie;
+    var method = (options && options.method) || (bodyText ? 'POST' : 'GET');
+    if (bodyText) {
+      headers['Content-Type'] = 'application/json';
+    }
     var resp = await cloudy.http.request({
       url: apiOrigin + String(path || '').replace(/^\/+/, ''),
-      method: 'GET',
+      method: method,
       query: params,
       headers: headers,
+      body: bodyText || undefined,
       timeoutMs: 9000,
     });
     if (resp.status === 429) {
@@ -171,7 +222,12 @@ exports.createAdapter = function (config) {
       throw { code: 'UPSTREAM_ERROR', message: '波点音乐返回错误 (' + code + ')' };
     }
     return (envelope && envelope.data) || {};
-  }
+  };
+}
+
+exports.createAdapter = function (config) {
+  var lyricOrigin = (config && config.bodianLyricOrigin) || LYRIC_ORIGIN;
+  var apiGet = createBodianTransport(config);
 
   return {
     search: async function (query, kind, limit, offset) {
@@ -279,6 +335,102 @@ exports.createAdapter = function (config) {
       var lrcText = cloudy.crypto.base64Decode(String(payload.content));
       if (!lrcText || !lrcText.trim()) return null;
       return { lrc: lrcText };
+    },
+  };
+};
+
+exports.createAuth = function (config) {
+  var apiRequest = createBodianTransport(config);
+
+  return {
+    getStatus: function () {
+      var sess = readBodianSession();
+      if (sess.uid && sess.token) {
+        return {
+          loggedIn: true,
+          accountName: sess.nickname || ('波点用户 ' + sess.uid),
+          avatarUrl: sess.avatar || '',
+          supportsCookie: true,
+          supportsQr: true,
+        };
+      }
+      var raw = readBodianCookie();
+      var has = Boolean(String(raw).trim());
+      return {
+        loggedIn: has,
+        accountName: has ? '波点 Cookie 已配置' : '',
+        supportsCookie: true,
+        supportsQr: true,
+      };
+    },
+    startQrLogin: async function () {
+      var data = await apiRequest('ucenter/login/qrCode', {});
+      var qrCode = String((data && data.qrCode) || '').trim();
+      if (!qrCode) {
+        throw { code: 'UPSTREAM_ERROR', message: '波点音乐没有返回登录二维码' };
+      }
+      return {
+        url: QR_CONTENT_PREFIX + '&id=' + encodeURIComponent(qrCode),
+        ticket: qrCode,
+        pollIntervalMs: 1500,
+      };
+    },
+    pollQrLogin: async function (ticket) {
+      var qrCode = String(ticket || '').trim();
+      if (!qrCode) {
+        return { done: true, status: 'expired', message: '登录二维码已失效，请重新生成' };
+      }
+      var data = await apiRequest('ucenter/login/qrCodeStatus', { qrCode: qrCode });
+      var status = Number(data && data.status);
+      if (status === 2) {
+        return { done: true, status: 'expired', message: '二维码已失效，请刷新' };
+      }
+      if (status === 3) {
+        var loginData = await apiRequest('ucenter/users/login', {}, {
+          method: 'POST',
+          body: { authType: 10, qrCode: qrCode },
+        });
+        var user = (loginData && loginData.userInfo) || {};
+        var uid = String((loginData && loginData.id) || user.id || '');
+        var token = String((loginData && loginData.token) || '');
+        if (!uid || !token) {
+          throw { code: 'UPSTREAM_ERROR', message: '波点音乐登录失败，未返回会话凭据' };
+        }
+        var sess = {
+          uid: uid,
+          token: token,
+          nickname: String(user.nickname || user.name || ('波点用户 ' + uid)),
+          avatar: normalizeCover(user.headImg || user.avatar || ''),
+        };
+        saveBodianSession(sess);
+        return {
+          done: true,
+          status: 'confirmed',
+          accountName: sess.nickname,
+          avatarUrl: sess.avatar,
+        };
+      }
+      return { done: false, status: 'waiting' };
+    },
+    setCookie: function (rawCookie) {
+      var cleaned = String(rawCookie || '').trim();
+      if (!cleaned) {
+        throw { code: 'INVALID_ARGUMENT', message: '波点 Cookie 不能为空' };
+      }
+      cloudy.secrets.set('bodian_cookie', cleaned);
+      var mUid = cleaned.match(/(?:^|;\s*)bodian_uid=([^;]+)/);
+      var mTok = cleaned.match(/(?:^|;\s*)bodian_token=([^;]+)/);
+      if (mUid && mTok) {
+        saveBodianSession({
+          uid: mUid[1].trim(),
+          token: mTok[1].trim(),
+          nickname: '波点用户 ' + mUid[1].trim(),
+          avatar: '',
+        });
+      }
+    },
+    logout: function () {
+      saveBodianSession(null);
     },
   };
 };

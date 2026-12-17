@@ -6,20 +6,22 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/plugin"
 )
 
 var iconPlugins = strokeIcon(`<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>`)
 
 type sourceOverviewCard struct {
-	sourceID string
-	tag      string
-	name     string
-	desc     string
-	status   string
-	active   bool
-	hasAuth  bool
-	loggedIn bool
+	sourceID   string
+	tag        string
+	name       string
+	desc       string
+	status     string
+	active     bool
+	hasAuth    bool
+	loggedIn   bool
+	supportsQR bool
 }
 
 func (a *app) settingsPluginsPage(k *settingsKit) {
@@ -338,14 +340,23 @@ func (a *app) buildSourceOverviewCards() []sourceOverviewCard {
 		}
 		hasAuth := a.plugins != nil && sc.Active && a.plugins.HasAuth(sc.Source.ID)
 		loggedIn := false
+		supportsQR := false
+		accountName := ""
 		if hasAuth && a.pluginUI.authStatuses != nil {
-			loggedIn = a.pluginUI.authStatuses[sc.Source.ID].LoggedIn
+			st := a.pluginUI.authStatuses[sc.Source.ID]
+			loggedIn = st.LoggedIn
+			supportsQR = st.SupportsQR
+			accountName = strings.TrimSpace(st.AccountName)
 		}
 		status := "就绪 / 按需激活"
 		switch sc.PluginStatus {
 		case plugin.StatusEnabled:
 			if hasAuth && loggedIn {
-				status = "已登录 Cookie / 扩展可用"
+				if accountName != "" {
+					status = "已登录 · " + accountName
+				} else {
+					status = "已登录 / 凭据有效"
+				}
 			} else if sc.Active {
 				status = "已激活 / 公开插件接口"
 			} else {
@@ -361,14 +372,15 @@ func (a *app) buildSourceOverviewCards() []sourceOverviewCard {
 			status = "宿主版本不兼容"
 		}
 		cards = append(cards, sourceOverviewCard{
-			sourceID: sc.Source.ID,
-			tag:      tag,
-			name:     name,
-			desc:     desc,
-			status:   status,
-			active:   sc.Active,
-			hasAuth:  hasAuth,
-			loggedIn: loggedIn,
+			sourceID:   sc.Source.ID,
+			tag:        tag,
+			name:       name,
+			desc:       desc,
+			status:     status,
+			active:     sc.Active,
+			hasAuth:    hasAuth,
+			loggedIn:   loggedIn,
+			supportsQR: supportsQR,
 		})
 	}
 	return cards
@@ -395,7 +407,10 @@ func (a *app) renderSourceOverviewCard(c *ui.Context, ink paneInk, card sourceOv
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, card.status).FontSize(11).TextColor(ink.faint).SingleLine().Shrink(1).MinWidth(0)
 			if card.hasAuth {
-				actLabel := "Cookie"
+				actLabel := "登录"
+				if card.supportsQR {
+					actLabel = "扫码登录"
+				}
 				if card.loggedIn {
 					actLabel = "退出"
 				}
@@ -408,13 +423,111 @@ func (a *app) renderSourceOverviewCard(c *ui.Context, ink paneInk, card sourceOv
 					if card.loggedIn {
 						a.logoutPluginAuth(card.sourceID)
 					} else {
-						a.pluginUI.authSourceID = card.sourceID
-						a.pluginUI.authCookieDraft = ""
-						a.redraw()
+						a.openPluginLogin(card.sourceID, card.name)
 					}
 				}
 			}
 		})
+	})
+}
+
+// pluginQRDialog renders the unified QR/Cookie login modal for plugin-contributed music sources.
+func (a *app) pluginQRDialog(c *ui.Context) {
+	p := a.pal
+	q := &a.pluginUI.qr
+	a.dialog(c, "plugin-login", 0.35, &q.open, func(panel ui.Element) {
+		a.dialogPane(panel, 26, false)
+		panel.Width(340).Padding(28, 28, 26, 28).Gap(6).AlignItems(ui.Center)
+		if q.cookieMode && !q.finished {
+			panel.AlignItems(ui.Stretch)
+			ui.Text(c, q.sourceName+" Cookie 登录").FontSize(20).FontWeight(700).TextAlign(ui.Center)
+			ui.Text(c, "从官方网页或客户端抓取完整 Cookie 粘贴到下方，Cloudy 将使用本机系统加密凭据保存").
+				FontSize(12.5).TextColor(p.muted).LineHeight(1.45).TextAlign(ui.Center).Margin(0, 0, 12, 0)
+			in := ui.TextInput(c.Key("plugin-qr-cookie"), &q.cookieDraft).Placeholder("粘贴完整 Cookie…").Label("插件 Cookie").
+				Password().FontSize(13).AutoFocus().Disabled(q.cookieBusy)
+			if in.Submitted() {
+				a.submitPluginQRCookie()
+			}
+			if q.cookieErr != "" {
+				ui.Text(c, q.cookieErr).FontSize(12).TextColor(dangerColor).LineHeight(1.4).Margin(4, 0, 0, 0)
+			}
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(16, 0, 0, 0).Children(func() {
+				if textLink(c.Key("plugin-to-qr"), "返回扫码登录", p.muted).Clicked() {
+					q.cookieMode, q.cookieErr = false, ""
+					if q.code == nil && q.ticket == "" {
+						a.openPluginLogin(q.sourceID, q.sourceName)
+					}
+				}
+				ui.Box(c).Grow(1)
+				label := "登录"
+				if q.cookieBusy {
+					label = "正在保存…"
+				}
+				if primaryButton(c.Key("plugin-cookie-ok"), label, nil, p, q.cookieBusy || strings.TrimSpace(q.cookieDraft) == "").Clicked() {
+					a.submitPluginQRCookie()
+				}
+			})
+			return
+		}
+
+		title := q.sourceName + " 扫码登录"
+		sub := "请使用对应手机 App 扫一扫登录"
+		switch {
+		case q.finished:
+			title = "登录成功"
+			if q.scanner != "" {
+				sub = "欢迎回来，" + q.scanner
+			} else {
+				sub = "已完成 " + q.sourceName + " 授权"
+			}
+		case q.err != "":
+			sub = q.err
+		case q.status == "scanned":
+			title = "扫描成功"
+			sub = "请在手机上确认登录"
+		case q.status == "expired":
+			sub = "二维码已失效，请刷新"
+		}
+		ui.Text(c, title).FontSize(20).FontWeight(700)
+		ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).Margin(0, 0, 14, 0)
+
+		ui.Box(c).Size(212, 212).Radius(14).Background(ui.RGB(255, 255, 255)).Border(1, p.hairline).Children(func() {
+			if q.code != nil {
+				code := q.code
+				opacity := float32(1)
+				if q.status == "scanned" || q.status == "expired" || q.finished || q.err != "" {
+					opacity = 0.12
+				}
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Opacity(opacity).
+					Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 14) })
+			} else if q.err == "" {
+				s := shimmer{base: ui.RGBA(0, 0, 0, 0.08), sheen: ui.RGBA(0, 0, 0, 0.03)}.in(c)
+				qrSkeleton(c, s, 14).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			}
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
+				switch {
+				case q.finished || q.status == "scanned":
+					if q.avatar != "" {
+						if bmp := bitmap(a.art.get(netease.Sized(q.avatar, 160), false)); bmp != nil {
+							pic := ui.Box(c).Size(72, 72).Radius(36).Shadow(0, 6, 16, -4, ui.RGBA(0, 0, 0, 0.3))
+							in := artIn(pic, bmp)
+							pic.Children(func() { artImage(c, bmp, 36, in) })
+						}
+					}
+					if q.scanner != "" {
+						ui.Text(c, q.scanner).FontSize(14).FontWeight(600).TextColor(ui.Hex("#1d1d1f"))
+					}
+				case q.status == "expired" || q.err != "":
+					if pillButton(c.Key("plugin-qr-refresh"), iconRefresh, "刷新二维码", p.accent, p.onAccent).Clicked() {
+						a.openPluginLogin(q.sourceID, q.sourceName)
+					}
+				}
+			})
+		})
+		ui.Text(c, "登录凭据仅保存在本机系统加密凭据中").FontSize(11.5).TextColor(p.faint).Margin(16, 0, 0, 0)
+		if !q.finished && textLink(c.Key("plugin-to-cookie"), "没有手机 App？使用 Cookie 登录", p.muted).Clicked() {
+			q.cookieMode, q.cookieErr = true, ""
+		}
 	})
 }
 

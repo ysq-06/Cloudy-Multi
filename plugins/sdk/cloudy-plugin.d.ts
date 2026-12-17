@@ -212,11 +212,25 @@ export interface AuthStatusResult {
   error?: string;
 }
 
+export interface QRSessionResult {
+  url: string;
+  ticket: string;
+  pollIntervalMs?: number;
+}
+
+export interface QRPollResult {
+  done: boolean;
+  status?: 'waiting' | 'scanned' | 'confirmed' | 'expired';
+  accountName?: string;
+  avatarUrl?: string;
+  message?: string;
+}
+
 export interface AuthAdapter {
   getStatus(): Promise<AuthStatusResult> | AuthStatusResult;
   setCookie?(rawCookie: string): Promise<void> | void;
-  startQrLogin?(): Promise<{ url: string; ticket: string }> | { url: string; ticket: string };
-  pollQrLogin?(ticket: string): Promise<{ done: boolean; status?: string }> | { done: boolean; status?: string };
+  startQrLogin?(): Promise<QRSessionResult> | QRSessionResult;
+  pollQrLogin?(ticket: string): Promise<QRPollResult> | QRPollResult;
   logout?(): Promise<void> | void;
 }
 

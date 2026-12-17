@@ -47,12 +47,28 @@ type PluginAuthStatus struct {
 	Error          string `json:"error,omitempty"`
 }
 
+// QRSession describes an active QR login session returned by a plugin auth adapter.
+type QRSession struct {
+	URL            string `json:"url"`
+	Ticket         string `json:"ticket"`
+	PollIntervalMs int    `json:"pollIntervalMs,omitempty"`
+}
+
+// QRPollResult describes one poll response from a plugin auth adapter.
+type QRPollResult struct {
+	Done        bool   `json:"done"`
+	Status      string `json:"status,omitempty"` // "waiting" | "scanned" | "confirmed" | "expired"
+	AccountName string `json:"accountName,omitempty"`
+	AvatarURL   string `json:"avatarUrl,omitempty"`
+	Message     string `json:"message,omitempty"`
+}
+
 // AuthAdapter bridges plugin authentication handlers to host settings UI.
 type AuthAdapter interface {
 	GetStatus(ctx context.Context) (PluginAuthStatus, error)
 	SetCookie(ctx context.Context, rawCookie string) error
-	StartQR(ctx context.Context) (qrURL string, ticket string, err error)
-	PollQR(ctx context.Context, ticket string) (done bool, status string, err error)
+	StartQR(ctx context.Context) (QRSession, error)
+	PollQR(ctx context.Context, ticket string) (QRPollResult, error)
 	Logout(ctx context.Context) error
 }
 
@@ -388,34 +404,28 @@ func (a *jsAuthAdapter) SetCookie(ctx context.Context, rawCookie string) error {
 	return err
 }
 
-func (a *jsAuthAdapter) StartQR(ctx context.Context) (string, string, error) {
+func (a *jsAuthAdapter) StartQR(ctx context.Context) (QRSession, error) {
 	val, err := a.rt.CallObjectMethod(ctx, a.adapter, "startQrLogin")
 	if err != nil || val == nil {
-		return "", "", err
+		return QRSession{}, err
 	}
-	var res struct {
-		URL    string `json:"url"`
-		Ticket string `json:"ticket"`
-	}
+	var res QRSession
 	if raw, mErr := json.Marshal(val); mErr == nil {
 		_ = json.Unmarshal(raw, &res)
 	}
-	return res.URL, res.Ticket, nil
+	return res, nil
 }
 
-func (a *jsAuthAdapter) PollQR(ctx context.Context, ticket string) (bool, string, error) {
+func (a *jsAuthAdapter) PollQR(ctx context.Context, ticket string) (QRPollResult, error) {
 	val, err := a.rt.CallObjectMethod(ctx, a.adapter, "pollQrLogin", ticket)
 	if err != nil || val == nil {
-		return false, "", err
+		return QRPollResult{}, err
 	}
-	var res struct {
-		Done   bool   `json:"done"`
-		Status string `json:"status"`
-	}
+	var res QRPollResult
 	if raw, mErr := json.Marshal(val); mErr == nil {
 		_ = json.Unmarshal(raw, &res)
 	}
-	return res.Done, res.Status, nil
+	return res, nil
 }
 
 func (a *jsAuthAdapter) Logout(ctx context.Context) error {

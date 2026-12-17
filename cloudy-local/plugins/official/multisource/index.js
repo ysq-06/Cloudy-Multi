@@ -65,7 +65,7 @@ function registerAll(ctx) {
       )
     );
     if (cloudy.auth && cloudy.auth.register) {
-      pushSub(cloudy.auth.register('kugou', createCookieAuth('kugou', '酷狗音乐')));
+      pushSub(cloudy.auth.register('kugou', kugou.createAuth(cfg)));
     }
   }
 
@@ -84,7 +84,7 @@ function registerAll(ctx) {
       )
     );
     if (cloudy.auth && cloudy.auth.register) {
-      pushSub(cloudy.auth.register('bodian', createCookieAuth('bodian', '波点音乐')));
+      pushSub(cloudy.auth.register('bodian', bodian.createAuth(cfg)));
     }
   }
 
@@ -103,7 +103,7 @@ function registerAll(ctx) {
       )
     );
     if (cloudy.auth && cloudy.auth.register) {
-      pushSub(cloudy.auth.register('bilibili', createCookieAuth('bilibili', '哔哩哔哩')));
+      pushSub(cloudy.auth.register('bilibili', bilibili.createAuth(cfg)));
     }
   }
 

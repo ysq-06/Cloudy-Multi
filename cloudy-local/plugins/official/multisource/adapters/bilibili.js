@@ -3,6 +3,7 @@
 var matcher = require('../lib/matcher.js');
 
 var API_ORIGIN = 'https://api.bilibili.com';
+var PASSPORT_ORIGIN = 'https://passport.bilibili.com';
 var REFERER = 'https://www.bilibili.com/';
 var UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -442,6 +443,160 @@ exports.createAdapter = function (config) {
         lrc.push(formatLrcTimestamp(ln.from) + txt);
       }
       return lrc.length ? { lrc: lrc.join('\n') } : null;
+    },
+  };
+};
+
+exports.createAuth = function (config) {
+  var passportOrigin = (config && config.bilibiliPassportOrigin) || PASSPORT_ORIGIN;
+  var apiOrigin = (config && config.bilibiliApiOrigin) || API_ORIGIN;
+
+  function mergeBiliCookies(urlStr, setCookies) {
+    var jar = {};
+    var names = ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid'];
+    try {
+      var qIdx = String(urlStr || '').indexOf('?');
+      if (qIdx >= 0) {
+        var sp = new URLSearchParams(urlStr.slice(qIdx + 1));
+        for (var i = 0; i < names.length; i++) {
+          var val = sp.get(names[i]);
+          if (val) jar[names[i]] = val;
+        }
+      }
+    } catch (e) {}
+    if (Array.isArray(setCookies)) {
+      for (var j = 0; j < setCookies.length; j++) {
+        var firstSeg = String(setCookies[j] || '').split(';')[0];
+        var eq = firstSeg.indexOf('=');
+        if (eq > 0) {
+          var ck = firstSeg.slice(0, eq).trim();
+          var cv = firstSeg.slice(eq + 1).trim();
+          if (ck && cv) jar[ck] = cv;
+        }
+      }
+    }
+    var out = [];
+    var keys = Object.keys(jar);
+    for (var k = 0; k < keys.length; k++) {
+      out.push(keys[k] + '=' + jar[keys[k]]);
+    }
+    return out.join('; ');
+  }
+
+  function readBiliProfile() {
+    try {
+      var raw = cloudy.secrets && cloudy.secrets.get('bilibili_profile');
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  return {
+    getStatus: function () {
+      var ck = readBiliCookie();
+      var has = Boolean(String(ck).trim());
+      var prof = has ? readBiliProfile() : null;
+      return {
+        loggedIn: has,
+        accountName: has ? ((prof && prof.name) || 'B 站已登录') : '',
+        avatarUrl: (prof && prof.avatar) || '',
+        supportsCookie: true,
+        supportsQr: true,
+      };
+    },
+    startQrLogin: async function () {
+      var resp = await cloudy.http.request({
+        url: passportOrigin + '/x/passport-login/web/qrcode/generate',
+        method: 'GET',
+        headers: { 'User-Agent': UA, Referer: REFERER },
+        timeoutMs: 8000,
+      });
+      if (resp.status !== 200) {
+        throw { code: 'UPSTREAM_ERROR', message: '获取 B 站登录二维码失败 (' + resp.status + ')' };
+      }
+      var json = JSON.parse(resp.body || '{}');
+      var key = (json && json.data && json.data.qrcode_key) || '';
+      var url = (json && json.data && json.data.url) || '';
+      if (!key || !url) {
+        throw { code: 'UPSTREAM_ERROR', message: 'B 站接口未返回有效二维码' };
+      }
+      return {
+        url: String(url),
+        ticket: String(key),
+        pollIntervalMs: 2000,
+      };
+    },
+    pollQrLogin: async function (ticket) {
+      var key = String(ticket || '').trim();
+      if (!key) {
+        return { done: true, status: 'expired', message: '登录会话已失效，请重新生成' };
+      }
+      var resp = await cloudy.http.request({
+        url: passportOrigin + '/x/passport-login/web/qrcode/poll',
+        method: 'GET',
+        query: { qrcode_key: key, source: 'main-fe-header' },
+        headers: { 'User-Agent': UA, Referer: REFERER },
+        timeoutMs: 8000,
+      });
+      if (resp.status !== 200) {
+        return { done: false, status: 'waiting', message: '网络不稳定，正在重试…' };
+      }
+      var json = JSON.parse(resp.body || '{}');
+      var data = (json && json.data) || {};
+      var code = Number(data.code);
+      if (code === 0) {
+        var cookieStr = mergeBiliCookies(data.url || '', resp.cookies);
+        if (!cookieStr) {
+          throw { code: 'UPSTREAM_ERROR', message: '登录成功但未取得 B 站凭据，请重新扫码' };
+        }
+        cloudy.secrets.set('bilibili_cookie', cookieStr);
+        if (cloudy.cache) cloudy.cache.clear();
+        var profileName = 'B 站已登录';
+        var profileAvatar = '';
+        try {
+          var navResp = await cloudy.http.request({
+            url: apiOrigin + '/x/web-interface/nav',
+            method: 'GET',
+            headers: { 'User-Agent': UA, Referer: REFERER, Cookie: cookieStr },
+            timeoutMs: 5000,
+          });
+          if (navResp.status === 200) {
+            var navJson = JSON.parse(navResp.body || '{}');
+            var nd = (navJson && navJson.data) || {};
+            if (nd.uname) profileName = String(nd.uname);
+            if (nd.face) profileAvatar = normalizeUrl(nd.face);
+          }
+        } catch (e) {}
+        cloudy.secrets.set('bilibili_profile', JSON.stringify({ name: profileName, avatar: profileAvatar }));
+        return {
+          done: true,
+          status: 'confirmed',
+          accountName: profileName,
+          avatarUrl: profileAvatar,
+        };
+      }
+      if (code === 86090) {
+        return { done: false, status: 'scanned' };
+      }
+      if (code === 86038 || code === 86039) {
+        return { done: true, status: 'expired', message: '二维码已过期，请重新生成' };
+      }
+      return { done: false, status: 'waiting' };
+    },
+    setCookie: function (rawCookie) {
+      var cleaned = String(rawCookie || '').trim();
+      if (!cleaned) {
+        throw { code: 'INVALID_ARGUMENT', message: 'B 站 Cookie 不能为空' };
+      }
+      cloudy.secrets.set('bilibili_cookie', cleaned);
+      cloudy.secrets.delete('bilibili_profile');
+      if (cloudy.cache) cloudy.cache.clear();
+    },
+    logout: function () {
+      cloudy.secrets.delete('bilibili_cookie');
+      cloudy.secrets.delete('bilibili_profile');
+      if (cloudy.cache) cloudy.cache.clear();
     },
   };
 };

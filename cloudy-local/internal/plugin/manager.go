@@ -729,19 +729,19 @@ func (m *Manager) SetAuthCookie(ctx context.Context, sourceID, rawCookie string)
 }
 
 // StartAuthQR initiates QR-code login for sourceID when supported.
-func (m *Manager) StartAuthQR(ctx context.Context, sourceID string) (string, string, error) {
+func (m *Manager) StartAuthQR(ctx context.Context, sourceID string) (QRSession, error) {
 	ad, _, ok := m.authFor(sourceID)
 	if !ok {
-		return "", "", music.ErrNotSupported
+		return QRSession{}, music.ErrNotSupported
 	}
 	return ad.StartQR(ctx)
 }
 
 // PollAuthQR checks QR-code login progress for sourceID.
-func (m *Manager) PollAuthQR(ctx context.Context, sourceID, ticket string) (bool, string, error) {
+func (m *Manager) PollAuthQR(ctx context.Context, sourceID, ticket string) (QRPollResult, error) {
 	ad, _, ok := m.authFor(sourceID)
 	if !ok {
-		return false, "", music.ErrNotSupported
+		return QRPollResult{}, music.ErrNotSupported
 	}
 	return ad.PollQR(ctx, ticket)
 }

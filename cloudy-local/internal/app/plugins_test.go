@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"rsc.io/qr"
 
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/plugin"
@@ -189,5 +190,36 @@ func TestPluginConfigSchemaUIAndRegistryInstall(t *testing.T) {
 	}
 	if !slices.ContainsFunc(a.pluginInfos(), func(p plugin.PluginInfo) bool { return p.Manifest.ID == "market.sample" }) {
 		t.Fatalf("expected market.sample mounted in plugin manager")
+	}
+}
+
+func TestPluginQRLoginDialogRenders(t *testing.T) {
+	a := setupAppWithOfficialPlugins(t)
+	a.settingsView.open = true
+	a.settingsView.tab = settingsPlugins
+	a.refreshAllPluginAuthStatuses()
+
+	code, err := qr.Encode("https://example.com/qr-demo", qr.M)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.pluginUI.qr = pluginQRState{
+		open:       true,
+		gen:        1,
+		sourceID:   "kugou",
+		sourceName: "酷狗音乐",
+		ticket:     "t1",
+		code:       code,
+		status:     "waiting",
+	}
+
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+
+	for _, want := range []string{"扫码登录", "酷狗音乐 扫码登录", "没有手机 App？使用 Cookie 登录"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("expected %q in rendered settings/QR UI", want)
+		}
 	}
 }

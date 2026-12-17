@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"rsc.io/qr"
 
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/plugin"
@@ -20,12 +21,31 @@ import (
 	"netease-music-mygo/plugins"
 )
 
+type pluginQRState struct {
+	open        bool
+	gen         int
+	sourceID    string
+	sourceName  string
+	ticket      string
+	code        *qr.Code
+	status      string // "" | "waiting" | "scanned" | "confirmed" | "expired"
+	scanner     string
+	avatar      string
+	err         string
+	finished    bool
+	cookieMode  bool
+	cookieDraft string
+	cookieBusy  bool
+	cookieErr   string
+}
+
 type pluginUIState struct {
 	expandedConfigID string
 	configDrafts     map[string]map[string]*string
 	authSourceID     string
 	authCookieDraft  string
 	authStatuses     map[string]plugin.PluginAuthStatus
+	qr               pluginQRState
 
 	registryURLDraft string
 	registryIndices  map[string]*plugin.RegistryIndex
@@ -351,6 +371,177 @@ func (a *app) refreshAllPluginAuthStatuses() {
 			a.pluginUI.authStatuses[sc.Source.ID] = st
 		}
 	}
+}
+
+func (a *app) openPluginLogin(sourceID, sourceName string) {
+	if a.plugins == nil || !a.plugins.HasAuth(sourceID) {
+		return
+	}
+	gen := a.pluginUI.qr.gen + 1
+	a.pluginUI.qr = pluginQRState{
+		open:       true,
+		gen:        gen,
+		sourceID:   sourceID,
+		sourceName: sourceName,
+	}
+	if a.pluginUI.authStatuses != nil {
+		if st, ok := a.pluginUI.authStatuses[sourceID]; ok && st.SupportsCookie && !st.SupportsQR {
+			a.pluginUI.qr.cookieMode = true
+			a.redraw()
+			return
+		}
+	}
+	a.redraw()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		sess, err := a.plugins.StartAuthQR(ctx, sourceID)
+		cancel()
+		var code *qr.Code
+		if err == nil {
+			if strings.TrimSpace(sess.URL) == "" || strings.TrimSpace(sess.Ticket) == "" {
+				err = fmt.Errorf("未返回有效的扫码会话")
+			} else {
+				code, err = qr.Encode(sess.URL, qr.M)
+			}
+		}
+		interval := time.Duration(sess.PollIntervalMs) * time.Millisecond
+		if interval < time.Second {
+			interval = 1500 * time.Millisecond
+		}
+		a.post(func() {
+			q := &a.pluginUI.qr
+			if gen != q.gen || !q.open {
+				return
+			}
+			if err != nil {
+				q.err = "无法获取二维码：" + err.Error()
+				return
+			}
+			q.ticket = sess.Ticket
+			q.code = code
+			q.status = "waiting"
+			a.pollPluginQR(gen, sourceID, sess.Ticket, interval)
+		})
+	}()
+}
+
+func (a *app) pollPluginQR(gen int, sourceID, ticket string, interval time.Duration) {
+	go func() {
+		for {
+			time.Sleep(interval)
+			if a.plugins == nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			res, err := a.plugins.PollAuthQR(ctx, sourceID, ticket)
+			cancel()
+
+			doneCh := make(chan bool, 1)
+			a.post(func() {
+				q := &a.pluginUI.qr
+				if gen != q.gen || !q.open || q.cookieMode {
+					doneCh <- true
+					return
+				}
+				if err != nil {
+					if res.Message != "" {
+						q.err = res.Message
+					}
+					doneCh <- q.err != ""
+					return
+				}
+				if res.AccountName != "" {
+					q.scanner = res.AccountName
+				}
+				if res.AvatarURL != "" {
+					q.avatar = res.AvatarURL
+				}
+				switch {
+				case res.Done && (res.Status == "confirmed" || res.Status == ""):
+					q.status = "confirmed"
+					q.finished = true
+					a.refreshAllPluginAuthStatuses()
+					a.closePluginQRSoon(gen)
+					doneCh <- true
+					return
+				case res.Done && res.Status == "expired":
+					q.status = "expired"
+					if res.Message != "" {
+						q.err = res.Message
+					} else {
+						q.err = "二维码已失效"
+					}
+					doneCh <- true
+					return
+				case res.Status == "scanned":
+					q.status = "scanned"
+				default:
+					q.status = "waiting"
+				}
+				doneCh <- false
+			})
+			if <-doneCh {
+				return
+			}
+		}
+	}()
+}
+
+func (a *app) closePluginQRSoon(gen int) {
+	go func() {
+		time.Sleep(1100 * time.Millisecond)
+		a.post(func() {
+			if gen == a.pluginUI.qr.gen {
+				a.pluginUI.qr.open = false
+				a.toast = "已完成 " + a.pluginUI.qr.sourceName + " 登录"
+			}
+		})
+	}()
+}
+
+func (a *app) submitPluginQRCookie() {
+	if a.plugins == nil {
+		return
+	}
+	q := &a.pluginUI.qr
+	raw := strings.TrimSpace(q.cookieDraft)
+	if raw == "" || q.cookieBusy {
+		return
+	}
+	q.cookieBusy = true
+	q.cookieErr = ""
+	gen := q.gen
+	sourceID := q.sourceID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		err := a.plugins.SetAuthCookie(ctx, sourceID, raw)
+		var st plugin.PluginAuthStatus
+		if err == nil {
+			st, _ = a.plugins.AuthStatus(ctx, sourceID)
+		}
+		cancel()
+		a.post(func() {
+			q := &a.pluginUI.qr
+			if gen != q.gen {
+				return
+			}
+			q.cookieBusy = false
+			if err != nil {
+				q.cookieErr = err.Error()
+				return
+			}
+			if a.pluginUI.authStatuses == nil {
+				a.pluginUI.authStatuses = make(map[string]plugin.PluginAuthStatus)
+			}
+			a.pluginUI.authStatuses[sourceID] = st
+			q.cookieDraft = ""
+			q.finished = true
+			q.status = "confirmed"
+			q.scanner = st.AccountName
+			q.avatar = st.AvatarURL
+			a.closePluginQRSoon(gen)
+		})
+	}()
 }
 
 func (a *app) savePluginAuthCookie(sourceID string) {

@@ -53,3 +53,6 @@
   - 扩充通用 `cloudy.crypto`（`hmacSha256`、`aesEncrypt`/`aesDecrypt`、`zlibInflate`、`gzipDecompress`、`hexEncode`/`hexDecode`）与进程内有界 TTL 缓存 `cloudy.cache`。
   - 开放外部歌词源扩展点 `cloudy.lyrics.registerProvider`（接入 `wordlyrics.Enhance`）、链接导入扩展点 `cloudy.importers.register`（支持 B 站 BV 视频与多 P 曲目导入）及只读播放态订阅 `cloudy.player`（`player:read`）。
   - 在「设置 → 插件与扩展」落地 `configSchema` 动态配置表单、音源卡片内联 Cookie 登录配置，以及远程 `RegistryIndex` JSON 订阅与 SHA-256 一键安装。
+- **原生扩展音源扫码登录（参考 Rhine 插件鉴权链路，零后门 `cloudy.auth`）**（[extensions.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/extensions.go)、[plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/plugins.go)、[ui_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_plugins.go)、[ui_main.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_main.go)）：
+  - `AuthAdapter` 升级支持标准 `QRSession`（`url`、`ticket`、`pollIntervalMs`）与 `QRPollResult`（`waiting` / `scanned` / `confirmed` / `expired` 及头像/昵称回显）。
+  - 官方插件升至 `1.2.0`：接入 **酷狗**（`login-user.kugou.com` `/v2/qrcode` + `/v2/get_userinfo_qrcode` 与 Web 签名）、**波点**（`ucenter/login/qrCode` + `qrCodeStatus` + `ucenter/users/login`）与 **哔哩哔哩**（`passport.bilibili.com` 二维码生成/轮询、URL 参数 + `Set-Cookie` 提取与 `/x/web-interface/nav` 昵称头像拉取），并在「设置 → 插件与扩展」弹窗展示原生二维码扫描卡片及 Cookie 备选入口。

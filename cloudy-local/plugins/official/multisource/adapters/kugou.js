@@ -3,11 +3,15 @@
 var matcher = require('../lib/matcher.js');
 
 var GATEWAY = 'https://gateway.kugou.com';
+var LOGIN_ORIGIN = 'https://login-user.kugou.com';
 var LYRICS_ORIGIN = 'https://lyrics.kugou.com';
 var UA = 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi';
+var WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 var ANDROID_SALT = 'OIlwieks28dk2k092lksi2UIkp';
+var WEB_SALT = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
 var STREAM_KEY_SALT = '57ae12eb6890223e355ccfcb74edf70d';
 var APP_ID = '1005';
+var SRC_APP_ID = '2919';
 var CLIENT_VER = '20489';
 var STREAM_CLIENT_VER = '11430';
 
@@ -33,11 +37,65 @@ function signatureAndroid(params, body) {
   return cloudy.crypto.md5(ANDROID_SALT + parts.join('') + (body || '') + ANDROID_SALT);
 }
 
-function signStreamKey(hash, mid) {
-  return cloudy.crypto.md5(String(hash || '') + STREAM_KEY_SALT + APP_ID + String(mid) + '0');
+function signatureWeb(params, body) {
+  var keys = Object.keys(params).sort();
+  var parts = [];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (params[k] === undefined || params[k] === null || k === 'signature') continue;
+    parts.push(k + '=' + String(params[k]));
+  }
+  return cloudy.crypto.md5(WEB_SALT + parts.join('') + (body || '') + WEB_SALT);
 }
 
-function buildGatewayParams(extra, mid, clientVer) {
+function parseKugouCookieString(raw) {
+  var out = {};
+  var pairs = String(raw || '').split(';');
+  for (var i = 0; i < pairs.length; i++) {
+    var idx = pairs[i].indexOf('=');
+    if (idx <= 0) continue;
+    var k = pairs[i].slice(0, idx).trim();
+    var v = pairs[i].slice(idx + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+function readKugouSession() {
+  try {
+    if (!cloudy.secrets) return null;
+    var rawSess = cloudy.secrets.get('kugou_session');
+    if (rawSess) {
+      var parsed = JSON.parse(rawSess);
+      if (parsed && parsed.userid && parsed.token) return parsed;
+    }
+    var rawCookie = cloudy.secrets.get('kugou_cookie');
+    if (rawCookie) {
+      var kv = parseKugouCookieString(rawCookie);
+      if (kv.userid && kv.token) {
+        return { userid: kv.userid, token: kv.token, nickname: kv.nickname || ('酷狗用户 ' + kv.userid), avatar: '' };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+function saveKugouSession(sess) {
+  if (!cloudy.secrets) return;
+  if (!sess || !sess.userid || !sess.token) {
+    cloudy.secrets.delete('kugou_session');
+    cloudy.secrets.delete('kugou_cookie');
+    return;
+  }
+  cloudy.secrets.set('kugou_session', JSON.stringify(sess));
+  cloudy.secrets.set('kugou_cookie', 'token=' + sess.token + '; userid=' + sess.userid);
+}
+
+function signStreamKey(hash, mid, userid) {
+  return cloudy.crypto.md5(String(hash || '') + STREAM_KEY_SALT + APP_ID + String(mid) + String(userid || '0'));
+}
+
+function buildGatewayParams(extra, mid, clientVer, session) {
   var clienttime = String(Math.floor(Date.now() / 1000));
   var params = {
     dfid: '-',
@@ -47,6 +105,10 @@ function buildGatewayParams(extra, mid, clientVer) {
     clientver: clientVer || CLIENT_VER,
     clienttime: clienttime,
   };
+  if (session && session.userid && session.token) {
+    params.userid = String(session.userid);
+    params.token = String(session.token);
+  }
   var keys = Object.keys(extra || {});
   for (var i = 0; i < keys.length; i++) {
     var k = keys[i];
@@ -210,6 +272,7 @@ exports.createAdapter = function (config) {
     getStream: async function (track, quality) {
       var effectiveQuality = quality || (config && config.preferredQuality) || 'lossless';
       var mid = ensureDeviceMid();
+      var session = readKugouSession();
       var ex = (track && track.extra) || {};
       var cands = buildQualityCandidates(track, effectiveQuality);
       var lastErr = '';
@@ -218,7 +281,7 @@ exports.createAdapter = function (config) {
       for (var i = 0; i < cands.length; i++) {
         var c = cands[i];
         var hashLower = String(c.hash || '').toLowerCase();
-        var key = signStreamKey(hashLower, mid);
+        var key = signStreamKey(hashLower, mid, session && session.userid);
         var built = buildGatewayParams(
           {
             album_id: ex.albumId || '0',
@@ -239,7 +302,8 @@ exports.createAdapter = function (config) {
             key: key,
           },
           mid,
-          STREAM_CLIENT_VER
+          STREAM_CLIENT_VER,
+          session
         );
         var headers = {
           'User-Agent': UA,
@@ -328,6 +392,153 @@ exports.createAdapter = function (config) {
       if (!dJson || !dJson.content) return null;
       var decoded = cloudy.crypto.krcDecode(String(dJson.content));
       return { krc: decoded };
+    },
+  };
+};
+
+exports.createAuth = function (config) {
+  var loginBase = (config && config.kugouLoginBase) || LOGIN_ORIGIN;
+
+  function buildWebParams(extra) {
+    var mid = ensureDeviceMid();
+    var params = {
+      appid: APP_ID,
+      clientver: '20000',
+      clienttime: String(Date.now()),
+      mid: mid,
+      uuid: mid,
+      dfid: '-',
+    };
+    var keys = Object.keys(extra || {});
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (extra[k] !== undefined && extra[k] !== null) {
+        params[k] = String(extra[k]);
+      }
+    }
+    params.signature = signatureWeb(params, '');
+    return params;
+  }
+
+  return {
+    getStatus: function () {
+      var sess = readKugouSession();
+      var has = Boolean(sess && sess.userid && sess.token);
+      if (!has) {
+        var raw = readKugouCookie();
+        has = Boolean(String(raw).trim());
+        return {
+          loggedIn: has,
+          accountName: has ? '酷狗 Cookie 已配置' : '',
+          supportsCookie: true,
+          supportsQr: true,
+        };
+      }
+      return {
+        loggedIn: true,
+        accountName: sess.nickname || ('酷狗用户 ' + sess.userid),
+        avatarUrl: sess.avatar || '',
+        supportsCookie: true,
+        supportsQr: true,
+      };
+    },
+    startQrLogin: async function () {
+      var params = buildWebParams({
+        type: '1',
+        plat: '4',
+        srcappid: SRC_APP_ID,
+        qrcode_txt: 'https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=' + APP_ID + '&',
+      });
+      var resp = await cloudy.http.request({
+        url: loginBase + '/v2/qrcode',
+        method: 'GET',
+        query: params,
+        headers: { 'User-Agent': WEB_UA },
+        timeoutMs: 8000,
+      });
+      if (resp.status !== 200) {
+        throw { code: 'UPSTREAM_ERROR', message: '获取酷狗登录二维码失败 (' + resp.status + ')' };
+      }
+      var body = JSON.parse(resp.body || '{}');
+      var key = (body && body.data && (body.data.qrcode || body.data.unikey)) || '';
+      if (!key) {
+        throw { code: 'UPSTREAM_ERROR', message: '酷狗接口未返回登录二维码' };
+      }
+      return {
+        url: 'https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=' + encodeURIComponent(String(key)),
+        ticket: String(key),
+        pollIntervalMs: 1500,
+      };
+    },
+    pollQrLogin: async function (ticket) {
+      var key = String(ticket || '').trim();
+      if (!key) {
+        return { done: true, status: 'expired', message: '二维码会话无效，请重新生成' };
+      }
+      var params = buildWebParams({
+        plat: '4',
+        srcappid: SRC_APP_ID,
+        qrcode: key,
+      });
+      var resp = await cloudy.http.request({
+        url: loginBase + '/v2/get_userinfo_qrcode',
+        method: 'GET',
+        query: params,
+        headers: { 'User-Agent': WEB_UA },
+        timeoutMs: 8000,
+      });
+      if (resp.status !== 200) {
+        return { done: false, status: 'waiting', message: '网络波动，等待重连…' };
+      }
+      var body = JSON.parse(resp.body || '{}');
+      var data = (body && body.data) || {};
+      var st = Number(data.status);
+      if (st === 0) {
+        return { done: true, status: 'expired', message: '二维码已过期，请刷新' };
+      }
+      if (st === 2) {
+        return {
+          done: false,
+          status: 'scanned',
+          accountName: String(data.nickname || ''),
+          avatarUrl: normalizeCover(data.pic || ''),
+        };
+      }
+      if (st === 4 && data.userid && data.token) {
+        var sess = {
+          userid: String(data.userid),
+          token: String(data.token),
+          nickname: String(data.nickname || ('酷狗用户 ' + data.userid)),
+          avatar: normalizeCover(data.pic || ''),
+        };
+        saveKugouSession(sess);
+        return {
+          done: true,
+          status: 'confirmed',
+          accountName: sess.nickname,
+          avatarUrl: sess.avatar,
+        };
+      }
+      return { done: false, status: 'waiting' };
+    },
+    setCookie: function (rawCookie) {
+      var cleaned = String(rawCookie || '').trim();
+      if (!cleaned) {
+        throw { code: 'INVALID_ARGUMENT', message: '酷狗 Cookie 不能为空' };
+      }
+      cloudy.secrets.set('kugou_cookie', cleaned);
+      var kv = parseKugouCookieString(cleaned);
+      if (kv.userid && kv.token) {
+        cloudy.secrets.set('kugou_session', JSON.stringify({
+          userid: kv.userid,
+          token: kv.token,
+          nickname: kv.nickname || ('酷狗用户 ' + kv.userid),
+          avatar: '',
+        }));
+      }
+    },
+    logout: function () {
+      saveKugouSession(null);
     },
   };
 };

@@ -391,6 +391,143 @@ func TestOfficialMultiSourcePluginAdapters(t *testing.T) {
 	_ = time.Second
 }
 
+func TestOfficialMultiSourceQRLogin(t *testing.T) {
+	var kgPolls, bdPolls, biPolls atomic.Int32
+
+	kgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/qrcode":
+			json.NewEncoder(w).Encode(map[string]any{"status": 1, "data": map[string]any{"qrcode": "kg_qr_key_1"}})
+		case "/v2/get_userinfo_qrcode":
+			n := kgPolls.Add(1)
+			if n == 1 {
+				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"status": 2, "nickname": "酷狗测试君", "pic": "http://imge.kugou.com/avatar.jpg"}})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"status": 4, "userid": "10086", "token": "kgtok", "nickname": "酷狗测试君", "pic": "http://imge.kugou.com/avatar.jpg"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer kgSrv.Close()
+
+	bdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ucenter/login/qrCode":
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"qrCode": "bd_qr_1"}})
+		case "/ucenter/login/qrCodeStatus":
+			n := bdPolls.Add(1)
+			if n == 1 {
+				json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"status": 1}})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"status": 3}})
+		case "/ucenter/users/login":
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"id": "20020", "token": "bdtok", "userInfo": map[string]any{"nickname": "波点乐友"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bdSrv.Close()
+
+	biSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/passport-login/web/qrcode/generate":
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"qrcode_key": "bi_qr_1", "url": "https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1&qrcode_key=bi_qr_1"}})
+		case "/x/passport-login/web/qrcode/poll":
+			n := biPolls.Add(1)
+			if n == 1 {
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"code": 86090}})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"code": 0, "url": "https://www.bilibili.com?SESSDATA=s123&bili_jct=j456&DedeUserID=99"}})
+		case "/x/web-interface/nav":
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"uname": "B站测试君", "face": "https://i0.hdslb.com/bfs/face/u.jpg"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer biSrv.Close()
+
+	pluginsDir := t.TempDir()
+	if err := plugins.EnsureOfficialPlugins(pluginsDir); err != nil {
+		t.Fatal(err)
+	}
+	manifestFile := filepath.Join(pluginsDir, "cloudy.official.multisource", "manifest.json")
+	rawM, err := os.ReadFile(manifestFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m plugin.Manifest
+	if err := json.Unmarshal(rawM, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.AllowedHosts = append(m.AllowedHosts, "127.0.0.1")
+	patched, _ := json.MarshalIndent(m, "", "  ")
+	if err := os.WriteFile(manifestFile, patched, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bridge := multi.New()
+	mgr := plugin.NewManager(plugin.ManagerConfig{
+		HostVersion:   "1.10.0",
+		PluginsDir:    pluginsDir,
+		DataDir:       t.TempDir(),
+		Bridge:        bridge,
+		AllowLoopback: true,
+		Configs: map[string]map[string]any{
+			"cloudy.official.multisource": {
+				"kugouLoginBase":         kgSrv.URL,
+				"bodianApiOrigin":        bdSrv.URL + "/",
+				"bilibiliPassportOrigin": biSrv.URL,
+				"bilibiliApiOrigin":      biSrv.URL,
+			},
+		},
+	})
+	if err := mgr.ScanAndLoad(); err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.UnloadAll()
+
+	cases := []struct {
+		srcID   string
+		wantAcc string
+		midStat string
+	}{
+		{"kugou", "酷狗测试君", "scanned"},
+		{"bodian", "波点乐友", "waiting"},
+		{"bilibili", "B站测试君", "scanned"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.srcID, func(t *testing.T) {
+			ctx := context.Background()
+			sess, err := mgr.StartAuthQR(ctx, tc.srcID)
+			if err != nil || sess.URL == "" || sess.Ticket == "" {
+				t.Fatalf("StartAuthQR(%s) failed: sess=%+v err=%v", tc.srcID, sess, err)
+			}
+			p1, err := mgr.PollAuthQR(ctx, tc.srcID, sess.Ticket)
+			if err != nil || p1.Done || p1.Status != tc.midStat {
+				t.Fatalf("PollAuthQR #1 (%s) got %+v err=%v (want status=%q)", tc.srcID, p1, err, tc.midStat)
+			}
+			p2, err := mgr.PollAuthQR(ctx, tc.srcID, sess.Ticket)
+			if err != nil || !p2.Done || p2.Status != "confirmed" || p2.AccountName != tc.wantAcc {
+				t.Fatalf("PollAuthQR #2 (%s) got %+v err=%v", tc.srcID, p2, err)
+			}
+			st, err := mgr.AuthStatus(ctx, tc.srcID)
+			if err != nil || !st.LoggedIn || !st.SupportsQR || st.AccountName != tc.wantAcc {
+				t.Fatalf("AuthStatus(%s) got %+v err=%v", tc.srcID, st, err)
+			}
+			if err := mgr.LogoutAuth(ctx, tc.srcID); err != nil {
+				t.Fatal(err)
+			}
+			after, _ := mgr.AuthStatus(ctx, tc.srcID)
+			if after.LoggedIn {
+				t.Fatalf("expected logged out after LogoutAuth(%s), got %+v", tc.srcID, after)
+			}
+		})
+	}
+}
+
 func TestOfficialMultiSourceLiveSmoke(t *testing.T) {
 	if os.Getenv("CLOUDY_LIVE_SMOKE") != "1" {
 		t.Skip("skipping live smoke test unless CLOUDY_LIVE_SMOKE=1")
