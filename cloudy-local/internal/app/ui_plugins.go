@@ -338,7 +338,7 @@ func (a *app) buildSourceOverviewCards() []sourceOverviewCard {
 		if desc == "" {
 			desc = "搜索 · 播放流解析 · 歌词与封面"
 		}
-		hasAuth := a.plugins != nil && sc.Active && a.plugins.HasAuth(sc.Source.ID)
+		hasAuth := a.plugins != nil && sc.PluginStatus == plugin.StatusEnabled && a.plugins.HasAuth(sc.Source.ID)
 		loggedIn := false
 		supportsQR := false
 		accountName := ""
@@ -351,16 +351,18 @@ func (a *app) buildSourceOverviewCards() []sourceOverviewCard {
 		status := "就绪 / 按需激活"
 		switch sc.PluginStatus {
 		case plugin.StatusEnabled:
-			if hasAuth && loggedIn {
+			if hasAuth && loggedIn && sc.Active {
 				if accountName != "" {
 					status = "已登录 · " + accountName
 				} else {
 					status = "已登录 / 凭据有效"
 				}
 			} else if sc.Active {
-				status = "已激活 / 公开插件接口"
+				status = "已激活 / 已加入音源管理"
+			} else if hasAuth && !loggedIn {
+				status = "未登录 / 登录后可启用"
 			} else {
-				status = "已启用 / 公开插件接口"
+				status = "已启用插件 / 未启用该音源"
 			}
 		case plugin.StatusDisabled:
 			status = "已停用 / 可在下方重新开启"

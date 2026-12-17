@@ -396,7 +396,10 @@ exports.createAdapter = function (config) {
   };
 };
 
-exports.createAuth = function (config) {
+exports.createAuth = function (config, onAuthChanged) {
+  var notifyAuthChanged = function () {
+    if (typeof onAuthChanged === 'function') onAuthChanged();
+  };
   var loginBase = (config && config.kugouLoginBase) || LOGIN_ORIGIN;
 
   function buildWebParams(extra) {
@@ -512,6 +515,7 @@ exports.createAuth = function (config) {
           avatar: normalizeCover(data.pic || ''),
         };
         saveKugouSession(sess);
+        notifyAuthChanged();
         return {
           done: true,
           status: 'confirmed',
@@ -536,9 +540,11 @@ exports.createAuth = function (config) {
           avatar: '',
         }));
       }
+      notifyAuthChanged();
     },
     logout: function () {
       saveKugouSession(null);
+      notifyAuthChanged();
     },
   };
 };

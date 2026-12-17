@@ -74,12 +74,23 @@ type ExportBundle struct {
 // NormalizeSourceOrder ensures order always contains "netease", "qq", and
 // every non-empty Entry ID without duplicates, preserving existing order.
 func NormalizeSourceOrder(order []string, entries []Entry) []string {
+	return NormalizeSourceOrderWithExtras(order, entries, nil)
+}
+
+// NormalizeSourceOrderWithExtras behaves like NormalizeSourceOrder while also
+// keeping and appending valid mounted plugin source IDs in extraIDs.
+func NormalizeSourceOrderWithExtras(order []string, entries []Entry, extraIDs []string) []string {
 	valid := map[string]bool{
 		SourceNetease: true,
 		SourceQQ:      true,
 	}
 	for _, e := range entries {
 		if id := strings.TrimSpace(e.ID); id != "" {
+			valid[id] = true
+		}
+	}
+	for _, id := range extraIDs {
+		if id = strings.TrimSpace(id); id != "" {
 			valid[id] = true
 		}
 	}
@@ -102,6 +113,9 @@ func NormalizeSourceOrder(order []string, entries []Entry) []string {
 	add(SourceQQ)
 	for _, e := range entries {
 		add(e.ID)
+	}
+	for _, id := range extraIDs {
+		add(id)
 	}
 	return out
 }

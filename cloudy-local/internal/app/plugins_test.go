@@ -38,6 +38,9 @@ func setupAppWithOfficialPlugins(t *testing.T) *app {
 		PluginsDir:  pDir,
 		DataDir:     a.pluginDataDir(),
 		Bridge:      multiBridge,
+		OnSourcesChanged: func() {
+			a.onPluginSourcesChanged()
+		},
 	})
 	if err := m.ScanAndLoad(); err != nil {
 		t.Fatalf("ScanAndLoad: %v", err)
@@ -221,5 +224,107 @@ func TestPluginQRLoginDialogRenders(t *testing.T) {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("expected %q in rendered settings/QR UI", want)
 		}
+	}
+}
+
+func TestPluginDynamicSourceMountOnConfigAndLogin(t *testing.T) {
+	a := setupAppWithOfficialPlugins(t)
+	ctx := context.Background()
+
+	searchVals := func() []string {
+		opts := a.activeSearchSources(netease.SearchSongs)
+		out := make([]string, 0, len(opts))
+		for _, opt := range opts {
+			out = append(out, opt.value)
+		}
+		return out
+	}
+
+	// 1. Default config mounts all three sources in both 音源管理 and search tabs.
+	order := a.normalizedSourceOrder()
+	vals := searchVals()
+	for _, id := range []string{"kugou", "bodian", "bilibili"} {
+		if !slices.Contains(order, id) {
+			t.Fatalf("expected %q in initial normalizedSourceOrder, got %v", id, order)
+		}
+		if !slices.Contains(vals, id) {
+			t.Fatalf("expected %q in initial activeSearchSources, got %v", id, vals)
+		}
+	}
+
+	// 2. Disabling Kugou in plugin config unmounts only kugou while plugin remains enabled.
+	a.plugins.SetPluginConfig("cloudy.official.multisource", map[string]any{
+		"enableKugou": false,
+	})
+	order = a.normalizedSourceOrder()
+	vals = searchVals()
+	if slices.Contains(order, "kugou") || slices.Contains(vals, "kugou") {
+		t.Fatalf("expected kugou removed after enableKugou=false, order=%v search=%v", order, vals)
+	}
+	if !slices.Contains(order, "bodian") || !slices.Contains(order, "bilibili") {
+		t.Fatalf("expected bodian and bilibili to stay mounted, order=%v", order)
+	}
+	var pluginStatus plugin.PluginStatus
+	for _, info := range a.pluginInfos() {
+		if info.Manifest.ID == "cloudy.official.multisource" {
+			pluginStatus = info.Status
+		}
+	}
+	if pluginStatus != plugin.StatusEnabled {
+		t.Fatalf("expected official multisource plugin to remain StatusEnabled, got %q", pluginStatus)
+	}
+
+	// 3. Enabling requireLoginToEnable hides logged-out sources from 音源管理/search while preserving auth/overview card.
+	a.plugins.SetPluginConfig("cloudy.official.multisource", map[string]any{
+		"requireLoginToEnable": true,
+	})
+	order = a.normalizedSourceOrder()
+	vals = searchVals()
+	if slices.Contains(order, "bilibili") || slices.Contains(vals, "bilibili") {
+		t.Fatalf("expected logged-out bilibili absent when requireLoginToEnable=true, order=%v search=%v", order, vals)
+	}
+	if !a.plugins.HasAuth("bilibili") {
+		t.Fatalf("expected HasAuth(\"bilibili\") to remain true so user can log in before mounting")
+	}
+	if !slices.ContainsFunc(a.pluginSourceCards(), func(sc plugin.SourceCardInfo) bool {
+		return sc.Source.ID == "bilibili" && sc.PluginStatus == plugin.StatusEnabled
+	}) {
+		t.Fatalf("expected bilibili card to stay visible in plugin overview cards")
+	}
+
+	// 4. Logging in to bilibili mounts it immediately via plugin onAuthChanged -> cloudy.sources.register.
+	if err := a.plugins.SetAuthCookie(ctx, "bilibili", "SESSDATA=demo_sess; bili_jct=demo_jct"); err != nil {
+		t.Fatalf("SetAuthCookie bilibili: %v", err)
+	}
+	order = a.normalizedSourceOrder()
+	vals = searchVals()
+	if !slices.Contains(order, "bilibili") || !slices.Contains(vals, "bilibili") {
+		t.Fatalf("expected logged-in bilibili mounted automatically, order=%v search=%v", order, vals)
+	}
+
+	// 5. Reordering a mounted plugin source ahead of qq persists in 音源管理.
+	reordered := append([]string{"netease", "bilibili"}, slices.DeleteFunc(slices.Clone(order), func(s string) bool {
+		return s == "netease" || s == "bilibili"
+	})...)
+	a.reorderSources(reordered)
+	order = a.normalizedSourceOrder()
+	biliIdx := slices.Index(order, "bilibili")
+	qqIdx := slices.Index(order, "qq")
+	if biliIdx < 0 || qqIdx < 0 || biliIdx > qqIdx {
+		t.Fatalf("expected bilibili ahead of qq after reorderSources, order=%v", order)
+	}
+
+	// 6. Selecting bilibili as SearchSource and then logging out unmounts it and resets SearchSource.
+	a.setSearchSource("bilibili")
+	if err := a.plugins.LogoutAuth(ctx, "bilibili"); err != nil {
+		t.Fatalf("LogoutAuth bilibili: %v", err)
+	}
+	order = a.normalizedSourceOrder()
+	vals = searchVals()
+	if slices.Contains(order, "bilibili") || slices.Contains(vals, "bilibili") {
+		t.Fatalf("expected bilibili unmounted after LogoutAuth, order=%v search=%v", order, vals)
+	}
+	if a.settings.SearchSource != multi.ModeAll {
+		t.Fatalf("expected SearchSource reset to %q after active source unmount, got %q", multi.ModeAll, a.settings.SearchSource)
 	}
 }

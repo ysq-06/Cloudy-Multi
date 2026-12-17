@@ -9,7 +9,6 @@ import (
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
-	"netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/multi"
 )
 
@@ -300,7 +299,7 @@ func searchSourceShortLabel(id, name string) string {
 	return id
 }
 
-// activeSearchSources 返回当前搜索类型可用的音源标签页。
+// activeSearchSources 返回当前搜索类型可用的已挂载音源标签页。
 func (a *app) activeSearchSources(kind netease.SearchType) []searchSourceOption {
 	out := append([]searchSourceOption(nil), searchSources...)
 	if kind != netease.SearchSongs {
@@ -311,19 +310,18 @@ func (a *app) activeSearchSources(kind netease.SearchType) []searchSourceOption 
 		multi.ModeNetease: true,
 		multi.ModeQQ:      true,
 	}
-	for _, sc := range a.pluginSourceCards() {
-		id := strings.TrimSpace(sc.Source.ID)
-		if id == "" || seen[id] {
-			continue
+	if a.plugins != nil {
+		for _, sc := range a.plugins.MountedSources() {
+			id := strings.TrimSpace(sc.Source.ID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, searchSourceOption{
+				value: id,
+				label: searchSourceShortLabel(id, sc.Source.Name),
+			})
 		}
-		if sc.PluginStatus != plugin.StatusEnabled && sc.PluginStatus != plugin.StatusLoaded {
-			continue
-		}
-		seen[id] = true
-		out = append(out, searchSourceOption{
-			value: id,
-			label: searchSourceShortLabel(id, sc.Source.Name),
-		})
 	}
 	for _, src := range multiBridge.Sources() {
 		id := string(src)

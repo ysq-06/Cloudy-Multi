@@ -94,6 +94,9 @@ func (a *app) initPlugins() {
 		Bridge:      multiBridge,
 		DisabledIDs: slices.Clone(a.settings.DisabledPlugins),
 		Configs:     clonePluginConfigs(a.settings.PluginConfigs),
+		OnSourcesChanged: func() {
+			a.onPluginSourcesChanged()
+		},
 	})
 	a.plugins = m
 	go func() {
@@ -105,10 +108,29 @@ func (a *app) initPlugins() {
 		}
 		a.syncPluginPlayerState()
 		a.post(func() {
+			a.handlePluginSourcesChanged()
 			a.refreshAllPluginAuthStatuses()
 			a.redraw()
 		})
 	}()
+}
+
+func (a *app) handlePluginSourcesChanged() {
+	a.syncLXSource()
+	if !a.searchSourceAvailable(a.settings.SearchSource) {
+		a.setSearchSource(multi.ModeAll)
+	}
+	a.redraw()
+}
+
+func (a *app) onPluginSourcesChanged() {
+	if a.win == nil {
+		a.handlePluginSourcesChanged()
+		return
+	}
+	a.post(func() {
+		a.handlePluginSourcesChanged()
+	})
 }
 
 // unloadPlugins disposes every active plugin runtime cleanly before app exit.
@@ -364,7 +386,7 @@ func (a *app) refreshAllPluginAuthStatuses() {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	for _, sc := range cards {
-		if !sc.Active || !a.plugins.HasAuth(sc.Source.ID) {
+		if sc.PluginStatus != plugin.StatusEnabled || !a.plugins.HasAuth(sc.Source.ID) {
 			continue
 		}
 		if st, err := a.plugins.AuthStatus(ctx, sc.Source.ID); err == nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/source/multi"
 )
@@ -58,10 +59,36 @@ func (a *app) ensureLXSourcesMigrated() {
 			Enabled: true,
 		}
 		s.LXSources = []lx.Entry{entry}
-		s.SourceOrder = lx.NormalizeSourceOrder(s.SourceOrder, s.LXSources)
+		s.SourceOrder = lx.NormalizeSourceOrderWithExtras(s.SourceOrder, s.LXSources, a.mountedPluginSourceIDs())
 	} else {
-		s.SourceOrder = lx.NormalizeSourceOrder(s.SourceOrder, s.LXSources)
+		s.SourceOrder = lx.NormalizeSourceOrderWithExtras(s.SourceOrder, s.LXSources, a.mountedPluginSourceIDs())
 	}
+}
+
+func (a *app) mountedPluginSourceIDs() []string {
+	if a.plugins == nil {
+		return nil
+	}
+	mounted := a.plugins.MountedSources()
+	out := make([]string, 0, len(mounted))
+	for _, sc := range mounted {
+		if id := strings.TrimSpace(sc.Source.ID); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (a *app) mountedPluginSourceInfo(id string) (plugin.SourceCardInfo, bool) {
+	if a.plugins == nil {
+		return plugin.SourceCardInfo{}, false
+	}
+	for _, sc := range a.plugins.MountedSources() {
+		if sc.Source.ID == id {
+			return sc, true
+		}
+	}
+	return plugin.SourceCardInfo{}, false
 }
 
 func (a *app) normalizedSourceOrder() []string {
@@ -175,7 +202,7 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 				entry.Platforms = a.settings.LXSources[i].Platforms
 			}
 			a.settings.LXSources[i] = entry
-			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
+			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 			return
 		}
 	}
@@ -188,7 +215,7 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 				a.settings.LXSources[i].Platforms = entry.Platforms
 			}
 			a.settings.LXSources[i].Enabled = entry.Enabled
-			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
+			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 			return
 		}
 		if entry.BaseURL != "" && a.settings.LXSources[i].BaseURL == entry.BaseURL && a.settings.LXSources[i].APIKey == entry.APIKey {
@@ -197,7 +224,7 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 				a.settings.LXSources[i].Platforms = entry.Platforms
 			}
 			a.settings.LXSources[i].Enabled = entry.Enabled
-			a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
+			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 			return
 		}
 	}
@@ -205,7 +232,7 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 		entry.ID = a.nextLXEntryID(entry.Name)
 	}
 	a.settings.LXSources = append(a.settings.LXSources, entry)
-	a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
+	a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 }
 
 // importLXScriptContent imports one plain .js script (compatibility helper).
@@ -274,7 +301,7 @@ func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []st
 
 	if importedBundle != nil {
 		// Restore exact order from bundle while keeping any extra local entries.
-		a.settings.SourceOrder = lx.NormalizeSourceOrder(importedBundle.SourceOrder, a.settings.LXSources)
+		a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(importedBundle.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 	}
 	if imported > 0 {
 		a.settings.LXSourceEnabled = true
@@ -600,7 +627,7 @@ func (a *app) removeLXSource(id string) {
 	a.ensureLXSourcesMigrated()
 	a.settings.LXSources = slices.DeleteFunc(a.settings.LXSources, func(e lx.Entry) bool { return e.ID == id })
 	delete(a.lxHealth, id)
-	a.settings.SourceOrder = lx.NormalizeSourceOrder(a.settings.SourceOrder, a.settings.LXSources)
+	a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 	a.syncLXSource()
 	a.settings.save()
 	a.toast = "已移除洛雪音源"
@@ -609,7 +636,7 @@ func (a *app) removeLXSource(id string) {
 
 func (a *app) reorderSources(order []string) {
 	a.ensureLXSourcesMigrated()
-	a.settings.SourceOrder = lx.NormalizeSourceOrder(order, a.settings.LXSources)
+	a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(order, a.settings.LXSources, a.mountedPluginSourceIDs())
 	a.syncLXSource()
 	a.settings.save()
 	a.redraw()
@@ -704,6 +731,17 @@ func (a *app) sourceDisplayInfo(id string) (title, sub string, entry *lx.Entry) 
 	case lx.SourceQQ:
 		return "QQ 音乐", "官方音源", nil
 	default:
+		if sc, ok := a.mountedPluginSourceInfo(id); ok {
+			title = strings.TrimSpace(sc.Source.Name)
+			if title == "" {
+				title = id
+			}
+			sub = "插件音源"
+			if d := strings.TrimSpace(sc.Source.Detail); d != "" {
+				sub = "插件音源 · " + d
+			}
+			return title, sub, nil
+		}
 		for i := range a.settings.LXSources {
 			if e := &a.settings.LXSources[i]; e.ID == id {
 				rawSub := e.BaseURL
@@ -730,6 +768,9 @@ func (a *app) sourceMatchesCategory(id, filter string) bool {
 	}
 	if id == lx.SourceQQ {
 		return filter == lx.SourceQQ
+	}
+	if _, ok := a.mountedPluginSourceInfo(id); ok {
+		return filter == "plugin"
 	}
 	for _, e := range a.settings.LXSources {
 		if e.ID != id {
@@ -793,7 +834,7 @@ func (a *app) sourceOrderSettings(k *settingsKit) {
 	if open {
 		label = "收起"
 	}
-	k.opens("source-order-manage", label+"排序列表", "音源优先级与平台分类（网易云 / QQ / 洛雪）", a.sourceOrderSummary(), open, func() { a.sourceDrawer = !open })
+	k.opens("source-order-manage", label+"排序列表", "音源优先级与平台分类（网易云 / QQ / 洛雪 / 插件）", a.sourceOrderSummary(), open, func() { a.sourceDrawer = !open })
 	if k.probe {
 		return
 	}
@@ -809,13 +850,16 @@ func (a *app) sourceOrderManager(c *ui.Context, ink paneInk) {
 		filter = "all"
 	}
 
-	var countNE, countQQ, countOther int
+	var countNE, countQQ, countPlugin, countOther int
 	for _, id := range fullOrder {
 		if a.sourceMatchesCategory(id, lx.SourceNetease) {
 			countNE++
 		}
 		if a.sourceMatchesCategory(id, lx.SourceQQ) {
 			countQQ++
+		}
+		if a.sourceMatchesCategory(id, "plugin") {
+			countPlugin++
 		}
 		if a.sourceMatchesCategory(id, "other") {
 			countOther++
@@ -939,6 +983,9 @@ func (a *app) sourceOrderManager(c *ui.Context, ink paneInk) {
 		{id: "all", label: fmt.Sprintf("全部 (%d)", len(fullOrder))},
 		{id: lx.SourceNetease, label: fmt.Sprintf("网易云 (%d)", countNE)},
 		{id: lx.SourceQQ, label: fmt.Sprintf("QQ 音乐 (%d)", countQQ)},
+	}
+	if countPlugin > 0 || filter == "plugin" {
+		tabs = append(tabs, filterTab{id: "plugin", label: fmt.Sprintf("插件扩展 (%d)", countPlugin)})
 	}
 	if countOther > 0 || filter == "other" {
 		tabs = append(tabs, filterTab{id: "other", label: fmt.Sprintf("待分类/不可用 (%d)", countOther)})

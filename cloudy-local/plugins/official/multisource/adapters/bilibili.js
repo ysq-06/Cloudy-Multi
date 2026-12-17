@@ -447,9 +447,12 @@ exports.createAdapter = function (config) {
   };
 };
 
-exports.createAuth = function (config) {
+exports.createAuth = function (config, onAuthChanged) {
   var passportOrigin = (config && config.bilibiliPassportOrigin) || PASSPORT_ORIGIN;
   var apiOrigin = (config && config.bilibiliApiOrigin) || API_ORIGIN;
+  var notifyAuthChanged = function () {
+    if (typeof onAuthChanged === 'function') onAuthChanged();
+  };
 
   function mergeBiliCookies(urlStr, setCookies) {
     var jar = {};
@@ -569,6 +572,7 @@ exports.createAuth = function (config) {
           }
         } catch (e) {}
         cloudy.secrets.set('bilibili_profile', JSON.stringify({ name: profileName, avatar: profileAvatar }));
+        notifyAuthChanged();
         return {
           done: true,
           status: 'confirmed',
@@ -592,11 +596,13 @@ exports.createAuth = function (config) {
       cloudy.secrets.set('bilibili_cookie', cleaned);
       cloudy.secrets.delete('bilibili_profile');
       if (cloudy.cache) cloudy.cache.clear();
+      notifyAuthChanged();
     },
     logout: function () {
       cloudy.secrets.delete('bilibili_cookie');
       cloudy.secrets.delete('bilibili_profile');
       if (cloudy.cache) cloudy.cache.clear();
+      notifyAuthChanged();
     },
   };
 };

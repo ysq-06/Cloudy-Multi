@@ -168,12 +168,15 @@ func (r *Runtime) loop(ready chan<- error) {
 // Bag returns the DisposableBag bound to the plugin's active enabled lifetime.
 func (r *Runtime) Bag() *DisposableBag { return r.bag }
 
-// NotifyConfigChanged invokes registered `cloudy.config.onChange` callbacks inside the plugin VM.
+// NotifyConfigChanged invokes registered `cloudy.config.onChange` callbacks inside the plugin VM
+// and waits briefly for the VM turn to finish so callers immediately observe updated registrations.
 func (r *Runtime) NotifyConfigChanged() {
 	if r.closed.Load() {
 		return
 	}
-	_ = r.postAsync(func(vm *goja.Runtime) {
+	done := make(chan struct{})
+	if err := r.postAsync(func(vm *goja.Runtime) {
+		defer close(done)
 		r.timerMu.Lock()
 		cbs := append([]goja.Callable(nil), r.configCbs...)
 		r.timerMu.Unlock()
@@ -181,7 +184,16 @@ func (r *Runtime) NotifyConfigChanged() {
 		for _, cb := range cbs {
 			_, _ = cb(goja.Undefined(), snapshot)
 		}
-	})
+	}); err != nil {
+		return
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-r.stopCh:
+	case <-timer.C:
+	}
 }
 
 // CallHook invokes a lifecycle export (`onLoad`, `onEnable`, `onDisable`, `onUnload`) if exported.

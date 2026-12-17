@@ -339,8 +339,11 @@ exports.createAdapter = function (config) {
   };
 };
 
-exports.createAuth = function (config) {
+exports.createAuth = function (config, onAuthChanged) {
   var apiRequest = createBodianTransport(config);
+  var notifyAuthChanged = function () {
+    if (typeof onAuthChanged === 'function') onAuthChanged();
+  };
 
   return {
     getStatus: function () {
@@ -403,6 +406,7 @@ exports.createAuth = function (config) {
           avatar: normalizeCover(user.headImg || user.avatar || ''),
         };
         saveBodianSession(sess);
+        notifyAuthChanged();
         return {
           done: true,
           status: 'confirmed',
@@ -428,9 +432,11 @@ exports.createAuth = function (config) {
           avatar: '',
         });
       }
+      notifyAuthChanged();
     },
     logout: function () {
       saveBodianSession(null);
+      notifyAuthChanged();
     },
   };
 };

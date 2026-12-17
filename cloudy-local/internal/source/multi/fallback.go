@@ -884,6 +884,45 @@ func (b *Bridge) streamWithFallback(ctx context.Context, id int64, level string)
 				} else if st, ok := tryLX(entry); ok {
 					return st, nil
 				}
+			} else if p := b.providerOf(music.Source(item)); p != nil {
+				if !b.isFallbackEnabled() {
+					continue
+				}
+				tr, fromSrc, ok := resolveMeta()
+				if !ok || tr.Name == "" {
+					continue
+				}
+				q := QueryFromTrack(tr)
+				if q.Title == "" {
+					continue
+				}
+				mCtx, mCancel := context.WithTimeout(ctx, 5*time.Second)
+				m, mErr := b.MatchOnSource(mCtx, q, p.Name())
+				mCancel()
+				if mErr != nil || m.Track == nil {
+					continue
+				}
+				if m.Confidence != songmatch.Sure && !SameSongAcrossSources(tr, *m.Track) {
+					continue
+				}
+				if altSt, altErr := b.streamDirect(ctx, m.Track.ID, level); altErr == nil && altSt != nil {
+					if altSt.IsPreview {
+						if previewFallback == nil {
+							previewFallback = altSt
+						}
+						continue
+					}
+					b.recordRoute(PlaybackRoute{
+						TrackID:    id,
+						SourceID:   item,
+						SourceName: sourceDisplayName(p.Name()),
+						Level:      altSt.Level,
+						Format:     altSt.Type,
+						Alternate:  true,
+					})
+					b.notifyFallback(fromSrc, p.Name(), tr)
+					return altSt, nil
+				}
 			}
 		}
 	}

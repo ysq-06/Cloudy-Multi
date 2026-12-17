@@ -4,111 +4,129 @@ var kugou = require('./adapters/kugou.js');
 var bodian = require('./adapters/bodian.js');
 var bilibili = require('./adapters/bilibili.js');
 
-var subs = [];
-var activeCtx = null;
+var SOURCE_SPECS = [
+  {
+    id: 'kugou',
+    cfgKey: 'enableKugou',
+    mod: kugou,
+    desc: {
+      id: 'kugou',
+      name: '酷狗音乐',
+      label: 'KUGOU',
+      detail: '搜索 · KRC 逐字歌词 · Hi-Res/无损',
+      qualities: ['standard', 'high', 'lossless', 'hires'],
+    },
+  },
+  {
+    id: 'bodian',
+    cfgKey: 'enableBodian',
+    mod: bodian,
+    desc: {
+      id: 'bodian',
+      name: '波点音乐',
+      label: 'BODIAN',
+      detail: '搜索 · 播放 · 试听标记 · LRC 歌词',
+      qualities: ['standard', 'high', 'lossless'],
+    },
+  },
+  {
+    id: 'bilibili',
+    cfgKey: 'enableBilibili',
+    mod: bilibili,
+    desc: {
+      id: 'bilibili',
+      name: '哔哩哔哩音乐',
+      label: 'BILIBILI',
+      detail: 'B 站音乐 · 视频音轨 · Hi-Res/无损 · CC 字幕',
+      qualities: ['standard', 'high', 'lossless', 'hires'],
+    },
+  },
+];
 
-function createCookieAuth(sourceId, label) {
-  var secretKey = sourceId + '_cookie';
-  return {
-    getStatus: function () {
-      var raw = (cloudy.secrets && cloudy.secrets.get(secretKey)) || '';
-      var has = Boolean(String(raw).trim());
-      return {
-        loggedIn: has,
-        accountName: has ? label + ' Cookie 已配置' : '',
-        supportsCookie: true,
-        supportsQr: false,
-      };
-    },
-    setCookie: function (rawCookie) {
-      var cleaned = String(rawCookie || '').trim();
-      if (!cleaned) {
-        throw { code: 'INVALID_ARGUMENT', message: label + ' Cookie 不能为空' };
-      }
-      cloudy.secrets.set(secretKey, cleaned);
-    },
-    logout: function () {
-      cloudy.secrets.delete(secretKey);
-    },
-  };
+var activeCtx = null;
+var commonSubs = [];
+var sourceSubs = {};
+var authHandlers = {};
+var mountedKeys = {};
+
+function disposeSource(id) {
+  if (sourceSubs[id]) {
+    try { sourceSubs[id].dispose(); } catch (e) {}
+    delete sourceSubs[id];
+  }
+  delete mountedKeys[id];
 }
 
-function registerAll(ctx) {
-  for (var i = 0; i < subs.length; i++) {
-    try { subs[i].dispose(); } catch (e) {}
+function disposeAll() {
+  var ids = Object.keys(sourceSubs);
+  for (var i = 0; i < ids.length; i++) {
+    disposeSource(ids[i]);
   }
-  subs = [];
+  for (var j = 0; j < commonSubs.length; j++) {
+    try { commonSubs[j].dispose(); } catch (e) {}
+  }
+  commonSubs = [];
+  authHandlers = {};
+}
 
-  var pushSub = function (d) {
+function syncSources() {
+  var cfg = cloudy.config.all();
+  var requireLogin = cfg.requireLoginToEnable === true;
+  var quality = String(cfg.preferredQuality || 'lossless');
+
+  for (var i = 0; i < SOURCE_SPECS.length; i++) {
+    var spec = SOURCE_SPECS[i];
+    var enabled = cfg[spec.cfgKey] !== false;
+    var loggedIn = true;
+    if (requireLogin) {
+      var auth = authHandlers[spec.id];
+      try {
+        loggedIn = Boolean(auth && typeof auth.getStatus === 'function' && auth.getStatus().loggedIn);
+      } catch (e) {
+        loggedIn = false;
+      }
+    }
+    if (!enabled || !loggedIn) {
+      disposeSource(spec.id);
+      continue;
+    }
+    var mountSig = quality + '|' + String(requireLogin);
+    if (sourceSubs[spec.id] && mountedKeys[spec.id] === mountSig) {
+      continue;
+    }
+    disposeSource(spec.id);
+    var adapter = spec.mod.createAdapter(cfg);
+    var reg = cloudy.sources.register(spec.desc, adapter);
+    sourceSubs[spec.id] = reg;
+    mountedKeys[spec.id] = mountSig;
+    if (activeCtx && activeCtx.subscriptions && reg) {
+      activeCtx.subscriptions.push(reg);
+    }
+  }
+}
+
+function mountCommon(ctx) {
+  disposeAll();
+  var cfg = cloudy.config.all();
+  var pushCommon = function (d) {
     if (!d) return;
-    subs.push(d);
+    commonSubs.push(d);
     if (ctx && ctx.subscriptions) ctx.subscriptions.push(d);
   };
 
-  var cfg = cloudy.config.all();
-  var kgAdapter = null;
-  var bdAdapter = null;
-  var biliAdapter = null;
-
-  if (cfg.enableKugou !== false) {
-    kgAdapter = kugou.createAdapter(cfg);
-    pushSub(
-      cloudy.sources.register(
-        {
-          id: 'kugou',
-          name: '酷狗音乐',
-          label: 'KUGOU',
-          detail: '搜索 · KRC 逐字歌词 · Hi-Res/无损',
-          qualities: ['standard', 'high', 'lossless', 'hires'],
-        },
-        kgAdapter
-      )
-    );
+  for (var i = 0; i < SOURCE_SPECS.length; i++) {
+    var spec = SOURCE_SPECS[i];
+    var auth = spec.mod.createAuth(cfg, function () {
+      syncSources();
+    });
+    authHandlers[spec.id] = auth;
     if (cloudy.auth && cloudy.auth.register) {
-      pushSub(cloudy.auth.register('kugou', kugou.createAuth(cfg)));
-    }
-  }
-
-  if (cfg.enableBodian !== false) {
-    bdAdapter = bodian.createAdapter(cfg);
-    pushSub(
-      cloudy.sources.register(
-        {
-          id: 'bodian',
-          name: '波点音乐',
-          label: 'BODIAN',
-          detail: '搜索 · 播放 · 试听标记 · LRC 歌词',
-          qualities: ['standard', 'high', 'lossless'],
-        },
-        bdAdapter
-      )
-    );
-    if (cloudy.auth && cloudy.auth.register) {
-      pushSub(cloudy.auth.register('bodian', bodian.createAuth(cfg)));
-    }
-  }
-
-  if (cfg.enableBilibili !== false) {
-    biliAdapter = bilibili.createAdapter(cfg);
-    pushSub(
-      cloudy.sources.register(
-        {
-          id: 'bilibili',
-          name: '哔哩哔哩音乐',
-          label: 'BILIBILI',
-          detail: 'B 站音乐 · 视频音轨 · Hi-Res/无损 · CC 字幕',
-          qualities: ['standard', 'high', 'lossless', 'hires'],
-        },
-        biliAdapter
-      )
-    );
-    if (cloudy.auth && cloudy.auth.register) {
-      pushSub(cloudy.auth.register('bilibili', bilibili.createAuth(cfg)));
+      pushCommon(cloudy.auth.register(spec.id, auth));
     }
   }
 
   if (cloudy.importers && cloudy.importers.register) {
-    pushSub(
+    pushCommon(
       cloudy.importers.register(
         {
           id: 'multisource-link',
@@ -120,11 +138,12 @@ function registerAll(ctx) {
             return /(?:bilibili\.com\/video\/|b23\.tv\/|BV[0-9A-Za-z]{8,})/i.test(s);
           },
           resolve: async function (rawInput) {
-            var activeBili = biliAdapter || bilibili.createAdapter(cfg);
-            if (!activeBili || typeof activeBili.resolveLink !== 'function') {
+            var curCfg = cloudy.config.all();
+            var biliAdapter = bilibili.createAdapter(curCfg);
+            if (!biliAdapter || typeof biliAdapter.resolveLink !== 'function') {
               return { matched: false, tracks: [] };
             }
-            return await activeBili.resolveLink(rawInput);
+            return await biliAdapter.resolveLink(rawInput);
           },
         }
       )
@@ -138,9 +157,10 @@ exports.onLoad = function () {
 
 exports.onEnable = function (ctx) {
   activeCtx = ctx;
-  registerAll(ctx);
+  mountCommon(ctx);
+  syncSources();
   var cfgDisp = cloudy.config.onChange(function () {
-    registerAll(activeCtx);
+    syncSources();
   });
   if (ctx && ctx.subscriptions) {
     ctx.subscriptions.push(cfgDisp);
@@ -148,10 +168,7 @@ exports.onEnable = function (ctx) {
 };
 
 exports.onDisable = function () {
-  for (var i = 0; i < subs.length; i++) {
-    try { subs[i].dispose(); } catch (e) {}
-  }
-  subs = [];
+  disposeAll();
   activeCtx = null;
 };
 

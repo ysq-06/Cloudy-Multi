@@ -3,7 +3,7 @@
   "apiVersion": "1.1",
   "id": "cloudy.official.multisource",
   "name": "Cloudy 官方多音源扩展（酷狗 / 波点 / B站）",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "严格基于 v1.1 公开插件 API 实现的官方多音源聚合扩展，接入酷狗、波点与哔哩哔哩音乐、链接导入与 Cookie 凭据管理。",
   "author": "Cloudy Multi",
   "license": "AGPL-3.0-or-later",
@@ -100,6 +100,13 @@
       "type": "boolean",
       "label": "启用哔哩哔哩音乐",
       "default": true
+    },
+    {
+      "key": "requireLoginToEnable",
+      "type": "boolean",
+      "label": "仅登录后挂载到音源管理",
+      "description": "开启后，需完成对应音源扫码或 Cookie 登录才会出现在音源管理与搜索栏中",
+      "default": false
     },
     {
       "key": "preferredQuality",

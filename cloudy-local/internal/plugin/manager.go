@@ -53,22 +53,24 @@ type SourceCardInfo struct {
 
 // ManagerConfig configures the plugin manager lifecycle and bridge integration.
 type ManagerConfig struct {
-	HostVersion   string
-	PluginsDir    string
-	DataDir       string
-	Bridge        *multi.Bridge
-	AllowLoopback bool
-	CallTimeout   time.Duration
-	DisabledIDs   []string
-	Configs       map[string]map[string]any
+	HostVersion      string
+	PluginsDir       string
+	DataDir          string
+	Bridge           *multi.Bridge
+	AllowLoopback    bool
+	CallTimeout      time.Duration
+	DisabledIDs      []string
+	Configs          map[string]map[string]any
+	OnSourcesChanged func()
 }
 
 type managedPlugin struct {
-	info            PluginInfo
-	rt              *Runtime
-	userDisabled    bool
-	sourcesMounted  []music.Source
-	config          map[string]any
+	info           PluginInfo
+	rt             *Runtime
+	userDisabled   bool
+	sourcesMounted []music.Source
+	mountedDescs   map[music.Source]SourceContribution
+	config         map[string]any
 }
 
 type authRegistration struct {
@@ -78,12 +80,13 @@ type authRegistration struct {
 
 // Manager discovers, validates, activates, isolates, and disposes plugins cleanly.
 type Manager struct {
-	mu      sync.RWMutex
-	cfg     ManagerConfig
-	bus     *EventBus
-	plugins map[string]*managedPlugin
-	order   []string
-	auths   map[string]authRegistration
+	mu               sync.RWMutex
+	cfg              ManagerConfig
+	bus              *EventBus
+	plugins          map[string]*managedPlugin
+	order            []string
+	auths            map[string]authRegistration
+	onSourcesChanged func()
 
 	playerMu   sync.RWMutex
 	playerSnap PlayerSnapshot
@@ -98,10 +101,11 @@ func NewManager(cfg ManagerConfig) *Manager {
 		cfg.CallTimeout = defaultCallTimeout
 	}
 	m := &Manager{
-		cfg:     cfg,
-		bus:     NewEventBus(),
-		plugins: make(map[string]*managedPlugin),
-		auths:   make(map[string]authRegistration),
+		cfg:              cfg,
+		bus:              NewEventBus(),
+		plugins:          make(map[string]*managedPlugin),
+		auths:            make(map[string]authRegistration),
+		onSourcesChanged: cfg.OnSourcesChanged,
 	}
 	if cfg.Bridge != nil {
 		cfg.Bridge.SetActivationHook(func(event string) {
@@ -109,6 +113,22 @@ func NewManager(cfg ManagerConfig) *Manager {
 		})
 	}
 	return m
+}
+
+// SetOnSourcesChanged registers a callback invoked whenever mounted plugin sources change.
+func (m *Manager) SetOnSourcesChanged(fn func()) {
+	m.mu.Lock()
+	m.onSourcesChanged = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) emitSourcesChanged() {
+	m.mu.RLock()
+	fn := m.onSourcesChanged
+	m.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // EventBus returns the host plugin event bus.
@@ -284,23 +304,41 @@ func (m *Manager) activatePlugin(id string) error {
 		CallTimeout:   m.cfg.CallTimeout,
 		RegisterSrc: func(p music.Provider) Disposable {
 			wrapped := &isolatedProvider{mgr: m, pluginID: manifest.ID, inner: p}
+			desc := SourceContribution{ID: string(p.Name()), Name: string(p.Name())}
+			if dp, ok := p.(interface{ Descriptor() SourceContribution }); ok {
+				desc = dp.Descriptor()
+			}
 			if m.cfg.Bridge != nil {
 				m.cfg.Bridge.RegisterProvider(wrapped)
 			}
 			m.mu.Lock()
-			if cur := m.plugins[manifest.ID]; cur != nil && !slices.Contains(cur.sourcesMounted, p.Name()) {
-				cur.sourcesMounted = append(cur.sourcesMounted, p.Name())
+			if cur := m.plugins[manifest.ID]; cur != nil {
+				if cur.mountedDescs == nil {
+					cur.mountedDescs = make(map[music.Source]SourceContribution)
+				}
+				cur.mountedDescs[p.Name()] = desc
+				if !slices.Contains(cur.sourcesMounted, p.Name()) {
+					cur.sourcesMounted = append(cur.sourcesMounted, p.Name())
+				}
 			}
 			m.mu.Unlock()
+			m.emitSourcesChanged()
 			return DisposableFunc(func() {
 				if m.cfg.Bridge != nil {
 					m.cfg.Bridge.UnregisterProvider(p.Name())
 				}
 				m.mu.Lock()
+				changed := false
 				if cur := m.plugins[manifest.ID]; cur != nil {
+					prevLen := len(cur.sourcesMounted)
 					cur.sourcesMounted = slices.DeleteFunc(cur.sourcesMounted, func(s music.Source) bool { return s == p.Name() })
+					delete(cur.mountedDescs, p.Name())
+					changed = len(cur.sourcesMounted) != prevLen
 				}
 				m.mu.Unlock()
+				if changed {
+					m.emitSourcesChanged()
+				}
 			})
 		},
 		RegisterLyrics: func(regID string, fn wordlyrics.ExternalLyricFunc) Disposable {
@@ -529,6 +567,42 @@ func (m *Manager) Sources() []SourceCardInfo {
 				PluginStatus: mp.info.Status,
 				Source:       sc,
 				Active:       active,
+			})
+		}
+	}
+	return out
+}
+
+// MountedSources returns ONLY the music sources that are currently actively mounted
+// by enabled plugins via `cloudy.sources.register(...)`, preserving live runtime order.
+func (m *Manager) MountedSources() []SourceCardInfo {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []SourceCardInfo
+	for _, id := range m.order {
+		mp := m.plugins[id]
+		if mp == nil || mp.userDisabled {
+			continue
+		}
+		if mp.info.Status == StatusDisabled || mp.info.Status == StatusQuarantined || mp.info.Status == StatusIncompatible {
+			continue
+		}
+		for _, src := range mp.sourcesMounted {
+			desc, ok := mp.mountedDescs[src]
+			if !ok {
+				desc = SourceContribution{ID: string(src), Name: string(src)}
+				for _, decl := range mp.info.Sources {
+					if music.Source(decl.ID) == src {
+						desc = decl
+						break
+					}
+				}
+			}
+			out = append(out, SourceCardInfo{
+				PluginID:     mp.info.Manifest.ID,
+				PluginStatus: mp.info.Status,
+				Source:       desc,
+				Active:       true,
 			})
 		}
 	}
