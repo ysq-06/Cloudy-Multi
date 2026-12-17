@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -117,6 +119,32 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 			groups = append(groups, []menuAction{{label: "从云盘删除", icon: iconTrash, danger: true, do: func() {
 				a.confirmCloudDelete([]netease.Track{song})
 			}}})
+		}
+	}
+	if a.plugins != nil {
+		if acts := a.plugins.TrackActions(); len(acts) > 0 {
+			ht := hostTrackFromNetease(song)
+			extra := make([]menuAction, 0, len(acts))
+			for _, act := range acts {
+				fullID, label := act.FullID, act.Label
+				extra = append(extra, menuAction{
+					label: label,
+					icon:  iconPlugins,
+					do: func() {
+						mgr := a.plugins
+						go func() {
+							ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+							defer cancel()
+							if err := mgr.RunTrackAction(ctx, fullID, ht); err != nil {
+								a.post(func() {
+									a.toast = fmt.Sprintf("插件动作「%s」执行失败：%v", label, err)
+								})
+							}
+						}()
+					},
+				})
+			}
+			groups = append(groups, extra)
 		}
 	}
 	return groups

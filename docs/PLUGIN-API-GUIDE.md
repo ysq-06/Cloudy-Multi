@@ -1,6 +1,6 @@
-# Cloudy Multi 插件开发与 API 接口指南（API v1.1 / 宿主 v1.11.0）
+# Cloudy Multi 插件开发与 API 接口指南（API v1.2 / 宿主 v1.11.0）
 
-本文档整理了 Cloudy Multi 当前版本（宿主 `1.11.0`，契约 `apiVersion: "1.1"`，向下兼容 `"1.0"`）开放给插件与社区开发者的全部目录规范、Manifest 声明、生命周期、`cloudy` 运行时接口、错误码约定、动态挂载模式与远程仓库（`RegistryIndex`）发布标准。
+本文档整理了 Cloudy Multi 当前版本（宿主 `1.11.0`，契约 `apiVersion: "1.2"`，向下完全兼容 `"1.0"` 与 `"1.1"`）开放给插件与社区开发者的全部目录规范、Manifest 声明、生命周期、`cloudy` 运行时全局接口、错误码约定、动态挂载模式与远程仓库（`RegistryIndex`）发布标准。
 
 - **TypeScript 类型定义**：[cloudy-plugin.d.ts](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/sdk/cloudy-plugin.d.ts)
 - **最小示例插件**：[hello-source](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/examples/hello-source/index.js)
@@ -45,7 +45,7 @@ my.custom.plugin/
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `schemaVersion` | `number` | 是 | 固定填 `1` |
-| `apiVersion` | `string` | 是 | `"1.0"` 或 `"1.1"`（建议 `"1.1"`） |
+| `apiVersion` | `string` | 是 | `"1.0"`、`"1.1"` 或 `"1.2"`（新插件推荐 `"1.2"`，旧插件无须修改） |
 | `id` | `string` | 是 | 插件唯一 ID，需匹配正则 `^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$` |
 | `name` | `string` | 是 | 插件显示名称 |
 | `version` | `string` | 是 | SemVer 版本号，如 `"1.2.1"` |
@@ -69,16 +69,24 @@ my.custom.plugin/
 - `"onSource:<sourceId>"`：使用对应音源（或触发对应登录）时按需激活
 - `"*"`：任意激活事件均激活
 
-#### 声明式权限（`permissions` 全部 9 项）
+#### 声明式权限（`permissions` 全部 17 项）
 
 | 权限标识 | 解锁能力 |
 |---|---|
 | `"network:http"` | 调用 `cloudy.http.request`（受 `allowedHosts` 与 SSRF 防护约束） |
 | `"source:register"` | 调用 `cloudy.sources.register` 向搜索、跨源调度与音源管理注册音源 |
-| `"storage:local"` | 读写 `cloudy.storage` 本地 KV JSON 存储 |
-| `"secrets:local"` | 读写 `cloudy.secrets` 加密凭据存储（Windows 使用 DPAPI，非 Windows 使用 AES-256-GCM） |
+| `"storage:local"` | 读写与清空 `cloudy.storage` 本地 KV JSON 存储（`get`/`set`/`delete`/`keys`/`clear`） |
+| `"secrets:local"` | 读写与枚举 `cloudy.secrets` 加密凭据存储的键名（Windows DPAPI / 非 Windows AES-256-GCM） |
 | `"events:subscribe"` | 使用 `cloudy.events.on` / `emit` |
-| `"player:read"` | 读取 `cloudy.player` 播放状态与订阅切歌/播放态事件 |
+| `"player:read"` | 读取 `cloudy.player` 当前曲目、状态、队列、音量、模式、歌词并订阅事件 |
+| `"player:control"` | 控制 `cloudy.player` 播放/暂停/切歌/Seek/音量/洗牌/循环/点播/插队（`v1.2+`） |
+| `"library:read"` | 读取 `cloudy.library` 歌单列表、本地聚合歌单曲目、最近播放与红心状态（`v1.2+`） |
+| `"library:write"` | 创建、删除本地聚合歌单，及向其中添加/移除曲目（`v1.2+`） |
+| `"ui:notify"` | 调用 `cloudy.ui.toast` 发送应用内提示通知（`v1.2+`） |
+| `"ui:navigate"` | 调用 `cloudy.ui.getRoute` / `navigate` / `setNowPlaying` 读取与控制界面路由（`v1.2+`） |
+| `"ui:commands"` | 调用 `cloudy.ui.registerCommand` / `registerTrackAction` 注册命令与曲目菜单动作（`v1.2+`） |
+| `"catalog:read"` | 调用 `cloudy.catalog.getSources` / `search` / `resolveTrack` 检索多源曲库（`v1.2+`） |
+| `"settings:read"` | 调用 `cloudy.settings.getSnapshot()` 读取只读宿主配置快照（`v1.2+`） |
 | `"lyrics:register"` | 调用 `cloudy.lyrics.registerProvider` 注册外部歌词源 |
 | `"importer:register"` | 调用 `cloudy.importers.register` 注册外部链接导入器 |
 | `"auth:register"` | 调用 `cloudy.auth.register` 注册认证/扫码/Cookie 登录适配器 |
@@ -181,8 +189,9 @@ exports.onUnload = function () {
 
 ### 4.1 基础与日志
 
-- `cloudy.apiVersion`：`"1.0"` 或 `"1.1"`
+- `cloudy.apiVersion`：`"1.0"` / `"1.1"` / `"1.2"`（当前运行时导出 `"1.2"`，向后兼容 `"1.0"` / `"1.1"` 插件）
 - `cloudy.hostVersion`：宿主版本（当前 `"1.11.0"`）
+- `cloudy.app.getInfo()`（无需额外权限）：返回 `{ name, version, apiVersion, platform, arch, locale }` 运行环境元信息
 - `cloudy.log.log(...args)` / `info(...args)` / `warn(...args)` / `error(...args)`
 
 ### 4.2 受控 HTTP 客户端（`network:http` + `allowedHosts`）
@@ -226,9 +235,9 @@ var resp = await cloudy.http.request({
 ### 4.4 本地存储、加密凭据、缓存与配置
 
 1. **`cloudy.storage`**（需权限 `storage:local`）
-   - `get(key)` / `set(key, value)` / `delete(key)` — 存为 JSON，适用于普通插件偏好与非敏感状态。
+   - `get(key)` / `set(key, value)` / `delete(key)` / `keys()` / `clear()` — 存为 JSON，适用于普通插件偏好与非敏感状态；`keys()` 返回按字典序排列的键名数组副本，`clear()` 清空全部条目并同步删除磁盘文件。
 2. **`cloudy.secrets`**（需权限 `secrets:local`）
-   - `get(key)` / `has(key)` / `set(key, value)` / `delete(key)` — 专用于存放 Cookie、Refresh Token 等敏感字符串凭据（上限 128 条；Windows DPAPI / 非 Windows AES-256-GCM 加密）。
+   - `get(key)` / `has(key)` / `set(key, value)` / `delete(key)` / `keys()` — 专用于存放 Cookie、Refresh Token 等敏感字符串凭据（上限 128 条；Windows DPAPI / 非 Windows AES-256-GCM 加密）；`keys()` 仅返回有序键名列表，永不泄露明文值。
 3. **`cloudy.cache`**（进程内有界 TTL 缓存，无需额外权限）
    - `get(key)` / `set(key, value, ttlMs?)` / `delete(key)` / `clear()` — 默认 TTL 5 分钟，最大 24 小时，单插件上限 512 条，适合缓存 WBI 密钥、临时签名盐等。
 4. **`cloudy.config`**
@@ -298,10 +307,14 @@ var reg = cloudy.sources.register(
       }
     ]
     ```
-- **可选扩展列表方法**：
+- **可选扩展列表与内容钩子**：
   - `getUserPlaylists()` -> `Promise<PlaylistItem[]> | PlaylistItem[]`
   - `getPlaylistTracks(playlist)` -> `Promise<TrackItem[]> | TrackItem[]`
   - `getCharts()` -> `Promise<PlaylistItem[]> | PlaylistItem[]`
+  - `getDailySongs()`（`v1.2+`）-> `Promise<TrackItem[] | { items, total? }> | TrackItem[] | { items, total? }`
+  - `getArtistSongs(artistId, limit, offset)`（`v1.2+`）-> `Promise<TrackItem[] | { items, total? }> | TrackItem[] | { items, total? }`
+  - `getAlbumTracks(albumId)`（`v1.2+`）-> `Promise<TrackItem[] | { items, total? }> | TrackItem[] | { items, total? }`
+  - `getComments(track, offset, limit)`（`v1.2+`）-> `Promise<CommentItem[] | { items, total? }> | CommentItem[] | { items, total? }`
 
 ### 4.6 认证与原生扫码扩展点 `cloudy.auth.register(sourceId, adapter)`（需权限 `auth:register`）
 
@@ -369,16 +382,91 @@ cloudy.auth.register('demo', {
    );
    ```
 
-### 4.8 只读播放状态订阅、事件总线与定时器
+### 4.8 播放读取、全局播控、事件总线与定时器
 
-- **`cloudy.player`**（需权限 `player:read`）
+- **`cloudy.player` 只读与订阅**（需权限 `player:read`）
   - `getCurrentTrack()` -> `PlayerSnapshot | null`
   - `getState()` -> `PlayerSnapshot`（`{ trackId, title, artist, album, source, durationMs, positionMs, playing, loading, paused }`）
-  - `onTrackChange(cb)` / `onStateChange(cb)` -> 返回 `Disposable`
+  - `getQueue()`（`v1.2+`）-> `{ index: number, items: HostTrack[] }`
+  - `getVolume()`（`v1.2+`）-> `number`（`0` ~ `1`）
+  - `getPlayMode()`（`v1.2+`）-> `'order' | 'loop' | 'one' | 'shuffle'`
+  - `getLyrics()`（`v1.2+`）-> `HostLyricLine[]`（`{ atMs, text, trans?, roma? }`）
+  - `onTrackChange(cb)` / `onStateChange(cb)` / `onQueueChange(cb)`（`v1.2+`）-> 返回 `Disposable`
+- **`cloudy.player` 全局播控**（需权限 `player:control`，`v1.2+`）
+  - `play()` / `pause()` / `togglePlay()` / `next()` / `prev()` / `cycleRepeat()`
+  - `seek(positionMs)` / `setVolume(volume)`（`0` ~ `1`）/ `setShuffle(enabled)` / `jumpTo(index)`
+  - `playTracks(tracks, startIndex?)`：用传入的 `HostTrack[]` 替换当前播放队列并起播
+  - `addToQueue(tracks)` -> `number`：追加曲目到当前队列并返回实际添加数量
 - **`cloudy.events`**（需权限 `events:subscribe`）
   - `on(eventName, handler)` -> `Disposable`，`emit(eventName, payload?)`
 - **`cloudy.timers`**
   - `setTimeout(fn, delayMs)` / `setInterval(fn, intervalMs)` -> 返回 `Disposable`（支持 `clear(disp)` 或随 `ctx.subscriptions` 自动销毁）
+
+### 4.9 曲库与本地聚合歌单（`cloudy.library`，`v1.2+`）
+
+> **64 位整数 ID 精度提示**：Cloudy 对非网易云音源及本地聚合歌单使用 62 位负整数合成 ID（超出 JS `Number.MAX_SAFE_INTEGER`）。因此 `HostPlaylist`、`HostTrack` 与 `HostRoute` 均同时提供 `id`（number）与精确十进制字符串 `idStr`（string）；向后续 API 回传合成 ID 时**强烈推荐优先传 `idStr`**，避免 JS 浮点数舍入精度丢失。
+
+- **只读接口**（需权限 `library:read`）
+  - `getPlaylists()` -> `HostPlaylist[]`（含本地聚合歌单、网易云个人/收藏歌单与 QQ 歌单）
+  - `getLocalPlaylists()` -> `HostPlaylist[]`
+  - `getLocalPlaylistTracks(playlistId)` -> `HostTrack[]`（支持传 `id` 或 `idStr`）
+  - `getRecentTracks(limit?)` -> `HostTrack[]`（默认 `50`）
+  - `isLiked(trackId)` -> `boolean`
+- **本地聚合歌单写接口**（需权限 `library:write`）
+  - `createLocalPlaylist(name)` -> `HostPlaylist`
+  - `addToLocalPlaylist(playlistId, tracks)` -> `number`
+  - `removeFromLocalPlaylist(playlistId, trackIds)` -> `number`（`trackIds` 元素支持 `number` 或 `string`）
+  - `deleteLocalPlaylist(playlistId)` -> `void`（内置默认聚合歌单不允许删除）
+
+### 4.10 多源曲库检索 `cloudy.catalog`（需权限 `catalog:read`，`v1.2+`）
+
+- `getSources()` -> `HostSourceInfo[]`（`{ id, name, type: 'builtin' | 'lx' | 'plugin', active }`）
+- `search({ query, source?, kind?, limit?, offset? })` -> `Promise<{ items: HostTrack[], total: number }>`
+  - 在异步工作协程中执行检索并返回 Promise，**不会阻塞当前插件 VM 响应其他回调或定时器**。
+- `resolveTrack(trackId)` -> `HostTrack | null`（根据数字 ID 或 `idStr` 解析当前缓存/队列/多源曲目元数据）
+
+### 4.11 界面交互、路由导航、命令面板与曲目菜单动作 `cloudy.ui`（`v1.2+`）
+
+- **应用内轻提示**（需权限 `ui:notify`）
+  - `toast(message)`
+- **路由与播放页控制**（需权限 `ui:navigate`）
+  - `getRoute()` -> `HostRoute`（`{ page, id?, idStr?, query?, kind? }`）
+  - `navigate({ page, id?, idStr?, query?, kind? })`：支持 `'home'`、`'daily'`、`'qq_daily'`、`'charts'`、`'playlist'`、`'search'`、`'fm'`、`'artist'`、`'album'`、`'user'`、`'podcast'`、`'podcasts'`、`'downloads'`、`'recent'`、`'cloud'`、`'style'`、`'local'`、`'week'`、`'history_daily'`
+  - `setNowPlaying(open)`：展开或收起正在播放页
+- **注册全局扩展命令与曲目右键/更多菜单动作**（需权限 `ui:commands`）
+  - `registerCommand({ id, title, description? }, fn)` -> `Disposable`
+    - 注册后展示在「设置 → 插件与扩展 → 扩展命令」区域，支持异步 `async` 函数，插件停用/卸载或调用 `dispose()` 时立即注销。
+  - `registerTrackAction({ id, label }, (track) => ...)` -> `Disposable`
+    - 注册后自动追加至歌曲「更多 / 右键菜单」，点击时将当前 `HostTrack` 快照传入回调并支持异步执行。
+
+```js
+exports.onEnable = function (ctx) {
+  ctx.subscriptions.push(
+    cloudy.ui.registerCommand(
+      { id: 'sync-recent', title: '汇总最近播放到歌单', description: '新建本地聚合歌单并写入最近 10 首' },
+      function () {
+        var tracks = cloudy.library.getRecentTracks(10);
+        if (!tracks.length) {
+          cloudy.ui.toast('暂无最近播放记录');
+          return;
+        }
+        var pl = cloudy.library.createLocalPlaylist('最近听过 Top10');
+        var added = cloudy.library.addToLocalPlaylist(pl.idStr, tracks);
+        cloudy.ui.navigate({ page: 'playlist', idStr: pl.idStr });
+        cloudy.ui.toast('已写入 ' + added + ' 首歌曲');
+      }
+    ),
+    cloudy.ui.registerTrackAction({ id: 'copy-search', label: '检索同名其他音源' }, async function (track) {
+      var res = await cloudy.catalog.search({ query: track.name, kind: 'song', limit: 5 });
+      cloudy.ui.toast('找到 ' + res.items.length + ' 条跨源结果');
+    })
+  );
+};
+```
+
+### 4.12 设置快照 `cloudy.settings`（需权限 `settings:read`，`v1.2+`）
+
+- `cloudy.settings.getSnapshot()` -> `{ appearance, dark, quality, qqQuality, searchSource, homeDailyMode, crossSourceFallback, lyricFurigana }`（只读副本，插件修改返回对象不会影响宿主状态）。
 
 ---
 
@@ -395,6 +483,7 @@ cloudy.auth.register('demo', {
 | `"NOT_FOUND"` | 资源不存在或已下架 | 正常业务错误，不熔断 |
 | `"UPSTREAM_ERROR"` | 上游服务响应异常 | 正常业务错误，不熔断 |
 | `"INVALID_ARGUMENT"` | 入参校验失败（如空 Cookie） | 返回提示文本给界面 |
+| `"NOT_SUPPORTED"` | 宿主或音源未实现对应能力（`v1.2+`） | 映射为 `music.ErrNotSupported`，不触发熔断 |
 
 推荐抛出方式：
 
@@ -413,7 +502,7 @@ throw { code: 'RATE_LIMITED', message: '请求过于频繁，请稍后重试', r
 ```json
 {
   "schemaVersion": 1,
-  "apiVersion": "1.1",
+  "apiVersion": "1.2",
   "id": "community.example.source",
   "name": "社区扩展音源模板",
   "version": "1.0.0",

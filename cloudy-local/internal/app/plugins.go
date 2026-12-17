@@ -52,6 +52,8 @@ type pluginUIState struct {
 	registryErrors   map[string]string
 	registryBusy     bool
 	installingID     string
+	lastQueueLen     int
+	hasQueueLen      bool
 }
 
 const officialMultisourcePluginID = "cloudy.official.multisource"
@@ -166,6 +168,7 @@ func (a *app) initPlugins() {
 		PluginsDir:  pDir,
 		DataDir:     dDir,
 		Bridge:      multiBridge,
+		Host:        a.pluginHostBridge(),
 		DisabledIDs: slices.Clone(a.settings.DisabledPlugins),
 		Configs:     clonePluginConfigs(a.settings.PluginConfigs),
 		OnSourcesChanged: func() {
@@ -255,6 +258,12 @@ func (a *app) syncPluginPlayerState() {
 		}
 	}
 	a.plugins.UpdatePlayerSnapshot(snap)
+	qLen := len(a.pl.Queue())
+	if !a.pluginUI.hasQueueLen || a.pluginUI.lastQueueLen != qLen {
+		a.pluginUI.hasQueueLen = true
+		a.pluginUI.lastQueueLen = qLen
+		a.plugins.NotifyQueueChanged(qLen)
+	}
 }
 
 func (a *app) pluginInfos() []plugin.PluginInfo {

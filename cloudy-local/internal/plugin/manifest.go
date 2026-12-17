@@ -1,4 +1,4 @@
-// Package plugin implements Cloudy Multi's v1.0 extensible plugin runtime,
+// Package plugin implements Cloudy Multi's extensible plugin runtime,
 // declarative manifest/permission validation, isolated goja workers,
 // disposable lifecycle management, and music provider adapters.
 package plugin
@@ -16,7 +16,7 @@ import (
 
 const (
 	// CurrentAPIVersion is the version of the host `cloudy` JS contract.
-	CurrentAPIVersion = "1.1"
+	CurrentAPIVersion = "1.2"
 	// CurrentHostVersion is the host SemVer used when evaluating `engines.cloudy`.
 	CurrentHostVersion = "1.11.0"
 )
@@ -29,6 +29,14 @@ const (
 	PermSecretsLocal     = "secrets:local"
 	PermEventsSub        = "events:subscribe"
 	PermPlayerRead       = "player:read"
+	PermPlayerControl    = "player:control"
+	PermLibraryRead      = "library:read"
+	PermLibraryWrite     = "library:write"
+	PermUINotify         = "ui:notify"
+	PermUINavigate       = "ui:navigate"
+	PermUICommands       = "ui:commands"
+	PermCatalogRead      = "catalog:read"
+	PermSettingsRead     = "settings:read"
 	PermLyricsRegister   = "lyrics:register"
 	PermImporterRegister = "importer:register"
 	PermAuthRegister     = "auth:register"
@@ -41,6 +49,14 @@ var validPermissions = map[string]bool{
 	PermSecretsLocal:     true,
 	PermEventsSub:        true,
 	PermPlayerRead:       true,
+	PermPlayerControl:    true,
+	PermLibraryRead:      true,
+	PermLibraryWrite:     true,
+	PermUINotify:         true,
+	PermUINavigate:       true,
+	PermUICommands:       true,
+	PermCatalogRead:      true,
+	PermSettingsRead:     true,
 	PermLyricsRegister:   true,
 	PermImporterRegister: true,
 	PermAuthRegister:     true,
@@ -48,7 +64,7 @@ var validPermissions = map[string]bool{
 
 func isSupportedAPIVersion(v string) bool {
 	switch strings.TrimSpace(v) {
-	case "1.0", "1.1":
+	case "1.0", "1.1", "1.2":
 		return true
 	default:
 		return false
@@ -157,7 +173,7 @@ func ValidateManifest(m Manifest) error {
 		return fmt.Errorf("%w: unsupported schemaVersion %d (expected 1)", ErrInvalidManifest, m.SchemaVersion)
 	}
 	if !isSupportedAPIVersion(m.APIVersion) {
-		return fmt.Errorf("%w: unsupported apiVersion %q (expected 1.0 or 1.1)", ErrInvalidManifest, m.APIVersion)
+		return fmt.Errorf("%w: unsupported apiVersion %q (expected 1.0, 1.1 or 1.2)", ErrInvalidManifest, m.APIVersion)
 	}
 	if !idRegexp.MatchString(m.ID) {
 		return fmt.Errorf("%w: invalid id %q", ErrInvalidManifest, m.ID)

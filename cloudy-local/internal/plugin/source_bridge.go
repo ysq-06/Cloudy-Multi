@@ -107,8 +107,8 @@ func convertJSTracks(src music.Source, items []jsTrack) []music.Track {
 	return out
 }
 
-func (p *PluginMusicProvider) Stream(ctx context.Context, t music.Track, q music.Quality) (*music.Stream, error) {
-	trackArg := map[string]any{
+func (p *PluginMusicProvider) trackArg(t music.Track) map[string]any {
+	return map[string]any{
 		"id":         t.ID,
 		"source":     string(p.Name()),
 		"name":       t.Name,
@@ -118,7 +118,10 @@ func (p *PluginMusicProvider) Stream(ctx context.Context, t music.Track, q music
 		"cover":      t.Cover,
 		"extra":      t.Extra,
 	}
-	val, err := p.rt.CallObjectMethod(ctx, p.adapter, "getStream", trackArg, qualityString(q))
+}
+
+func (p *PluginMusicProvider) Stream(ctx context.Context, t music.Track, q music.Quality) (*music.Stream, error) {
+	val, err := p.rt.CallObjectMethod(ctx, p.adapter, "getStream", p.trackArg(t), qualityString(q))
 	if err != nil {
 		return nil, err
 	}
@@ -340,6 +343,63 @@ func (p *PluginMusicProvider) Charts(ctx context.Context) ([]music.Playlist, err
 		})
 	}
 	return out, nil
+}
+
+// PluginComment describes a comment returned by a plugin source.
+type PluginComment struct {
+	ID         string `json:"id"`
+	User       string `json:"user"`
+	Avatar     string `json:"avatar"`
+	Content    string `json:"content"`
+	Time       int64  `json:"time"`
+	LikedCount int    `json:"likedCount"`
+}
+
+// Optional hooks accept either an array or an {items,total} page.
+func sourceItems[T any](ctx context.Context, p *PluginMusicProvider, method string, args ...any) ([]T, int, error) {
+	val, err := p.rt.CallObjectMethod(ctx, p.adapter, method, args...)
+	if err != nil || val == nil {
+		return nil, 0, err
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return nil, 0, err
+	}
+	var page struct {
+		Items []T `json:"items"`
+		Total int `json:"total"`
+	}
+	if raw[0] == '[' {
+		err = json.Unmarshal(raw, &page.Items)
+		page.Total = len(page.Items)
+	} else {
+		err = json.Unmarshal(raw, &page)
+	}
+	return page.Items, page.Total, err
+}
+
+func (p *PluginMusicProvider) optionalTracks(ctx context.Context, method string, args ...any) ([]music.Track, error) {
+	items, _, err := sourceItems[jsTrack](ctx, p, method, args...)
+	if err != nil {
+		return nil, err
+	}
+	return convertJSTracks(p.Name(), items), nil
+}
+
+func (p *PluginMusicProvider) DailySongs(ctx context.Context) ([]music.Track, error) {
+	return p.optionalTracks(ctx, "getDailySongs")
+}
+
+func (p *PluginMusicProvider) ArtistSongs(ctx context.Context, artistID string, limit, offset int) ([]music.Track, error) {
+	return p.optionalTracks(ctx, "getArtistSongs", artistID, limit, offset)
+}
+
+func (p *PluginMusicProvider) AlbumTracks(ctx context.Context, albumID string) ([]music.Track, error) {
+	return p.optionalTracks(ctx, "getAlbumTracks", albumID)
+}
+
+func (p *PluginMusicProvider) Comments(ctx context.Context, t music.Track, offset, limit int) ([]PluginComment, int, error) {
+	return sourceItems[PluginComment](ctx, p, "getComments", p.trackArg(t), offset, limit)
 }
 
 type jsSearchPage struct {

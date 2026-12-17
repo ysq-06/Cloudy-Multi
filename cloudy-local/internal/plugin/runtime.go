@@ -42,19 +42,22 @@ type ConfigAccessor interface {
 
 // RuntimeOptions configures an isolated goja worker for one plugin.
 type RuntimeOptions struct {
-	Manifest       Manifest
-	Dir            string
-	DataDir        string
-	HostVersion    string
-	EventBus       *EventBus
-	RegisterSrc    RegisterSourceFunc
-	RegisterLyrics RegisterLyricsFunc
-	RegisterImp    RegisterImporterFunc
-	RegisterAuth   RegisterAuthFunc
-	Player         PlayerSnapshotAccessor
-	Config         ConfigAccessor
-	AllowLoopback  bool
-	CallTimeout    time.Duration
+	Manifest            Manifest
+	Dir                 string
+	DataDir             string
+	HostVersion         string
+	Host                *HostBridge
+	RegisterCommand     func(PluginCommand) Disposable
+	RegisterTrackAction func(PluginTrackAction) Disposable
+	EventBus            *EventBus
+	RegisterSrc         RegisterSourceFunc
+	RegisterLyrics      RegisterLyricsFunc
+	RegisterImp         RegisterImporterFunc
+	RegisterAuth        RegisterAuthFunc
+	Player              PlayerSnapshotAccessor
+	Config              ConfigAccessor
+	AllowLoopback       bool
+	CallTimeout         time.Duration
 }
 
 type configListener struct {
@@ -95,6 +98,7 @@ type Runtime struct {
 	configCbs      []configListener
 	playerTrackCbs []playerListener
 	playerStateCbs []playerListener
+	playerQueueCbs []playerListener
 
 	callTimeout time.Duration
 }
@@ -434,6 +438,7 @@ func (r *Runtime) ClearHandlers() {
 	r.configCbs = nil
 	r.playerTrackCbs = nil
 	r.playerStateCbs = nil
+	r.playerQueueCbs = nil
 	r.timerMu.Unlock()
 }
 
@@ -573,7 +578,7 @@ URLSearchParams.prototype.toString = function() {
 	_ = consoleObj.Set("error", logFn("ERROR"))
 	_ = vm.Set("console", consoleObj)
 
-	// Host `cloudy` API v1.1 (backward compatible with v1.0)
+	// Host `cloudy` API
 	cloudyObj := vm.NewObject()
 	_ = cloudyObj.Set("apiVersion", CurrentAPIVersion)
 	_ = cloudyObj.Set("hostVersion", r.opts.HostVersion)
@@ -590,6 +595,7 @@ URLSearchParams.prototype.toString = function() {
 	_ = cloudyObj.Set("importers", r.makeImportersAPI(vm))
 	_ = cloudyObj.Set("auth", r.makeAuthAPI(vm))
 	_ = cloudyObj.Set("player", r.makePlayerAPI(vm))
+	r.bindHostAPIs(vm, cloudyObj)
 	_ = cloudyObj.Set("log", consoleObj)
 	_ = vm.Set("cloudy", cloudyObj)
 	return nil
@@ -826,6 +832,16 @@ func (r *Runtime) makeStorageAPI(vm *goja.Runtime) *goja.Object {
 	_ = obj.Set("get", func(key string) any {
 		checkPerm()
 		return r.storage.Get(key)
+	})
+	_ = obj.Set("keys", func() []string {
+		checkPerm()
+		return r.storage.Keys()
+	})
+	_ = obj.Set("clear", func() {
+		checkPerm()
+		if err := r.storage.Clear(); err != nil {
+			panic(vm.ToValue(err.Error()))
+		}
 	})
 	_ = obj.Set("set", func(key string, val any) {
 		checkPerm()
@@ -1127,6 +1143,9 @@ func parseRejectedReason(reason any) error {
 	switch v := reason.(type) {
 	case map[string]any:
 		msg := toString(v["message"])
+		if v["code"] == "NOT_SUPPORTED" {
+			return music.ErrNotSupported
+		}
 		if msg == "" {
 			msg = toString(v["msg"])
 		}

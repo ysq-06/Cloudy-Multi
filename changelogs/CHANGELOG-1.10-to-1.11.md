@@ -36,3 +36,19 @@
   - 为 `DisabledIDs` 读取加锁保护并用 Map O(1) 查找替代线性扫描 `sourcesMounted`。
   - 优化 `ControlledHTTP` 在 Base64 响应分支中的冗余字符串分配与 `safeDialContext` IP 切片拷贝；简化官方插件内开关与鉴权检测分支。
 - **版本号升级至 `1.11`**（[manifest.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/manifest.go)、[Cloudy-Multi.iss](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/installer/Cloudy-Multi.iss)）。
+
+---
+
+## 五、插件 API v1.2 全局能力扩展（向后兼容 v1.0 / v1.1）
+
+- **标准契约与细粒度权限（共 17 项权限）**（[manifest.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/manifest.go)、[host_api.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/host_api.go)）：
+  - `CurrentAPIVersion` 升级至 `"1.2"`，同时保持对 `apiVersion: "1.0"` 与 `"1.1"` 的完全兼容。
+  - 新增 `player:control`、`library:read`、`library:write`、`ui:notify`、`ui:navigate`、`ui:commands`、`catalog:read`、`settings:read` 8 项声明式权限与 `NOT_SUPPORTED` 结构化错误码映射。
+- **全局命名空间与生命周期增强**（[storage.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/storage.go)、[secrets.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/secrets.go)、[commands.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/commands.go)、[source_bridge.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/source_bridge.go)）：
+  - `cloudy.storage` 新增 `keys()` / `clear()`；`cloudy.secrets` 新增 `keys()`（仅返回键名）；`cloudy.player` 扩展 `getQueue()` / `getVolume()` / `getPlayMode()` / `getLyrics()` / `onQueueChange()` 及播控方法（`play`、`pause`、`togglePlay`、`next`、`prev`、`seek`、`setVolume`、`setShuffle`、`cycleRepeat`、`jumpTo`、`playTracks`、`addToQueue`）。
+  - 新增 `cloudy.library`（读取歌单/最近播放/喜欢状态，及创建、增删本地聚合歌单曲目，原生支持 `idStr` 精确传递 64 位合成 ID）、`cloudy.catalog`（音源查询、异步不阻塞 `search()`、`resolveTrack()`）、`cloudy.ui`（`toast`、`getRoute`、`navigate`、`setNowPlaying`、`registerCommand`、`registerTrackAction`）、`cloudy.settings.getSnapshot()`、`cloudy.app.getInfo()`。
+  - `MusicSourceAdapter` 新增可选钩子 `getDailySongs`、`getArtistSongs`、`getAlbumTracks`、`getComments`。
+- **桌面端宿主全量接入与 UI 入口**（[plugins_host_api.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/plugins_host_api.go)、[plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/plugins.go)、[ui_songmenu.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_songmenu.go)、[ui_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_plugins.go)）：
+  - `app.pluginHostBridge()` 将播放器、聚合/云端歌单库、多源目录、界面导航与设置快照通过主线程安全调度桥接至插件沙盒。
+  - 曲目右键/更多菜单自动展示插件注册的 `registerTrackAction` 动作，设置页「插件与扩展」自动渲染 `registerCommand` 扩展命令面板，停用或卸载插件即刻清理全部注册句柄。
+- **SDK 与开发者文档同步升级**（[cloudy-plugin.d.ts](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/sdk/cloudy-plugin.d.ts)、[PLUGIN-API-GUIDE.md](file:///D:/Cloudy-Multi/cloudy-multi-repo/docs/PLUGIN-API-GUIDE.md)）。

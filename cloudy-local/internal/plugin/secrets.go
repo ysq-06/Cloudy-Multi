@@ -2,8 +2,10 @@ package plugin
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -51,6 +53,17 @@ func (s *SecretStore) ensureLoadedLocked() {
 	if json.Unmarshal(plain, &m) == nil && m != nil {
 		s.data = m
 	}
+}
+
+// Keys returns only the sorted names of the stored secrets.
+func (s *SecretStore) Keys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	if len(s.data) == 0 {
+		return []string{}
+	}
+	return slices.Sorted(maps.Keys(s.data))
 }
 
 func (s *SecretStore) Get(key string) string {

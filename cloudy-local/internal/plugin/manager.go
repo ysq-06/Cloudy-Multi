@@ -34,13 +34,13 @@ const quarantineFailureLimit = 3
 
 // PluginInfo is an immutable snapshot of a plugin's state for UI & diagnostics.
 type PluginInfo struct {
-	Manifest   Manifest
-	Dir        string
-	Status     PluginStatus
-	LastError  string
-	FailCount  int
-	Sources    []SourceContribution
-	LoadedAt   time.Time
+	Manifest  Manifest
+	Dir       string
+	Status    PluginStatus
+	LastError string
+	FailCount int
+	Sources   []SourceContribution
+	LoadedAt  time.Time
 }
 
 // SourceCardInfo summarizes a music source contributed by an installed plugin.
@@ -54,6 +54,7 @@ type SourceCardInfo struct {
 // ManagerConfig configures the plugin manager lifecycle and bridge integration.
 type ManagerConfig struct {
 	HostVersion      string
+	Host             *HostBridge
 	PluginsDir       string
 	DataDir          string
 	Bridge           *multi.Bridge
@@ -86,6 +87,8 @@ type Manager struct {
 	plugins          map[string]*managedPlugin
 	order            []string
 	auths            map[string]authRegistration
+	commands         map[string]commandRegistration
+	trackActions     map[string]trackActionRegistration
 	onSourcesChanged func()
 
 	playerMu   sync.RWMutex
@@ -106,6 +109,8 @@ func NewManager(cfg ManagerConfig) *Manager {
 		bus:              NewEventBus(),
 		plugins:          make(map[string]*managedPlugin),
 		auths:            make(map[string]authRegistration),
+		commands:         make(map[string]commandRegistration),
+		trackActions:     make(map[string]trackActionRegistration),
 		onSourcesChanged: cfg.OnSourcesChanged,
 	}
 	if cfg.Bridge != nil {
@@ -292,15 +297,18 @@ func (m *Manager) activatePlugin(id string) error {
 	m.mu.Unlock()
 
 	rt, err := NewRuntime(RuntimeOptions{
-		Manifest:      manifest,
-		Dir:           dir,
-		DataDir:       m.cfg.DataDir,
-		HostVersion:   m.cfg.HostVersion,
-		EventBus:      m.bus,
-		Config:        &managerConfigView{mgr: m, pluginID: manifest.ID},
-		Player:        m,
-		AllowLoopback: m.cfg.AllowLoopback,
-		CallTimeout:   m.cfg.CallTimeout,
+		Manifest:            manifest,
+		Dir:                 dir,
+		DataDir:             m.cfg.DataDir,
+		HostVersion:         m.cfg.HostVersion,
+		Host:                m.cfg.Host,
+		RegisterCommand:     m.registerCommand,
+		RegisterTrackAction: m.registerTrackAction,
+		EventBus:            m.bus,
+		Config:              &managerConfigView{mgr: m, pluginID: manifest.ID},
+		Player:              m,
+		AllowLoopback:       m.cfg.AllowLoopback,
+		CallTimeout:         m.cfg.CallTimeout,
 		RegisterSrc: func(p music.Provider) Disposable {
 			wrapped := &isolatedProvider{mgr: m, pluginID: manifest.ID, inner: p}
 			desc := SourceContribution{ID: string(p.Name()), Name: string(p.Name())}
@@ -756,6 +764,19 @@ func (m *Manager) UpdatePlayerSnapshot(next PlayerSnapshot) {
 	if !changed {
 		return
 	}
+	for _, rt := range m.enabledRuntimes() {
+		rt.NotifyPlayerSnapshot(trackChanged, next)
+	}
+}
+
+// NotifyQueueChanged forwards queue updates to enabled plugins.
+func (m *Manager) NotifyQueueChanged(queueLen int) {
+	for _, rt := range m.enabledRuntimes() {
+		rt.NotifyQueueChanged(queueLen)
+	}
+}
+
+func (m *Manager) enabledRuntimes() []*Runtime {
 	m.mu.RLock()
 	var rts []*Runtime
 	for _, id := range m.order {
@@ -764,9 +785,7 @@ func (m *Manager) UpdatePlayerSnapshot(next PlayerSnapshot) {
 		}
 	}
 	m.mu.RUnlock()
-	for _, rt := range rts {
-		rt.NotifyPlayerSnapshot(trackChanged, next)
-	}
+	return rts
 }
 
 // HasAuth reports whether sourceID currently has a registered plugin auth adapter.

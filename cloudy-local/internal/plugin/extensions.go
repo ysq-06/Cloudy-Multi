@@ -125,6 +125,10 @@ func (r *Runtime) makeSecretsAPI(vm *goja.Runtime) *goja.Object {
 		}
 		return val
 	})
+	_ = obj.Set("keys", func() []string {
+		checkPerm()
+		return r.secrets.Keys()
+	})
 	_ = obj.Set("has", func(key string) bool {
 		checkPerm()
 		return r.secrets.Has(key)
@@ -475,35 +479,42 @@ func (r *Runtime) makePlayerAPI(vm *goja.Runtime) *goja.Object {
 		}
 		return snapshotMap(r.opts.Player.Snapshot())
 	})
-	_ = obj.Set("onTrackChange", func(call goja.FunctionCall) goja.Value {
-		checkPerm()
-		if len(call.Arguments) == 0 {
-			return goja.Undefined()
-		}
-		cb, ok := goja.AssertFunction(call.Arguments[0])
-		if !ok {
-			panic(vm.NewTypeError("player.onTrackChange: function required"))
-		}
-		id := r.addPlayerListener(&r.playerTrackCbs, cb)
-		d := vm.NewObject()
-		_ = d.Set("dispose", func() { r.removePlayerListener(&r.playerTrackCbs, id) })
-		return d
-	})
-	_ = obj.Set("onStateChange", func(call goja.FunctionCall) goja.Value {
-		checkPerm()
-		if len(call.Arguments) == 0 {
-			return goja.Undefined()
-		}
-		cb, ok := goja.AssertFunction(call.Arguments[0])
-		if !ok {
-			panic(vm.NewTypeError("player.onStateChange: function required"))
-		}
-		id := r.addPlayerListener(&r.playerStateCbs, cb)
-		d := vm.NewObject()
-		_ = d.Set("dispose", func() { r.removePlayerListener(&r.playerStateCbs, id) })
-		return d
-	})
+	listen := func(name string, list *[]playerListener) {
+		_ = obj.Set(name, func(call goja.FunctionCall) goja.Value {
+			checkPerm()
+			if len(call.Arguments) == 0 {
+				return goja.Undefined()
+			}
+			cb, ok := goja.AssertFunction(call.Arguments[0])
+			if !ok {
+				panic(vm.NewTypeError("player.%s: function required", name))
+			}
+			id := r.addPlayerListener(list, cb)
+			d := vm.NewObject()
+			_ = d.Set("dispose", func() { r.removePlayerListener(list, id) })
+			return d
+		})
+	}
+	listen("onTrackChange", &r.playerTrackCbs)
+	listen("onStateChange", &r.playerStateCbs)
+	listen("onQueueChange", &r.playerQueueCbs)
+	r.bindPlayerHost(vm, obj)
 	return obj
+}
+
+// NotifyQueueChanged delivers the new queue length on the VM thread.
+func (r *Runtime) NotifyQueueChanged(queueLen int) {
+	r.timerMu.Lock()
+	cbs := append([]playerListener(nil), r.playerQueueCbs...)
+	r.timerMu.Unlock()
+	if len(cbs) == 0 {
+		return
+	}
+	_ = r.postAsync(func(vm *goja.Runtime) {
+		for _, cb := range cbs {
+			_, _ = cb.fn(goja.Undefined(), vm.ToValue(queueLen))
+		}
+	})
 }
 
 type playerListener struct {

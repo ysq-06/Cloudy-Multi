@@ -2,8 +2,10 @@ package plugin
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -79,6 +81,31 @@ func (s *Storage) Set(key string, val any) error {
 // Delete removes key and flushes atomically.
 func (s *Storage) Delete(key string) error {
 	return s.Set(key, nil)
+}
+
+// Keys returns a sorted snapshot of stored names.
+func (s *Storage) Keys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	if len(s.data) == 0 {
+		return []string{}
+	}
+	return slices.Sorted(maps.Keys(s.data))
+}
+
+// Clear removes the backing file before discarding the in-memory values.
+func (s *Storage) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path != "" {
+		if err := os.Remove(s.path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	clear(s.data)
+	s.loaded = true
+	return nil
 }
 
 func (s *Storage) flushLocked() error {

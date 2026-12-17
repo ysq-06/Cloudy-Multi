@@ -1,5 +1,5 @@
 /**
- * Cloudy Multi Plugin SDK Type Definitions (API v1.1, backward-compatible with v1.0)
+ * Cloudy Multi Plugin SDK Type Definitions (API v1.2, backward-compatible with v1.0 / v1.1)
  *
  * Plugins run inside an isolated goja JavaScript sandbox and communicate
  * exclusively through the global `cloudy` object and exported lifecycle hooks.
@@ -12,6 +12,14 @@ export type Permission =
   | 'secrets:local'
   | 'events:subscribe'
   | 'player:read'
+  | 'player:control'
+  | 'library:read'
+  | 'library:write'
+  | 'ui:notify'
+  | 'ui:navigate'
+  | 'ui:commands'
+  | 'catalog:read'
+  | 'settings:read'
   | 'lyrics:register'
   | 'importer:register'
   | 'auth:register';
@@ -23,7 +31,8 @@ export type ErrorCode =
   | 'GEO_BLOCKED'
   | 'NOT_FOUND'
   | 'UPSTREAM_ERROR'
-  | 'INVALID_ARGUMENT';
+  | 'INVALID_ARGUMENT'
+  | 'NOT_SUPPORTED';
 
 export interface PluginErrorShape {
   code: ErrorCode;
@@ -151,6 +160,25 @@ export interface PlaylistItem {
   owner?: string;
 }
 
+export interface TrackPageResult {
+  items: TrackItem[];
+  total?: number;
+}
+
+export interface CommentItem {
+  id: string;
+  user?: string;
+  avatar?: string;
+  content: string;
+  time?: number;
+  likedCount?: number;
+}
+
+export interface CommentPageResult {
+  items: CommentItem[];
+  total?: number;
+}
+
 export interface MusicSourceAdapter {
   search(
     query: string,
@@ -163,6 +191,18 @@ export interface MusicSourceAdapter {
   getUserPlaylists?(): Promise<PlaylistItem[]> | PlaylistItem[];
   getPlaylistTracks?(playlist: PlaylistItem): Promise<TrackItem[]> | TrackItem[];
   getCharts?(): Promise<PlaylistItem[]> | PlaylistItem[];
+  getDailySongs?(): Promise<TrackItem[] | TrackPageResult> | TrackItem[] | TrackPageResult;
+  getArtistSongs?(
+    artistId: string,
+    limit: number,
+    offset: number
+  ): Promise<TrackItem[] | TrackPageResult> | TrackItem[] | TrackPageResult;
+  getAlbumTracks?(albumId: string): Promise<TrackItem[] | TrackPageResult> | TrackItem[] | TrackPageResult;
+  getComments?(
+    track: StreamRequestTrack,
+    offset: number,
+    limit: number
+  ): Promise<CommentItem[] | CommentPageResult> | CommentItem[] | CommentPageResult;
 }
 
 export interface LyricDescriptor {
@@ -247,8 +287,130 @@ export interface PlayerSnapshot {
   paused: boolean;
 }
 
+export type HostID = number | string;
+
+export interface HostTrack {
+  id: number;
+  /** Exact decimal string representation of `id` (safe for 64-bit synthetic IDs beyond Number.MAX_SAFE_INTEGER). */
+  idStr?: string;
+  source: string;
+  sourceTrackId: string;
+  name: string;
+  artists: string[];
+  album: string;
+  cover: string;
+  durationMs: number;
+  extra?: Record<string, string>;
+}
+
+export interface HostPlaylist {
+  id: number;
+  /** Exact decimal string representation of `id`. */
+  idStr?: string;
+  source: string;
+  sourceId: string;
+  name: string;
+  cover: string;
+  trackCount: number;
+  owner: string;
+  local: boolean;
+}
+
+export interface HostSourceInfo {
+  id: string;
+  name: string;
+  type: 'builtin' | 'lx' | 'plugin';
+  active: boolean;
+}
+
+export interface HostLyricLine {
+  atMs: number;
+  text: string;
+  trans?: string;
+  roma?: string;
+}
+
+export interface HostRoute {
+  page:
+    | 'home'
+    | 'daily'
+    | 'qq_daily'
+    | 'charts'
+    | 'playlist'
+    | 'search'
+    | 'fm'
+    | 'artist'
+    | 'album'
+    | 'user'
+    | 'podcast'
+    | 'podcasts'
+    | 'downloads'
+    | 'recent'
+    | 'cloud'
+    | 'style'
+    | 'local'
+    | 'week'
+    | 'history_daily'
+    | string;
+  id?: number;
+  idStr?: string;
+  query?: string;
+  kind?: SearchKind | 'user' | 'podcast' | string;
+}
+
+export interface HostSettingsSnapshot {
+  appearance: 'light' | 'dark' | 'system' | string;
+  dark: boolean;
+  quality: string;
+  qqQuality: string;
+  searchSource: string;
+  homeDailyMode: string;
+  crossSourceFallback: boolean;
+  lyricFurigana: boolean;
+}
+
+export interface HostAppInfo {
+  name: string;
+  version: string;
+  apiVersion: string;
+  platform: string;
+  arch: string;
+  locale: string;
+}
+
+export interface PlayerQueueSnapshot {
+  index: number;
+  items: HostTrack[];
+}
+
+export type PlayMode = 'order' | 'loop' | 'one' | 'shuffle';
+
+export interface CatalogSearchOptions {
+  query: string;
+  source?: string;
+  kind?: SearchKind | 'user' | 'podcast' | string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CatalogSearchResult {
+  items: HostTrack[];
+  total: number;
+}
+
+export interface PluginCommandDescriptor {
+  id: string;
+  title: string;
+  description?: string;
+}
+
+export interface PluginTrackActionDescriptor {
+  id: string;
+  label: string;
+}
+
 export interface CloudyHostAPI {
-  readonly apiVersion: '1.0' | '1.1';
+  readonly apiVersion: '1.0' | '1.1' | '1.2';
   readonly hostVersion: string;
   readonly http: {
     request(options: HttpRequestOptions): Promise<HttpResponse>;
@@ -273,12 +435,15 @@ export interface CloudyHostAPI {
     get<T = unknown>(key: string): T | undefined;
     set(key: string, value: unknown): void;
     delete(key: string): void;
+    keys(): string[];
+    clear(): void;
   };
   readonly secrets: {
     get(key: string): string | undefined;
     has(key: string): boolean;
     set(key: string, value: string): void;
     delete(key: string): void;
+    keys(): string[];
   };
   readonly cache: {
     get<T = unknown>(key: string): T | undefined;
@@ -317,6 +482,59 @@ export interface CloudyHostAPI {
     getState(): PlayerSnapshot;
     onTrackChange(cb: (snapshot: PlayerSnapshot) => void): Disposable;
     onStateChange(cb: (snapshot: PlayerSnapshot) => void): Disposable;
+    getQueue(): PlayerQueueSnapshot;
+    getVolume(): number;
+    getPlayMode(): PlayMode | string;
+    getLyrics(): HostLyricLine[];
+    onQueueChange(cb: (queueLength: number) => void): Disposable;
+    play(): void;
+    pause(): void;
+    togglePlay(): void;
+    next(): void;
+    prev(): void;
+    seek(positionMs: number): void;
+    setVolume(volume: number): void;
+    setShuffle(enabled: boolean): void;
+    cycleRepeat(): void;
+    jumpTo(index: number): void;
+    playTracks(tracks: HostTrack[], startIndex?: number): void;
+    addToQueue(tracks: HostTrack[]): number;
+  };
+  readonly library: {
+    getPlaylists(): HostPlaylist[];
+    getLocalPlaylists(): HostPlaylist[];
+    getLocalPlaylistTracks(playlistId: HostID): HostTrack[];
+    getRecentTracks(limit?: number): HostTrack[];
+    isLiked(trackId: HostID): boolean;
+    createLocalPlaylist(name: string): HostPlaylist;
+    addToLocalPlaylist(playlistId: HostID, tracks: HostTrack[]): number;
+    removeFromLocalPlaylist(playlistId: HostID, trackIds: HostID[]): number;
+    deleteLocalPlaylist(playlistId: HostID): void;
+  };
+  readonly catalog: {
+    getSources(): HostSourceInfo[];
+    search(options: CatalogSearchOptions): Promise<CatalogSearchResult>;
+    resolveTrack(trackId: HostID): HostTrack | null;
+  };
+  readonly ui: {
+    toast(message: string): void;
+    getRoute(): HostRoute;
+    navigate(route: HostRoute): void;
+    setNowPlaying(open: boolean): void;
+    registerCommand(
+      descriptor: PluginCommandDescriptor,
+      handler: () => unknown | Promise<unknown>
+    ): Disposable;
+    registerTrackAction(
+      descriptor: PluginTrackActionDescriptor,
+      handler: (track: HostTrack) => unknown | Promise<unknown>
+    ): Disposable;
+  };
+  readonly settings: {
+    getSnapshot(): HostSettingsSnapshot;
+  };
+  readonly app: {
+    getInfo(): HostAppInfo;
   };
   readonly log: {
     log(...args: unknown[]): void;

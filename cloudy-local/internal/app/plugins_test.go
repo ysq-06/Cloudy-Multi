@@ -466,3 +466,176 @@ func TestQQQRDialogRendersDualChannelsAndBrowserFallback(t *testing.T) {
 		t.Fatalf("expected prompt to switch to WeChat QR scan instruction")
 	}
 }
+
+func TestPluginHostBridgeV12EndToEnd(t *testing.T) {
+	a := newTestApp()
+	tmp := t.TempDir()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(tmp, "settings.json")
+	a.settings.DisabledPlugins = nil
+
+	multiBridge.SetLocalPlaylistPath(filepath.Join(tmp, "aggregated-playlists.json"))
+	t.Cleanup(func() {
+		multiBridge.SetLocalPlaylistPath("")
+	})
+
+	pDir := a.pluginsRootDir()
+	pluginDir := filepath.Join(pDir, "test.v12.host")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := map[string]any{
+		"schemaVersion":    1,
+		"id":               "test.v12.host",
+		"name":             "V1.2 Host E2E",
+		"version":          "1.0.0",
+		"apiVersion":       "1.2",
+		"main":             "index.js",
+		"activationEvents": []string{"onStartup"},
+		"permissions": []string{
+			"storage:local",
+			"secrets:local",
+			"player:read",
+			"player:control",
+			"library:read",
+			"library:write",
+			"ui:notify",
+			"ui:navigate",
+			"ui:commands",
+			"catalog:read",
+			"settings:read",
+		},
+	}
+	mBytes, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), mBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	script := `
+function step(name, fn) {
+  try { return fn(); } catch (e) { throw new Error(name + ": " + (e && e.message ? e.message : e)); }
+}
+exports.onEnable = function () {
+  var info = step("app.getInfo", function () { return cloudy.app.getInfo(); });
+  if (!info || info.apiVersion !== "1.2") {
+    throw new Error("unexpected apiVersion: " + JSON.stringify(info));
+  }
+  var snap = step("settings.getSnapshot", function () { return cloudy.settings.getSnapshot(); });
+  if (!snap || snap.quality !== "exhigh") {
+    throw new Error("unexpected settings snapshot: " + JSON.stringify(snap));
+  }
+  var srcs = step("catalog.getSources", function () { return cloudy.catalog.getSources(); });
+  if (!Array.isArray(srcs) || srcs.length < 3) {
+    throw new Error("expected builtin sources");
+  }
+  step("player.setVolume", function () { cloudy.player.setVolume(0.42); });
+  if (Math.abs(step("player.getVolume", function () { return cloudy.player.getVolume(); }) - 0.42) > 0.01) {
+    throw new Error("volume mismatch: " + cloudy.player.getVolume());
+  }
+
+  var pl = step("library.createLocalPlaylist", function () { return cloudy.library.createLocalPlaylist("V12 插件歌单"); });
+  var locals = step("library.getLocalPlaylists", function () { return cloudy.library.getLocalPlaylists(); });
+  var foundPl = locals.some(function (it) { return it.idStr === pl.idStr && it.name === "V12 插件歌单"; });
+  if (!foundPl) {
+    throw new Error("created local playlist missing");
+  }
+  step("library.deleteLocalPlaylist", function () { cloudy.library.deleteLocalPlaylist(pl.idStr); });
+
+  step("ui.registerCommand", function () {
+    cloudy.ui.registerCommand(
+      { id: "go-recent", title: "跳转最近播放", description: "测试命令" },
+      function () {
+        cloudy.ui.navigate({ page: "recent" });
+        cloudy.ui.setNowPlaying(true);
+        cloudy.ui.toast("命令已执行");
+        return "ok";
+      }
+    );
+  });
+  step("ui.registerTrackAction", function () {
+    cloudy.ui.registerTrackAction(
+      { id: "inspect-track", label: "插件检查曲目" },
+      function (track) {
+        cloudy.storage.set("lastInspected", track.name + "@" + track.source);
+        cloudy.ui.toast("已检查：" + track.name);
+      }
+    );
+  });
+};
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "index.js"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := plugin.NewManager(plugin.ManagerConfig{
+		HostVersion: plugin.CurrentHostVersion,
+		PluginsDir:  pDir,
+		DataDir:     a.pluginDataDir(),
+		Bridge:      multiBridge,
+		Host:        a.pluginHostBridge(),
+		OnSourcesChanged: func() {
+			a.onPluginSourcesChanged()
+		},
+	})
+	a.plugins = m
+	t.Cleanup(func() { a.unloadPlugins() })
+	if err := m.LoadDir(pluginDir); err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+
+	cmds := m.Commands()
+	if len(cmds) != 1 || cmds[0].FullID != "test.v12.host:go-recent" {
+		t.Fatalf("unexpected registered commands: %+v (plugins: %+v)", cmds, m.List())
+	}
+	if err := m.RunCommand(context.Background(), cmds[0].FullID); err != nil {
+		t.Fatalf("RunCommand failed: %v", err)
+	}
+	if a.route.page != pageRecent {
+		t.Fatalf("expected route pageRecent, got %v", a.route.page)
+	}
+	if !a.nowPlaying {
+		t.Fatal("expected nowPlaying to become true")
+	}
+	if a.toast != "命令已执行" {
+		t.Fatalf("unexpected toast: %q", a.toast)
+	}
+
+	hasMenuAction := func(groups [][]menuAction, label string) bool {
+		for _, grp := range groups {
+			for _, act := range grp {
+				if act.label == label {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	acts := m.TrackActions()
+	if len(acts) != 1 || acts[0].FullID != "test.v12.host:inspect-track" {
+		t.Fatalf("unexpected registered track actions: %+v", acts)
+	}
+	tr := netease.Track{ID: 12345, Name: "晴天"}
+	if !hasMenuAction(a.songActions(&tr, 0), "插件检查曲目") {
+		t.Fatal("expected plugin track action in songActions while enabled")
+	}
+	if err := m.RunTrackAction(context.Background(), acts[0].FullID, hostTrackFromNetease(tr)); err != nil {
+		t.Fatalf("RunTrackAction failed: %v", err)
+	}
+	if a.toast != "已检查：晴天" {
+		t.Fatalf("unexpected track action toast: %q", a.toast)
+	}
+
+	if err := m.Disable("test.v12.host"); err != nil {
+		t.Fatalf("Disable failed: %v", err)
+	}
+	if len(m.Commands()) != 0 || len(m.TrackActions()) != 0 {
+		t.Fatalf("expected commands and track actions cleared on disable, got %d cmds / %d acts", len(m.Commands()), len(m.TrackActions()))
+	}
+	if hasMenuAction(a.songActions(&tr, 0), "插件检查曲目") {
+		t.Fatal("expected plugin track action removed from songActions after disable")
+	}
+}

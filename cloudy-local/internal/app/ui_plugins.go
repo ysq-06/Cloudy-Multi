@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -106,6 +108,38 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 
 	a.renderPluginRegistryGroup(k)
 
+	if a.plugins != nil {
+		if cmds := a.plugins.Commands(); len(cmds) > 0 {
+			k.group("扩展命令", func() {
+				for _, cmd := range cmds {
+					fullID, title, desc, pid := cmd.FullID, cmd.Title, cmd.Description, cmd.PluginID
+					if strings.TrimSpace(desc) == "" {
+						desc = "来自插件 " + pid
+					}
+					k.rowOf(settingRow{
+						label: title,
+						desc:  desc,
+						badge: pid,
+						keep:  true,
+					}, func() {
+						if k.button("plugin-cmd-"+fullID, "运行", iconPlay, false, false).Clicked() {
+							mgr := a.plugins
+							go func() {
+								ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+								defer cancel()
+								if err := mgr.RunCommand(ctx, fullID); err != nil {
+									a.post(func() {
+										a.toast = fmt.Sprintf("命令「%s」执行失败：%v", title, err)
+									})
+								}
+							}()
+						}
+					})
+				}
+			})
+		}
+	}
+
 	k.group("插件目录与隔离", func() {
 		dir := a.pluginsRootDir()
 		if a.plugins != nil && a.plugins.PluginsDir() != "" {
@@ -125,7 +159,7 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 				a.rescanPlugins()
 			}
 		})
-		k.row("沙盒与错误隔离", "支持 API v1.0 / v1.1；插件运行于独立 JS 沙盒，网络受域名白名单与 DNS SSRF 防护，仅连续致命崩溃/超时隔离，不误伤限流或会员业务态", func() {
+		k.row("沙盒与错误隔离", "支持 API v1.0 / v1.1 / v1.2；插件运行于独立 JS 沙盒，网络受域名白名单与 DNS SSRF 防护，仅连续致命崩溃/超时隔离，不误伤限流或会员业务态", func() {
 			ui.Box(c.Key("plugin-api-pill")).Height(22).PaddingX(10).Radius(999).Center().Background(ink.hover).Border(0.5, ink.line).Children(func() {
 				ui.Text(c, "API v"+plugin.CurrentAPIVersion).FontSize(11.5).FontWeight(600).TextColor(ink.muted)
 			})
@@ -420,7 +454,7 @@ func (a *app) renderSourceOverviewCard(c *ui.Context, ink paneInk, card sourceOv
 				if card.loggedIn {
 					actLabel = "退出"
 				}
-				b := ui.ButtonBase(c.Key("auth-"+card.sourceID)).Height(20).PaddingX(7).Radius(6).
+				b := ui.ButtonBase(c.Key("auth-" + card.sourceID)).Height(20).PaddingX(7).Radius(6).
 					Background(ink.press).Label(card.sourceID + " " + actLabel).FocusRing(false)
 				b.Children(func() {
 					ui.Text(c, actLabel).FontSize(10.5).FontWeight(600).TextColor(ink.text).SingleLine()
