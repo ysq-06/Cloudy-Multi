@@ -54,6 +54,8 @@ type settings struct {
 	DimVIPTracks bool `json:"dimVIPTracks"`
 	// VIPBadgeMode 控制歌曲列表中 VIP 铭牌的显示范围：all / qq / netease / none（默认 all）。
 	VIPBadgeMode string `json:"vipBadgeMode,omitempty"`
+	// HomeDailyMode 控制主页日推与今日为你推荐展示的来源：all / qq / netease / none（默认 all）。
+	HomeDailyMode string `json:"homeDailyMode,omitempty"`
 	// 洛雪自定义音源实验开关与多音源/统一排序配置（默认关闭）。
 	LXSourceEnabled     bool       `json:"lxSourceEnabled,omitempty"`
 	LXManualHealthCheck bool       `json:"lxManualHealthCheck,omitempty"`
@@ -509,7 +511,7 @@ type settings struct {
 const settingsSchemaVersion = 2
 
 func defaultSettings() settings {
-	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", ProxyMode: "system", CrossSourceFallback: true, LXQualityBestMatch: true, DimVIPTracks: true, VIPBadgeMode: "all", Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricFurigana: false, FuriganaDictSource: "auto", LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", ProxyMode: "system", CrossSourceFallback: true, LXQualityBestMatch: true, DimVIPTracks: true, VIPBadgeMode: "all", HomeDailyMode: "all", Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricFurigana: false, FuriganaDictSource: "auto", LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
 
 func (a *app) dimUnplayable() bool { return a.settings.DimVIPTracks }
@@ -735,6 +737,7 @@ func loadSettingsFrom(path string) settings {
 		}
 		tmp.SchemaVersion = settingsSchemaVersion
 		tmp.VIPBadgeMode = normalizeVIPBadgeMode(tmp.VIPBadgeMode)
+		tmp.HomeDailyMode = normalizeHomeDailyMode(tmp.HomeDailyMode)
 		tmp.LyricPriority = string(wordlyrics.NormalizePriority(tmp.LyricPriority))
 		tmp.FuriganaDictSource = furigana.NormalizeSource(tmp.FuriganaDictSource)
 		tmp.loaded = true

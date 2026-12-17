@@ -22,6 +22,7 @@ type pageKind int
 const (
 	pageHome pageKind = iota
 	pageDaily
+	pageQQDaily
 	pageCharts
 	pagePlaylist
 	pageSearch
@@ -127,6 +128,7 @@ type app struct {
 	mine, saved    []netease.Playlist // the listener's playlists: made, and saved
 	savingPl       map[int64]bool     // the playlists whose saving or its end is on its way
 	recPlaylists   []netease.Playlist // the day's playlists picked for the listener
+	qqRecPlaylists []netease.Playlist // QQ Music recommended playlists for the home page
 	recOpen        bool               // 今日为你推荐 shows all of them
 	myAlbums       []netease.AlbumProfile
 	myAlbumsErr    string
@@ -170,9 +172,13 @@ type app struct {
 	likedPrograms, askedPrograms map[int64]bool
 
 	daily             []netease.Track
+	qqDaily           []netease.Track
 	dailySpin         spinState // the record on the daily card
+	qqDailySpin       spinState // the record on the QQ daily card
 	dailyBars         barState  // the bars on its play button
+	qqDailyBars       barState  // the bars on the QQ daily play button
 	pickBars          barState  // the bars by the song playing on it, or on the style card
+	qqHomeGen         uint64
 	featured          []netease.Playlist
 	playlistFilter    int
 	playlistPill      ui.Rect

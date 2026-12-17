@@ -227,7 +227,7 @@ var automationPlayModes = [...]string{
 }
 
 var automationPages = [...]string{
-	pageHome: "home", pageDaily: "daily", pageCharts: "charts", pagePlaylist: "playlist",
+	pageHome: "home", pageDaily: "daily", pageQQDaily: "qq_daily", pageCharts: "charts", pagePlaylist: "playlist",
 	pageSearch: "search", pageFM: "fm", pageArtist: "artist", pageAlbum: "album", pageUser: "user",
 	pagePodcast: "podcast", pagePodcasts: "podcasts", pageDownloads: "downloads", pageRecent: "recent",
 	pageCloud: "cloud", pageStyle: "style", pageLocal: "local", pageWeek: "week", pageHistoryDaily: "history_daily",

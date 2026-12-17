@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -788,6 +790,8 @@ func (a *app) content(c *ui.Context, foreground float32) {
 			a.homePage(c)
 		case pageDaily:
 			a.dailyPage(c)
+		case pageQQDaily:
+			a.qqDailyPage(c)
 		case pageCharts:
 			a.chartsPage(c)
 		case pagePlaylist:
@@ -860,23 +864,51 @@ func (a *app) loadHome() {
 // homeReply is what the home page shows, as NetEase answered, and err if
 // none of it came.
 type homeReply struct {
-	featured, charts, rec []netease.Playlist
-	daily                 []netease.Track
-	guestNotice           string
-	err                   error
+	featured, charts, rec, qqRec []netease.Playlist
+	daily, qqDaily               []netease.Track
+	guestNotice                  string
+	err                          error
 }
+
+var (
+	fetchQQDailySongs = func(ctx context.Context) ([]netease.Track, error) {
+		return multiBridge.QQDailySongs(ctx)
+	}
+	fetchQQRecPlaylists = func(ctx context.Context, limit int) ([]netease.Playlist, error) {
+		return multiBridge.QQRecommendedPlaylists(ctx, limit)
+	}
+)
 
 // fetchHome asks NetEase and QQ for the home page; tests replace it.
 var fetchHome = func(signedIn bool) homeReply {
 	var r homeReply
 	var err1, err2 error
-	r.featured, err1 = netease.FeaturedPlaylists(30)
-	r.charts, err2 = chartsOf()
-	r.daily, _ = netease.DailySongs()
-	if signedIn {
-		r.rec, _ = netease.RecommendedPlaylists()
-	}
-	if len(r.featured) == 0 && len(r.charts) == 0 {
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		r.featured, err1 = netease.FeaturedPlaylists(30)
+	}()
+	go func() {
+		defer wg.Done()
+		r.charts, err2 = chartsOf()
+	}()
+	go func() {
+		defer wg.Done()
+		r.daily, _ = netease.DailySongs()
+		if signedIn {
+			r.rec, _ = netease.RecommendedPlaylists()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		r.qqDaily, _ = fetchQQDailySongs(ctx)
+		r.qqRec, _ = fetchQQRecPlaylists(ctx, 20)
+	}()
+	wg.Wait()
+	if len(r.featured) == 0 && len(r.charts) == 0 && len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
 		if err1 != nil {
 			r.err = err1
 		} else {
@@ -898,7 +930,7 @@ func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
 	if r.err != nil {
 		// Loading the new day's again, what shows stays, to try
 		// once more.
-		if len(a.featured) == 0 && len(a.charts) == 0 {
+		if len(a.featured) == 0 && len(a.charts) == 0 && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0 {
 			if a.profile == nil {
 				a.homeErr = "未登录状态下无法拉取网易云首页，请登录后重试或直接使用搜索与本地聚合收藏"
 			} else {
@@ -908,6 +940,7 @@ func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
 		return
 	}
 	a.featured, a.charts, a.daily, a.recPlaylists = r.featured, r.charts, r.daily, r.rec
+	a.qqDaily, a.qqRecPlaylists = r.qqDaily, r.qqRec
 	a.homeNotice = r.guestNotice
 	a.homeAt = at
 }

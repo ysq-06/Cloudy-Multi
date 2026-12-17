@@ -40,7 +40,7 @@ func (a *app) sectionLarge(c *ui.Context, title string) ui.Element {
 }
 
 func (a *app) homePage(c *ui.Context) {
-	loading := len(a.featured) == 0 && len(a.charts) == 0
+	loading := len(a.featured) == 0 && len(a.charts) == 0 && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0
 	if loading && !a.homeLoading {
 		a.centered(c, a.homeErr, a.loadHome)
 		return
@@ -76,7 +76,7 @@ func (a *app) homePage(c *ui.Context) {
 			}
 			switch id {
 			case "daily":
-				if len(a.recPlaylists) > 0 {
+				if len(a.dailyRecommendedPlaylists()) > 0 {
 					a.recommendedGrid(c)
 				}
 			case "radar":

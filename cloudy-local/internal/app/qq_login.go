@@ -77,6 +77,7 @@ func (a *app) startQQLogin() {
 			a.resetQQComments()
 			a.qqLogin.observe(session, time.Now())
 			a.loadQQPlaylists()
+			a.loadQQHome()
 			a.toast = "已保存 QQ 音乐登录凭据"
 			a.redraw()
 		})
@@ -113,6 +114,9 @@ func (a *app) signOutQQ() {
 	a.qqLogin.checkedAt = time.Time{}
 	a.qqPlGen++
 	a.qqPlaylists = nil
+	a.qqHomeGen++
+	a.qqDaily = nil
+	a.loadQQHome()
 	a.toast = "已退出 QQ 音乐"
 	a.redraw()
 }
@@ -133,6 +137,26 @@ func (a *app) loadQQPlaylists() {
 				return
 			}
 			a.qqPlaylists = pls
+			a.redraw()
+		})
+	}()
+}
+
+// loadQQHome refreshes QQ daily recommended songs and recommended playlists for the home page.
+func (a *app) loadQQHome() {
+	a.qqHomeGen++
+	gen := a.qqHomeGen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		daily, _ := fetchQQDailySongs(ctx)
+		rec, _ := fetchQQRecPlaylists(ctx, 20)
+		a.post(func() {
+			if gen != a.qqHomeGen {
+				return
+			}
+			a.qqDaily = daily
+			a.qqRecPlaylists = rec
 			a.redraw()
 		})
 	}()

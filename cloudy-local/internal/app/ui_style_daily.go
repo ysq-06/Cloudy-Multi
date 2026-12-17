@@ -98,10 +98,11 @@ func (a *app) styleCardShown() bool {
 // of them.
 func (a *app) recommendedGrid(c *ui.Context) {
 	cols := a.columns(c, 168)
-	// 私人雷达 shows in the radars' section, under this one.
-	recs := slices.DeleteFunc(slices.Clone(a.recPlaylists), func(pl netease.Playlist) bool { return isRadar(pl.ID) })
-	// Two rows of them, and all NetEase picked unfolded: 20 a day, the
-	// radars among them.
+	recs := a.dailyRecommendedPlaylists()
+	if len(recs) == 0 {
+		return
+	}
+	// Two rows of them, and all picked unfolded.
 	open := a.recOpen
 	ui.Row(c.Key("daily-head")).AlignItems(ui.Center).Gap(10).Margin(34, 0, 14, 0).Children(func() {
 		ui.Text(c, "今日为你推荐").FontSize(19).FontWeight(700).LetterSpacing(-0.3)
