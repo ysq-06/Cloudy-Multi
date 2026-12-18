@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/netproxy"
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/store"
 )
@@ -467,6 +468,17 @@ type settings struct {
 	PowerSaver  bool          `json:"powerSaver,omitempty"`
 	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
 
+	// Cloudy Multi custom extensions
+	ProxyMode           string                    `json:"proxyMode,omitempty"`
+	ProxyURL            string                    `json:"proxyURL,omitempty"`
+	LyricFurigana       bool                      `json:"lyricFurigana,omitempty"`
+	FuriganaMirrorURL   string                    `json:"furiganaMirrorURL,omitempty"`
+	VIPBadgeMode        string                    `json:"vipBadgeMode,omitempty"`
+	QQCookie            string                    `json:"qqCookie,omitempty"`
+	DisabledV12Plugins  []string                  `json:"disabledV12Plugins,omitempty"`
+	V12PluginConfigs    map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
+	V12PluginRegistries []string                  `json:"v12PluginRegistries,omitempty"`
+
 	path    string // where they were loaded from, and are saved to
 	pathErr error  // startup could not locate the profile, unlike deliberately unsaved defaults
 	// loaded is whether they came from a file: the app ran here before.
@@ -720,7 +732,12 @@ func loadSettingsFrom(path string) settings {
 		}
 	}
 	s.path = path
+	_ = s.applyProxy()
 	return s
+}
+
+func (s settings) applyProxy() error {
+	return netproxy.Apply(s.ProxyMode, s.ProxyURL)
 }
 
 // save keeps the settings where they were loaded from; defaults that were

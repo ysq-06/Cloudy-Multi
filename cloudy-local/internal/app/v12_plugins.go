@@ -1,0 +1,218 @@
+package app
+
+import (
+	"log"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
+
+	v12plugin "netease-music-mygo/internal/plugin"
+	bundledplugins "netease-music-mygo/plugins"
+)
+
+const officialMultisourcePluginID = "cloudy.official.multisource"
+
+type v12PluginView struct {
+	qqCookieDraft string
+	proxyURLDraft string
+	proxyErr      string
+	showQQCookie  bool
+}
+
+func (a *app) v12PluginsDir() string {
+	if a.settings.path != "" {
+		return filepath.Join(filepath.Dir(a.settings.path), "v12-plugins")
+	}
+	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
+		return filepath.Join(dir, "v12-plugins")
+	}
+	return filepath.Join(os.TempDir(), "cloudy-v12-plugins")
+}
+
+func (a *app) v12PluginDataDir() string {
+	if a.settings.path != "" {
+		return filepath.Join(filepath.Dir(a.settings.path), "v12-plugin-data")
+	}
+	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
+		return filepath.Join(dir, "v12-plugin-data")
+	}
+	return filepath.Join(os.TempDir(), "cloudy-v12-plugin-data")
+}
+
+func cloneV12Configs(src map[string]map[string]any) map[string]map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]any, len(src))
+	for k, v := range src {
+		out[k] = maps.Clone(v)
+	}
+	return out
+}
+
+func (a *app) ensureV12Manager() *v12plugin.Manager {
+	if a.v12Plugins != nil {
+		return a.v12Plugins
+	}
+	// Keep the bundled multisource plugin disabled by default on first run.
+	if a.settings.DisabledV12Plugins == nil {
+		a.settings.DisabledV12Plugins = []string{officialMultisourcePluginID}
+	}
+	m := v12plugin.NewManager(v12plugin.ManagerConfig{
+		HostVersion: v12plugin.CurrentHostVersion,
+		PluginsDir:  a.v12PluginsDir(),
+		DataDir:     a.v12PluginDataDir(),
+		RefSources:  sources,
+		BundledIDs:  []string{officialMultisourcePluginID},
+		DisabledIDs: slices.Clone(a.settings.DisabledV12Plugins),
+		Configs:     cloneV12Configs(a.settings.V12PluginConfigs),
+		OnSourcesChanged: func() {
+			if a.win != nil {
+				a.post(a.redraw)
+			}
+		},
+	})
+	a.v12Plugins = m
+	return m
+}
+
+func (a *app) initV12PluginsSync() error {
+	m := a.ensureV12Manager()
+	if err := bundledplugins.EnsureOfficialPlugins(m.PluginsDir()); err != nil {
+		log.Printf("[v12-plugin] extract bundled official plugins: %v", err)
+	}
+	return m.ScanAndLoad()
+}
+
+func (a *app) initV12Plugins() {
+	m := a.ensureV12Manager()
+	go func() {
+		if err := bundledplugins.EnsureOfficialPlugins(m.PluginsDir()); err != nil {
+			log.Printf("[v12-plugin] extract bundled official plugins: %v", err)
+		}
+		if err := m.ScanAndLoad(); err != nil {
+			log.Printf("[v12-plugin] scan plugins: %v", err)
+		}
+		a.post(a.redraw)
+	}()
+}
+
+func (a *app) stopV12Plugins() {
+	if a.v12Plugins != nil {
+		a.v12Plugins.UnloadAll()
+	}
+}
+
+func (a *app) isV12PluginDisabled(id string) bool {
+	return slices.Contains(a.settings.DisabledV12Plugins, id)
+}
+
+func (a *app) setV12PluginDisabledSetting(id string, disabled bool) {
+	if disabled {
+		if !slices.Contains(a.settings.DisabledV12Plugins, id) {
+			a.settings.DisabledV12Plugins = append(a.settings.DisabledV12Plugins, id)
+		}
+		return
+	}
+	idx := slices.Index(a.settings.DisabledV12Plugins, id)
+	if idx >= 0 {
+		a.settings.DisabledV12Plugins = slices.Delete(a.settings.DisabledV12Plugins, idx, idx+1)
+	}
+	if a.settings.DisabledV12Plugins == nil {
+		a.settings.DisabledV12Plugins = []string{}
+	}
+}
+
+func (a *app) toggleV12Plugin(id string, enable bool) {
+	a.setV12PluginDisabledSetting(id, !enable)
+	a.changed()
+	if a.v12Plugins == nil {
+		a.redraw()
+		return
+	}
+	var err error
+	if enable {
+		err = a.v12Plugins.Enable(id)
+	} else {
+		err = a.v12Plugins.Disable(id)
+	}
+	if err != nil {
+		a.say("v12-plugin", err.Error())
+	}
+	a.redraw()
+}
+
+func (a *app) reloadV12Plugin(id string) {
+	if a.v12Plugins == nil {
+		return
+	}
+	if err := a.v12Plugins.Reload(id); err != nil {
+		a.say("v12-plugin", "重载扩展插件失败："+err.Error())
+	}
+	a.redraw()
+}
+
+func (a *app) clearV12PluginData(id string) {
+	if a.v12Plugins == nil {
+		return
+	}
+	if err := a.v12Plugins.ClearPluginData(id); err != nil {
+		a.say("v12-plugin", "清除插件数据失败："+err.Error())
+		return
+	}
+	a.say("v12-plugin", "已清除扩展插件 "+id+" 的本地数据与凭据")
+	a.redraw()
+}
+
+func v12ProvenanceBadge(info v12plugin.PluginInfo) string {
+	switch info.Provenance.Basis {
+	case v12plugin.ProvenanceBasisBundled:
+		return "内置"
+	case v12plugin.ProvenanceBasisRegistryRecord:
+		if info.Provenance.SignatureStatus == v12plugin.SignatureVerified {
+			return "已验签"
+		}
+		return "远程"
+	default:
+		return "本地"
+	}
+}
+
+func v12StatusSummary(info v12plugin.PluginInfo) (string, bool) {
+	var state string
+	warn := false
+	switch info.Status {
+	case v12plugin.StatusEnabled:
+		state = "已启用"
+	case v12plugin.StatusLoaded:
+		state = "待激活"
+	case v12plugin.StatusDisabled:
+		state = "已停用"
+	case v12plugin.StatusIncompatible:
+		state = "不兼容"
+		warn = true
+	case v12plugin.StatusQuarantined:
+		state = "已隔离"
+		warn = true
+	case v12plugin.StatusError:
+		state = "异常"
+		warn = true
+	default:
+		state = string(info.Status)
+	}
+	desc := state + " · v" + info.Manifest.Version
+	if info.Provenance.Basis == v12plugin.ProvenanceBasisRegistryRecord && info.Provenance.SignatureStatus == v12plugin.SignatureVerified && info.Provenance.SignerID != "" {
+		desc += " · 已通过 " + info.Provenance.SignerID + " 公钥验签"
+	}
+	if info.Manifest.Description != "" {
+		desc += " · " + info.Manifest.Description
+	}
+	if strings.TrimSpace(info.LastError) != "" {
+		desc += "\n" + info.LastError
+	}
+	return desc, warn
+}

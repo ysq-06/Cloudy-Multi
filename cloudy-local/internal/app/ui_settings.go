@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/netproxy"
 )
 
 type settingsCategory int
@@ -85,6 +86,9 @@ func (a *app) openSettingsAt(category settingsCategory) {
 
 // changed applies the settings everywhere and keeps them.
 func (a *app) changed() {
+	if a.settings.ProxyMode != netproxy.ModeCustom {
+		_ = a.settings.applyProxy()
+	}
 	a.settings.save()
 	// Every window, the floating ones too, from their next frame.
 	ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
@@ -1523,6 +1527,57 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 				s.MediaCover = sizes[i]
 				a.changed()
 				a.useMediaCover(true)
+			})
+		})
+	})
+	k.group("网络代理", func() {
+		proxyLabels := []string{"跟随系统", "直连（不使用代理）", "自定义代理"}
+		proxyModes := []string{netproxy.ModeSystem, netproxy.ModeDirect, netproxy.ModeCustom}
+		curMode := netproxy.NormalizeMode(s.ProxyMode)
+		chosenProxy := proxyLabels[0]
+		for i, pm := range proxyModes {
+			if curMode == pm {
+				chosenProxy = proxyLabels[i]
+			}
+		}
+		k.row("代理模式", "统一作用于播放器、插件网络、图床与更新检查", func() {
+			k.choose("proxy-mode", "代理模式", chosenProxy, proxyLabels, func(i int) {
+				s.ProxyMode = proxyModes[i]
+				a.v12UI.proxyErr = ""
+				if s.ProxyMode != netproxy.ModeCustom {
+					_ = netproxy.Apply(s.ProxyMode, s.ProxyURL)
+				} else if a.v12UI.proxyURLDraft == "" {
+					a.v12UI.proxyURLDraft = s.ProxyURL
+				}
+				a.changed()
+			})
+		})
+		k.sub("自定义代理地址", a.v12UI.proxyErr, curMode == netproxy.ModeCustom, func() {
+			ui.Row(k.c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if a.v12UI.proxyURLDraft == "" && s.ProxyURL != "" {
+					a.v12UI.proxyURLDraft = s.ProxyURL
+				}
+				in := ui.TextInput(k.c.Key("proxy-url"), &a.v12UI.proxyURLDraft).
+					Placeholder("http://127.0.0.1:7890 或 socks5://127.0.0.1:7890").
+					Label("代理地址").FontSize(12.5).Width(220)
+				applyProxy := func() {
+					if err := netproxy.Apply(netproxy.ModeCustom, a.v12UI.proxyURLDraft); err != nil {
+						a.v12UI.proxyErr = err.Error()
+						a.redraw()
+						return
+					}
+					a.v12UI.proxyErr = ""
+					s.ProxyMode = netproxy.ModeCustom
+					s.ProxyURL = strings.TrimSpace(a.v12UI.proxyURLDraft)
+					a.changed()
+					a.say("proxy", "代理设置已生效")
+				}
+				if in.Submitted() {
+					applyProxy()
+				}
+				if k.button("proxy-apply", "应用", nil, false, false).Clicked() {
+					applyProxy()
+				}
 			})
 		})
 	})

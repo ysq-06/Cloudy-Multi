@@ -305,6 +305,9 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 		k.row("其他来源逐字歌词", "音源只有逐行歌词时，从 AMLL 歌词库或酷狗找逐字歌词", func() {
 			k.toggle("more-words", "其他来源逐字歌词", &s.MoreWords, false, func() { moreWordsOn.Store(s.MoreWords) })
 		})
+		k.row("日语歌词汉字注音（假名）", "为日语歌词中的汉字标注平假名读音", func() {
+			k.toggle("lyric-furigana", "日语歌词汉字注音（假名）", &s.LyricFurigana, false, nil)
+		})
 		k.row("隐藏制作信息", "不显示作词、作曲、编曲等行", func() {
 			k.toggle("hide-credits", "隐藏制作信息", &s.HideCredits, false, nil)
 		})

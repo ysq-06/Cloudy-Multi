@@ -76,6 +76,91 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 			}
 		}
 	}
+	a.settingsV12PluginsGroups(k)
+}
+
+func (a *app) settingsV12PluginsGroups(k *settingsKit) {
+	c := k.c
+	k.group("内置多音源 · QQ 音乐", func() {
+		uin, logged := a.qqLoggedIn()
+		qqDesc := "未登录（支持匿名搜歌，登录后可听 VIP 与个人歌单）"
+		qqBadge := ""
+		if logged {
+			qqDesc = "已登录 QQ 账号：" + uin
+			qqBadge = "已登录"
+		}
+		k.rowOf(settingRow{
+			label: "QQ 音乐",
+			desc:  qqDesc,
+			badge: qqBadge,
+		}, func() {
+			if logged {
+				if k.button("qq-signout", "退出", nil, false, true).Clicked() {
+					a.signOutQQ()
+				}
+			}
+			lbl := "设置 Cookie"
+			if a.v12UI.showQQCookie {
+				lbl = "收起"
+			}
+			if k.button("qq-cookie-toggle", lbl, nil, false, false).Clicked() {
+				a.v12UI.showQQCookie = !a.v12UI.showQQCookie
+				if a.v12UI.showQQCookie && a.v12UI.qqCookieDraft == "" {
+					a.v12UI.qqCookieDraft = a.settings.QQCookie
+				}
+				a.redraw()
+			}
+		})
+		k.sub("QQ Cookie", "粘贴网页/客户端完整 Cookie 后保存", a.v12UI.showQQCookie, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("qq-cookie-input"), &a.v12UI.qqCookieDraft).
+					Placeholder("uin=...; qm_keyst=...").
+					Label("QQ Cookie").Password().FontSize(12.5).Width(220)
+				if in.Submitted() {
+					a.setQQCookie(a.v12UI.qqCookieDraft)
+				}
+				if k.button("qq-cookie-save", "保存", nil, false, false).Clicked() {
+					a.setQQCookie(a.v12UI.qqCookieDraft)
+				}
+			})
+		})
+	})
+
+	if a.v12Plugins == nil {
+		return
+	}
+	infos := a.v12Plugins.List()
+	if len(infos) == 0 {
+		return
+	}
+	k.group("扩展插件（API v1.2 · 多音源）", func() {
+		for _, info := range infos {
+			info := info
+			id := info.Manifest.ID
+			desc, warn := v12StatusSummary(info)
+			k.rowOf(settingRow{
+				label: info.Manifest.Name,
+				desc:  desc,
+				badge: v12ProvenanceBadge(info),
+				warn:  warn,
+				keep:  true,
+			}, func() {
+				if k.button("v12-clear-"+id, "清除数据", nil, false, false).Clicked() {
+					a.clearV12PluginData(id)
+				}
+				if k.button("v12-reload-"+id, "重载", nil, false, false).Clicked() {
+					a.reloadV12Plugin(id)
+				}
+				on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
+				if settingSwitch(c.Key("v12-switch-"+id), &on).
+					Label("启用 " + info.Manifest.Name).
+					Disabled(info.Status == "incompatible").
+					Changed() {
+					a.toggleV12Plugin(id, on)
+				}
+			})
+		}
+	})
 }
 
 // pluginRow opens the settings of one installed plugin.

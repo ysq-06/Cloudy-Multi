@@ -14,8 +14,8 @@ import (
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/music"
-	"netease-music-mygo/internal/sourceplugin"
 	"netease-music-mygo/internal/sessionfile"
+	"netease-music-mygo/internal/sourceplugin"
 )
 
 type pluginSecrets struct{ plugin.Secrets }
@@ -209,6 +209,8 @@ func claimAccount(h plugin.Host, p *plugin.Plugin) error {
 }
 
 func (a *app) startPlugins() {
+	a.initQQSource()
+	a.initV12Plugins()
 	m := &a.plugins
 	root, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {

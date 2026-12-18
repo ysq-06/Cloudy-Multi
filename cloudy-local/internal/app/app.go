@@ -12,6 +12,8 @@ import (
 	"netease-music-mygo/internal/discord"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
+	v12plugin "netease-music-mygo/internal/plugin"
+	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/internal/sourceplugin"
 	"netease-music-mygo/internal/store"
 )
@@ -52,8 +54,12 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	plugins  pluginManager
-	pluginUI pluginView
+	plugins    pluginManager
+	pluginUI   pluginView
+	qqClient   *qq.Client
+	qqRef      *qq.RefSource
+	v12Plugins *v12plugin.Manager
+	v12UI      v12PluginView
 	// scrobbleStart is the song whose start NetEase was told, for its end
 	// to follow (scrobble.go); zero when none.
 	scrobbleStart music.ScrobblePlay
@@ -752,6 +758,7 @@ func Run() error {
 	// the pointer passes over it.
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		a.plugins.close()
+		a.stopV12Plugins()
 		a.closeTrayPopup()
 		if a.tray != nil {
 			a.tray.Destroy()
