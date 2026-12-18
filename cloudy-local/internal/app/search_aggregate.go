@@ -101,6 +101,60 @@ func aggSongTitle(s string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(s, " · qq"), " · netease")
 }
 
+// aggIsVersionTag reports whether a parenthetical title suffix represents a
+// genuinely distinct musical version (Live, Remix, Instrumental, etc.) rather
+// than a bilingual subtitle such as "(Sunny Day)".
+func aggIsVersionTag(tag string) bool {
+	t := strings.ToLower(strings.TrimSpace(tag))
+	if t == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"live", "remix", "acoustic", "inst", "instrumental", "karaoke",
+		"demo", "cover", "edit", "mix", "ver", "version", "dj", "feat",
+		"伴奏", "纯音乐", "现场", "翻唱", "合唱", "重制", "版", "慢放", "加速",
+		"part", "pt.", "vol",
+	} {
+		if strings.Contains(t, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// aggBaseTitle strips trailing non-version parenthetical subtitles such as
+// "(Sunny Day)" while keeping distinct version markers like "(Live)".
+func aggBaseTitle(s string) string {
+	t := aggSongTitle(s)
+	for {
+		open, closeChar := -1, byte(')')
+		if idx := strings.LastIndexByte(t, '('); idx > 0 && strings.HasSuffix(t, ")") {
+			open, closeChar = idx, ')'
+		} else if idx := strings.LastIndex(t, "（"); idx > 0 && strings.HasSuffix(t, "）") {
+			open, closeChar = idx, 0
+		}
+		if open <= 0 {
+			break
+		}
+		var inner string
+		if closeChar == ')' {
+			inner = t[open+1 : len(t)-1]
+		} else {
+			inner = strings.TrimPrefix(t[open:], "（")
+			inner = strings.TrimSuffix(inner, "）")
+		}
+		if aggIsVersionTag(inner) {
+			break
+		}
+		trimmed := strings.TrimSpace(t[:open])
+		if trimmed == "" {
+			break
+		}
+		t = trimmed
+	}
+	return t
+}
+
 func aggSongAlbum(tr music.Track) string {
 	s := strings.TrimSpace(tr.Album.Name)
 	if strings.EqualFold(s, "qq") || strings.EqualFold(s, "netease") {
@@ -135,11 +189,17 @@ func sameTrackAcrossSources(a, b music.Track) bool {
 		return true
 	}
 	titleA, titleB := aggSongTitle(a.Name), aggSongTitle(b.Name)
-	if titleA == "" || titleA != titleB {
+	if titleA == "" || titleB == "" {
 		return false
 	}
+	if titleA != titleB {
+		baseA, baseB := aggBaseTitle(a.Name), aggBaseTitle(b.Name)
+		if baseA == "" || baseA != baseB {
+			return false
+		}
+	}
 	caa, cab := aggCompactText(aggSongAlbum(a)), aggCompactText(aggSongAlbum(b))
-	ctitle := aggCompactText(titleA)
+	ctitle := aggCompactText(aggBaseTitle(a.Name))
 	if caa != cab {
 		withinTolerance := a.Duration > 0 && b.Duration > 0 &&
 			a.Duration-b.Duration <= 3000 && b.Duration-a.Duration <= 3000

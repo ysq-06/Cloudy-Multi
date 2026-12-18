@@ -244,6 +244,20 @@ func originalFirst(songs []music.Track) (_ []music.Track, original music.Ref) {
 		found, err := lib.Details(ctx, []string{original.ID})
 		if err == nil && len(found) > 0 && found[0].ID == original.ID {
 			music.FromSource(original.Source, found)
+			orig := found[0]
+			for j := range songs {
+				if sameTrackAcrossSources(songs[j], orig) {
+					picked := songs[j]
+					if preferAggTrack(picked, orig) {
+						picked = orig
+					}
+					reordered := make([]music.Track, 0, len(songs))
+					reordered = append(reordered, picked)
+					reordered = append(reordered, songs[:j]...)
+					reordered = append(reordered, songs[j+1:]...)
+					return reordered, picked.Ref()
+				}
+			}
 			return append(found[:1], songs...), original
 		}
 	}

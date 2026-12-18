@@ -531,7 +531,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 				a.nowPlayingBars(c)
 				return
 			}
-			a.indexOrPlay(c, row, at+1, hovered && !tr.Unavailable, p.text, p.faint)
+			a.indexOrPlay(c, row, at+1, hovered && !a.trackUnavailable(tr), p.text, p.faint)
 		})
 		if covers {
 			grown := float32(1)
@@ -679,8 +679,8 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 			shift += 10 * (1 - shown)
 		}
 		row.Translate(0, shift)
-		unavailable := tr.TakenDown || (tr.Unavailable && !a.settings.CrossSourceFallback)
-		if tr.Unavailable && (tr.TakenDown || a.settings.DimVIPTracks || !a.settings.CrossSourceFallback) {
+		unavailable := a.trackUnavailable(tr)
+		if a.trackDimmed(tr) {
 			shown *= 0.42
 		}
 		if own != nil {
@@ -819,4 +819,16 @@ func (a *app) nowPlayingBars(c *ui.Context) {
 			p.AnimationFrame()
 		}
 	})
+}
+
+// trackDimmed reports whether tr should be rendered dimmed based on the user's
+// DimVIPTracks toggle.
+func (a *app) trackDimmed(tr *music.Track) bool {
+	return a.settings.DimVIPTracks && (tr.Unavailable || tr.TakenDown)
+}
+
+// trackUnavailable reports whether tr cannot be played directly (even after
+// accounting for cross-source fallback).
+func (a *app) trackUnavailable(tr *music.Track) bool {
+	return (tr.Unavailable || tr.TakenDown) && !a.settings.CrossSourceFallback
 }

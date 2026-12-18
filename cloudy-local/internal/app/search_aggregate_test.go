@@ -379,3 +379,111 @@ func TestAggregateSearchV11CommentSwapArtistFilterAndQQFallback(t *testing.T) {
 		t.Fatalf("unexpected merged artists: %+v", artRes.Artists)
 	}
 }
+
+type mockDetailsHandler struct {
+	music.Library
+	details map[string]music.Track
+}
+
+func (m *mockDetailsHandler) Details(_ context.Context, ids []string) ([]music.Track, error) {
+	var out []music.Track
+	for _, id := range ids {
+		if tr, ok := m.details[id]; ok {
+			out = append(out, tr)
+		}
+	}
+	return out, nil
+}
+
+type mockDetailsLib struct {
+	testmusic.Source
+	details map[string]music.Track
+}
+
+func (m *mockDetailsLib) Ext() *music.Ext {
+	return &music.Ext{Library: &mockDetailsHandler{details: m.details}}
+}
+
+func TestSearchDedupSubtitleOriginalFirstAndDimVIPTracks(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+
+	// 1. Subtitle "(Sunny Day)" deduplicates with "晴天", while "(Live)" does not.
+	studioSunny := music.Track{
+		Source:      music.NetEase,
+		ID:          "186016",
+		Name:        "晴天 (Sunny Day)",
+		Artists:     []music.Artist{{Name: "周杰伦"}},
+		Album:       music.Album{Name: "叶惠美"},
+		Duration:    269000,
+		Unavailable: true,
+	}
+	qqStudio := music.Track{
+		Source:      "qq",
+		ID:          "0039MnYb0qxYhV",
+		Name:        "晴天",
+		Artists:     []music.Artist{{Name: "周杰伦"}},
+		Album:       music.Album{Name: "叶惠美"},
+		Duration:    269000,
+		Unavailable: false,
+	}
+	liveSunny := music.Track{
+		Source:   music.NetEase,
+		ID:       "999001",
+		Name:     "晴天 (Live)",
+		Artists:  []music.Artist{{Name: "周杰伦"}},
+		Album:    music.Album{Name: "演唱会"},
+		Duration: 310000,
+	}
+	if !sameTrackAcrossSources(studioSunny, qqStudio) {
+		t.Fatal("expected bilingual subtitle track 晴天 (Sunny Day) to match 晴天")
+	}
+	if sameTrackAcrossSources(liveSunny, qqStudio) {
+		t.Fatal("expected 晴天 (Live) NOT to merge with studio 晴天")
+	}
+
+	// 2. originalFirst deduplicates fetched CoverOf track against existing playable QQ track.
+	sources.Set(&mockDetailsLib{
+		Source: testmusic.Source{ID: music.NetEase},
+		details: map[string]music.Track{
+			"186016": studioSunny,
+		},
+	})
+	cover1 := music.Track{
+		Source:  music.NetEase,
+		ID:      "c1",
+		Name:    "晴天 (翻唱)",
+		CoverOf: &music.Ref{Source: music.NetEase, ID: "186016"},
+	}
+	cover2 := music.Track{
+		Source:  music.NetEase,
+		ID:      "c2",
+		Name:    "晴天 (吉他)",
+		CoverOf: &music.Ref{Source: music.NetEase, ID: "186016"},
+	}
+	songs, origRef := originalFirst([]music.Track{cover1, qqStudio, cover2})
+	if len(songs) != 3 {
+		t.Fatalf("expected originalFirst to dedup 186016 against qqStudio (len 3), got len=%d: %+v", len(songs), songs)
+	}
+	if songs[0].Ref() != qqStudio.Ref() || origRef != qqStudio.Ref() {
+		t.Fatalf("expected playable qqStudio promoted as original first, got first=%+v origRef=%+v", songs[0], origRef)
+	}
+
+	// 3. DimVIPTracks=false never dims unavailable/takenDown tracks; DimVIPTracks=true does.
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.DimVIPTracks = false
+	a.settings.CrossSourceFallback = true
+	vipDown := &music.Track{Source: music.NetEase, ID: "186016", Unavailable: true, TakenDown: true}
+	if a.trackDimmed(vipDown) {
+		t.Fatal("expected trackDimmed=false when DimVIPTracks is disabled")
+	}
+	if a.trackUnavailable(vipDown) {
+		t.Fatal("expected trackUnavailable=false when CrossSourceFallback is enabled")
+	}
+	a.settings.DimVIPTracks = true
+	if !a.trackDimmed(vipDown) {
+		t.Fatal("expected trackDimmed=true when DimVIPTracks is enabled")
+	}
+}
