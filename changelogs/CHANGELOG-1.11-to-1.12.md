@@ -48,3 +48,18 @@
 - **本地跨源聚合歌单与链接导入（Phase R4）**：
   - 补全 `agg` 源本地跨源聚合歌单（兼容迁移 v1.11 `aggregated-playlists.json`）、内置默认封面与首曲/批量首曲自动封面（[agg_playlists.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/agg_playlists.go)、[artwork.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/artwork.go)）。
   - 补全网易云歌单、QQ 音乐歌单与 B 站视频 BV 链接解析与筛选导入弹窗（[playlist_link_import.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/playlist_link_import.go)）。
+
+## 五、Phase R5–R6 全量 v1.11 对齐回归与交互完善
+
+- **页面入口与核心交互修复（Phase R5）**：
+  - 放行本地聚合歌单 `agg` 路由校验，修复打开聚合歌单提示「此内容来自 agg，它的插件还没有安装」的问题（[source_ui.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/source_ui.go)）。
+  - 恢复非播放页顶部右上角 `全屏 (F11) / 退出全屏 (Esc)` 切换按钮（[ui_main.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_main.go)）。
+- **独立「音源管理」设置页与插件内嵌扫码（Phase R5）**：
+  - 在「插件」下方新增独立「音源管理」分类，集中展示 **音源总览**、**QQ 音乐（双扫码 + 浏览器备用 + Cookie + QQ 音质）**、**洛雪自定义音源**与**音源优先级排序**（[ui_sources.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_sources.go)）。
+  - 完整恢复洛雪音源管理：支持旧版配置迁移、本地 `.js` / `.json` 导入、在线 URL 导入、手动添加、单条/全部连通性测速与平台识别、以及单条开关/删除/导出，并始终清晰显示音源名称与启用状态。
+  - 在「插件」页官方多音源扩展的酷狗 / 波点 / 哔哩哔哩子行开关旁直接内嵌 `扫码登录 / 退出` 按钮，并接入原生 `pluginQRDialog` 二维码弹窗（[ui_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_plugins.go)）。
+- **多源音质选播、VIP 置灰、插件市场、搜索联想与 QQ 评论（Phase R5–R6）**：
+  - 恢复播放设定 `VIP / 不可播曲目置灰`（`DimVIPTracks`）开关（[ui_settings.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_settings.go)、[ui_pages.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_pages.go)）。
+  - 恢复音质菜单跨源并发探寻（各音质档位显示 `N个源` 与按源选播子菜单）及单曲右键 `换源播放`（[multi_media.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_media.go)、[ui_songmenu.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_songmenu.go)）。
+  - 恢复「插件」页「插件市场与远程订阅」（Registry JSON 订阅、拉取与校验安装）（[v12_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/v12_plugins.go)）。
+  - 恢复 `qq.RefSource` 原生歌曲评论 (`Threads`) 与搜索联想 (`Suggest`)，以及并发多源搜索框联想聚合（[ref_source.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/source/qq/ref_source.go)、[ui_suggest.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_suggest.go)）。
