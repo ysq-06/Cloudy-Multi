@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func TestSongMenuCopies(t *testing.T) {
@@ -18,8 +18,8 @@ func TestSongMenuCopies(t *testing.T) {
 
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 1859245776, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}, {Name: "小明"}}, Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	tr := fixtureTrack(1859245776, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}, {Name: "小明"}}, Duration: 200000})
+	a.pl.Cue([]music.Track{tr})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -53,10 +53,10 @@ func TestSongMenuCopies(t *testing.T) {
 func TestSongMenuPlaylists(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	a.mine = []netease.Playlist{{ID: 7, Name: "钢琴曲"}}
-	tr := netease.Track{ID: 1, Name: "宝船", Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	a.profile = &music.Account{ID: "1"}
+	a.mine = []music.Playlist{fixtureList(music.Playlist{ID: "7", Name: "钢琴曲"})}
+	tr := fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000})
+	a.pl.Cue([]music.Track{tr})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -95,11 +95,11 @@ func TestSongMenuOnRightClick(t *testing.T) {
 
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.playlists[42] = &netease.Playlist{ID: 42, Name: "飙升榜", Tracks: []netease.Track{
-		{ID: 1, Name: "一张相片", Artists: []netease.Artist{{Name: "林宥嘉"}}, Duration: 200000},
-		{ID: 2, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000},
-	}}
-	a.route = route{page: pagePlaylist, id: 42}
+	a.playlists[neteaseRef(42)] = new(fixtureList(music.Playlist{ID: "42", Name: "飙升榜", Tracks: []music.Track{
+		fixtureTrack(1, music.Track{Name: "一张相片", Artists: []music.Artist{{Name: "林宥嘉"}}, Duration: 200000}),
+		fixtureTrack(2, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}}, Duration: 200000}),
+	}}))
+	a.route = route{page: pagePlaylist, ref: neteaseRef(42)}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 
@@ -128,7 +128,7 @@ func TestSongMenuOnRightClick(t *testing.T) {
 func TestPlayerBarDetailsMenu(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}}, Duration: 200000})})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("歌曲详情"); err != nil {
@@ -147,7 +147,7 @@ func TestPlayerBarDetailsMenu(t *testing.T) {
 func TestPlayerBarDetailsMenuTakesTheTheme(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}}, Duration: 200000})})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if a.pal.dark {
@@ -175,7 +175,7 @@ func TestPlayerBarDetailsMenuTakesTheTheme(t *testing.T) {
 func TestMenuFollowsWindowResize(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}}, Duration: 200000})})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("歌曲详情"); err != nil {

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"fmt"
 	"image/png"
 	"os"
@@ -11,7 +10,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 func privateCardApp(t *testing.T) *app {
@@ -28,8 +29,7 @@ func TestPrivateMediaCardBounds(t *testing.T) {
 		for _, width := range []int{700, 1180} {
 			a := privateCardApp(t)
 			name := strings.Repeat("合成标题", 8)
-			raw, _ := json.Marshal(map[string]any{"album": map[string]any{"name": name, "artists": []any{map[string]any{"name": "合成艺术家"}}}})
-			a.dm.chats[90002].messages = []netease.PrivateMessage{{ID: 1, From: netease.MessageUser{UserID: 90001}, Raw: string(raw)}}
+			a.dm.chats["90002"].messages = []music.PrivateMessage{{ID: "1", To: music.User{System: true}, Key: "1", From: music.User{ID: "90001"}, Media: &music.MessageMedia{Kind: "album", Title: name, Subtitle: "合成艺术家"}}}
 			tt := ui.NewTester(a.view, width, 620)
 			tt.SetDark(dark)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -56,20 +56,20 @@ func TestPrivateMediaResolvedCover(t *testing.T) {
 	now := time.Unix(200, 0)
 	a.art.now = func() time.Time { return now }
 	art := &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Unix(100, 0), size: 1}
-	a.art.add(netease.Sized(cover, 120), art)
+	a.art.add(picture.Sized(cover, 120), art)
 	a.dm.media = &privateMediaCache{items: map[privateMediaKey]*privateMediaEntry{}}
-	chat := a.dm.chats[90002]
+	chat := a.dm.chats["90002"]
 	for i, kind := range []string{"song", "album", "playlist"} {
 		id := int64(71 + i)
-		a.dm.media.items[privateMediaKey{kind, id}] = &privateMediaEntry{media: netease.PrivateMessageMedia{
-			Kind: kind, ID: id, Title: "合成详情标题", Subtitle: "合成艺术家 / 作者", CoverURL: cover,
+		a.dm.media.items[privateMediaKey{kind, sid(id)}] = &privateMediaEntry{media: music.MessageMedia{
+			Kind: kind, ID: sid(id), Title: "合成详情标题", Subtitle: "合成艺术家 / 作者", CoverURL: cover,
 		}}
 		from := chat.user
 		if kind == "album" {
-			from.UserID = 90001
+			from.ID = "90001"
 		}
-		chat.messages = append(chat.messages, netease.PrivateMessage{ID: id, From: from,
-			Raw: fmt.Sprintf(`{"%s":{"id":%d},"msg":"保留分享附言"}`, kind, id)})
+		chat.messages = append(chat.messages, music.PrivateMessage{ID: sid(id), To: music.User{System: true}, Key: sid(id), From: from,
+			Text: "保留分享附言", Media: &music.MessageMedia{Kind: kind, ID: sid(id)}})
 	}
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.SetDark(true)
@@ -103,12 +103,12 @@ func TestPrivateMediaFrames(t *testing.T) {
 		for _, width := range []int{880, 1180} {
 			a := privateCardApp(t)
 			cover := "https://p1.music.126.net/synthetic-card.png"
-			a.art.add(netease.Sized(cover, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
-			chat := a.dm.chats[90002]
-			chat.messages = []netease.PrivateMessage{
-				{ID: 1, From: chat.user, Raw: `{"song":{"name":"合成歌曲","artists":[{"name":"合成歌手"}],"album":{"picUrl":"` + cover + `"}},"msg":"这是一张离线渲染的歌曲卡片 🎵"}`},
-				{ID: 2, From: netease.MessageUser{UserID: 90001}, Raw: `{"album":{"name":"合成专辑","artists":[{"name":"合成艺术家"}]}}`},
-				{ID: 3, From: chat.user, Raw: `{"playlist":{"name":"合成歌单","creator":{"nickname":"合成作者"}}}`},
+			a.art.add(picture.Sized(cover, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
+			chat := a.dm.chats["90002"]
+			chat.messages = []music.PrivateMessage{
+				{ID: "1", To: music.User{System: true}, Key: "1", From: chat.user, Text: "这是一张离线渲染的歌曲卡片 🎵", Media: &music.MessageMedia{Kind: "song", Title: "合成歌曲", Subtitle: "合成歌手", CoverURL: cover}},
+				{ID: "2", To: music.User{System: true}, Key: "2", From: music.User{ID: "90001"}, Media: &music.MessageMedia{Kind: "album", Title: "合成专辑", Subtitle: "合成艺术家"}},
+				{ID: "3", To: music.User{System: true}, Key: "3", From: chat.user, Media: &music.MessageMedia{Kind: "playlist", Title: "合成歌单", Subtitle: "合成作者"}},
 			}
 			tt := ui.NewTester(a.view, width, 780)
 			tt.SetDark(dark)

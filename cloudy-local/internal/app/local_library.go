@@ -11,7 +11,7 @@ import (
 
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/local"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // localLibrary is the listener's own music, in the folders they chose
@@ -19,7 +19,7 @@ import (
 // again as the folders change.
 type localLibrary struct {
 	items  []download.Item
-	tracks []netease.Track // items as the player queues them
+	tracks []music.Track // items as the player queues them
 	loaded bool
 	err    string
 	// The folders being read: scanning is the scan's number while it runs,
@@ -78,13 +78,7 @@ func (a *app) setLibrary(items []download.Item) {
 	sortDownloads(items)
 	a.applyOwnCovers(items)
 	a.lib.items = items
-	tracks := make([]netease.Track, 0, len(items))
-	for _, it := range items {
-		tr := it.Track
-		tr.LocalPath, tr.Privilege, tr.Fee, tr.ProgramID, tr.Reason = it.Path, nil, 0, 0, ""
-		tracks = append(tracks, tr)
-	}
-	a.lib.tracks = tracks
+	a.lib.tracks = fileTracks(items)
 	a.noteLocalFiles()
 }
 

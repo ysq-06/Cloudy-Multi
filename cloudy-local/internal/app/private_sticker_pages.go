@@ -1,6 +1,6 @@
 package app
 
-import "netease-music-mygo/internal/netease"
+import "netease-music-mygo/internal/music"
 
 // Three API pages cover all full rows at the smallest tile size without
 // traversing the pack.
@@ -45,7 +45,7 @@ func (a *app) loadPrivateStickerGroups() {
 	}()
 }
 
-func (a *app) privateStickerGroupsAnswered(account, epoch int, groups []netease.PrivateStickerGroup, err error) {
+func (a *app) privateStickerGroupsAnswered(account, epoch int, groups []music.StickerGroup, err error) {
 	if !a.privateRequestCurrent(account, epoch) {
 		return
 	}
@@ -75,7 +75,7 @@ func (a *app) preloadNextPrivateStickerPage() {
 	visibleGroup := p.stickerWarmGroup()
 	var nextGroup, nextCursor string
 	for _, group := range p.groups {
-		id := group.ID.String()
+		id := group.ID
 		request := p.pageRequests[id]
 		if request.failed {
 			continue
@@ -107,13 +107,13 @@ func (p *privateStickerPicker) stickerWarmGroup() string {
 // listener who has saved none.
 func (p *privateStickerPicker) firstGroup() string {
 	for _, group := range p.groups {
-		id := group.ID.String()
+		id := group.ID
 		if page, ok := p.pages[id]; !ok || len(page.Items) > 0 || page.Cursor != "" {
 			return id
 		}
 	}
 	if len(p.groups) != 0 {
-		return p.groups[0].ID.String()
+		return p.groups[0].ID
 	}
 	return ""
 }
@@ -165,7 +165,7 @@ func (a *app) requestPrivateStickerPage(group, cursor string) {
 	}()
 }
 
-func (a *app) privateStickerPageAnswered(account, epoch int, group, cursor string, page netease.PrivateStickerPage, err error) {
+func (a *app) privateStickerPageAnswered(account, epoch int, group, cursor string, page music.StickerPage, err error) {
 	if !a.privateRequestCurrent(account, epoch) {
 		return
 	}
@@ -196,7 +196,7 @@ func (a *app) privateStickerPageAnswered(account, epoch int, group, cursor strin
 	p.loading = false
 	if err != nil {
 		if cursor == "" {
-			p.page, p.pageGroup = netease.PrivateStickerPage{}, ""
+			p.page, p.pageGroup = music.StickerPage{}, ""
 		}
 		p.err = err.Error()
 		return
@@ -207,9 +207,9 @@ func (a *app) privateStickerPageAnswered(account, epoch int, group, cursor strin
 	}
 }
 
-func (p *privateStickerPicker) cachePage(group string, page netease.PrivateStickerPage) {
+func (p *privateStickerPicker) cachePage(group string, page music.StickerPage) {
 	if p.pages == nil {
-		p.pages = make(map[string]netease.PrivateStickerPage)
+		p.pages = make(map[string]music.StickerPage)
 	}
 	p.pages[group] = page
 }

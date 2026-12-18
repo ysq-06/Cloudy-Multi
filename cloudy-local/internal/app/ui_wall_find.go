@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The wall is searched from a field beside Now Playing's tabs, which grows
@@ -30,7 +30,7 @@ type wallFind struct {
 	found []int
 	hit   map[int]bool
 	asked string
-	first *netease.Track
+	first *music.Track
 	n     int
 }
 
@@ -44,9 +44,9 @@ func (f *wallFind) finding() bool { return f.open && strings.TrimSpace(f.query) 
 
 // search works out which songs of queue match. A song the wall is at stays
 // so as the query changes, while it matches.
-func (f *wallFind) search(queue []netease.Track) {
+func (f *wallFind) search(queue []music.Track) {
 	q := strings.ToLower(strings.TrimSpace(f.query))
-	var first *netease.Track
+	var first *music.Track
 	if len(queue) > 0 {
 		first = &queue[0]
 	}
@@ -111,18 +111,18 @@ func (a *app) playWallFound() {
 	if i < 0 || i >= len(queue) {
 		return
 	}
-	id := queue[i].ID
-	play := func() {
-		if q := a.pl.Queue(); i < len(q) && q[i].ID == id {
+	id := queue[i].Key()
+	play := func(music.Track) {
+		if q := a.pl.Queue(); i < len(q) && q[i].Key() == id {
 			a.closeWallFind()
 			a.pl.Jump(i)
 		}
 	}
-	if !queue[i].Playable() {
+	if queue[i].Unavailable {
 		a.playGrey(queue, i, play)
 		return
 	}
-	play()
+	play(queue[i])
 }
 
 // wallFindField is the search of the wall, beside the tabs: an icon, out of
@@ -205,9 +205,9 @@ func (a *app) wallFindField(c *ui.Context) {
 // wallGlow is the light behind the cover of tr, in its own color: there
 // while the cover matches the search, brighter for the one the wall is at.
 // It only fades, in frames that only paint.
-func (a *app) wallGlow(c *ui.Context, tr *netease.Track, match, at bool) {
+func (a *app) wallGlow(c *ui.Context, tr *music.Track, match, at bool) {
 	tint := white
-	if art := a.art.peek(netease.Sized(tr.Album.PicURL, 240)); art != nil && !art.failed {
+	if art := a.art.peek(sizedImage(tr.Album.ImageURL, 240)); art != nil && !art.failed {
 		tint = art.tint.Mix(white, 0.45)
 	}
 	glow := func(key string, blur, spread, alpha float32, on bool) {

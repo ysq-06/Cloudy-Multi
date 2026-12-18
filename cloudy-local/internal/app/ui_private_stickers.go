@@ -4,7 +4,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 var iconPrivateSmile = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M8 14a4 4 0 0 0 8 0M9 10h.01M15 10h.01"/>`)
@@ -18,11 +19,11 @@ type privateStickerPicker struct {
 	open, loading               bool
 	groupsLoading, groupsLoaded bool
 	groupsErr                   string
-	groups                      []netease.PrivateStickerGroup
-	pages                       map[string]netease.PrivateStickerPage
+	groups                      []music.StickerGroup
+	pages                       map[string]music.StickerPage
 	pageRequests                map[string]privateStickerPageRequest
 	group, err                  string
-	page                        netease.PrivateStickerPage
+	page                        music.StickerPage
 	pageGroup                   string // The group on screen can lag behind the requested group.
 	scroll                      ui.ScrollState
 	emoji, smallEmoji, classic  bool
@@ -33,7 +34,7 @@ func privateFavoriteStickerGroup(id string) bool {
 	return id == "1" || id == "-2"
 }
 
-func privateStickerGroupName(group netease.PrivateStickerGroup) string {
+func privateStickerGroupName(group music.StickerGroup) string {
 	if group.Name == "" {
 		return "表情"
 	}
@@ -51,7 +52,7 @@ func (p *privateStickerPicker) title() string {
 		return "Emoji"
 	}
 	for _, group := range p.groups {
-		if group.ID.String() == p.group {
+		if group.ID == p.group {
 			return privateStickerGroupName(group)
 		}
 	}
@@ -60,7 +61,7 @@ func (p *privateStickerPicker) title() string {
 
 func (a *app) privateStickerButton(c *ui.Context, chat *privateChat, ink paneInk) {
 	p := &a.dm.stickers
-	button := iconButton(c.Key("dm-stickers"), iconPrivateSmile, 18, ink.muted, "网易云表情").Size(32, 32).Disabled(chat.sending)
+	button := iconButton(c.Key("dm-stickers"), iconPrivateSmile, 18, ink.muted, "音源表情").Size(32, 32).Disabled(chat.sending)
 	button.OnClick(func() {
 		p.open = !p.open
 		if !p.open || p.loading {
@@ -80,7 +81,7 @@ func (a *app) privateStickerButton(c *ui.Context, chat *privateChat, ink paneInk
 	content := func(panel ui.Element) {
 		panel.AttachTo(button, ui.AnchorTopStart, ui.AnchorBottomStart).Size(privateStickerPanelWidth, 310).TextColor(ink.text)
 		if p.open {
-			panel.Label("选择网易云表情")
+			panel.Label("选择音源表情")
 		}
 		a.growInside(c, panel, key, k, p.open, from, 14, 20, privateStickerPanelWidth, 310, func(body ui.Element) {
 			body.Padding(privateStickerPanelPadding).Gap(8)
@@ -148,12 +149,12 @@ func (a *app) privateStickerButton(c *ui.Context, chat *privateChat, ink paneInk
 	}
 }
 
-func (a *app) privateStickerTile(c *ui.Context, chat *privateChat, sticker netease.PrivateSticker, passive bool, ink paneInk) {
+func (a *app) privateStickerTile(c *ui.Context, chat *privateChat, sticker music.Sticker, passive bool, ink paneInk) {
 	size, imageSize := float32(52), float32(42)
 	if sticker.Width > 0 && sticker.Height > 0 && max(sticker.Width, sticker.Height) <= 64 {
 		size, imageSize = 40, 30
 	}
-	key := c.Key(sticker.ID.String())
+	key := c.Key(sticker.ID)
 	var cell ui.Element
 	if passive {
 		// Keep the artwork at full opacity without a send action.
@@ -207,8 +208,8 @@ func (a *app) privateStickerTabs(c *ui.Context, ink paneInk) {
 				Center().PassThrough().Children(content)
 		})
 	}
-	remoteTab := func(group netease.PrivateStickerGroup, favorites bool) {
-		id, name := group.ID.String(), privateStickerGroupName(group)
+	remoteTab := func(group music.StickerGroup, favorites bool) {
+		id, name := group.ID, privateStickerGroupName(group)
 		var bmp *ui.Bitmap
 		hint := name
 		if !favorites {
@@ -244,18 +245,22 @@ func (a *app) privateStickerTabs(c *ui.Context, ink paneInk) {
 			emoji.OnClick(func() { p.emoji, p.smallEmoji, p.classic = true, false, false })
 		}
 		for _, group := range p.groups {
-			if privateFavoriteStickerGroup(group.ID.String()) {
+			if privateFavoriteStickerGroup(group.ID) {
 				remoteTab(group, true)
 			}
 		}
 		small := tabButton("local-small-emoji", privateSmallEmojiTitle, privateSmallEmojiTitle)
 		tabContent(small, p.smallEmoji, func() {
-			marker := privateSmallEmojiMarkers[0]
+			if len(a.dm.emoji.small) == 0 {
+				ui.Text(c, "多").FontSize(16).FontWeight(600)
+				return
+			}
+			marker := a.dm.emoji.small[0]
 			var bmp *ui.Bitmap
 			if p.open {
 				bmp = a.privateSmallEmojiBitmap(marker)
 			} else {
-				bmp = bitmap(a.art.peek(privateSmallEmojiURLs[marker]))
+				bmp = bitmap(a.art.peek(a.dm.emoji.urls[marker]))
 			}
 			if bmp != nil {
 				ui.Image(c, bmp).Size(26, 26).Fit(ui.Contain)
@@ -268,9 +273,13 @@ func (a *app) privateStickerTabs(c *ui.Context, ink paneInk) {
 		}
 		classic := tabButton("local-classic-emoji", privateClassicEmojiTitle, privateClassicEmojiTitle)
 		tabContent(classic, p.classic, func() {
-			marker := privateClassicEmojiMarkers[0]
+			if len(a.dm.emoji.classic) == 0 {
+				ui.Text(c, "经典").FontSize(11).FontWeight(600)
+				return
+			}
+			marker := a.dm.emoji.classic[0]
 			// Only a picture already loaded: the tab alone never asks for one.
-			bmp := bitmap(a.art.peek(privateSmallEmojiURLs[marker]))
+			bmp := bitmap(a.art.peek(a.dm.emoji.urls[marker]))
 			if bmp != nil {
 				ui.Image(c, bmp).Size(21, 21).Fit(ui.Contain)
 			} else {
@@ -281,7 +290,7 @@ func (a *app) privateStickerTabs(c *ui.Context, ink paneInk) {
 			classic.OnClick(func() { p.emoji, p.smallEmoji, p.classic = false, false, true })
 		}
 		for _, group := range p.groups {
-			if !privateFavoriteStickerGroup(group.ID.String()) {
+			if !privateFavoriteStickerGroup(group.ID) {
 				remoteTab(group, false)
 			}
 		}
@@ -311,7 +320,7 @@ func (a *app) privateStickerTabBitmap(id string) (*ui.Bitmap, string) {
 	return nil, "封面暂不可用"
 }
 
-func (a *app) privateStickerArtwork(sticker netease.PrivateSticker, animate bool) (*artwork, string) {
+func (a *app) privateStickerArtwork(sticker music.Sticker, animate bool) (*artwork, string) {
 	src := sticker.URL
 	art := a.privateStickerGet(src, animate)
 	if art != nil && art.failed && sticker.AlternateURL != "" {
@@ -336,7 +345,7 @@ func (a *app) privateStickerGet(src string, animate bool) *artwork {
 }
 
 // Return the same official image URL the picker is showing.
-func (a *app) privateStickerImage(c *ui.Context, sticker netease.PrivateSticker, size float32, animate bool) string {
+func (a *app) privateStickerImage(c *ui.Context, sticker music.Sticker, size float32, animate bool) string {
 	art, src := a.privateStickerArtwork(sticker, animate)
 	bmp := bitmap(art)
 	label := "表情"
@@ -387,29 +396,32 @@ func (a *app) privateStickerImage(c *ui.Context, sticker netease.PrivateSticker,
 }
 
 // Use the server history row for a sent sticker, so it only enters once.
-func (a *app) sendPrivateSticker(chat *privateChat, sticker netease.PrivateSticker, at time.Time) {
+func (a *app) sendPrivateSticker(chat *privateChat, sticker music.Sticker, at time.Time) {
 	d := &a.dm
-	id := chat.user.UserID
+	id := chat.user.ID
 	if !d.open || d.selected != id || chat.sending {
 		return
 	}
 	d.stickers.open, chat.sending = false, true
 	account, epoch, ctx, client := a.accountGen, d.epoch, d.ctx, d.client
 	go func() {
-		err := client.SendSticker(ctx, id, sticker)
+		err := client.Send(ctx, id, music.Outgoing{Kind: "sticker", Sticker: &sticker})
 		a.post(func() { a.privateStickerAnswered(account, epoch, id, err) })
 	}()
 }
 
-func (a *app) privateStickerAnswered(account, epoch int, id int64, err error) {
+func (a *app) privateStickerAnswered(account, epoch int, id string, err error) {
 	if !a.privateRequestCurrent(account, epoch) {
 		return
 	}
 	chat := a.dm.chats[id]
 	chat.sending = false
 	if err != nil {
-		a.toast = "表情发送未确认，请先刷新会话"
-		return
+		if !privateSendUncertain(err) {
+			a.toast = "表情发送失败"
+			return
+		}
+		a.toast = "表情发送结果待确认，请勿重复发送"
 	}
 	a.refreshPrivateAfterSend(chat)
 }

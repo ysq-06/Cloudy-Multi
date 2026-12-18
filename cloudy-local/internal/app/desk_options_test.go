@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Lying lyrics line up as the listener chose: by the window's left, its
@@ -242,7 +242,7 @@ func TestDeskOptionsFrames(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
 			a.settings.DeskLyrics, a.settings.DeskScale, a.settings.DeskRoman, a.settings.DeskVertical = true, scale, true, standing
-			a.pl.Cue([]netease.Track{{ID: 7, Name: "x", Duration: 200000}})
+			a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "x", Duration: 200000})})
 			a.pl.SetLyrics([]lyrics.Line{{Text: "夜に駆ける君の声", Roman: "yoru ni kakeru kimi no koe", Translation: "奔向夜晚的你的声音"}, {At: 100 * time.Second, Text: "b"}})
 			w, h := a.deskSize()
 			tt := ui.NewTester(a.deskView, w, h)
@@ -262,7 +262,7 @@ func TestDeskOptionsFrames(t *testing.T) {
 	a.settings = defaultSettings()
 	a.settings.DeskLyrics = true
 	a.motion = motionFull
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "x", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "x", Duration: 200000})})
 	a.pl.SetLyrics([]lyrics.Line{
 		{Text: "夜空中最亮的星", Translation: "The brightest star in the night sky"},
 		{At: 10 * time.Second, Text: "能否听清", Translation: "Can you hear"},

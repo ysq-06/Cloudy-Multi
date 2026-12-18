@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/music"
 )
 
 func sweepWords(texts ...string) []lyrics.Word {
@@ -83,12 +84,12 @@ func TestLyricClock(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 	// The player's position moves 10 ms at a time; frames come every 7 ms.
-	shown := k.read(t0, ms(5000), 1, true, 1)
+	shown := k.read(t0, ms(5000), clockKey(1), true, 1)
 	last := shown
 	for n := 1; n <= 300; n++ {
 		now := t0.Add(ms(7 * n))
 		pos := ms(5000 + (7*n)/10*10)
-		shown = k.read(now, pos, 1, true, 1)
+		shown = k.read(now, pos, clockKey(1), true, 1)
 		if shown < last {
 			t.Fatalf("frame %d: went back from %v to %v", n, last, shown)
 		}
@@ -102,15 +103,15 @@ func TestLyricClock(t *testing.T) {
 	}
 	// A seek: at once.
 	now := t0.Add(ms(7 * 301))
-	if got := k.read(now, ms(60000), 1, true, 1); got != ms(60000) {
+	if got := k.read(now, ms(60000), clockKey(1), true, 1); got != ms(60000) {
 		t.Errorf("after a seek: %v", got)
 	}
 	// Paused: the player's position, as it is.
-	if got := k.read(now.Add(ms(7)), ms(60010), 1, false, 1); got != ms(60010) {
+	if got := k.read(now.Add(ms(7)), ms(60010), clockKey(1), false, 1); got != ms(60010) {
 		t.Errorf("paused: %v", got)
 	}
 	// Another song: its position.
-	if got := k.read(now.Add(ms(14)), ms(20), 2, true, 1); got != ms(20) {
+	if got := k.read(now.Add(ms(14)), ms(20), clockKey(2), true, 1); got != ms(20) {
 		t.Errorf("another song: %v", got)
 	}
 }
@@ -174,3 +175,6 @@ func TestSweepRate(t *testing.T) {
 		t.Errorf("comments kept beside the queue: %v a second, want %v", got, sweepFPS)
 	}
 }
+
+// clockKey is NetEase's song id as the lyric clock knows it.
+func clockKey(id int64) music.TrackKey { return music.TrackKey{Ref: neteaseRef(id)} }

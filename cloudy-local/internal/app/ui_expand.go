@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // How things move across the app: three speeds, for one hand. What follows
@@ -88,7 +88,7 @@ func (a *app) npTitleFlying() bool {
 // the view to the bar it grew from: as those of the bar leave it, and until
 // those of the view are there, they are all there is of them. So they look
 // at either end as what they take over from does.
-func (a *app) flights(c *ui.Context, tr *netease.Track, k float32) {
+func (a *app) flights(c *ui.Context, tr *music.Track, k float32) {
 	a.npFlightShadow(c, k)
 	if !a.npFlying() {
 		return
@@ -105,9 +105,9 @@ func (a *app) flights(c *ui.Context, tr *netease.Track, k float32) {
 	land = ui.Rect{X: land.X + land.W*(1-s)/2, Y: land.Y + land.H*(1-s)/2, W: land.W * s, H: land.H * s}
 	cover := lerpRect(from.cover, land, k)
 	radius := lerp(from.radius, to.radius, k)
-	bmp := bitmap(a.art.get(netease.Sized(tr.Album.PicURL, 600), true))
+	bmp := bitmap(a.art.get(sizedImage(tr.Album.ImageURL, 600), true))
 	if bmp == nil {
-		bmp = bitmap(a.art.get(netease.Sized(tr.Album.PicURL, 120), false))
+		bmp = bitmap(a.art.get(sizedImage(tr.Album.ImageURL, 120), false))
 	}
 	box := ui.Box(c.Key("fly-cover")).Absolute().Left(cover.X).Top(cover.Y).Size(cover.W, cover.H).Radius(radius).Opacity(shown)
 	if a.spins() {
@@ -553,9 +553,9 @@ func (a *app) coverFlightView(c *ui.Context) {
 	corner := lerp(or14(f.rFrom), or14(f.rTo), k)
 	ui.Box(c.Key("cover-flight")).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Radius(corner).PassThrough().Opacity(shown).
 		Shadow(0, lerp(12, 18, k), lerp(28, 40, k), lerp(-6, -10, k), a.pal.cardShade).Children(func() {
-		bmp := bitmap(a.art.get(netease.Sized(f.url, 600), false))
+		bmp := bitmap(a.art.get(sizedImage(f.url, 600), false))
 		if bmp == nil {
-			bmp = bitmap(a.art.peek(netease.Sized(f.url, 400)))
+			bmp = bitmap(a.art.peek(sizedImage(f.url, 400)))
 		}
 		artImage(c, bmp, corner, 1)
 	})
@@ -605,12 +605,12 @@ func (a *app) spins() bool { return a.settings.BarSpin && a.motion == motionFull
 // barDisc is the cover in the bar as a record, which turns as music plays and
 // coasts to a stop as it pauses. It is drawn alone, a few times a second, for
 // nothing else to be painted for it.
-func (a *app) barDisc(c *ui.Context, tr *netease.Track, size float32, frame time.Duration) ui.Element {
+func (a *app) barDisc(c *ui.Context, tr *music.Track, size float32, frame time.Duration) ui.Element {
 	s, now, playing := &a.spin, c.Now(), a.pl.Playing()
 	if playing != s.on {
 		s.angle, s.since, s.on = s.at(now), now, playing
 	}
-	bmp := bitmap(a.art.get(netease.Sized(tr.Album.PicURL, 120), false))
+	bmp := bitmap(a.art.get(sizedImage(tr.Album.ImageURL, 120), false))
 	box := ui.Box(c.Key(tr.ID)).Size(size, size).Radius(999)
 	in := artIn(box, bmp)
 	if in < 1 {
@@ -636,7 +636,7 @@ func (a *app) barDisc(c *ui.Context, tr *netease.Track, size float32, frame time
 // pageCover fills a page's header with its cover: the card's, which a cover
 // flying here shows, holds its place until the larger one comes in over it.
 func (a *app) pageCover(c *ui.Context, url string) {
-	big, small := bitmap(a.art.get(netease.Sized(url, 1000), false)), bitmap(a.art.peek(netease.Sized(url, 400)))
+	big, small := bitmap(a.art.get(sizedImage(url, 600), false)), bitmap(a.art.peek(sizedImage(url, 400)))
 	box := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(14)
 	in := artIn(box, big)
 	if in < 1 && small == nil {
@@ -709,7 +709,7 @@ func (a *app) followCover() {
 		a.npArt = nil
 		return
 	}
-	if art := a.art.get(netease.Sized(tr.Album.PicURL, 600), true); art != nil || tr.Album.PicURL == "" {
+	if art := a.art.get(sizedImage(tr.Album.ImageURL, 600), true); art != nil || tr.Album.ImageURL == "" {
 		a.npArt = art
 	}
 }

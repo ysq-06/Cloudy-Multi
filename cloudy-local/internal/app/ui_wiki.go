@@ -7,37 +7,43 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
-// The 百科 pane of Now Playing: what NetEase's song wiki says of the song
-// playing, as its app shows it, with the songs and playlists like it.
+// The 百科 pane of Now Playing: what the song's source's wiki says of the
+// song playing, as NetEase's app shows it, with the songs and playlists
+// like it.
 
-var fetchSongWiki = netease.SongWikiOf
+// fetchSongWiki asks the song's source for its wiki; tests replace it.
+var fetchSongWiki = func(ref music.Ref) (w *music.SongWiki, err error) {
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return sourceExtensions(ref).SongInfo.Wiki(ctx, ref.ID)
+}
 
 // wikiState is the wiki of one song, as it loads.
 type wikiState struct {
-	track   int64
-	wiki    *netease.SongWiki
+	track   music.Ref
+	wiki    *music.SongWiki
 	loading bool
 	err     string
 	scroll  ui.ScrollState
-	opening int64 // the similar song being looked up to play
+	opening string // the similar song being looked up to play
 
-	introOpen  bool           // 创作信息 shown whole
-	artistOpen map[int64]bool // the artists whose introductions show whole
+	introOpen  bool            // 创作信息 shown whole
+	artistOpen map[string]bool // the artists whose introductions show whole
 }
 
-// wikiShown reports whether tr has a wiki: a song of NetEase's.
-func wikiShown(tr *netease.Track) bool {
-	return tr != nil && tr.ID > 0 && tr.LocalPath == "" && tr.ProgramID == 0
+// wikiShown reports whether tr has a wiki: a song of a source with one.
+func wikiShown(tr *music.Track) bool {
+	return tr != nil && tr.LocalPath == "" && !tr.IsEpisode() && sourceExtensions(tr.Ref()).SongInfo != nil
 }
 
 // wikiFor returns the wiki of tr, loading it the first time.
-func (a *app) wikiFor(tr *netease.Track) *wikiState {
+func (a *app) wikiFor(tr *music.Track) *wikiState {
 	ws := &a.more.wiki
-	if ws.track != tr.ID {
-		*ws = wikiState{track: tr.ID}
+	if ref := tr.Ref(); ws.track != ref {
+		*ws = wikiState{track: ref}
 		a.loadWiki()
 	}
 	return ws
@@ -48,12 +54,12 @@ func (a *app) loadWiki() {
 	if ws.loading {
 		return
 	}
-	id := ws.track
+	ref := ws.track
 	ws.loading, ws.err = true, ""
 	go func() {
-		w, err := fetchSongWiki(id)
+		w, err := fetchSongWiki(ref)
 		a.post(func() {
-			if ws.track != id {
+			if ws.track != ref {
 				return
 			}
 			ws.loading = false
@@ -67,18 +73,18 @@ func (a *app) loadWiki() {
 }
 
 // playSimilar plays a song the wiki says is like the one playing, once
-// NetEase has said what it is.
-func (a *app) playSimilar(s netease.WikiSong) {
+// its source has said what it is.
+func (a *app) playSimilar(s music.WikiSong) {
 	ws := &a.more.wiki
-	if ws.opening != 0 {
+	if ws.opening != "" {
 		return
 	}
 	ws.opening = s.ID
-	req := a.requestPlay()
+	source, req := ws.track.Source, a.requestPlay()
 	go func() {
-		tracks, err := trackDetails([]int64{s.ID})
+		tracks, err := trackDetails(source, []string{s.ID})
 		a.post(func() {
-			ws.opening = 0
+			ws.opening = ""
 			if !a.acceptPlay(req) {
 				return
 			}
@@ -92,7 +98,7 @@ func (a *app) playSimilar(s netease.WikiSong) {
 	}()
 }
 
-func (a *app) wikiPane(c *ui.Context, tr *netease.Track) {
+func (a *app) wikiPane(c *ui.Context, tr *music.Track) {
 	if !wikiShown(tr) {
 		wikiNote(c, "本地歌曲和节目没有百科")
 		return
@@ -229,7 +235,7 @@ func wikiGrid(width float32) (int, float32) {
 
 // wikiTile is a moment of the listener's history, as a small card: what it
 // is over what it says.
-func wikiTile(c *ui.Context, l netease.WikiLine, width float32) {
+func wikiTile(c *ui.Context, l music.WikiLine, width float32) {
 	ui.Column(c).Width(width-4).Padding(12, 14).Gap(4).Radius(14).Background(white.Alpha(0.07)).Children(func() {
 		ui.Text(c, l.Title).FontSize(12).TextColor(white.Alpha(0.55))
 		ui.Text(c, l.Detail).FontSize(14).FontWeight(600).TextColor(white.Alpha(0.9)).MaxLines(2)
@@ -262,7 +268,7 @@ func wikiMore(c *ui.Context, text string, lines int, open *bool) {
 // wikiCredit is a row of the credits table: a part in making the song,
 // in a column of its own, and everyone who had it after it, wrapping under
 // one another rather than under the part, those with a page as links.
-func (a *app) wikiCredit(c *ui.Context, cr netease.WikiCredit, rule bool) {
+func (a *app) wikiCredit(c *ui.Context, cr music.WikiCredit, rule bool) {
 	row := ui.Row(c).Padding(9, 0).Gap(14).AlignItems(ui.Start)
 	if rule {
 		row.BorderWidth(1, 0, 0, 0).BorderColor(white.Alpha(0.07))
@@ -274,8 +280,8 @@ func (a *app) wikiCredit(c *ui.Context, cr netease.WikiCredit, rule bool) {
 				if i > 0 {
 					ui.Text(c.Key(-1-i), "  ·  ").TextColor(white.Alpha(0.35))
 				}
-				if p.ID > 0 {
-					a.link(c.Key(i), p.Name, white.Alpha(0.88), white, route{page: pageArtist, id: p.ID})
+				if p.ID != "" {
+					a.link(c.Key(i), p.Name, white.Alpha(0.88), white, route{page: pageArtist, ref: a.wikiRef(p.ID)})
 				} else {
 					ui.Text(c.Key(i), p.Name)
 				}
@@ -285,13 +291,13 @@ func (a *app) wikiCredit(c *ui.Context, cr netease.WikiCredit, rule bool) {
 }
 
 // wikiAlbum is the album the song is on, as a row that opens it.
-func (a *app) wikiAlbum(c *ui.Context, al netease.WikiSong) {
+func (a *app) wikiAlbum(c *ui.Context, al music.WikiSong) {
 	row := ui.ButtonBase(c).Padding(8, 12).Margin(0, 0, 4, 0).Gap(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("打开专辑 " + al.Name)
 	if row.Hovered() {
 		row.Background(white.Alpha(0.06))
 	}
 	row.Children(func() {
-		a.cover(c, al.CoverURL, 96, 44, 8).Shrink(0)
+		a.cover(c, al.ImageURL, 96, 44, 8).Shrink(0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, "专辑").FontSize(12).TextColor(white.Alpha(0.5))
 			ui.Text(c, al.Name).FontSize(14).FontWeight(600).TextColor(white.Alpha(0.9)).SingleLine()
@@ -299,17 +305,17 @@ func (a *app) wikiAlbum(c *ui.Context, al netease.WikiSong) {
 		ui.Icon(c, iconForward).Size(14, 14).TextColor(white.Alpha(0.45))
 	})
 	if row.Clicked() {
-		a.openPage(route{page: pageAlbum, id: al.ID})
+		a.openPage(route{page: pageAlbum, ref: a.wikiRef(al.ID)})
 	}
 }
 
 // wikiArtist introduces an artist of the song: who, in what parts, and
 // what their page says, cut short until 展开.
-func (a *app) wikiArtist(c *ui.Context, ar netease.WikiArtist, ws *wikiState) {
+func (a *app) wikiArtist(c *ui.Context, ar music.WikiArtist, ws *wikiState) {
 	ui.Column(c).Margin(0, 12, 8, 12).Padding(12).Gap(10).Radius(14).Background(white.Alpha(0.06)).Children(func() {
 		head := ui.ButtonBase(c.Key("head")).Gap(12).AlignItems(ui.Center).FocusRing(false).Label("打开艺人 " + ar.Name)
 		head.Children(func() {
-			a.avatar(c, ar.AvatarURL, 44, white.Alpha(0.1))
+			a.avatar(c, ar.ImageURL, 44, white.Alpha(0.1))
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				name := ui.Text(c, ar.Name).FontSize(15).FontWeight(700).TextColor(white.Alpha(0.92)).SingleLine()
 				if head.Hovered() {
@@ -321,12 +327,12 @@ func (a *app) wikiArtist(c *ui.Context, ar netease.WikiArtist, ws *wikiState) {
 			})
 			ui.Icon(c, iconForward).Size(14, 14).TextColor(white.Alpha(0.45))
 		})
-		if head.Clicked() && ar.ID > 0 {
-			a.openArtist(ar.ID)
+		if head.Clicked() && ar.ID != "" {
+			a.openArtist(a.wikiRef(ar.ID))
 		}
 		if ar.Brief != "" {
 			if ws.artistOpen == nil {
-				ws.artistOpen = map[int64]bool{}
+				ws.artistOpen = map[string]bool{}
 			}
 			open := ws.artistOpen[ar.ID]
 			wikiMore(c.Key("brief"), ar.Brief, 3, &open)
@@ -366,14 +372,14 @@ func wikiLine(c *ui.Context, title, detail string) {
 
 // wikiSong is a song like the one playing, as a card: its cover, name and
 // artist; a click plays it next.
-func (a *app) wikiSong(c *ui.Context, s netease.WikiSong, opening bool, width float32) {
+func (a *app) wikiSong(c *ui.Context, s music.WikiSong, opening bool, width float32) {
 	card := ui.ButtonBase(c).Width(width).Column().Gap(6).Padding(0, 0, 4, 0).FocusRing(false).
 		Label("播放 " + s.Name).Tooltip(s.Name + " - " + s.Artist)
 	hot := card.Hovered()
 	card.Children(func() {
 		ui.Box(c.Key("art")).Width(width).Height(width).Children(func() {
-			if s.CoverURL != "" {
-				a.cover(c, s.CoverURL, wikiCoverPx, width, 14)
+			if s.ImageURL != "" {
+				a.cover(c, s.ImageURL, wikiCoverPx, width, 14)
 			} else {
 				ui.Column(c).Width(width).Height(width).Radius(14).Background(white.Alpha(0.08)).Center().Children(func() {
 					ui.Icon(c, iconNote).Size(width*0.28, width*0.28).TextColor(white.Alpha(0.35))
@@ -399,7 +405,7 @@ func (a *app) wikiSong(c *ui.Context, s netease.WikiSong, opening bool, width fl
 
 // wikiVersion is another version of the song, as a small card without a
 // cover (NetEase gives none): its name and who sings it.
-func (a *app) wikiVersion(c *ui.Context, s netease.WikiSong, opening bool, width float32) {
+func (a *app) wikiVersion(c *ui.Context, s music.WikiSong, opening bool, width float32) {
 	card := ui.ButtonBase(c).Width(width).Padding(10, 12).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).
 		Label("播放 " + s.Name)
 	bg := white.Alpha(0.06)
@@ -423,17 +429,23 @@ func (a *app) wikiVersion(c *ui.Context, s netease.WikiSong, opening bool, width
 }
 
 // wikiPlaylist is a playlist with the song in it, as a card that opens it.
-func (a *app) wikiPlaylist(c *ui.Context, p netease.WikiPlaylist, width float32) {
+func (a *app) wikiPlaylist(c *ui.Context, p music.WikiPlaylist, width float32) {
 	card := ui.ButtonBase(c).Width(width).Column().Gap(6).Padding(0, 0, 4, 0).FocusRing(false).Label("打开歌单 " + p.Name).Tooltip(p.Name)
 	hot := card.Hovered()
 	card.Children(func() {
-		art := a.cover(c, p.CoverURL, wikiCoverPx, width, 14)
+		art := a.cover(c, a.playlistImage(a.wikiRef(p.ID), p.ImageURL), wikiCoverPx, width, 14)
 		if hot {
 			art.Opacity(0.85)
 		}
 		ui.Text(c, p.Name).FontSize(12.5).FontWeight(600).LineHeight(1.35).TextColor(white.Alpha(0.9)).MaxLines(2)
 	})
 	if card.Clicked() {
-		a.openPage(route{page: pagePlaylist, id: p.ID})
+		a.openPage(route{page: pagePlaylist, ref: a.wikiRef(p.ID)})
 	}
+}
+
+// wikiRef is what id of the wiki's names: of the source of the song the
+// wiki is of.
+func (a *app) wikiRef(id string) music.Ref {
+	return music.Ref{Source: a.more.wiki.track.Source, ID: id}
 }

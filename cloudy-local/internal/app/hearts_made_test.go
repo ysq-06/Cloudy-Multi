@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A heart NetEase took and later took back by itself is told once, across
@@ -17,24 +17,24 @@ func TestHeartsTakenBackAreNoticed(t *testing.T) {
 
 	start := time.Unix(1_790_000_000, 0)
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 2}
-	a.heartMade(9, true, start)
-	a.profile = &netease.Profile{UserID: 1}
+	a.profile = &music.Account{ID: "2"}
+	a.heartMade(neteaseRef(9), true, start)
+	a.profile = &music.Account{ID: "1"}
 	for _, id := range []int64{1, 2, 3} {
-		a.heartMade(id, true, start)
+		a.heartMade(neteaseRef(id), true, start)
 	}
-	a.heartMade(3, false, start)
-	if gone := a.heartsGone(map[int64]bool{}, start.Add(10*time.Second)); len(gone) != 0 {
+	a.heartMade(neteaseRef(3), false, start)
+	if gone := a.heartsGone(map[music.Ref]bool{}, start.Add(10*time.Second)); len(gone) != 0 {
 		t.Fatalf("told at once: %v", gone)
 	}
 
 	a = newTestApp()
-	a.profile = &netease.Profile{UserID: 1}
-	gone := a.heartsGone(map[int64]bool{1: true}, start.Add(5*time.Hour))
+	a.profile = &music.Account{ID: "1"}
+	gone := a.heartsGone(map[music.Ref]bool{neteaseRef(1): true}, start.Add(5*time.Hour))
 	if len(gone) != 1 || gone[0].Song != 2 {
 		t.Fatalf("gone %v, want song 2", gone)
 	}
-	if gone := a.heartsGone(map[int64]bool{1: true}, start.Add(6*time.Hour)); len(gone) != 0 {
+	if gone := a.heartsGone(map[music.Ref]bool{neteaseRef(1): true}, start.Add(6*time.Hour)); len(gone) != 0 {
 		t.Fatalf("told again: %v", gone)
 	}
 }

@@ -8,9 +8,28 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
-	"netease-music-mygo/internal/source/multi"
+	"netease-music-mygo/internal/music"
 )
+
+// searchSuggest asks the source searches go to what a query may be after;
+// tests replace it.
+var searchSuggest = sourceSuggestions
+
+// sourceSuggestions are the suggestions of the account's source, none
+// where it suggests nothing.
+func sourceSuggestions(q string) (music.Suggestions, error) {
+	d := accountExtensions().Discover
+	if d == nil {
+		return music.Suggestions{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := d.Suggestions(ctx, q)
+	if err != nil || res == nil {
+		return music.Suggestions{}, err
+	}
+	return *res, nil
+}
 
 // suggestDelay is how long typing pauses before suggestions are asked for.
 const suggestDelay = 220 * time.Millisecond
@@ -23,9 +42,6 @@ type suggestState struct {
 	loading bool
 	failed  bool
 	timer   *time.Timer // waiting for typing to pause
-	mode    string
-	cancel  context.CancelFunc
-	cache   cachedSuggestions // one recent query, kept when the popup closes
 }
 
 // suggestion is a page a query may be after: a song's search, or an
@@ -40,47 +56,19 @@ type suggestion struct {
 // suggest asks for suggestions for q, once typing pauses.
 func (a *app) suggest(q string) {
 	s := &a.suggestions
-	key := suggestQuery{suggestionMode(a.settings.SearchSource), q}
-	if q == s.query && key.mode == s.mode {
+	if q == s.query {
 		return
 	}
 	a.dismissSuggestions()
-	s.query, s.mode = q, key.mode
-	if s.cache.key == key && time.Since(s.cache.at) < suggestCacheTTL {
-		s.items = s.cache.items
-		return
-	}
-	s.loading = true
-	gen, fetch, fetchQQ := s.gen, searchSuggest, qqSearchSuggest
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
+	s.query, s.loading = q, true
+	gen, fetch := s.gen, searchSuggest
 	s.timer = time.AfterFunc(suggestDelay, func() {
-		if ctx.Err() != nil {
-			return
-		}
-		budget := ctx
-		if key.mode != multi.ModeNetease {
-			var stop context.CancelFunc
-			budget, stop = context.WithTimeout(ctx, suggestBudget)
-			defer stop()
-		}
-		items, complete, failed := getSourceSuggestions(budget, key, fetch, fetchQQ)
-		if ctx.Err() != nil {
-			return
-		}
-		a.post(func() {
-			if gen != s.gen || key.mode != suggestionMode(a.settings.SearchSource) {
-				return
-			}
-			s.timer, s.loading, s.failed, s.items = nil, false, failed, items
-			if complete {
-				s.cache = cachedSuggestions{key, time.Now(), items}
-			}
-		})
+		res, err := fetch(q)
+		a.post(func() { s.receive(gen, res, err) })
 	})
 }
 
-func (s *suggestState) receive(gen uint64, res netease.Suggestions, err error) {
+func (s *suggestState) receive(gen uint64, res music.Suggestions, err error) {
 	if gen != s.gen {
 		return
 	}
@@ -93,34 +81,31 @@ func (a *app) dismissSuggestions() {
 	if s.timer != nil {
 		s.timer.Stop()
 	}
-	if s.cancel != nil {
-		s.cancel()
-	}
-	*s = suggestState{gen: s.gen + 1, cache: s.cache}
+	*s = suggestState{gen: s.gen + 1}
 }
 
 // suggestionList is the first ten suggestions, the kinds in the order
-// chosen for them.
-func suggestionList(res netease.Suggestions) []suggestion {
+// chosen for them. They are of the account's source, where searches go.
+func suggestionList(res music.Suggestions) []suggestion {
 	byKind := map[string][]suggestion{}
-	for _, t := range res.Songs {
-		byKind["songs"] = append(byKind["songs"], suggestion{fmt.Sprint("song:", t.ID), t.Name, t.ArtistNames(), "单曲",
-			route{page: pageSearch, query: t.Name, kind: netease.SearchSongs}})
+	for _, t := range res.Tracks {
+		byKind["tracks"] = append(byKind["tracks"], suggestion{fmt.Sprint("song:", t.ID), t.Name, t.ArtistNames(), "单曲",
+			route{page: pageSearch, query: t.Name, kind: music.SearchTracks}})
 	}
 	for _, ar := range res.Artists {
 		byKind["artists"] = append(byKind["artists"], suggestion{fmt.Sprint("artist:", ar.ID), ar.Name, "", "歌手",
-			route{page: pageArtist, id: ar.ID}})
+			route{page: pageArtist, ref: accountRef(ar.ID)}})
 	}
 	for _, al := range res.Albums {
-		byKind["albums"] = append(byKind["albums"], suggestion{fmt.Sprint("album:", al.ID), al.Name, al.ArtistNames(), "专辑",
-			route{page: pageAlbum, id: al.ID}})
+		byKind["albums"] = append(byKind["albums"], suggestion{fmt.Sprint("album:", al.ID), al.Name, music.Track{Artists: al.Artists}.ArtistNames(), "专辑",
+			route{page: pageAlbum, ref: accountRef(al.ID)}})
 	}
 	for _, pl := range res.Playlists {
-		byKind["playlists"] = append(byKind["playlists"], suggestion{fmt.Sprint("playlist:", pl.ID), pl.Name, pl.Creator.Nickname, "歌单",
-			route{page: pagePlaylist, id: pl.ID}})
+		byKind["playlists"] = append(byKind["playlists"], suggestion{fmt.Sprint("playlist:", pl.ID), pl.Name, pl.Owner, "歌单",
+			route{page: pagePlaylist, ref: accountRef(pl.ID)}})
 	}
 	var out []suggestion
-	for _, kind := range append(append([]string(nil), res.Order...), "songs", "artists", "albums", "playlists") {
+	for _, kind := range append(res.Order, "tracks", "artists", "albums", "playlists") {
 		out = append(out, byKind[kind]...)
 		delete(byKind, kind) // listed once, if also in the order
 	}

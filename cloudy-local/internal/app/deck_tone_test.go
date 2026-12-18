@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The calendar's ground takes the page's hue, not its cover's: a red cover
@@ -185,9 +185,9 @@ func TestDeckLiteKeepsTheStrip(t *testing.T) {
 		a := newTestApp()
 		accentHome(a)
 		a.settings.Motion = motion
-		a.profile = &netease.Profile{UserID: 1, Nickname: "听众"}
+		a.profile = &music.Account{ID: "1", Name: "听众"}
 		a.settings.DeckOff = []string{"fm", "radar", "week"}
-		a.style.songs = netease.StyleSongs{Songs: []netease.Track{{ID: 5, Name: "x"}}, Picked: netease.StyleCategory{ID: 1000}}
+		a.style.songs = music.StyleSongs{Picked: music.StyleCategory{ID: "1000"}, Tracks: []music.Track{namedSong(5, "x")}}
 		a.style.loaded = true
 		tt := ui.NewTester(a.view, 1500, 760)
 		tt.Advance(time.Second)
@@ -219,10 +219,10 @@ func oklabGap(a, b ui.Color) float64 {
 func TestDeckTabsFitThePage(t *testing.T) {
 	a := newTestApp()
 	accentHome(a)
-	a.profile = &netease.Profile{UserID: 1, Nickname: "听众"}
-	a.style.songs = netease.StyleSongs{Songs: []netease.Track{{ID: 5, Name: "x"}}, Picked: netease.StyleCategory{ID: 1000}}
+	a.profile = &music.Account{ID: "1", Name: "听众"}
+	a.style.songs = music.StyleSongs{Picked: music.StyleCategory{ID: "1000"}, Tracks: []music.Track{namedSong(5, "x")}}
 	a.style.loaded = true
-	withPlays(a, playAt(netease.Track{ID: 5, Name: "x", Duration: 200000}, time.Now().Add(-time.Minute), 200, ""))
+	withPlays(a, playAt(fixtureTrack(5, music.Track{Name: "x", Duration: 200000}), time.Now().Add(-time.Minute), 200, ""))
 	tt := ui.NewTester(a.view, 1500, 760)
 	tt.Advance(time.Second)
 	tt.Move(5, 5)

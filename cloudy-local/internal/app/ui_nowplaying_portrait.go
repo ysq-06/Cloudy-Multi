@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Tall, as a window on a screen turned on its side is, Now Playing puts the
@@ -50,7 +50,7 @@ func npPortraitCover(w, h float32) float32 {
 // plays and the controls, then the pane chosen under them, the width of
 // the view. Calm, the controls fold up beside the cover, which stays, as
 // do the lyrics.
-func (a *app) npPortrait(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h, calm float32) {
+func (a *app) npPortrait(c *ui.Context, tr *music.Track, art *artwork, accent ui.Color, w, h, calm float32) {
 	padX := npSideX(w)
 	// The comments, out, come over the lyrics rather than take their room:
 	// the lines stay where they were, as the head stays (see npNowPlaying).
@@ -96,7 +96,7 @@ func (a *app) npPortrait(c *ui.Context, tr *netease.Track, art *artwork, accent 
 				c.AnimationFrame() // not laid out yet: the next frame places them
 				return
 			}
-			a.lyricTools(c, tr.ID, ui.Rect{X: p.X - pg.X, Y: p.Y + p.H - pg.Y + 8, W: p.W}, tools)
+			a.lyricTools(c, tr.Ref(), ui.Rect{X: p.X - pg.X, Y: p.Y + p.H - pg.Y + 8, W: p.W}, tools)
 		}
 	})
 }

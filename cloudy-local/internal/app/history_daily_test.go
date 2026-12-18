@@ -10,18 +10,18 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
-
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 // The daily page offers the past recommendations, and opening them shows the
 // days NetEase keeps.
 func TestOpenHistoryDaily(t *testing.T) {
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "me"}
+	a.profile = &music.Account{ID: "1", Name: "me"}
 	a.route = route{page: pageDaily}
-	a.daily = []netease.Track{{ID: 1, Name: "今天的歌"}}
+	a.daily = []music.Track{namedSong(1, "今天的歌")}
 	// Already asked for: the page opens without another request.
 	a.hist = historyDaily{forUser: 1, asked: true, days: []string{"2026-11-18"}, note: "近 5 次"}
 	tt := ui.NewTester(a.view, 1200, 900)
@@ -40,14 +40,14 @@ func TestOpenHistoryDaily(t *testing.T) {
 // Picking another day shows its songs from what the page already has.
 func TestPickHistoryDay(t *testing.T) {
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "me"}
+	a.profile = &music.Account{ID: "1", Name: "me"}
 	a.route = route{page: pageHistoryDaily}
 	a.hist = historyDaily{
 		forUser: 1, asked: true,
 		days:  []string{"2026-11-18", "2026-11-17"},
-		cache: map[string][]netease.Track{"2026-11-17": {{ID: 2, Name: "第二天的歌"}}},
+		cache: map[string][]music.Track{"2026-11-17": []music.Track{namedSong(2, "第二天的歌")}},
 		date:  "2026-11-18",
-		songs: []netease.Track{{ID: 1, Name: "第一天的歌"}},
+		songs: []music.Track{namedSong(1, "第一天的歌")},
 	}
 	tt := ui.NewTester(a.view, 1200, 900)
 	tt.Advance(2 * time.Second)
@@ -58,7 +58,7 @@ func TestPickHistoryDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.hist.date != "2026-11-17" || a.hist.songs[0].ID != 2 {
+	if a.hist.date != "2026-11-17" || a.hist.songs[0].ID != "2" {
 		t.Fatalf("picked %q with %+v", a.hist.date, a.hist.songs)
 	}
 	if !tt.HasText("第二天的歌") || tt.HasText("第一天的歌") {
@@ -69,12 +69,12 @@ func TestPickHistoryDay(t *testing.T) {
 // Playing a day leaves out the songs that cannot play, saying how many.
 func TestPlayHistorySkips(t *testing.T) {
 	a := newTestApp()
-	songs := []netease.Track{
-		{ID: 1, Name: "plays", Privilege: &netease.Privilege{ID: 1, St: 0, Pl: 320000}},
-		{ID: 2, Name: "taken down", Privilege: &netease.Privilege{ID: 2, St: -1}},
+	songs := []music.Track{
+		withRights(namedSong(1, "plays"), 0, &fixturePrivilege{ID: 1, St: 0, Pl: 320000}),
+		withRights(namedSong(2, "taken down"), 0, &fixturePrivilege{ID: 2, St: -1}),
 	}
 	a.playHistory(songs, false)
-	if got := a.pl.Queue(); len(got) != 1 || got[0].ID != 1 {
+	if got := a.pl.Queue(); len(got) != 1 || got[0].ID != "1" {
 		t.Fatalf("queue %+v", got)
 	}
 	if a.toast != "有 1 首暂时不能播放，已跳过" {
@@ -110,18 +110,11 @@ func TestHistoryDailyFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	songs := make([]netease.Track, 0, 12)
+	songs := make([]music.Track, 0, 12)
 	for i := range 12 {
-		songs = append(songs, netease.Track{
-			ID:        int64(i + 1),
-			Name:      "歌曲" + strconv.Itoa(i+1),
-			Artists:   []netease.Artist{{Name: "某位歌手"}},
-			Album:     netease.Album{Name: "某张专辑", PicURL: coverPath},
-			Duration:  int64(180+i*7) * 1000,
-			Privilege: &netease.Privilege{ID: int64(i + 1), St: 0, Pl: 320000},
-		})
+		songs = append(songs, withRights(fixtureTrack(int64(i+1), music.Track{Name: "歌曲" + strconv.Itoa(i+1), Artists: []music.Artist{{Name: "某位歌手"}}, Album: music.Album{Name: "某张专辑", ImageURL: coverPath}, Duration: int64(180+i*7) * 1000}), 0, &fixturePrivilege{ID: int64(i + 1), St: 0, Pl: 320000}))
 	}
-	songs[2].Privilege = &netease.Privilege{ID: 3, St: -1}
+	songs[2] = withRights(songs[2], 0, &fixturePrivilege{ID: 3, St: -1})
 	for _, dark := range []bool{false, true} {
 		appearance := "light"
 		if dark {
@@ -129,7 +122,7 @@ func TestHistoryDailyFrames(t *testing.T) {
 		}
 		a := newTestApp()
 		a.settings = defaultSettings()
-		a.profile = &netease.Profile{UserID: 1, Nickname: "me"}
+		a.profile = &music.Account{ID: "1", Name: "me"}
 		a.art.add(coverPath, &artwork{bmp: ui.NewBitmap(cover), tint: ui.RGB(70, 110, 150), used: time.Now(), size: 1})
 		a.hist = historyDaily{
 			forUser: 1, asked: true,

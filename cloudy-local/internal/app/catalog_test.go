@@ -13,13 +13,14 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/testmusic"
 )
 
 // searchRequest is a search asked of NetEase.
 type searchRequest struct {
 	query  string
-	kind   netease.SearchType
+	kind   music.SearchKind
 	offset int
 }
 
@@ -27,11 +28,12 @@ type searchRequest struct {
 // asked, and finds nothing, which lands nowhere without a window.
 func fakeSearch(t *testing.T) chan searchRequest {
 	asked := make(chan searchRequest, 8)
-	searchResults = func(q string, kind netease.SearchType, _, offset int) (netease.SearchResult, error) {
-		asked <- searchRequest{q, kind, offset}
-		return netease.SearchResult{}, errors.New("offline")
+	previous := searchResults
+	searchResults = func(r route, _, offset int) (music.SearchResult, error) {
+		asked <- searchRequest{r.query, r.kind, offset}
+		return music.SearchResult{}, errors.New("offline")
 	}
-	t.Cleanup(func() { searchResults = netease.SearchPage })
+	t.Cleanup(func() { searchResults = previous })
 	return asked
 }
 
@@ -60,7 +62,7 @@ func TestSearchKinds(t *testing.T) {
 	tt.Type("春日影")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if got := wait(t, asked, "the search"); got != (searchRequest{"春日影", netease.SearchSongs, 0}) {
+	if got := wait(t, asked, "the search"); got != (searchRequest{"春日影", music.SearchTracks, 0}) {
 		t.Fatalf("searched %+v", got)
 	}
 
@@ -68,12 +70,12 @@ func TestSearchKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if got := wait(t, asked, "the artists"); got != (searchRequest{"春日影", netease.SearchArtists, 0}) {
+	if got := wait(t, asked, "the artists"); got != (searchRequest{"春日影", music.SearchArtists, 0}) {
 		t.Fatalf("searched %+v", got)
 	}
 	a.search("迷星叫")
-	if got := wait(t, asked, "the next search"); got.kind != netease.SearchArtists {
-		t.Errorf("the next search looked for kind %d", got.kind)
+	if got := wait(t, asked, "the next search"); got.kind != music.SearchArtists {
+		t.Errorf("the next search looked for kind %s", got.kind)
 	}
 	if !slices.Equal(a.settings.SearchHistory, []string{"迷星叫", "春日影"}) {
 		t.Errorf("history %q", a.settings.SearchHistory)
@@ -91,14 +93,14 @@ func TestSearchKinds(t *testing.T) {
 func TestSearchKindFromSongs(t *testing.T) {
 	asked := fakeSearch(t)
 	a := catalogApp()
-	a.open(route{page: pageSearch, query: "MyGO", kind: netease.SearchSongs})
+	a.open(route{page: pageSearch, query: "MyGO", kind: music.SearchTracks})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("歌手"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.route.kind != netease.SearchArtists {
+	if a.route.kind != music.SearchArtists {
 		t.Fatalf("on %+v", a.route)
 	}
 	if len(asked) > 0 {
@@ -110,28 +112,28 @@ func TestSearchKindFromSongs(t *testing.T) {
 func TestSearchPlaylists(t *testing.T) {
 	asked := fakeSearch(t)
 	a := catalogApp()
-	a.open(route{page: pageSearch, query: "MyGO", kind: netease.SearchSongs})
+	a.open(route{page: pageSearch, query: "MyGO", kind: music.SearchTracks})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("歌单"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if got := wait(t, asked, "the playlists"); got != (searchRequest{"MyGO", netease.SearchPlaylists, 0}) {
+	if got := wait(t, asked, "the playlists"); got != (searchRequest{"MyGO", music.SearchPlaylists, 0}) {
 		t.Fatalf("searched %+v", got)
 	}
 
 	a.searches[a.route] = &searchData{
-		res:  netease.SearchResult{Playlists: []netease.Playlist{{ID: 42, Name: "迷途人偶", TrackCount: 52}}, Total: 1},
+		res:  music.SearchResult{Playlists: []music.Playlist{fixtureList(music.Playlist{ID: "42", Name: "迷途人偶", TrackCount: 52})}, Total: 1},
 		page: paged{loaded: true},
 	}
-	a.playlists[42] = &netease.Playlist{ID: 42, Name: "迷途人偶"} // so its page loads nothing
+	a.playlists[neteaseRef(42)] = new(fixtureList(music.Playlist{ID: "42", Name: "迷途人偶"})) // so its page loads nothing
 	tt.Frame()
 	if err := tt.Click("迷途人偶"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.route != (route{page: pagePlaylist, id: 42}) {
+	if a.route != (route{page: pagePlaylist, ref: neteaseRef(42)}) {
 		t.Errorf("clicked through to %+v", a.route)
 	}
 }
@@ -142,16 +144,16 @@ func TestSearchLoadsMore(t *testing.T) {
 	asked := fakeSearch(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
-	r := route{page: pageSearch, query: "春日影", kind: netease.SearchUsers}
+	r := route{page: pageSearch, query: "春日影", kind: music.SearchUsers}
 	a.searches[r] = &searchData{
-		res:  netease.SearchResult{Users: []netease.User{{UserID: 1, Nickname: "甲"}, {UserID: 2, Nickname: "乙"}}, Total: 5},
+		res:  music.SearchResult{Users: []music.User{{ID: "1", Name: "甲", System: true}, {ID: "2", Name: "乙", System: true}}, Total: 5},
 		page: paged{loaded: true, more: true},
 	}
 	a.open(r)
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	tt.Frame()
-	if got := wait(t, asked, "the next page"); got != (searchRequest{"春日影", netease.SearchUsers, 2}) {
+	if got := wait(t, asked, "the next page"); got != (searchRequest{"春日影", music.SearchUsers, 2}) {
 		t.Fatalf("asked for %+v", got)
 	}
 
@@ -209,8 +211,8 @@ func TestSearchSongSuggestionChoice(t *testing.T) {
 			tt.Frame()
 			// Finish the debounce without the network; show one suggestion.
 			a.dismissSuggestions()
-			a.suggestions = suggestState{query: query, mode: suggestionMode(a.settings.SearchSource), items: suggestionList(netease.Suggestions{
-				Songs: []netease.Track{{ID: 8, Name: song}},
+			a.suggestions = suggestState{query: query, items: suggestionList(music.Suggestions{
+				Tracks: []music.Track{{Source: music.NetEase, ID: "8", Name: song}},
 			})}
 			settle(tt)
 			want := song
@@ -243,10 +245,10 @@ func TestSearchSongSuggestionChoice(t *testing.T) {
 				}
 			}
 			tt.Frame()
-			if a.route != (route{page: pageSearch, query: want, kind: netease.SearchSongs}) || a.query != want {
+			if a.route != (route{page: pageSearch, query: want, kind: music.SearchTracks}) || a.query != want {
 				t.Fatalf("went to %+v with %q in the field, want song search for %q", a.route, a.query, want)
 			}
-			if got := wait(t, asked, "the search"); got != (searchRequest{want, netease.SearchSongs, 0}) {
+			if got := wait(t, asked, "the search"); got != (searchRequest{want, music.SearchTracks, 0}) {
 				t.Errorf("searched %+v", got)
 			}
 			if len(asked) != 0 || !slices.Equal(a.settings.SearchHistory, []string{want}) {
@@ -287,7 +289,7 @@ func TestSearchArtistSuggestionChoice(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
-			a.artists[id] = &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: id, Name: name}}}
+			a.artists[neteaseRef(id)] = &artistData{page: &music.ArtistPage{Artist: music.Artist{ID: fixtureID(id), Name: name}}}
 			tt := ui.NewTester(a.view, 1200, 800)
 			tt.Frame()
 			if err := tt.Click("搜索"); err != nil {
@@ -296,10 +298,10 @@ func TestSearchArtistSuggestionChoice(t *testing.T) {
 			tt.Type(query)
 			tt.Frame()
 			a.suggestions.timer.Stop()
-			a.suggestions.receive(a.suggestions.gen, netease.Suggestions{
-				Artists: []netease.Artist{{ID: id, Name: name}},
-				Songs:   []netease.Track{{ID: 8, Name: query}},
-				Order:   []string{"artists", "songs"},
+			a.suggestions.receive(a.suggestions.gen, music.Suggestions{
+				Artists: []music.Artist{{ID: fmt.Sprint(id), Name: name}},
+				Tracks:  []music.Track{{Source: music.NetEase, ID: "8", Name: query}},
+				Order:   []string{"artists", "tracks"},
 			}, nil)
 			settle(tt)
 			if method == "arrows" {
@@ -309,7 +311,7 @@ func TestSearchArtistSuggestionChoice(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			if a.route != (route{page: pageArtist, id: id}) || !slices.Equal(a.settings.SearchHistory, []string{query}) {
+			if a.route != (route{page: pageArtist, ref: neteaseRef(id)}) || !slices.Equal(a.settings.SearchHistory, []string{query}) {
 				t.Fatalf("opened %+v, history %q", a.route, a.settings.SearchHistory)
 			}
 		})
@@ -323,16 +325,16 @@ func TestSearchSuggestionStaleResponse(t *testing.T) {
 	a.suggest(query)
 	first := a.suggestions.gen
 	a.dismissSuggestions()
-	a.suggestions.receive(first, netease.Suggestions{Artists: []netease.Artist{{ID: 1}}}, nil)
+	a.suggestions.receive(first, music.Suggestions{Artists: []music.Artist{{ID: "1"}}}, nil)
 	if len(a.suggestions.items) != 0 {
 		t.Fatal("a dismissed search accepted its response")
 	}
 	a.suggest(query)
 	a.suggestions.timer.Stop()
 	current := a.suggestions.gen
-	a.suggestions.receive(current, netease.Suggestions{Artists: []netease.Artist{{ID: 2}}}, nil)
-	a.suggestions.receive(first, netease.Suggestions{Artists: []netease.Artist{{ID: 1}}}, nil)
-	if got := a.suggestions.items; len(got) != 1 || got[0].route.id != 2 {
+	a.suggestions.receive(current, music.Suggestions{Artists: []music.Artist{{ID: "2"}}}, nil)
+	a.suggestions.receive(first, music.Suggestions{Artists: []music.Artist{{ID: "1"}}}, nil)
+	if got := a.suggestions.items; len(got) != 1 || got[0].route.neteaseID() != 2 {
 		t.Fatalf("the old response replaced the current artist: %+v", got)
 	}
 }
@@ -357,14 +359,10 @@ func TestSearchTabOrder(t *testing.T) {
 // its page, remembering the query.
 func TestSuggestionOpensPage(t *testing.T) {
 	asked := make(chan string, 4)
-	searchSuggest = func(_ context.Context, q string) (netease.Suggestions, error) {
-		asked <- q
-		return netease.Suggestions{}, nil
-	}
-	defer func() { searchSuggest = netease.SearchSuggestContext }()
+	searchSuggest = func(q string) (music.Suggestions, error) { asked <- q; return music.Suggestions{}, nil }
+	defer func() { searchSuggest = sourceSuggestions }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.settings.SearchSource = "netease"
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	tt.Click("搜索")
@@ -375,8 +373,8 @@ func TestSuggestionOpensPage(t *testing.T) {
 	}
 	// As they land, which post drops without a window.
 	a.suggestions.loading = false
-	a.suggestions.items = suggestionList(netease.Suggestions{
-		Albums: []netease.AlbumProfile{{Album: netease.Album{ID: 8, Name: "迷跡波"}, Artists: []netease.Artist{{Name: "MyGO!!!!!"}}}},
+	a.suggestions.items = suggestionList(music.Suggestions{
+		Albums: []music.Album{{ID: "8", Name: "迷跡波", Artists: []music.Artist{{Name: "MyGO!!!!!"}}}},
 		Order:  []string{"albums"},
 	})
 	settle(tt)
@@ -384,7 +382,7 @@ func TestSuggestionOpensPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.route != (route{page: pageAlbum, id: 8}) || !slices.Equal(a.settings.SearchHistory, []string{"迷跡"}) {
+	if a.route != (route{page: pageAlbum, ref: neteaseRef(8)}) || !slices.Equal(a.settings.SearchHistory, []string{"迷跡"}) {
 		t.Fatalf("opened %+v, history %q", a.route, a.settings.SearchHistory)
 	}
 }
@@ -392,24 +390,28 @@ func TestSuggestionOpensPage(t *testing.T) {
 // An artist's 专辑 and 动态 load their first page as they are chosen, the
 // events from the artist's own account; an album opens its page.
 func TestArtistAlbumsAndEvents(t *testing.T) {
-	albums, events := make(chan int, 4), make(chan [2]int64, 4)
-	albumsBy = func(id int64, _, offset int) ([]netease.AlbumProfile, bool, error) {
+	type eventsAsk struct {
+		user   music.Ref
+		before int64
+	}
+	albums, events := make(chan int, 4), make(chan eventsAsk, 4)
+	albumsBy = func(_ music.Ref, _, offset int) (*music.AlbumList, error) {
 		albums <- offset
-		return nil, false, errors.New("offline")
+		return nil, errors.New("offline")
 	}
-	accountEvents = func(uid int64, _ int, before int64) ([]netease.Event, int64, bool, error) {
-		events <- [2]int64{uid, before}
-		return nil, 0, false, errors.New("offline")
+	accountEvents = func(user music.Ref, _ int, before int64) (*music.EventPage, error) {
+		events <- eventsAsk{user, before}
+		return nil, errors.New("offline")
 	}
-	albumDetail = func(int64) (*netease.AlbumProfile, error) { return nil, errors.New("offline") }
+	albumDetail = func(music.Ref) (*music.AlbumPage, error) { return nil, errors.New("offline") }
 	defer func() {
-		albumsBy, accountEvents, albumDetail = netease.ArtistAlbums, netease.Events, netease.AlbumDetail
+		albumsBy, accountEvents, albumDetail = sourceArtistAlbums, sourceEvents, sourceAlbum
 	}()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	d := &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 12, Name: "乙"}, AccountID: 99}}
-	a.artists[12] = d
-	a.open(route{page: pageArtist, id: 12})
+	d := &artistData{page: &music.ArtistPage{Artist: music.Artist{ID: "12", Name: "乙", UserID: "99"}}}
+	a.artists[neteaseRef(12)] = d
+	a.open(route{page: pageArtist, ref: neteaseRef(12)})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 
@@ -420,13 +422,13 @@ func TestArtistAlbumsAndEvents(t *testing.T) {
 	if offset := wait(t, albums, "the albums"); offset != 0 {
 		t.Fatalf("albums from %d", offset)
 	}
-	d.albums = []netease.AlbumProfile{{Album: netease.Album{ID: 8, Name: "迷跡波"}}}
+	d.albums = []music.Album{{ID: "8", Name: "迷跡波"}}
 	d.albumsPage = paged{loaded: true}
 	tt.Frame()
 	if err := tt.Click("迷跡波"); err != nil {
 		t.Fatal(err)
 	}
-	if a.route != (route{page: pageAlbum, id: 8}) {
+	if a.route != (route{page: pageAlbum, ref: neteaseRef(8)}) {
 		t.Fatalf("the album opened %+v", a.route)
 	}
 
@@ -436,8 +438,8 @@ func TestArtistAlbumsAndEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if got := wait(t, events, "the events"); got != [2]int64{99, -1} {
-		t.Fatalf("events of %d before %d", got[0], got[1])
+	if got := wait(t, events, "the events"); got != (eventsAsk{neteaseRef(99), 0}) {
+		t.Fatalf("events of %+v before %d", got.user, got.before)
 	}
 	if len(albums) > 0 {
 		t.Error("the albums were asked for again")
@@ -448,24 +450,24 @@ func TestArtistAlbumsAndEvents(t *testing.T) {
 // waits for the first.
 func TestFollowArtist(t *testing.T) {
 	asked := make(chan bool, 4)
-	followArtist = func(id int64, follow bool) error { asked <- follow; return nil }
-	defer func() { followArtist = netease.FollowArtist }()
+	followArtist = func(_ music.Ref, follow bool) error { asked <- follow; return nil }
+	defer func() { followArtist = sourceFollowArtist }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1}
-	a.artists[12] = &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 12, Name: "乙"}}}
-	a.open(route{page: pageArtist, id: 12})
+	a.profile = &music.Account{ID: "1"}
+	a.artists[neteaseRef(12)] = &artistData{page: &music.ArtistPage{Artist: music.Artist{ID: "12", Name: "乙"}}}
+	a.open(route{page: pageArtist, ref: neteaseRef(12)})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("关注"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.artists[12].profile.Followed || !wait(t, asked, "the follow") {
+	if !a.artists[neteaseRef(12)].page.Artist.Following || !wait(t, asked, "the follow") {
 		t.Fatal("not followed")
 	}
 	tt.Click("已关注")
-	if len(asked) > 0 || !a.artists[12].profile.Followed {
+	if len(asked) > 0 || !a.artists[neteaseRef(12)].page.Artist.Following {
 		t.Error("unfollowed before the follow landed")
 	}
 }
@@ -475,21 +477,21 @@ func TestFollowArtist(t *testing.T) {
 func TestPlayEpisode(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	pod := &netease.Podcast{ID: 5, Name: "夜航", DJ: netease.User{UserID: 6, Nickname: "主播"}}
-	ep := func(id, audio int64, name string) netease.Program {
-		p := netease.Program{ID: id, Name: name, Duration: 600000, Description: name + "的简介"}
-		p.MainSong.ID = audio
+	pod := new(fixtureShow(music.Show{ID: "5", Name: "夜航", Publisher: "主播", PublisherID: "6"}))
+	ep := func(id, audio int64, name string) music.Track {
+		p := music.Track{Name: name, Duration: 600000, Description: name + "的简介", EpisodeID: fixtureID(id)}
+		p.ID = fixtureID(audio)
 		return p
 	}
-	a.podcasts[5] = &podcastData{podcast: pod, programs: []netease.Program{ep(1, 11, "第三期"), ep(2, 0, "第二期"), ep(3, 13, "第一期")}, page: paged{loaded: true}}
-	a.open(route{page: pagePodcast, id: 5})
+	a.podcasts[neteaseRef(5)] = testPodcast(*pod, []music.Track{ep(1, 11, "第三期"), ep(2, 0, "第二期"), ep(3, 13, "第一期")})
+	a.open(route{page: pagePodcast, ref: neteaseRef(5)})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.Click("第一期"); err != nil {
 		t.Fatal(err)
 	}
 	cur := a.pl.Current()
-	if cur == nil || cur.ID != 13 || cur.ProgramID != 3 || cur.PodcastID != 5 || len(a.pl.Queue()) != 2 {
+	if cur == nil || cur.ID != "13" || cur.EpisodeID != "3" || cur.ShowID != "5" || len(a.pl.Queue()) != 2 {
 		t.Fatalf("playing %+v of %d", cur, len(a.pl.Queue()))
 	}
 	a.pl.SetLyrics(nil)
@@ -510,8 +512,8 @@ func TestPlayEpisode(t *testing.T) {
 // was open.
 func TestEpisodeOpensPodcast(t *testing.T) {
 	a := catalogApp()
-	a.open(route{page: pagePodcast, id: 5})
-	d := a.podcasts[5]
+	a.open(route{page: pagePodcast, ref: neteaseRef(5)})
+	d := a.podcasts[neteaseRef(5)]
 	a.playProgram(d, 0)
 	a.pl.SetLyrics(nil)
 	a.nowPlaying, a.npPane = true, paneProgram
@@ -519,13 +521,13 @@ func TestEpisodeOpensPodcast(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 	// The host, as Now Playing credits them, not the podcast's.
-	r, ok := tt.Find(d.podcast.DJ.Nickname)
+	r, ok := tt.Find(d.show.Publisher)
 	if !ok {
 		t.Fatal("no host")
 	}
 	tt.ClickAt(r.X+4, r.Y+r.H/2)
 	tt.Frame()
-	if a.nowPlaying || a.route != (route{page: pagePodcast, id: 5}) {
+	if a.nowPlaying || a.route != (route{page: pagePodcast, ref: neteaseRef(5)}) {
 		t.Fatalf("Now Playing open %v over %+v", a.nowPlaying, a.route)
 	}
 }
@@ -534,12 +536,13 @@ func TestEpisodeOpensPodcast(t *testing.T) {
 // of the most popular podcasts.
 func TestPodcastsTabLoads(t *testing.T) {
 	asked := make(chan int, 4)
-	hotPodcasts = func(_, offset int) ([]netease.Podcast, bool, error) {
+	oldHot, oldPicks := hotPodcasts, recommendedPodcasts
+	hotPodcasts = func(_, offset int) ([]music.Show, bool, error) {
 		asked <- offset
 		return nil, false, errors.New("offline")
 	}
-	recommendedPodcasts = func() ([]netease.Podcast, error) { return nil, errors.New("offline") }
-	defer func() { hotPodcasts, recommendedPodcasts = netease.HotPodcasts, netease.RecommendedPodcasts }()
+	recommendedPodcasts = func() ([]music.Show, error) { return nil, errors.New("offline") }
+	defer func() { hotPodcasts, recommendedPodcasts = oldHot, oldPicks }()
 	a := newTestApp()
 	a.settings = defaultSettings()
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -575,12 +578,12 @@ func TestPodcastCard(t *testing.T) {
 	tt.Frame()
 	tt.ClickAt(x, y)
 	tt.Frame()
-	if cur := a.pl.Current(); cur == nil || cur.ProgramID != 40 || a.route.page != pagePodcasts {
+	if cur := a.pl.Current(); cur == nil || cur.EpisodeID != "40" || a.route.page != pagePodcasts {
 		t.Fatalf("playing %+v on %+v", cur, a.route)
 	}
 	tt.ClickAt(r.X+r.W/2, r.Y+r.W/2)
 	tt.Frame()
-	if a.route != (route{page: pagePodcast, id: 5}) {
+	if a.route != (route{page: pagePodcast, ref: neteaseRef(5)}) {
 		t.Fatalf("opened %+v", a.route)
 	}
 }
@@ -589,21 +592,21 @@ func TestPodcastCard(t *testing.T) {
 // starts past all of it. NetEase's pages overlap: the tab listed podcasts
 // twice, two cards under one key sharing their state.
 func TestHotPodcastsOverlap(t *testing.T) {
-	pods := func(ids ...int64) []netease.Podcast {
-		var out []netease.Podcast
+	pods := func(ids ...string) []music.Show {
+		var out []music.Show
 		for _, id := range ids {
-			out = append(out, netease.Podcast{ID: id})
+			out = append(out, music.Show{ID: id})
 		}
 		return out
 	}
 	var tab podcastTab
-	tab.addHot(pods(1, 2, 3))
-	tab.addHot(pods(4, 2, 5))
-	var ids []int64
+	tab.addHot(pods("1", "2", "3"))
+	tab.addHot(pods("4", "2", "5"))
+	var ids []string
 	for _, p := range tab.hot {
 		ids = append(ids, p.ID)
 	}
-	if !slices.Equal(ids, []int64{1, 2, 3, 4, 5}) || tab.hotAt != 6 {
+	if !slices.Equal(ids, []string{"1", "2", "3", "4", "5"}) || tab.hotAt != 6 {
 		t.Fatalf("listed %v, next from %d", ids, tab.hotAt)
 	}
 }
@@ -611,13 +614,13 @@ func TestHotPodcastsOverlap(t *testing.T) {
 // A song row's album opens its page, not playing the song as the row's
 // click would.
 func TestAlbumLinkInRow(t *testing.T) {
-	albumDetail = func(int64) (*netease.AlbumProfile, error) { return nil, errors.New("offline") }
-	defer func() { albumDetail = netease.AlbumDetail }()
+	albumDetail = func(music.Ref) (*music.AlbumPage, error) { return nil, errors.New("offline") }
+	defer func() { albumDetail = sourceAlbum }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	song := netease.Track{ID: 2, Name: "起风了", Artists: []netease.Artist{{ID: 13, Name: "丙"}}, Album: netease.Album{ID: 8, Name: "迷跡波"}, Duration: 200000}
-	a.artists[13] = &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 13, Name: "丙"}, Songs: []netease.Track{song}}}
-	a.open(route{page: pageArtist, id: 13})
+	song := fixtureTrack(2, music.Track{Name: "起风了", Artists: []music.Artist{{ID: "13", Name: "丙"}}, Album: music.Album{ID: "8", Name: "迷跡波", Thread: "R_AL_3_" + "8"}, Duration: 200000})
+	a.artists[neteaseRef(13)] = &artistData{page: new(music.ArtistPage{Artist: music.Artist{ID: "13", Name: "丙"}, Tracks: []music.Track{song}})}
+	a.open(route{page: pageArtist, ref: neteaseRef(13)})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	// Its name, at the start of the column it fills.
@@ -627,7 +630,7 @@ func TestAlbumLinkInRow(t *testing.T) {
 	}
 	tt.ClickAt(r.X+8, r.Y+r.H/2)
 	tt.Frame()
-	if a.route != (route{page: pageAlbum, id: 8}) || a.pl.Current() != nil {
+	if a.route != (route{page: pageAlbum, ref: neteaseRef(8)}) || a.pl.Current() != nil {
 		t.Fatalf("opened %+v, playing %+v", a.route, a.pl.Current())
 	}
 }
@@ -638,52 +641,52 @@ func catalogApp() *app {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	day := time.Date(2026, 10, 1, 20, 0, 0, 0, time.Local).UnixMilli()
-	band := netease.Artist{ID: 7, Name: "MyGO!!!!!"}
-	al := netease.Album{ID: 8, Name: "迷跡波"}
-	var songs []netease.Track
+	band := music.Artist{ID: "7", Name: "MyGO!!!!!"}
+	al := music.Album{ID: "8", Name: "迷跡波", Thread: "R_AL_3_" + "8"}
+	var songs []music.Track
 	for i, name := range []string{"春日影", "迷星叫", "壱雫空", "碧天伴走", "音一会", "栞"} {
-		songs = append(songs, netease.Track{ID: int64(i + 1), Name: name, Artists: []netease.Artist{band}, Album: al, Duration: int64(210000 + 16000*i)})
+		songs = append(songs, fixtureTrack(int64(i+1), music.Track{Name: name, Artists: []music.Artist{band}, Album: al, Duration: int64(210000 + 16000*i)}))
 	}
-	var albums []netease.AlbumProfile
+	var albums []music.Album
 	for i, name := range []string{"迷跡波", "跡暖空", "壱雫空", "音一会", "迷星叫", "焚音打"} {
-		albums = append(albums, netease.AlbumProfile{Album: netease.Album{ID: int64(20 + i), Name: name}, Artists: []netease.Artist{band}, PublishTime: day})
+		albums = append(albums, fixtureAlbum(music.Album{ID: fixtureID(int64(20 + i)), Name: name, Thread: "R_AL_3_" + fixtureID(int64(20+i)), Artists: []music.Artist{band}, ReleasedAt: day}))
 	}
-	a.artists[7] = &artistData{
-		profile: &netease.ArtistProfile{Artist: band, Alias: []string{"マイゴ"}, MusicSize: 38, AlbumSize: 9, BriefDesc: "迷いながらでも、前へ。", AccountID: 70, Songs: songs},
-		albums:  albums, albumsPage: paged{loaded: true},
-		events: []netease.Event{
-			{ID: 1, Time: day, User: netease.User{Nickname: "MyGO!!!!!"}, Content: netease.EventContent{Msg: "新专辑《迷跡波》上线了！", Album: &albums[0]}},
-			{ID: 2, Time: day - 86400000, User: netease.User{Nickname: "MyGO!!!!!"}, Content: netease.EventContent{Msg: "谢谢大家来看演出", Forwarded: "听歌的人：现场太好了"}},
+	a.artists[neteaseRef(7)] = &artistData{
+		page:   new(music.ArtistPage{Artist: music.Artist{ID: band.ID, Name: band.Name, Alias: []string{"マイゴ"}, TrackCount: 38, AlbumCount: 9, Brief: "迷いながらでも、前へ。", UserID: "70"}, Tracks: songs}),
+		albums: albums, albumsPage: paged{loaded: true},
+		events: []music.Event{
+			music.Event{ID: "1", Time: day, User: music.User{Name: "MyGO!!!!!", System: true}, Text: "新专辑《迷跡波》上线了！", Album: &albums[0]},
+			music.Event{ID: "2", Time: day - 86400000, User: music.User{Name: "MyGO!!!!!", System: true}, Text: "谢谢大家来看演出", Forwarded: "听歌的人：现场太好了"},
 		},
 		eventsPage: paged{loaded: true},
 	}
-	a.albums[8] = &albumData{album: &netease.AlbumProfile{Album: al, Artists: []netease.Artist{band}, PublishTime: day, Description: "MyGO!!!!! 的第一张专辑。", Songs: songs}}
-	user := netease.User{UserID: 9, Nickname: "听歌的人", Signature: "在音乐里，寻找同路的人。", Follows: 12, Followeds: 24}
-	a.users[9] = &userData{user: &user, playlists: []netease.Playlist{{ID: 30, Name: "通勤路上", TrackCount: 40}, {ID: 31, Name: "睡前", TrackCount: 12}}}
-	pod := &netease.Podcast{ID: 5, Name: "夜航电台", Category: "情感", DJ: user, ProgramCount: 120, SubCount: 34000, Description: "每晚陪你说说话。"}
-	var programs []netease.Program
+	a.albums[neteaseRef(8)] = &albumData{album: fixtureAlbumPage(fixtureAlbum(music.Album{ID: al.ID, Name: al.Name, Thread: al.Thread, Artists: []music.Artist{band}, Description: "MyGO!!!!! 的第一张专辑。", ReleasedAt: day, Tracks: songs}))}
+	user := music.User{ID: "9", Signature: "在音乐里，寻找同路的人。", Follows: 12, Name: "听歌的人", Followers: 24, System: true}
+	a.users[neteaseRef(9)] = &userData{user: new(user), playlists: []music.Playlist{fixtureList(music.Playlist{ID: "30", Name: "通勤路上", TrackCount: 40}), fixtureList(music.Playlist{ID: "31", Name: "睡前", TrackCount: 12})}}
+	pod := new(fixtureShow(music.Show{ID: "5", Name: "夜航电台", Category: "情感", Description: "每晚陪你说说话。", Publisher: user.Name, PublisherID: user.ID, EpisodeCount: 120, Subscribers: 34000}))
+	var programs []music.Track
 	for i := range 4 {
-		p := netease.Program{ID: int64(40 + i), Name: fmt.Sprintf("第 %d 期：晚安", 120-i), Duration: 1800000, CreateTime: day - int64(i)*7*86400000}
-		p.MainSong.ID = int64(50 + i)
+		p := music.Track{Name: fmt.Sprintf("第 %d 期：晚安", 120-i), Duration: 1800000, EpisodeID: fixtureID(int64(40 + i)), PublishedAt: day - int64(i)*7*86400000}
+		p.ID = fixtureID(int64(50 + i))
 		programs = append(programs, p)
 	}
-	a.podcasts[5] = &podcastData{podcast: pod, programs: programs, page: paged{loaded: true}}
-	var hot []netease.Podcast
+	a.podcasts[neteaseRef(5)] = testPodcast(*pod, programs)
+	var hot []music.Show
 	for i, name := range []string{"深夜书店", "城市漫游", "慢慢说", "周末早餐", "通勤十分钟", "老唱片"} {
-		hot = append(hot, netease.Podcast{ID: int64(60 + i), Name: name, DJ: netease.User{Nickname: "主播"}, RcmdText: "陪你度过每个夜晚", PlayCount: float64(1e6 * (i + 1))})
+		hot = append(hot, fixtureShow(music.Show{ID: fixtureID(int64(60 + i)), Name: name, PlayCount: float64(1e6 * (i + 1)), Publisher: "主播", Note: "陪你度过每个夜晚"}))
 	}
 	subbed := *pod
-	subbed.LastProgram = programs[0].Name
-	a.podcastTab = &podcastTab{subs: []netease.Podcast{subbed}, picks: hot[:3], hot: hot, hotPage: paged{loaded: true}}
+	subbed.LastEpisode = programs[0].Name
+	a.podcastTab = &podcastTab{subs: []music.Show{subbed}, picks: hot[:3], hot: hot, hotPage: paged{loaded: true}}
 	for _, res := range []struct {
-		kind netease.SearchType
-		res  netease.SearchResult
+		kind music.SearchKind
+		res  music.SearchResult
 	}{
-		{netease.SearchSongs, netease.SearchResult{Songs: songs, Total: 38}},
-		{netease.SearchArtists, netease.SearchResult{Artists: []netease.ArtistProfile{*a.artists[7].profile, {Artist: netease.Artist{ID: 10, Name: "Ave Mujica"}}}, Total: 2}},
-		{netease.SearchAlbums, netease.SearchResult{Albums: albums, Total: 6}},
-		{netease.SearchUsers, netease.SearchResult{Users: []netease.User{user, {UserID: 10, Nickname: "夏日来信"}}, Total: 2}},
-		{netease.SearchPodcasts, netease.SearchResult{Podcasts: []netease.Podcast{*pod}, Total: 1}},
+		{music.SearchTracks, music.SearchResult{Tracks: songs, Total: 38}},
+		{music.SearchArtists, music.SearchResult{Artists: append([]music.Artist{a.artists[neteaseRef(7)].page.Artist}, []music.Artist{{ID: "10", Name: "Ave Mujica"}}...), Total: 2}},
+		{music.SearchAlbums, music.SearchResult{Albums: albums, Total: 6}},
+		{music.SearchUsers, music.SearchResult{Users: []music.User{user, {ID: "10", Name: "夏日来信", System: true}}, Total: 2}},
+		{music.SearchShows, music.SearchResult{Shows: []music.Show{*pod}, Total: 1}},
 	} {
 		a.searches[route{page: pageSearch, query: "MyGO", kind: res.kind}] = &searchData{res: res.res, page: paged{loaded: true}}
 	}
@@ -696,17 +699,17 @@ var catalogScenes = []struct {
 	r    route
 	tab  int
 }{
-	{"search-songs", route{page: pageSearch, query: "MyGO", kind: netease.SearchSongs}, 0},
-	{"search-artists", route{page: pageSearch, query: "MyGO", kind: netease.SearchArtists}, 0},
-	{"search-albums", route{page: pageSearch, query: "MyGO", kind: netease.SearchAlbums}, 0},
-	{"search-users", route{page: pageSearch, query: "MyGO", kind: netease.SearchUsers}, 0},
-	{"search-podcasts", route{page: pageSearch, query: "MyGO", kind: netease.SearchPodcasts}, 0},
-	{"artist", route{page: pageArtist, id: 7}, artistHot},
-	{"artist-albums", route{page: pageArtist, id: 7}, artistAlbums},
-	{"artist-events", route{page: pageArtist, id: 7}, artistEvents},
-	{"album", route{page: pageAlbum, id: 8}, 0},
-	{"user", route{page: pageUser, id: 9}, 0},
-	{"podcast", route{page: pagePodcast, id: 5}, 0},
+	{"search-songs", route{page: pageSearch, query: "MyGO", kind: music.SearchTracks}, 0},
+	{"search-artists", route{page: pageSearch, query: "MyGO", kind: music.SearchArtists}, 0},
+	{"search-albums", route{page: pageSearch, query: "MyGO", kind: music.SearchAlbums}, 0},
+	{"search-users", route{page: pageSearch, query: "MyGO", kind: music.SearchUsers}, 0},
+	{"search-podcasts", route{page: pageSearch, query: "MyGO", kind: music.SearchShows}, 0},
+	{"artist", route{page: pageArtist, ref: neteaseRef(7)}, artistHot},
+	{"artist-albums", route{page: pageArtist, ref: neteaseRef(7)}, artistAlbums},
+	{"artist-events", route{page: pageArtist, ref: neteaseRef(7)}, artistEvents},
+	{"album", route{page: pageAlbum, ref: neteaseRef(8)}, 0},
+	{"user", route{page: pageUser, ref: neteaseRef(9)}, 0},
+	{"podcast", route{page: pagePodcast, ref: neteaseRef(5)}, 0},
 	{"podcasts", route{page: pagePodcasts}, 0},
 }
 
@@ -755,48 +758,70 @@ func TestCatalogFrameBudget(t *testing.T) {
 }
 
 // A song search puts first the song most of its covers are of, marked
-// 原唱: moved up where the search found it, else added (#484).
-func TestSearchPutsOriginalFirst(t *testing.T) {
-	cover := func(id, of int64) netease.Track {
-		tr := netease.Track{ID: id, Name: fmt.Sprint("翻唱 ", id)}
-		tr.Origin = &struct {
-			ID int64 `json:"songId"`
-		}{of}
-		return tr
+type searchLibrary struct{ music.Library }
+
+func (searchLibrary) Details(_ context.Context, ids []string) ([]music.Track, error) {
+	return []music.Track{testmusic.Track(ids[0])}, nil
+}
+
+type searchSourceStub struct{ testmusic.Source }
+
+func (s *searchSourceStub) Ext() *music.Ext { return &music.Ext{Library: searchLibrary{}} }
+func (s *searchSourceStub) Search(_ context.Context, q string, kind music.SearchKind, limit, offset int) (*music.SearchResult, error) {
+	return &music.SearchResult{Tracks: []music.Track{testmusic.Track("42")}, Total: 1}, nil
+}
+
+// Searching a second source stamps its own ID on the returned song.
+func TestSourceSearch(t *testing.T) {
+	src := &searchSourceStub{}
+	src.ID = "other"
+	sources.Set(src)
+	defer sources.Remove(src.ID)
+	r := route{page: pageSearch, ref: music.Ref{Source: src.ID}, query: "song", kind: music.SearchTracks}
+	res, err := sourceSearch(r, 60, 0)
+	if err != nil || len(res.Tracks) != 1 || res.Tracks[0].Ref() != (music.Ref{Source: "other", ID: "42"}) {
+		t.Fatalf("%+v %v", res, err)
 	}
-	ids := func(songs []netease.Track) (out []int64) {
+}
+
+// Search moves an original up or adds it before its covers.
+func TestSearchPutsOriginalFirst(t *testing.T) {
+	old := sources
+	sources = &music.Sources{}
+	defer func() { sources = old }()
+	sources.Set(&searchSourceStub{})
+	cover := func(id, of int64) music.Track {
+		ref := neteaseRef(of)
+		return music.Track{Source: music.NetEase, ID: fmt.Sprint(id), Name: fmt.Sprint("翻唱 ", id), CoverOf: &ref}
+	}
+	ids := func(songs []music.Track) (out []int64) {
 		for _, tr := range songs {
-			out = append(out, tr.ID)
+			out = append(out, trackNum(tr))
 		}
 		return out
 	}
-	old := trackDetails
-	t.Cleanup(func() { trackDetails = old })
-	trackDetails = func(ids []int64) ([]netease.Track, error) {
-		return []netease.Track{{ID: ids[0], Name: "晴天"}}, nil
-	}
 
 	// Found, moved up; the covers of another song are fewer.
-	songs, original := originalFirst([]netease.Track{cover(1, 9), cover(2, 8), {ID: 8}, cover(3, 8)})
-	if original != 8 || !slices.Equal(ids(songs), []int64{8, 1, 2, 3}) {
-		t.Errorf("found original %d, songs %v", original, ids(songs))
+	songs, original := originalFirst([]music.Track{cover(1, 9), cover(2, 8), testmusic.Track("8"), cover(3, 8)})
+	if original != neteaseRef(8) || !slices.Equal(ids(songs), []int64{8, 1, 2, 3}) {
+		t.Errorf("found original %v, songs %v", original, ids(songs))
 	}
 	// Not found, added.
-	songs, original = originalFirst([]netease.Track{cover(1, 186016), {ID: 2}, cover(3, 186016)})
-	if original != 186016 || !slices.Equal(ids(songs), []int64{186016, 1, 2, 3}) {
-		t.Errorf("added original %d, songs %v", original, ids(songs))
+	songs, original = originalFirst([]music.Track{cover(1, 186016), testmusic.Track("2"), cover(3, 186016)})
+	if original != neteaseRef(186016) || !slices.Equal(ids(songs), []int64{186016, 1, 2, 3}) {
+		t.Errorf("added original %v, songs %v", original, ids(songs))
 	}
 	// No cover says what it is of: as found.
-	songs, original = originalFirst([]netease.Track{{ID: 1}, {ID: 2}})
-	if original != 0 || !slices.Equal(ids(songs), []int64{1, 2}) {
-		t.Errorf("no original, yet %d, songs %v", original, ids(songs))
+	songs, original = originalFirst([]music.Track{testmusic.Track("1"), testmusic.Track("2")})
+	if original != neteaseRef(0) || !slices.Equal(ids(songs), []int64{1, 2}) {
+		t.Errorf("no original, yet %v, songs %v", original, ids(songs))
 	}
 
 	fakeSearch(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
-	r := route{page: pageSearch, query: "晴天", kind: netease.SearchSongs}
-	a.searches[r] = &searchData{res: netease.SearchResult{Songs: []netease.Track{{ID: 186016, Name: "晴天"}, cover(1, 186016)}, Total: 2}, page: paged{loaded: true}, original: 186016}
+	r := route{page: pageSearch, query: "晴天", kind: music.SearchTracks}
+	a.searches[r] = &searchData{res: music.SearchResult{Tracks: []music.Track{{Source: music.NetEase, ID: "186016", Name: "晴天"}, cover(1, 186016)}, Total: 2}, page: paged{loaded: true}, original: neteaseRef(186016)}
 	a.open(r)
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()

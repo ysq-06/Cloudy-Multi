@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // 心象 is Folia's cadenza (#511): a line scattered into a cloud about one
@@ -62,11 +62,11 @@ type cadenzaKey struct {
 type cadenzaState struct {
 	layouts []cadenzaKeyed
 
-	song   int64
+	song   music.TrackKey
 	first  *lyrics.Line
 	nLines int
 	marked bool
-	chorus []netease.Chorus
+	chorus []songChorus
 }
 
 type cadenzaKeyed struct {
@@ -390,9 +390,9 @@ func (a *app) cadenzaLayoutOf(c *ui.Context, l *lyrics.Line, room ui.Rect) *cade
 // cadenzaChoruses returns where the choruses of the song playing are, as
 // NetEase marks one and its lyrics repeat it, whether or not the bars
 // show them.
-func (a *app) cadenzaChoruses(lines []lyrics.Line) []netease.Chorus {
+func (a *app) cadenzaChoruses(lines []lyrics.Line) []songChorus {
 	tr := a.pl.Current()
-	if tr == nil || tr.ProgramID != 0 {
+	if tr == nil || tr.IsEpisode() {
 		return nil
 	}
 	span, marked := a.chorusOf(tr)
@@ -401,9 +401,9 @@ func (a *app) cadenzaChoruses(lines []lyrics.Line) []netease.Chorus {
 		first = &lines[0]
 	}
 	st := &a.cadenza
-	if st.song != tr.ID || st.first != first || st.nLines != len(lines) || st.marked != marked {
-		st.song, st.first, st.nLines, st.marked = tr.ID, first, len(lines), marked
-		var official *netease.Chorus
+	if key := tr.Key(); st.song != key || st.first != first || st.nLines != len(lines) || st.marked != marked {
+		st.song, st.first, st.nLines, st.marked = key, first, len(lines), marked
+		var official *songChorus
 		if marked {
 			official = &span
 		}

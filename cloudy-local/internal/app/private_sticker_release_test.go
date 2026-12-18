@@ -5,7 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Closing the messages lets go of the stickers they loaded: the cover cache
@@ -18,8 +19,8 @@ func TestPrivateMessagesLetGoOfStickers(t *testing.T) {
 	tt.Frame()
 	privateShowContents(tt)
 
-	still := netease.PrivateSticker{ID: "1", Group: "1", URL: "https://p1.music.126.net/still.png"}
-	moving := netease.PrivateSticker{ID: "2", Group: "1", URL: "https://p1.music.126.net/moving.gif"}
+	still := music.Sticker{ID: "1", Group: "1", URL: "https://p1.music.126.net/still.png"}
+	moving := music.Sticker{ID: "2", Group: "1", URL: "https://p1.music.126.net/moving.gif"}
 	a.privateStickerArtwork(still, false)
 	a.privateStickerArtwork(moving, true)
 	held := &artwork{used: time.Now(), size: 1000}

@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A song picked from a search plays at once, right after the one that was
@@ -19,32 +19,32 @@ import (
 func TestPlayNowKeepsTheQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
-		songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.DeadlineExceeded }
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
+		songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.DeadlineExceeded }
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "3"}, {Source: "netease", ID: "4"}})
 		p.at, p.track = 1, &p.queue[1]
 
-		p.PlayNow(netease.Track{ID: 9})
+		p.PlayNow(music.Track{Source: "netease", ID: "9"})
 		settleRetries(ch)
 		if got := playOrder(p); !slices.Equal(got, []int64{1, 2, 9, 3, 4}) {
 			t.Fatalf("order %v, want 1 2 9 3 4", got)
 		}
-		if p.Current().ID != 9 {
-			t.Fatalf("playing %d, want 9", p.Current().ID)
+		if p.Current().ID != "9" {
+			t.Fatalf("playing %v, want 9", p.Current().ID)
 		}
 
-		p.PlayNow(netease.Track{ID: 4})
+		p.PlayNow(music.Track{Source: "netease", ID: "4"})
 		settleRetries(ch)
 		if got := playOrder(p); !slices.Equal(got, []int64{1, 2, 9, 4, 3}) {
 			t.Fatalf("order %v, want 1 2 9 4 3", got)
 		}
-		if p.Current().ID != 4 {
-			t.Fatalf("playing %d, want 4", p.Current().ID)
+		if p.Current().ID != "4" {
+			t.Fatalf("playing %v, want 4", p.Current().ID)
 		}
 
-		p.PlayNow(netease.Track{ID: 4})
+		p.PlayNow(music.Track{Source: "netease", ID: "4"})
 		settleRetries(ch)
-		if got := playOrder(p); !slices.Equal(got, []int64{1, 2, 9, 4, 3}) || p.Current().ID != 4 {
-			t.Fatalf("picking the song playing changed things: order %v, playing %d", got, p.Current().ID)
+		if got := playOrder(p); !slices.Equal(got, []int64{1, 2, 9, 4, 3}) || p.Current().ID != "4" {
+			t.Fatalf("picking the song playing changed things: order %v, playing %v", got, p.Current().ID)
 		}
 	})
 }
@@ -53,13 +53,13 @@ func TestPlayNowKeepsTheQueue(t *testing.T) {
 func TestPlayNowIntoAnEmptyQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
-		songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.DeadlineExceeded }
+		songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.DeadlineExceeded }
 		ch := make(chan func(), 1024)
-		p := &Player{post: func(fn func()) { ch <- fn }, at: -1, volume: 0, gain: 1}
+		p := &Player{Media: testMedia{}, post: func(fn func()) { ch <- fn }, at: -1, volume: 0, gain: 1}
 		t.Cleanup(p.stop)
-		p.PlayNow(netease.Track{ID: 7})
+		p.PlayNow(music.Track{Source: "netease", ID: "7"})
 		settleRetries(ch)
-		if got := playOrder(p); !slices.Equal(got, []int64{7}) || p.Current() == nil || p.Current().ID != 7 {
+		if got := playOrder(p); !slices.Equal(got, []int64{7}) || p.Current() == nil || p.Current().ID != "7" {
 			t.Fatalf("order %v, current %v", got, p.Current())
 		}
 	})
@@ -69,14 +69,14 @@ func TestPlayNowIntoAnEmptyQueue(t *testing.T) {
 func TestPlayNowAtWhileLoading(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
-		songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.DeadlineExceeded }
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
-		p.PlayNowAt(netease.Track{ID: 3}, 45*time.Second)
+		songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.DeadlineExceeded }
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "3"}})
+		p.PlayNowAt(music.Track{Source: "netease", ID: "3"}, 45*time.Second)
 		settleRetries(ch)
-		if got := playOrder(p); !slices.Equal(got, []int64{1, 3, 2}) || p.Current().ID != 3 || p.Position() != 45*time.Second {
+		if got := playOrder(p); !slices.Equal(got, []int64{1, 3, 2}) || p.Current().ID != "3" || p.Position() != 45*time.Second {
 			t.Fatalf("order=%v, current=%v, position=%v", got, p.Current(), p.Position())
 		}
-		p.PlayNowAt(netease.Track{ID: 3}, 0)
+		p.PlayNowAt(music.Track{Source: "netease", ID: "3"}, 0)
 		if p.Position() != 0 {
 			t.Fatalf("explicit start did not replace the pending seek: %v", p.Position())
 		}
@@ -86,9 +86,9 @@ func TestPlayNowAtWhileLoading(t *testing.T) {
 // A paused match should resume its open audio at the requested point, even near the end.
 func TestPlayNowAtResumesPausedAudio(t *testing.T) {
 	quietNavigation(t)
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.Canceled }
-	track := netease.Track{ID: 1, Duration: 600000}
-	p, _ := navigationPlayer(t, []netease.Track{track})
+	songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.Canceled }
+	track := music.Track{Source: "netease", ID: "1", Duration: 600000}
+	p, _ := navigationPlayer(t, []music.Track{track})
 	out := audio.NewPlayer(silence{})
 	defer out.Close()
 	out.SetVolume(0)

@@ -25,7 +25,7 @@ var (
 	// ErrCapture says the source could not be captured otherwise, or
 	// stopped being captured.
 	ErrCapture = errors.New("cannot capture audio")
-	// ErrMatch says NetEase could not be asked.
+	// ErrMatch says the source could not be asked.
 	ErrMatch = errors.New("cannot ask for a match")
 )
 
@@ -115,11 +115,8 @@ func (h *hearing) first(d time.Duration) (pcm []float32, rate int, began time.Ti
 	return append([]float32(nil), h.pcm[:n]...), h.rate, h.began
 }
 
-// What Recognize listens through and asks; tests replace them.
-var (
-	capture = captureSource
-	match   = Match
-)
+// What Recognize listens through; tests replace it.
+var capture = captureSource
 
 type answer struct {
 	results []Result
@@ -127,11 +124,11 @@ type answer struct {
 	last    bool
 }
 
-// Recognize listens to source, asking NetEase what plays as more is heard
+// Recognize listens to source, asking match what plays as more is heard
 // (asks), until it knows or 15 seconds were heard. The results are none when
 // it does not know. report, if set, hears of progress about twenty times a
 // second.
-func Recognize(ctx context.Context, source Source, report func(Progress)) ([]Result, error) {
+func Recognize(ctx context.Context, source Source, match Matcher, report func(Progress)) ([]Result, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	hearCtx, stopHearing := context.WithCancel(ctx)
@@ -151,10 +148,11 @@ func Recognize(ctx context.Context, source Source, report func(Progress)) ([]Res
 		go func() {
 			ctx, cancel := context.WithTimeout(ctx, answerAfter)
 			defer cancel()
-			results, err := match(ctx, pcm, rate)
+			found, err := match(ctx, pcm, rate)
 			if err != nil {
 				err = errors.Join(ErrMatch, err)
 			}
+			results := results(found)
 			for i := range results {
 				results[i].HeardAt = began
 			}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // An album's, a playlist's and a podcast's page say how many saved it,
@@ -17,8 +18,21 @@ import (
 // the button that does it (#115); the comments come out in the drawer of
 // Now Playing's, beside the songs they speak of.
 
-// albumCounts loads how many saved an album, and the like; tests replace it.
-var albumCounts = netease.AlbumCounts
+// albumCounts loads how many saved an album, and the like, from the
+// threads of its source; tests replace it.
+var albumCounts = func(ref music.Ref, thread string) (music.Counts, error) {
+	th := sourceExtensions(ref).Threads
+	if th == nil || thread == "" {
+		return music.Counts{}, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	n, err := th.Counts(ctx, thread)
+	if err != nil || n == nil {
+		return music.Counts{}, cmp.Or(err, music.ErrUnavailable)
+	}
+	return *n, nil
+}
 
 // pageSocial is the comments' drawer over the pages, and the numbers on the
 // buttons of the page shown, as they roll.
@@ -37,34 +51,39 @@ type pageSocial struct {
 	stackFrame uint64
 	// song is the song whose comments are out in place of the page's, from
 	// its row's button (#245); songOn, whether they are.
-	song   netease.Track
+	song   music.Track
 	songOn bool
 }
 
-// drawerCommentState identifies the track or page the drawer is about.
-func (a *app) drawerCommentState() commentState {
-	if s := &a.more.social; s.songOn {
-		return trackCommentState(&s.song)
-	}
-	return commentState{thread: a.pageThread()}
-}
-
+// drawerThread names the comments the drawer over the page holds: a
+// song's, or those of what the page is about.
 func (a *app) drawerThread() string {
-	return a.drawerCommentState().thread
+	if s := &a.more.social; s.songOn {
+		return s.song.Thread
+	}
+	return a.pageThread()
 }
 
-// songCommentsOut reports whether the comments of the song id are out over
+// drawerSource is the source of the comments the drawer holds.
+func (a *app) drawerSource() string {
+	if s := &a.more.social; s.songOn {
+		return s.song.Source
+	}
+	return a.route.ref.Source
+}
+
+// songCommentsOut reports whether the comments of the song k are out over
 // the page.
-func (a *app) songCommentsOut(id int64) bool {
+func (a *app) songCommentsOut(k music.TrackKey) bool {
 	s := &a.more.social
-	return a.pageCommentsOut() && s.songOn && s.song.ID == id
+	return a.pageCommentsOut() && s.songOn && s.song.Key() == k
 }
 
 // toggleSongComments brings the comments of tr out over the page, beside
 // its songs, without playing it, or puts them away (#245).
-func (a *app) toggleSongComments(tr netease.Track) {
+func (a *app) toggleSongComments(tr music.Track) {
 	s := &a.more.social
-	if a.songCommentsOut(tr.ID) {
+	if a.songCommentsOut(tr.Key()) {
 		s.out = false
 		return
 	}
@@ -76,9 +95,9 @@ func (a *app) toggleSongComments(tr netease.Track) {
 // those loaded, for the login signed in.
 func (a *app) loadDrawerComments() {
 	s := &a.more.social
-	next := a.drawerCommentState()
-	if s.cs.track != next.track || s.cs.thread != next.thread || s.cs.qq != next.qq || s.gen != a.accountGen {
-		s.cs, s.gen = next, a.accountGen
+	thread := a.drawerThread()
+	if s.cs.thread != thread || s.gen != a.accountGen {
+		s.cs, s.gen = commentState{source: a.drawerSource(), thread: thread}, a.accountGen
 		a.loadComments(&s.cs)
 	}
 }
@@ -86,14 +105,20 @@ func (a *app) loadDrawerComments() {
 // pageThread names the comments of what the page shown is about, or "" if
 // it has none.
 func (a *app) pageThread() string {
-	id := a.route.id
+	ref := a.route.ref
+	if ref.Source != music.NetEase {
+		return ""
+	}
+	if sourceExtensions(ref).Threads == nil {
+		return ""
+	}
 	switch a.route.page {
 	case pageAlbum:
-		return netease.AlbumThread(id)
+		return "R_AL_3_" + ref.ID
 	case pagePlaylist:
-		return netease.PlaylistThread(id)
+		return "A_PL_0_" + ref.ID
 	case pagePodcast:
-		return netease.PodcastThread(id)
+		return "A_DR_14_" + ref.ID
 	}
 	return ""
 }
@@ -101,11 +126,7 @@ func (a *app) pageThread() string {
 // pageCommentsOut reports whether the drawer of comments is out over the
 // page shown: its own, or a song's of it.
 func (a *app) pageCommentsOut() bool {
-	s := &a.more.social
-	if !s.out || s.at != a.route {
-		return false
-	}
-	return s.cs.qq || a.drawerThread() != ""
+	return a.more.social.out && a.more.social.at == a.route && a.drawerThread() != ""
 }
 
 // ownCommentsOut reports whether the comments of the page shown are out,
@@ -259,9 +280,6 @@ func (f sideEdgeFade) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap
 // wordPillText is how wide the words of a wordPill are, full-width
 // characters all.
 func wordPillText(label string) float32 { return float32(utf8.RuneCountInString(label))*14 + 1 }
-
-// privatePlaylist is the Privacy of a playlist only its creator sees.
-const privatePlaylist = 10
 
 // pageDrawerFrom is how wide a page is, at least, to make room for the
 // drawer: in a narrower one it goes over the songs.
@@ -463,24 +481,35 @@ func (a *app) linkActions(kind, name, url string) []menuAction {
 // save it themselves and so has no button that says it.
 func savedBy(n int) string { return fmt.Sprintf("%s 人收藏", count(n)) }
 
-// loadAlbumCounts asks how many saved album id and the like, anew each
-// time its page shows.
-func (a *app) loadAlbumCounts(id int64) {
-	d := a.albums[id]
+// loadAlbumCounts asks how many saved the album ref and the like, anew
+// each time its page shows: at once for NetEase's, whose thread its ID
+// names, once the page came for another source's.
+func (a *app) loadAlbumCounts(ref music.Ref) {
+	d := a.albums[ref]
 	if d == nil || d.counting {
+		return
+	}
+	thread := ""
+	switch {
+	case d.album != nil:
+		thread = d.album.Album.Thread
+	case ref.Source == music.NetEase:
+		thread = "R_AL_3_" + ref.ID
+	}
+	if thread == "" {
 		return
 	}
 	d.counting = true
 	rev := d.countsRev
 	go func() {
-		n, err := albumCounts(id)
+		n, err := albumCounts(ref, thread)
 		a.post(func() { d.countsCame(n, rev, err) })
 	}()
 }
 
 // countsCame takes n, the numbers asked for at rev: not those from before
 // the listener saved the album, or unsaved it.
-func (d *albumData) countsCame(n netease.Counts, rev int, err error) {
+func (d *albumData) countsCame(n music.Counts, rev int, err error) {
 	d.counting = false
 	if err == nil && rev == d.countsRev {
 		d.counts = n
@@ -503,19 +532,20 @@ func (d *albumData) savedCounted(saved bool) {
 
 // refreshPodcastCounts asks for the numbers of a podcast already loaded
 // anew, as its page shows again.
-func (a *app) refreshPodcastCounts(d *podcastData, id int64) {
+func (a *app) refreshPodcastCounts(d *podcastData, ref music.Ref) {
 	if d.counting || time.Since(d.countedAt) < personalRefreshGap {
 		return
 	}
 	d.counting = true
 	go func() {
-		pod, err := podcastDetail(id)
+		page, err := sourceShow(ref)
 		a.post(func() {
 			d.counting, d.countedAt = false, time.Now()
-			if err != nil || d.podcast == nil || d.subscribing || pod.Subed != d.podcast.Subed {
+			if err != nil || d.show == nil || d.subscribing || page.Show.Subscribed != d.show.Subscribed {
 				return
 			}
-			d.podcast.SubCount, d.podcast.CommentCount, d.podcast.ShareCount = pod.SubCount, pod.CommentCount, pod.ShareCount
+			fresh := page.Show
+			d.show.Subscribers, d.show.Comments, d.show.Shares = fresh.Subscribers, fresh.Comments, fresh.Shares
 		})
 	}()
 }

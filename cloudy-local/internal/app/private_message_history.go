@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 type privateHistoryKey struct {
@@ -111,13 +111,13 @@ func (chat *privateChat) outgoingAliases() map[privateMessageIdentity]*privateOu
 // Keep established pairs as history grows; each server identity owns at most
 // one local row, whose pending/failure state and stable key stay intact.
 func (chat *privateChat) associateOutgoingRows(aliases map[privateMessageIdentity]*privateOutgoing) {
-	eligible := func(out *privateOutgoing, msg netease.PrivateMessage) bool {
+	eligible := func(out *privateOutgoing, msg music.PrivateMessage) bool {
 		id := privateMessageID(msg)
 		delta := msg.Time - out.message.Time
-		return out.message.From.UserID != 0 && msg.From.UserID == out.message.From.UserID &&
+		return out.message.From.ID != "" && msg.From.ID == out.message.From.ID &&
 			delta >= 0 && delta <= (30*time.Second).Milliseconds() &&
-			(out.snapshot == nil || !out.snapshot.before[id]) && msg.Content().Media == nil &&
-			strings.TrimSpace(msg.Content().Text) == strings.TrimSpace(out.message.Content().Text)
+			(out.snapshot == nil || !out.snapshot.before[id]) && msg.Media == nil && msg.Sticker == nil &&
+			strings.TrimSpace(msg.Text) == strings.TrimSpace(out.message.Text)
 	}
 	paired := map[*privateOutgoing]bool{}
 	for _, out := range aliases {

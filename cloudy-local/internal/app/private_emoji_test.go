@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Emoji tiles insert complete Unicode sequences at the composer selection without sending.
@@ -22,8 +23,8 @@ func TestPrivateEmojiPickerInsertsText(t *testing.T) {
 	a, fake := privateTestApp(t)
 	user := a.dm.contacts[0].User
 	a.openPrivateMessages(&user)
-	chat := a.dm.chats[user.UserID]
-	a.dm.stickers.groups = []netease.PrivateStickerGroup{{ID: "3001", Name: "一起听"}}
+	chat := a.dm.chats[user.ID]
+	a.dm.stickers.groups = []music.StickerGroup{{ID: "3001", Name: "一起听"}}
 	a.dm.stickers.group = "3001"
 	chat.draft = "前后"
 	tt := ui.NewTester(a.view, 1180, 780)
@@ -39,7 +40,7 @@ func TestPrivateEmojiPickerInsertsText(t *testing.T) {
 	click("私信内容")
 	tt.Key(0, ui.KeyEnd)
 	tt.Key(0, ui.KeyLeft)
-	click("网易云表情")
+	click("音源表情")
 	tt.Advance(250 * time.Millisecond)
 	click("Emoji 分类")
 	if _, ok := tt.Find("表情分组：Emoji"); !ok {
@@ -56,7 +57,7 @@ func TestPrivateEmojiPickerInsertsText(t *testing.T) {
 
 	chooseEmoji := func(glyph string) {
 		t.Helper()
-		click("网易云表情")
+		click("音源表情")
 		tt.Advance(250 * time.Millisecond)
 		click("插入 Emoji：" + glyph)
 	}
@@ -66,12 +67,15 @@ func TestPrivateEmojiPickerInsertsText(t *testing.T) {
 			t.Fatalf("Unicode sequence %q was split or sent", glyph)
 		}
 	}
-	raw, err := json.Marshal(map[string]string{"msg": chat.draft})
+	raw, err := json.Marshal(map[string]string{"text": chat.draft})
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := netease.PrivateMessage{Raw: string(raw)}
-	if message.Text() != chat.draft {
+	var message music.PrivateMessage
+	if err := json.Unmarshal(raw, &message); err != nil {
+		t.Fatal(err)
+	}
+	if message.Text != chat.draft {
 		t.Fatal("received message text did not retain the Unicode sequences")
 	}
 	tooFull := strings.Repeat("a", 999)
@@ -88,9 +92,9 @@ func TestPrivateSmallEmojiSendsOriginalMarker(t *testing.T) {
 	a, backend := privateTestApp(t)
 	user := a.dm.contacts[0].User
 	a.openPrivateMessages(&user)
-	chat := a.dm.chats[user.UserID]
+	chat := a.dm.chats[user.ID]
 	chat.draft = "前后"
-	for _, url := range privateSmallEmojiURLs {
+	for _, url := range a.dm.emoji.urls {
 		a.art.add(url, &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now()})
 	}
 	tt := ui.NewTester(a.view, 1180, 780)
@@ -107,7 +111,7 @@ func TestPrivateSmallEmojiSendsOriginalMarker(t *testing.T) {
 	click("私信内容")
 	tt.Key(0, ui.KeyEnd)
 	tt.Key(0, ui.KeyLeft)
-	click("网易云表情")
+	click("音源表情")
 	click("多多西西")
 	click("插入表情：[西西疑问]")
 	if chat.draft != "前[西西疑问]后" || chat.sending || len(backend.sent) != 0 {
@@ -117,7 +121,7 @@ func TestPrivateSmallEmojiSendsOriginalMarker(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	select {
 	case request := <-backend.sent:
-		if request.id != user.UserID || request.text != "前[西西疑问]!后" {
+		if sid(request.id) != user.ID || request.text != "前[西西疑问]!后" {
 			t.Fatalf("wrong text send request: %+v", request)
 		}
 	case <-time.After(5 * time.Second):
@@ -136,16 +140,12 @@ func TestPrivateSmallEmojiTabLoadsCoverOnOpen(t *testing.T) {
 		_ = png.Encode(w, img)
 	}))
 	defer server.Close()
-	marker := privateSmallEmojiMarkers[0]
-	previous := privateSmallEmojiURLs[marker]
-	privateSmallEmojiURLs[marker] = server.URL
-	t.Cleanup(func() { privateSmallEmojiURLs[marker] = previous })
-
 	a, _ := privateTestApp(t)
+	a.dm.emoji.urls[a.dm.emoji.small[0]] = server.URL
 	post := make(chan func(), 1)
 	a.art.post = func(fn func()) { post <- fn }
 	a.openPrivateMessages(&a.dm.contacts[0].User)
-	a.dm.stickers.groups = []netease.PrivateStickerGroup{
+	a.dm.stickers.groups = []music.StickerGroup{
 		{ID: "2", Name: "多多西西大表情"},
 		{ID: "1", Name: "自定义表情"},
 		{ID: "3", Name: "一起听"},
@@ -163,7 +163,7 @@ func TestPrivateSmallEmojiTabLoadsCoverOnOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	click("网易云表情")
+	click("音源表情")
 	if len(a.art.busy) != 1 || !a.art.busy[server.URL] {
 		t.Fatal("opening the picker did not request just the cold tab cover")
 	}
@@ -196,8 +196,8 @@ func TestPrivateSmallEmojiTabLoadsCoverOnOpen(t *testing.T) {
 	click("Emoji 分类")
 	click("自定义表情")
 	checkCover()
-	click("网易云表情")
-	click("网易云表情")
+	click("音源表情")
+	click("音源表情")
 	checkCover()
 }
 
@@ -208,10 +208,9 @@ func TestPrivateSmallEmojiDrawsInlineInReceivedText(t *testing.T) {
 	for marker, fill := range map[string]color.RGBA{"[多多大笑]": red, "[西西疑问]": green} {
 		img := image.NewRGBA(image.Rect(0, 0, 20, 20))
 		draw.Draw(img, img.Bounds(), &image.Uniform{C: fill}, image.Point{}, draw.Src)
-		a.art.add(privateSmallEmojiURLs[marker], &artwork{bmp: ui.NewBitmap(img), used: time.Now()})
+		a.art.add(a.dm.emoji.urls[marker], &artwork{bmp: ui.NewBitmap(img), used: time.Now()})
 	}
-	const raw = `{"msg":"前😀[多多大笑][普通文字][西西疑问]后"}`
-	msg := netease.PrivateMessage{Raw: raw}
+	msg := music.PrivateMessage{From: music.User{System: true}, To: music.User{System: true}, Key: privateBodyKey(`{"msg":"前😀[多多大笑][普通文字][西西疑问]后"}`), Text: "前😀[多多大笑][普通文字][西西疑问]后", EchoText: "前😀[多多大笑][普通文字][西西疑问]后"}
 	tt := ui.NewTester(func(c *ui.Context) { a.privateMessageBubble(c, msg, false) }, 420, 90)
 	frame := tt.Image()
 	first := func(fill color.RGBA) image.Point {

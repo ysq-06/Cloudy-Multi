@@ -6,7 +6,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 const (
@@ -14,53 +15,69 @@ const (
 	privateClassicEmojiTitle = "经典表情"
 )
 
-// Both sets share one URL table; the classic markers are also kept apart,
-// as their pictures are smaller and square.
-var privateSmallEmojiMarkers, privateClassicEmojiMarkers, privateSmallEmojiURLs = func() ([]string, []string, map[string]string) {
-	urls := make(map[string]string, len(netease.DuoduoXixi)+len(netease.Classic))
-	var small, classic []string
-	for _, emoji := range netease.DuoduoXixi {
-		small = append(small, emoji.Marker)
-		urls[emoji.Marker] = emoji.URL
-	}
-	for _, emoji := range netease.Classic {
-		classic = append(classic, emoji.Marker)
-		urls[emoji.Marker] = emoji.URL
-	}
-	return small, classic, urls
-}()
+type messageEmoji struct {
+	small, classic []string
+	urls           map[string]string
+	square         map[string]bool
+	pattern        *regexp.Regexp
+}
 
-var privateClassicEmoji = func() map[string]bool {
-	set := make(map[string]bool, len(privateClassicEmojiMarkers))
-	for _, marker := range privateClassicEmojiMarkers {
-		set[marker] = true
+func privateEmojiSet(items []music.SmallEmoji) messageEmoji {
+	set := messageEmoji{urls: map[string]string{}, square: map[string]bool{}}
+	var names []string
+	for _, item := range items {
+		if item.Marker == "" || item.URL == "" {
+			continue
+		}
+		set.urls[item.Marker] = item.URL
+		names = append(names, regexp.QuoteMeta(item.Marker))
+		if item.Classic {
+			set.classic = append(set.classic, item.Marker)
+			set.square[item.Marker] = true
+		} else {
+			set.small = append(set.small, item.Marker)
+		}
+	}
+	if len(names) > 0 {
+		set.pattern, _ = regexp.Compile(strings.Join(names, "|"))
 	}
 	return set
-}()
+}
 
-// The pattern finds both sets' markers; a bracketed word that is neither
-// stays text.
-var privateSmallEmojiPattern = func() *regexp.Regexp {
-	names := make([]string, 0, len(privateClassicEmojiMarkers))
-	for _, marker := range privateClassicEmojiMarkers {
-		names = append(names, regexp.QuoteMeta(strings.Trim(marker, "[]")))
+func (a *app) loadPrivateEmoji() {
+	d := &a.dm
+	if d.client == nil || d.emoji.urls != nil {
+		return
 	}
-	return regexp.MustCompile(`\[(?:(?:多多|西西)\p{Han}{2}|` + strings.Join(names, "|") + `)\]`)
-}()
+	client, ctx, account, epoch := d.client, d.ctx, a.accountGen, d.epoch
+	go func() {
+		items, err := client.Emoji(ctx)
+		if err != nil {
+			return
+		}
+		set := privateEmojiSet(items)
+		a.post(func() {
+			if a.privateRequestCurrent(account, epoch) {
+				a.dm.emoji = set
+			}
+		})
+	}()
+}
 
 func (a *app) privateSmallEmojiBitmap(marker string) *ui.Bitmap {
-	return bitmap(a.art.get(privateSmallEmojiURLs[marker], false))
+	return bitmap(a.art.get(a.dm.emoji.urls[marker], false))
 }
 
 func (a *app) privateMessageText(c *ui.Context, text string) {
+	if a.dm.emoji.pattern == nil {
+		ui.Text(c, text).FontSize(13).LineHeight(1.5)
+		return
+	}
 	var spans []ui.Span
 	var images map[int]*ui.Bitmap
 	end, offset := 0, 0
-	for _, at := range privateSmallEmojiPattern.FindAllStringIndex(text, -1) {
+	for _, at := range a.dm.emoji.pattern.FindAllStringIndex(text, -1) {
 		marker := text[at[0]:at[1]]
-		if privateSmallEmojiURLs[marker] == "" {
-			continue // [多多…] names a picture only when it is one of the set
-		}
 		bmp := a.privateSmallEmojiBitmap(marker)
 		if bmp == nil {
 			continue // Keep the marker readable while its image loads.
@@ -74,7 +91,7 @@ func (a *app) privateMessageText(c *ui.Context, text string) {
 		}
 		images[offset] = bmp
 		object := ui.Span{Text: "￼", ObjectWidth: 20, ObjectHeight: 16, ObjectDescent: 4}
-		if privateClassicEmoji[marker] {
+		if a.dm.emoji.square[marker] {
 			// Square, and only 21 pixels as NetEase serves them.
 			object.ObjectWidth, object.ObjectHeight = 18, 18
 		}

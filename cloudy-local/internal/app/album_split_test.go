@@ -8,21 +8,20 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // fileSong is a song of a file of the listener's, as its tags name it.
-func fileSong(name, artist, album, albumArtist string) netease.Track {
-	return netease.Track{Name: name, LocalPath: `D:\music\` + name + ".flac", Artists: []netease.Artist{{Name: artist}},
-		Album: netease.Album{Name: album, TagArtist: albumArtist}}
+func fileSong(name, artist, album, albumArtist string) music.Track {
+	return fixtureTrack(0, music.Track{Name: name, LocalPath: `D:\music\` + name + ".flac", Artists: []music.Artist{{Name: artist}}, Album: music.Album{Name: album, TagArtist: albumArtist}})
 }
 
 // sortedAlbums groups tracks as 按专辑 does.
-func sortedAlbums(tracks []netease.Track) []albumGroup {
-	tracks = slices.Clone(tracks)
-	joinKnownAlbums(tracks)
-	slices.SortStableFunc(tracks, byAlbum)
-	return albumGroups(tracks)
+func sortedAlbums(tracks []music.Track) []albumGroup {
+	songs := slices.Clone(tracks)
+	joinKnownAlbums(songs)
+	slices.SortStableFunc(songs, byAlbum)
+	return albumGroups(songs)
 }
 
 // The songs of one album with guests are one album: by the album artist
@@ -30,9 +29,9 @@ func sortedAlbums(tracks []netease.Track) []albumGroup {
 // not (#347).
 func TestOneAlbumOfFilesWithGuests(t *testing.T) {
 	known := fileSong("Headshot", "Lil Tjay", "Destined 2 Win", "")
-	known.Artists = []netease.Artist{{ID: 5, Name: "Lil Tjay"}, {ID: 6, Name: "Polo G"}}
-	known.Album.ID = 123
-	songs := []netease.Track{
+	known.Artists = []music.Artist{{ID: "5", Name: "Lil Tjay"}, {ID: "6", Name: "Polo G"}}
+	known.Album.ID, known.Album.Thread = "123", "R_AL_3_123"
+	songs := []music.Track{
 		fileSong("Calling My Phone", "Lil Tjay / 6LACK", "Destined 2 Win", "Lil Tjay"),
 		fileSong("Born Alone", "Lil Tjay", "Destined 2 Win", ""),
 		fileSong("Move On", "Lil Tjay feat. Saweetie", "Destined 2 Win", ""),
@@ -50,7 +49,7 @@ func TestOneAlbumOfFilesWithGuests(t *testing.T) {
 
 // Albums of one name by different artists stay apart.
 func TestAlbumsOfOneNameStayApart(t *testing.T) {
-	songs := []netease.Track{
+	songs := []music.Track{
 		fileSong("a", "歌手甲", "精选", ""),
 		fileSong("b", "歌手乙", "精选", ""),
 		fileSong("c", "歌手甲 / 歌手丙", "精选", ""),
@@ -60,7 +59,7 @@ func TestAlbumsOfOneNameStayApart(t *testing.T) {
 		t.Fatalf("groups %+v, want 歌手甲's and 歌手乙's", g)
 	}
 	known := fileSong("d", "歌手丁", "精选", "")
-	known.Album.ID, known.Artists[0].ID = 9, 4
+	known.Album.ID, known.Album.Thread, known.Artists[0].ID = "9", "R_AL_3_9", "4"
 	if g := sortedAlbums(append(songs, known)); len(g) != 3 {
 		t.Errorf("a NetEase album of 歌手丁 took files of others: %+v", g)
 	}
@@ -68,11 +67,12 @@ func TestAlbumsOfOneNameStayApart(t *testing.T) {
 
 // NetEase's artists are not taken apart by what their names hold.
 func TestAlbumLeadKeepsNetEaseArtists(t *testing.T) {
-	tr := netease.Track{Artists: []netease.Artist{{ID: 1, Name: "AC/DC"}}, Album: netease.Album{ID: 2, Name: "Back in Black"}}
+	tr := fixtureTrack(0, music.Track{Artists: []music.Artist{{ID: "1", Name: "AC/DC"}}, Album: music.Album{ID: "2", Name: "Back in Black", Thread: "R_AL_3_" + "2"}})
 	if got := albumLead(&tr); got != "AC/DC" {
 		t.Errorf("lead %q", got)
 	}
-	tr.LocalPath = `D:\music\a.mp3` // downloaded, still NetEase's
+	tr.LocalPath = `D:\music\a.mp3`
+	tr = fixtureTrack(0, tr)
 	if got := albumLead(&tr); got != "AC/DC" {
 		t.Errorf("downloaded, lead %q", got)
 	}
@@ -107,7 +107,7 @@ func TestDownloadScanReadsChangedFiles(t *testing.T) {
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	entry := func(path, name string, at time.Time) download.Item {
 		return download.Item{Path: path, ModTime: at, Numbered: true, Keyed: true, Grouped: true, Matched: true,
-			Track: netease.Track{ID: 7, Name: name, Duration: 1000, Artists: []netease.Artist{{Name: "旧"}}, Album: netease.Album{Name: "旧专辑"}}}
+			Track: fixtureTrack(7, music.Track{Name: name, Duration: 1000, Artists: []music.Artist{{Name: "旧"}}, Album: music.Album{Name: "旧专辑"}})}
 	}
 	mine := entry(ours, "下载的歌", old)
 	mine.Level, mine.Matched, mine.Tagged = "exhigh", false, true
@@ -125,7 +125,7 @@ func TestDownloadScanReadsChangedFiles(t *testing.T) {
 	if it := by[same]; it.Track.Name != "没改的歌" {
 		t.Errorf("unchanged file read again: %+v", it.Track)
 	}
-	if it := by[ours]; it.Track.Name != "下载的歌" || it.Track.ID != 7 {
+	if it := by[ours]; it.Track.Name != "下载的歌" || it.Track.ID != "7" {
 		t.Errorf("Cloudy's own download made anew: %+v", it.Track)
 	}
 }

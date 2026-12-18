@@ -48,7 +48,7 @@ func (a *app) stepTogetherDrops(p *ui.Painter, st *scrubState, r ui.Rect, head f
 	now := p.Now()
 	meX := head - r.X
 	themX, seen := float32(0), false
-	if cur := a.pl.Current(); cur != nil && t.room.Connected && t.them.song == cur.ID && dur > 0 {
+	if cur := a.pl.Current(); cur != nil && t.room.Connected && t.them.song != "" && t.them.song == roomSong(cur) && dur > 0 {
 		themX = r.W * clamp01(float32(t.them.posAt(now).Seconds()/dur))
 		seen = true
 	}

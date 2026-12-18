@@ -13,7 +13,7 @@ import (
 
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -77,13 +77,13 @@ func TestPlainLyricsExport(t *testing.T) {
 func TestLyricDownloadSnapshotsSong(t *testing.T) {
 	a := newTestApp()
 	a.settings.DownloadFolder = t.TempDir()
-	song := netease.Track{ID: 7, Name: "original", Duration: 10000}
-	a.pl.Cue([]netease.Track{song})
+	song := fixtureTrack(7, music.Track{Name: "original", Duration: 10000})
+	a.pl.Cue([]music.Track{song})
 	lines := lyrics.Build("[00:01.25]original lyrics", "", "")
 	a.pl.SetLyrics(lines)
 	r := a.lyricDownloadRequest(song, "lrc", true)
 	lines[0].Text = "changed cache"
-	a.pl.Cue([]netease.Track{{ID: 8, Name: "new song"}})
+	a.pl.Cue([]music.Track{namedSong(8, "new song")})
 	a.pl.SetLyrics(lyrics.Build("[00:02]wrong lyrics", "", ""))
 	old := chooseLyricPath
 	defer func() { chooseLyricPath = old }()
@@ -106,13 +106,13 @@ func TestLyricDownloadSnapshotsSong(t *testing.T) {
 // Local sidecars work offline; an error, a missing lyric or cancelling never creates an export.
 func TestLyricDownloadOfflineAndCancel(t *testing.T) {
 	dir := t.TempDir()
-	song := netease.Track{ID: 7, LocalPath: filepath.Join(dir, "song.mp3")}
+	song := fixtureTrack(7, music.Track{LocalPath: filepath.Join(dir, "song.mp3")})
 	if err := os.WriteFile(download.LyricsPath(song.LocalPath), []byte("[00:02]offline"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	oldFetch, oldChoose := downloadLyricsOf, chooseLyricPath
 	defer func() { downloadLyricsOf, chooseLyricPath = oldFetch, oldChoose }()
-	downloadLyricsOf = func(int64) (netease.LyricTexts, error) { return netease.LyricTexts{}, errors.New("offline") }
+	downloadLyricsOf = func(music.Ref) (*music.Lyrics, error) { return nil, errors.New("offline") }
 	called := 0
 	chooseLyricPath = func(opts mygo.SaveDialogOptions) (string, error) { called++; return "", nil }
 	r := lyricDownloadRequest{song: song, format: "txt", folder: dir}
@@ -127,7 +127,7 @@ func TestLyricDownloadOfflineAndCancel(t *testing.T) {
 	if _, err := r.save(); err == nil || called != 1 {
 		t.Fatal("network failure opened the save dialog")
 	}
-	downloadLyricsOf = func(int64) (netease.LyricTexts, error) { return netease.LyricTexts{}, nil }
+	downloadLyricsOf = func(music.Ref) (*music.Lyrics, error) { return &music.Lyrics{}, nil }
 	if _, err := r.save(); err == nil || called != 1 {
 		t.Fatal("missing lyrics opened the save dialog")
 	}
@@ -174,7 +174,7 @@ func TestLyricDownloadMenuOptions(t *testing.T) {
 			a.settings = defaultSettings()
 			a.settings.DownloadFolder = t.TempDir()
 			a.dl.loaded = true
-			a.pl.Cue([]netease.Track{{ID: 7, Name: "song", Duration: 10000}})
+			a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "song", Duration: 10000})})
 			a.pl.SetLyrics(lyrics.Build("[00:01]lyrics", "", ""))
 			a.nowPlaying = tc.nowPlaying
 			tt := ui.NewTester(a.view, 1180, 800)
@@ -185,7 +185,7 @@ func TestLyricDownloadMenuOptions(t *testing.T) {
 			if err := chooseItem(tt, tc.button, "下载歌词"); err != nil {
 				t.Fatal(err)
 			}
-			if !a.lyricDownload.open || a.lyricDownload.song.ID != 7 {
+			if !a.lyricDownload.open || a.lyricDownload.song.ID != "7" {
 				t.Fatal("lyrics options did not open for this song")
 			}
 			if !tc.timestamps {
@@ -248,8 +248,8 @@ func TestLyricDownloadTranslationToggle(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.DownloadFolder = t.TempDir()
-	song := netease.Track{ID: 7, Name: "song"}
-	a.pl.Cue([]netease.Track{song})
+	song := namedSong(7, "song")
+	a.pl.Cue([]music.Track{song})
 	a.pl.SetLyrics(lyrics.Build("[00:01]original", "[00:01]translation", ""))
 	a.openLyricDownload(song)
 	tt := ui.NewTester(func(c *ui.Context) { a.pal = paletteFor(c.Theme()); a.motion = motionOff; a.lyricDownloadDialog(c) }, 480, 400)
@@ -287,7 +287,7 @@ func TestLyricDownloadTranslationToggle(t *testing.T) {
 func TestLyricDownloadConditionalOptions(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	song := netease.Track{ID: 7, Name: "song"}
+	song := namedSong(7, "song")
 	a.openLyricDownload(song)
 	tt := ui.NewTester(func(c *ui.Context) { a.pal = paletteFor(c.Theme()); a.motion = motionOff; a.lyricDownloadDialog(c) }, 480, 560)
 	if err := tt.Click("SRT"); err != nil {
@@ -359,7 +359,7 @@ func TestLyricDownloadSeparateFiles(t *testing.T) {
 				}
 				return []string{dir}, nil
 			}
-			r := lyricDownloadRequest{song: netease.Track{Name: "歌曲/名", Duration: 8000}, lines: lines, loaded: true, translations: true, separate: true, format: tc.format, folder: dir}
+			r := lyricDownloadRequest{song: fixtureTrack(0, music.Track{Name: "歌曲/名", Duration: 8000}), lines: lines, loaded: true, translations: true, separate: true, format: tc.format, folder: dir}
 			if _, err := r.save(); err != nil || calls != 1 {
 				t.Fatalf("split export = %v, chooser calls %d", err, calls)
 			}
@@ -382,7 +382,7 @@ func TestLyricDownloadSeparateCancellation(t *testing.T) {
 	oldFolder, oldConfirm := chooseLyricFolder, confirmLyricOverwrite
 	defer func() { chooseLyricFolder, confirmLyricOverwrite = oldFolder, oldConfirm }()
 	dir := t.TempDir()
-	r := lyricDownloadRequest{song: netease.Track{Name: "song"}, loaded: true, translations: true, separate: true, format: "lrc", lines: lyrics.Build("[00:01]original", "[00:01]translation", "")}
+	r := lyricDownloadRequest{song: namedSong(0, "song"), loaded: true, translations: true, separate: true, format: "lrc", lines: lyrics.Build("[00:01]original", "[00:01]translation", "")}
 	chooseLyricFolder = func(mygo.OpenDialogOptions) ([]string, error) { return nil, nil }
 	if path, err := r.save(); path != "" || err != nil {
 		t.Fatalf("cancelled folder selection = %q, %v", path, err)
@@ -442,7 +442,7 @@ func TestLyricDownloadSeparateSimultaneousCues(t *testing.T) {
 	old := chooseLyricFolder
 	defer func() { chooseLyricFolder = old }()
 	chooseLyricFolder = func(mygo.OpenDialogOptions) ([]string, error) { return []string{dir}, nil }
-	r := lyricDownloadRequest{song: netease.Track{Name: "song"}, loaded: true, translations: true, separate: true, format: "srt", lines: []lyrics.Line{
+	r := lyricDownloadRequest{song: namedSong(0, "song"), loaded: true, translations: true, separate: true, format: "srt", lines: []lyrics.Line{
 		{At: time.Second, End: 4 * time.Second, Text: "untranslated"},
 		{At: time.Second, End: 2 * time.Second, Text: "original", Translation: "translation"},
 	}}
@@ -460,8 +460,8 @@ func TestLyricDownloadSeparateSimultaneousCues(t *testing.T) {
 func TestLyricDownloadDuringResize(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	song := netease.Track{ID: 7, Name: "song"}
-	a.pl.Cue([]netease.Track{song})
+	song := namedSong(7, "song")
+	a.pl.Cue([]music.Track{song})
 	a.pl.SetLyrics(lyrics.Build("[00:01]original", "[00:01]translation", ""))
 	a.openLyricDownload(song)
 	a.lyricDownload.timestamps, a.lyricDownload.translations = false, false
@@ -502,10 +502,10 @@ func TestDownloadOwnLyrics(t *testing.T) {
 	own, of := player.OwnLyrics, downloadLyricsOf
 	defer func() { player.OwnLyrics, downloadLyricsOf = own, of }()
 	a.useOwnLyrics()
-	downloadLyricsOf = func(int64) (netease.LyricTexts, error) {
-		return netease.LyricTexts{LRC: "[00:01]server"}, nil
+	downloadLyricsOf = func(music.Ref) (*music.Lyrics, error) {
+		return &music.Lyrics{LRC: "[00:01]server"}, nil
 	}
-	song := netease.Track{ID: 7, Name: "sample"}
+	song := namedSong(7, "sample")
 	load := func() string {
 		t.Helper()
 		lines, err := a.lyricDownloadRequest(song, "lrc", false).load()

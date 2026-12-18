@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // With NM_SHOTS set to a directory, the app walks through its views and
@@ -214,7 +214,7 @@ func init() {
 					var groups []string
 					mygo.RunOnMain(func() {
 						for _, g := range a.dm.stickers.groups {
-							groups = append(groups, g.ID.String())
+							groups = append(groups, g.ID)
 						}
 					})
 					step(0, func() { a.dm.stickers.open = true })
@@ -381,18 +381,18 @@ func init() {
 				}
 				var routes []route
 				mygo.RunOnMain(func() {
-					for _, pl := range a.mine {
-						routes = append(routes, route{page: pagePlaylist, id: pl.ID})
+					for i := range a.mine {
+						routes = append(routes, route{page: pagePlaylist, ref: listRef(&a.mine[i])})
 					}
 					for _, pl := range a.charts {
-						routes = append(routes, route{page: pagePlaylist, id: pl.ID})
+						routes = append(routes, route{page: pagePlaylist, ref: accountRef(pl.ID)})
 					}
 					for _, t := range a.daily {
 						if len(t.Artists) > 0 {
-							routes = append(routes, route{page: pageArtist, id: t.Artists[0].ID})
+							routes = append(routes, route{page: pageArtist, ref: music.Ref{Source: t.Source, ID: t.Artists[0].ID}})
 						}
-						if t.Album.ID != 0 {
-							routes = append(routes, route{page: pageAlbum, id: t.Album.ID})
+						if t.Album.ID != "" {
+							routes = append(routes, route{page: pageAlbum, ref: albumRef(&t)})
 						}
 					}
 				})
@@ -404,7 +404,7 @@ func init() {
 					}
 				}
 				for i, q := range []string{"周杰伦", "陈奕迅", "林俊杰", "邓紫棋", "五月天", "钢琴", "lofi", "爵士"} {
-					step(0, func() { a.searchFor(route{page: pageSearch, query: q, kind: netease.SearchSongs}) })
+					step(0, func() { a.searchFor(route{page: pageSearch, query: q, kind: music.SearchTracks}) })
 					time.Sleep(3 * time.Second)
 					step(0, func() { a.pageScroll.ScrollTo(0, 100000, ui.Smooth) })
 					time.Sleep(1500 * time.Millisecond)
@@ -446,7 +446,7 @@ func init() {
 					a.pl.SetVolume(0)
 					t := a.podcastTab
 					if pods := append(t.subs, append(t.picks, t.hot...)...); len(pods) > 0 {
-						a.playPodcast(pods[0].ID)
+						a.playPodcast(accountRef(pods[0].ID))
 					}
 				})
 				time.Sleep(4 * time.Second)
@@ -463,12 +463,12 @@ func init() {
 				step(0, func() { a.nowPlaying, a.npPane = true, paneLyrics })
 				time.Sleep(3 * time.Second)
 				shot("a-np", a.win)
-				step(0, func() { a.openArtist(a.pl.Current().Artists[0].ID) })
+				step(0, func() { cur := a.pl.Current(); a.openArtist(music.Ref{Source: cur.Source, ID: cur.Artists[0].ID}) })
 				time.Sleep(150 * time.Millisecond)
 				shot("a-loading", a.win)
 				time.Sleep(4 * time.Second)
 				shot("a-artist", a.win)
-				step(0, func() { a.artistTab = artistLatest; a.loadLatest(a.route.id) })
+				step(0, func() { a.artistTab = artistLatest; a.loadLatest(a.route.ref) })
 				time.Sleep(3 * time.Second)
 				shot("a-latest", a.win)
 				mygo.RunOnMain(mygo.App.Quit)
@@ -478,7 +478,7 @@ func init() {
 				// The listener's own page, and at its foot the podcasts they
 				// subscribe to and the artists they follow.
 				time.Sleep(4 * time.Second)
-				step(0, func() { a.open(route{page: pageUser, id: a.profile.UserID}) })
+				step(0, func() { a.open(route{page: pageUser, ref: a.ownRef()}) })
 				time.Sleep(4 * time.Second)
 				shot("p-profile", a.win)
 				step(0, func() { a.pageScroll.ScrollTo(0, 100000, ui.Smooth) })
@@ -497,11 +497,11 @@ func init() {
 			step(0, func() { a.open(route{page: pageCharts}) })
 			time.Sleep(time.Second)
 			shot("2-charts", a.win)
-			step(0, func() { a.open(route{page: pagePlaylist, id: a.charts[1].ID}) })
+			step(0, func() { a.open(route{page: pagePlaylist, ref: accountRef(a.charts[1].ID)}) })
 			time.Sleep(4 * time.Second)
 			shot("3-playlist", a.win)
 			step(0, func() {
-				pl := a.playlists[a.charts[1].ID]
+				pl := a.playlists[accountRef(a.charts[1].ID)]
 				a.volume = 0.15
 				a.pl.SetVolume(a.volume)
 				a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))

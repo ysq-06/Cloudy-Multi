@@ -6,12 +6,13 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/picture"
 	"netease-music-mygo/internal/player"
 )
 
@@ -62,12 +63,12 @@ func TestBackdropDriftFrames(t *testing.T) {
 	}
 	const w, h = 300, 420
 	var rows []*image.RGBA
-	for _, q := range []string{"春日影 MyGO", "晴天 周杰伦", "夜に駆ける"} {
-		hits, err := netease.Search(q, 1)
-		if err != nil || len(hits) == 0 {
-			t.Fatal(q, err)
-		}
-		img, err := fetchImage(netease.Sized(hits[0].Album.PicURL, 600))
+	covers := os.Getenv("NM_COVERS")
+	if covers == "" {
+		t.Skip("set NM_COVERS to covers' addresses, comma-separated")
+	}
+	for _, cover := range strings.Split(covers, ",") {
+		img, err := fetchImage(picture.Sized(cover, 600))
 		if err != nil {
 			t.Fatal(err)
 		}

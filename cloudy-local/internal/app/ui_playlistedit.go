@@ -1,119 +1,110 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
-	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
-	"netease-music-mygo/internal/songmatch"
-	"netease-music-mygo/internal/source/multi"
+	"netease-music-mygo/internal/music"
 )
 
 // The listener's own playlists: making them, renaming them, deleting them,
 // and adding songs to them or taking songs out.
 
-// These edit playlists with NetEase; tests replace them.
+// These edit playlists with their source; tests replace them.
 var (
-	createPlaylist     = netease.CreatePlaylist
-	renamePlaylist     = netease.RenamePlaylist
-	addToPlaylist      = netease.AddToPlaylist
-	removeFromPlaylist = netease.RemoveFromPlaylist
-	deletePlaylist     = netease.DeletePlaylist
-	savePlaylist       = netease.SubscribePlaylist
-	postPlaylistEdit   = (*app).post
+	createPlaylist     = createAccountPlaylist
+	renamePlaylist     = renameSourcePlaylist
+	addToPlaylist      = addSourceTracks
+	removeFromPlaylist = removeSourceTracks
+	deletePlaylist     = deleteSourcePlaylist
+	savePlaylist       = saveSourcePlaylist
 )
 
 // nameDialog asks for a playlist's name: a new one's, or one's new name.
 type nameDialog struct {
 	open   bool
 	name   string
-	rename int64           // the playlist renamed, or 0 to make one
-	qq     bool            // create a QQ Music playlist instead of NetEase
-	local  bool            // create a local aggregated playlist
-	add    *netease.Track  // the song to add to the playlist made, if any
-	addAll []netease.Track // or the songs, as the queue's 全部加入歌单
-	busy   bool            // NetEase or QQ is making the playlist
+	rename music.Ref     // the playlist renamed, or none to make one
+	add    *music.Track  // the song to add to the playlist made, if any
+	addAll []music.Track // or the songs, as the queue's 全部加入歌单
+	busy   bool          // the source is making the playlist
 }
 
 // deleteDialog asks whether to delete a playlist or remove songs from it.
 type deleteDialog struct {
 	open  bool
-	id    int64
+	id    music.Ref
 	name  string
-	songs []int64
+	songs []music.Ref
 	gen   int
 	busy  bool
 }
 
-// editable returns the listener's playlist id if they may edit its songs
+// myID is the listener's ID at their account's source; "" signed out.
+func (a *app) myID() string {
+	if a.profile == nil {
+		return ""
+	}
+	return strconv.FormatInt(a.uid(), 10)
+}
+
+// editable returns the listener's playlist ref if they may edit its songs
 // and name, or nil: the liked songs' are their hearts'.
-func (a *app) editable(id int64) *netease.Playlist {
+func (a *app) editable(ref music.Ref) *music.Playlist {
 	for i := range a.mine {
-		if a.mine[i].ID == id && a.mine[i].SpecialType != 5 {
-			return &a.mine[i]
+		if pl := &a.mine[i]; listRef(pl) == ref && !pl.Fixed {
+			return pl
 		}
-	}
-	for i := range a.qqPlaylists {
-		if a.qqPlaylists[i].ID == id && multiBridge.IsQQPlaylist(id) {
-			return &a.qqPlaylists[i]
-		}
-	}
-	if pl, ok := multiBridge.LocalPlaylist(id); ok {
-		return &pl
 	}
 	return nil
 }
 
-// isSaved reports whether the listener saved playlist pl, as its page or
-// the sidebar says.
-func (a *app) isSaved(pl *netease.Playlist) bool {
-	return pl.Subscribed || slices.ContainsFunc(a.saved, func(s netease.Playlist) bool { return s.ID == pl.ID })
+// isSaved reports whether the listener saved playlist pl, at ref, as its
+// page or the sidebar says.
+func (a *app) isSaved(ref music.Ref, pl *music.Playlist) bool {
+	return pl.Saved || slices.ContainsFunc(a.saved, func(s music.Playlist) bool { return listRef(&s) == ref })
 }
 
-// savable reports whether the listener may save playlist pl: anyone's but
-// their own. Signed out, saving asks them to sign in.
-func (a *app) savable(pl *netease.Playlist) bool {
-	return a.profile == nil || pl.Creator.UserID != a.profile.UserID
+// savable reports whether the listener may save playlist pl, at ref:
+// anyone's of their account's source but their own. Signed out, saving
+// asks them to sign in.
+func (a *app) savable(ref music.Ref, pl *music.Playlist) bool {
+	return ref.Source == accountRef("").Source && (a.profile == nil || pl.OwnerID != a.myID())
 }
 
-// toggleSaved saves playlist pl for the listener, or unsaves it, at once
-// in the app and then with NetEase, going back if NetEase refuses. Signed
-// out, it asks the listener to sign in.
-func (a *app) toggleSaved(pl netease.Playlist) {
+// toggleSaved saves playlist pl, at ref, for the listener, or unsaves it,
+// at once in the app and then with its source, going back if the source
+// refuses. Signed out, it asks the listener to sign in.
+func (a *app) toggleSaved(ref music.Ref, pl music.Playlist) {
 	if a.profile == nil {
 		a.showMain()
 		a.openLogin()
 		return
 	}
-	id := pl.ID
-	if a.savingPl[id] {
+	if a.savingPl[ref] {
 		return
 	}
 	if a.savingPl == nil {
-		a.savingPl = map[int64]bool{}
+		a.savingPl = map[music.Ref]bool{}
 	}
-	a.savingPl[id] = true
-	save := !a.isSaved(&pl)
-	at := a.setSaved(pl, save, 0)
-	uid := a.profile.UserID
+	a.savingPl[ref] = true
+	save := !a.isSaved(ref, &pl)
+	at := a.setSaved(ref, pl, save, 0)
+	uid := a.uid()
 	go func() {
-		err := savePlaylist(id, save)
+		err := savePlaylist(ref, save)
 		a.post(func() {
-			delete(a.savingPl, id)
+			delete(a.savingPl, ref)
 			switch {
-			case a.profile == nil || a.profile.UserID != uid:
+			case a.profile == nil || a.uid() != uid:
 				// Signed out or in as someone else meanwhile.
 			case err != nil:
-				a.setSaved(pl, !save, max(at, 0))
+				a.setSaved(ref, pl, !save, max(at, 0))
 				a.toast = "操作失败，请稍后再试"
 			case save:
 				a.say("save-playlist", "已收藏")
@@ -124,29 +115,29 @@ func (a *app) toggleSaved(pl netease.Playlist) {
 	}()
 }
 
-// setSaved marks playlist pl saved or not, on its page and in the sidebar,
-// where a saved one goes at index at, and returns where it was there, or
-// -1.
-func (a *app) setSaved(pl netease.Playlist, save bool, at int) int {
-	if loaded := a.playlists[pl.ID]; loaded != nil {
+// setSaved marks playlist pl, at ref, saved or not, on its page and in the
+// sidebar, where a saved one goes at index at, and returns where it was
+// there, or -1.
+func (a *app) setSaved(ref music.Ref, pl music.Playlist, save bool, at int) int {
+	if loaded := a.playlists[ref]; loaded != nil {
 		// Counted in among those who saved it, or out.
-		if a.isSaved(loaded) != save {
+		if a.isSaved(ref, loaded) != save {
 			if save {
-				loaded.SubscribedCount++
-			} else if loaded.SubscribedCount > 0 {
-				loaded.SubscribedCount--
+				loaded.SavedCount++
+			} else if loaded.SavedCount > 0 {
+				loaded.SavedCount--
 			}
 		}
-		loaded.Subscribed = save
+		loaded.Saved = save
 	}
 	// A new slice, not shifting the one the sidebar may be listing.
 	saved := slices.Clone(a.saved)
-	was := slices.IndexFunc(saved, func(s netease.Playlist) bool { return s.ID == pl.ID })
+	was := slices.IndexFunc(saved, func(s music.Playlist) bool { return listRef(&s) == ref })
 	if was >= 0 {
 		saved = slices.Delete(saved, was, was+1)
 	}
 	if save {
-		pl.Subscribed = true
+		pl.Saved = true
 		pl.Tracks, pl.TrackIDs = nil, nil
 		saved = slices.Insert(saved, min(at, len(saved)), pl)
 	}
@@ -160,35 +151,28 @@ func (a *app) loadMine(uid int64) {
 	go func() {
 		made, saved, err := fetch(uid)
 		a.post(func() {
-			if err == nil && a.profile != nil && a.profile.UserID == uid {
+			if err == nil && a.profile != nil && a.uid() == uid {
 				a.mine, a.saved = made, saved
 			}
 		})
 	}()
 }
 
-// playlistChanged forgets what was loaded of playlist id, which NetEase
-// changed: loaded anew if shown, and the sidebar's covers with it.
-func (a *app) playlistChanged(id int64) {
-	delete(a.playlists, id)
-	if a.route.page == pagePlaylist && a.route.id == id {
-		a.loadPlaylist(id, false)
-	}
-	if multiBridge.IsLocalPlaylist(id) {
-		return
-	}
-	if multiBridge.IsQQPlaylist(id) {
-		a.loadQQPlaylists()
-		return
+// playlistChanged forgets what was loaded of playlist ref, which its
+// source changed: loaded anew if shown, and the sidebar's covers with it.
+func (a *app) playlistChanged(ref music.Ref) {
+	delete(a.playlists, ref)
+	if a.route.page == pagePlaylist && a.route.ref == ref {
+		a.loadPlaylist(ref, false)
 	}
 	if a.profile != nil {
-		a.loadMine(a.profile.UserID)
+		a.loadMine(a.uid())
 	}
 }
 
 // newPlaylist asks for the name of a playlist to make, then adds tr to it
 // if set. Signed out, it asks the listener to sign in.
-func (a *app) newPlaylist(tr *netease.Track) {
+func (a *app) newPlaylist(tr *music.Track) {
 	if a.profile == nil {
 		a.showMain()
 		a.openLogin()
@@ -197,29 +181,9 @@ func (a *app) newPlaylist(tr *netease.Track) {
 	a.naming = nameDialog{open: true, add: tr}
 }
 
-// newQQPlaylist opens the dialog to create a new QQ Music playlist.
-func (a *app) newQQPlaylist(tr *netease.Track) {
-	a.naming = nameDialog{open: true, qq: true, add: tr}
-}
-
-// newQQPlaylistOf opens the dialog to create a new QQ Music playlist with tracks.
-func (a *app) newQQPlaylistOf(tracks []netease.Track) {
-	a.naming = nameDialog{open: true, qq: true, addAll: tracks}
-}
-
-// newLocalPlaylist opens the dialog to create a new local aggregated playlist.
-func (a *app) newLocalPlaylist(tr *netease.Track) {
-	a.naming = nameDialog{open: true, local: true, add: tr}
-}
-
-// newLocalPlaylistOf opens the dialog to create a new local aggregated playlist with tracks.
-func (a *app) newLocalPlaylistOf(tracks []netease.Track) {
-	a.naming = nameDialog{open: true, local: true, addAll: tracks}
-}
-
 // newPlaylistOf is newPlaylist for many songs: they are added to the
 // playlist made.
-func (a *app) newPlaylistOf(tracks []netease.Track) {
+func (a *app) newPlaylistOf(tracks []music.Track) {
 	a.newPlaylist(nil)
 	if a.naming.open {
 		a.naming.addAll = tracks
@@ -227,53 +191,32 @@ func (a *app) newPlaylistOf(tracks []netease.Track) {
 }
 
 // startRename asks for a new name for the listener's playlist pl.
-func (a *app) startRename(pl *netease.Playlist) {
-	a.naming = nameDialog{open: true, name: pl.Name, rename: pl.ID}
+func (a *app) startRename(pl *music.Playlist) {
+	a.naming = nameDialog{open: true, name: pl.Name, rename: listRef(pl)}
 }
 
 // submitName makes the playlist named, or renames one: at once in the app,
-// as NetEase may refuse, when renaming.
+// as the source may refuse, when renaming.
 func (a *app) submitName() {
 	d := &a.naming
 	name := strings.TrimSpace(d.name)
 	if name == "" || d.busy {
 		return
 	}
-	if d.rename != 0 {
-		id := d.rename
+	if !d.rename.IsZero() {
+		ref := d.rename
 		d.open = false
-		pl := a.editable(id)
+		pl := a.editable(ref)
 		if pl == nil || pl.Name == name {
 			return
 		}
 		old := pl.Name
-		a.setPlaylistName(id, name)
-		if multiBridge.IsLocalPlaylist(id) {
-			if err := multiBridge.RenameLocalPlaylist(id, name); err != nil {
-				a.setPlaylistName(id, old)
-				a.toast = "重命名失败，请稍后再试"
-			}
-			return
-		}
-		if multiBridge.IsQQEditablePlaylist(id) {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				err := multiBridge.RenameQQPlaylist(ctx, id, name)
-				a.post(func() {
-					if err != nil {
-						a.setPlaylistName(id, old)
-						a.toast = "重命名失败，请稍后再试"
-					}
-				})
-			}()
-			return
-		}
+		a.setPlaylistName(ref, name)
 		go func() {
-			err := renamePlaylist(id, name)
+			err := renamePlaylist(ref, name)
 			a.post(func() {
 				if err != nil {
-					a.setPlaylistName(id, old)
+					a.setPlaylistName(ref, old)
 					a.toast = "重命名失败，请稍后再试"
 				}
 			})
@@ -282,61 +225,6 @@ func (a *app) submitName() {
 	}
 	d.busy = true
 	add, addAll := d.add, d.addAll
-	if d.local {
-		d.busy = false
-		pl, err := multiBridge.CreateLocalPlaylist(name)
-		if err != nil {
-			a.toast = "创建聚合歌单失败：" + err.Error()
-			return
-		}
-		d.open = false
-		plCopy := pl
-		a.playlists[pl.ID] = &plCopy
-		a.open(route{page: pagePlaylist, id: pl.ID})
-		if add != nil {
-			a.addTo(pl.ID, add)
-		}
-		if len(addAll) > 0 {
-			a.addAllTo(pl.ID, addAll)
-		}
-		a.toast = "已新建聚合歌单「" + pl.Name + "」"
-		return
-	}
-	if d.qq {
-		qqGen := a.qqPlGen
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			pl, err := multiBridge.CreateQQPlaylist(ctx, name)
-			a.post(func() {
-				a.naming.busy = false
-				if qqGen != a.qqPlGen {
-					a.naming.open = false
-					return
-				}
-				if err != nil {
-					a.toast = "创建 QQ 歌单失败，请稍后再试"
-					return
-				}
-				a.naming.open = false
-				at := 0
-				if len(a.qqPlaylists) > 0 && a.qqPlaylists[0].SpecialType == 5 {
-					at = 1
-				}
-				a.qqPlaylists = slices.Insert(a.qqPlaylists, at, pl)
-				plCopy := pl
-				a.playlists[pl.ID] = &plCopy
-				a.open(route{page: pagePlaylist, id: pl.ID})
-				if add != nil {
-					a.addTo(pl.ID, add)
-				}
-				if len(addAll) > 0 {
-					a.addAllTo(pl.ID, addAll)
-				}
-			})
-		}()
-		return
-	}
 	gen := a.accountGen
 	go func() {
 		pl, err := createPlaylist(name)
@@ -346,7 +234,7 @@ func (a *app) submitName() {
 
 // playlistCreated shows a playlist just made, and adds the songs it was made
 // for, unless another login took the place of the one that made it.
-func (a *app) playlistCreated(gen int, pl *netease.Playlist, err error, add *netease.Track, addAll []netease.Track) {
+func (a *app) playlistCreated(gen int, pl *music.Playlist, err error, add *music.Track, addAll []music.Track) {
 	a.naming.busy = false
 	if gen != a.accountGen {
 		a.naming.open = false
@@ -359,93 +247,41 @@ func (a *app) playlistCreated(gen int, pl *netease.Playlist, err error, add *net
 	a.naming.open = false
 	// Under the liked songs, as NetEase lists the newest.
 	at := 0
-	if len(a.mine) > 0 && a.mine[0].SpecialType == 5 {
+	if len(a.mine) > 0 && a.mine[0].Fixed {
 		at = 1
 	}
 	a.mine = slices.Insert(a.mine, at, *pl)
 	pl.Tracks = nil
-	a.playlists[pl.ID] = pl
-	a.open(route{page: pagePlaylist, id: pl.ID})
+	ref := listRef(pl)
+	a.playlists[ref] = pl
+	a.open(route{page: pagePlaylist, ref: ref})
 	if add != nil {
-		a.addTo(pl.ID, add)
+		a.addTo(ref, add)
 	}
 	if len(addAll) > 0 {
-		a.addAllTo(pl.ID, addAll)
+		a.addAllTo(ref, addAll)
 	}
 }
 
 // confirmDelete asks whether to delete the listener's playlist pl.
-func (a *app) confirmDelete(pl *netease.Playlist) {
-	a.deleting = deleteDialog{open: true, id: pl.ID, name: pl.Name}
+func (a *app) confirmDelete(pl *music.Playlist) {
+	a.deleting = deleteDialog{open: true, id: listRef(pl), name: pl.Name}
 }
 
 // deleteChosen deletes the playlist the dialog asked about: at once from
-// the sidebar, leaving its page, and then with NetEase, which may refuse:
-// it comes back then.
+// the sidebar, leaving its page, and then with its source, which may
+// refuse: it comes back then.
 func (a *app) deleteChosen() {
-	id := a.deleting.id
+	ref := a.deleting.id
 	a.deleting.open = false
-	if multiBridge.IsLocalPlaylist(id) {
-		if err := multiBridge.DeleteLocalPlaylist(id); err != nil {
-			a.toast = err.Error()
-			return
-		}
-		a.resetOwnCover(ownPlaylistKey(id), "")
-		delete(a.playlists, id)
-		gone := func(r route) bool { return r.page == pagePlaylist && r.id == id }
-		a.history = slices.DeleteFunc(a.history, gone)
-		a.forward = slices.DeleteFunc(a.forward, gone)
-		if gone(a.route) {
-			r := route{page: pageHome}
-			if n := len(a.history); n > 0 {
-				r, a.history = a.history[n-1], a.history[:n-1]
-			}
-			a.show(r)
-		}
-		a.toast = "已删除聚合歌单"
-		return
-	}
-	if multiBridge.IsQQEditablePlaylist(id) {
-		i := slices.IndexFunc(a.qqPlaylists, func(pl netease.Playlist) bool { return pl.ID == id })
-		if i < 0 || a.qqPlaylists[i].SpecialType == 5 {
-			return
-		}
-		pl := a.qqPlaylists[i]
-		a.qqPlaylists = slices.Delete(slices.Clone(a.qqPlaylists), i, i+1)
-		gone := func(r route) bool { return r.page == pagePlaylist && r.id == id }
-		a.history = slices.DeleteFunc(a.history, gone)
-		a.forward = slices.DeleteFunc(a.forward, gone)
-		if gone(a.route) {
-			r := route{page: pageHome}
-			if n := len(a.history); n > 0 {
-				r, a.history = a.history[n-1], a.history[:n-1]
-			}
-			a.show(r)
-		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			err := multiBridge.DeleteQQPlaylist(ctx, id)
-			a.post(func() {
-				if err != nil {
-					a.qqPlaylists = slices.Insert(a.qqPlaylists, min(i, len(a.qqPlaylists)), pl)
-					a.toast = "删除 QQ 歌单失败，请稍后再试"
-					return
-				}
-				delete(a.playlists, id)
-				a.toast = "已删除 QQ 歌单"
-			})
-		}()
-		return
-	}
-	i := slices.IndexFunc(a.mine, func(pl netease.Playlist) bool { return pl.ID == id })
-	if i < 0 || a.mine[i].SpecialType == 5 {
+	i := slices.IndexFunc(a.mine, func(pl music.Playlist) bool { return listRef(&pl) == ref })
+	if i < 0 || a.mine[i].Fixed {
 		return
 	}
 	pl := a.mine[i]
 	a.mine = slices.Delete(slices.Clone(a.mine), i, i+1)
 	// Leave no way back to its page, and leave it for the page before.
-	gone := func(r route) bool { return r.page == pagePlaylist && r.id == id }
+	gone := func(r route) bool { return r.page == pagePlaylist && r.ref == ref }
 	a.history = slices.DeleteFunc(a.history, gone)
 	a.forward = slices.DeleteFunc(a.forward, gone)
 	if gone(a.route) {
@@ -456,191 +292,82 @@ func (a *app) deleteChosen() {
 		a.show(r)
 	}
 	go func() {
-		err := deletePlaylist(id)
+		err := deletePlaylist(ref)
 		a.post(func() {
 			if err != nil {
 				a.mine = slices.Insert(a.mine, min(i, len(a.mine)), pl)
 				a.toast = "删除失败，请稍后再试"
 				return
 			}
-			delete(a.playlists, id)
+			delete(a.playlists, ref)
 			a.toast = "已删除歌单"
 		})
 	}()
 }
 
-func (a *app) setPlaylistName(id int64, name string) {
-	if pl := a.editable(id); pl != nil {
+func (a *app) setPlaylistName(ref music.Ref, name string) {
+	if pl := a.editable(ref); pl != nil {
 		pl.Name = name
 	}
-	if pl := a.playlists[id]; pl != nil {
+	if pl := a.playlists[ref]; pl != nil {
 		pl.Name = name
 	}
 }
 
-// addTo adds tr to the listener's playlist pid; a toast says how it went.
-func (a *app) addTo(pid int64, tr *netease.Track) {
-	if tr == nil {
-		return
-	}
-	song := *tr
-	if multiBridge.IsLocalPlaylist(pid) {
-		_, err := multiBridge.AddToLocalPlaylist(pid, song)
-		switch {
-		case errors.Is(err, netease.ErrInPlaylist):
-			a.toast = "歌曲已在歌单中"
-		case err != nil:
-			a.toast = "添加失败，请稍后再试"
-		default:
-			a.toast = "已添加到聚合歌单"
-			a.playlistChanged(pid)
-		}
-		return
-	}
-	if multiBridge.IsQQPlaylist(pid) {
-		post := postPlaylistEdit
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			err := multiBridge.AddTracksToQQPlaylist(ctx, pid, []netease.Track{song})
-			post(a, func() {
-				if err != nil {
-					a.toast = "添加到 QQ 歌单失败：" + err.Error()
-					return
-				}
-				a.toast = "已添加到 QQ 歌单"
-				a.playlistChanged(pid)
-			})
-		}()
-		return
-	}
-	if multiBridge.IsQQTrack(song.ID) {
-		post := postPlaylistEdit
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			defer cancel()
-			m, err := multiBridge.MatchOnSource(ctx, multi.QueryFromTrack(song), "netease")
-			if err != nil || m.Confidence != songmatch.Sure || m.Track == nil || m.Track.ID <= 0 {
-				post(a, func() {
-					a.toast = "网易云未找到同名曲，建议添加到「聚合收藏」"
-				})
-				return
-			}
-			err = addToPlaylist(pid, m.Track.ID)
-			post(a, func() {
-				switch {
-				case errors.Is(err, netease.ErrInPlaylist):
-					a.toast = "网易云同名曲已在歌单中"
-				case err != nil:
-					a.toast = "添加失败，请稍后再试"
-				default:
-					a.toast = "已匹配网易云同名曲并加入歌单"
-					a.playlistChanged(pid)
-				}
-			})
-		}()
-		return
-	}
-	id := song.ID
+// addTo adds tr to the listener's playlist list; a toast says how it went.
+func (a *app) addTo(list music.Ref, tr *music.Track) {
+	song := tr.Ref()
 	go func() {
-		err := addToPlaylist(pid, id)
+		err := addToPlaylist(list, []music.Ref{song})
 		a.post(func() {
 			switch {
-			case errors.Is(err, netease.ErrInPlaylist):
+			case errors.Is(err, music.ErrInPlaylist):
 				a.toast = "歌曲已在歌单中"
 			case err != nil:
 				a.toast = "添加失败，请稍后再试"
 			default:
 				a.toast = "已添加到歌单"
-				a.playlistChanged(pid)
+				a.playlistChanged(list)
 			}
 		})
 	}()
 }
 
-// addableSongs are those of tracks a playlist can hold, once each: songs
-// of NetEase, not episodes or files of the computer.
-func addableSongs(tracks []netease.Track) []int64 {
-	var ids []int64
-	seen := map[int64]bool{}
-	for _, t := range tracks {
-		if t.ID > 0 && t.ProgramID == 0 && !seen[t.ID] {
-			seen[t.ID] = true
-			ids = append(ids, t.ID)
+// addableSongs are those of tracks playlist list can hold, once each:
+// songs of its source, not episodes or files of the computer.
+func addableSongs(list music.Ref, tracks []music.Track) []music.Ref {
+	var refs []music.Ref
+	seen := map[music.Ref]bool{}
+	for i := range tracks {
+		t := &tracks[i]
+		r := t.Ref()
+		if t.Source == list.Source && t.ID != "" && !t.IsEpisode() && !seen[r] {
+			seen[r] = true
+			refs = append(refs, r)
 		}
 	}
-	return ids
+	return refs
 }
 
-// addAllTo adds tracks to the listener's playlist pid at once; a toast
+// addAllTo adds tracks to the listener's playlist list at once; a toast
 // says how it went.
-func (a *app) addAllTo(pid int64, tracks []netease.Track) {
-	if multiBridge.IsLocalPlaylist(pid) {
-		var chosen []netease.Track
-		for _, t := range tracks {
-			if t.ProgramID == 0 && (t.ID > 0 || multiBridge.IsQQTrack(t.ID)) {
-				chosen = append(chosen, t)
-			}
-		}
-		if len(chosen) == 0 {
-			a.toast = "没有可以加入歌单的歌曲"
-			return
-		}
-		added, err := multiBridge.AddToLocalPlaylist(pid, chosen...)
-		switch {
-		case errors.Is(err, netease.ErrInPlaylist) || (err == nil && added == 0):
-			a.toast = "这些歌曲已在歌单中"
-		case err != nil:
-			a.toast = "添加失败，请稍后再试"
-		default:
-			a.toast = fmt.Sprintf("已添加 %d 首到聚合歌单", added)
-			a.playlistChanged(pid)
-		}
-		return
-	}
-	if multiBridge.IsQQPlaylist(pid) {
-		chosen := make([]netease.Track, 0, len(tracks))
-		for _, t := range tracks {
-			if t.ProgramID == 0 && (t.ID > 0 || multiBridge.IsQQTrack(t.ID)) {
-				chosen = append(chosen, t)
-			}
-		}
-		if len(chosen) == 0 {
-			a.toast = "没有可以加入 QQ 歌单的歌曲"
-			return
-		}
-		post := postPlaylistEdit
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			err := multiBridge.AddTracksToQQPlaylist(ctx, pid, chosen)
-			post(a, func() {
-				if err != nil {
-					a.toast = "添加到 QQ 歌单失败：" + err.Error()
-					return
-				}
-				a.toast = fmt.Sprintf("已添加 %d 首到 QQ 歌单", len(chosen))
-				a.playlistChanged(pid)
-			})
-		}()
-		return
-	}
-	ids := addableSongs(tracks)
-	if len(ids) == 0 {
+func (a *app) addAllTo(list music.Ref, tracks []music.Track) {
+	refs := addableSongs(list, tracks)
+	if len(refs) == 0 {
 		a.toast = "没有可以加入歌单的歌曲"
 		return
 	}
 	go func() {
-		err := addToPlaylist(pid, ids...)
+		err := addToPlaylist(list, refs)
 		a.post(func() {
 			switch {
-			case errors.Is(err, netease.ErrInPlaylist):
+			case errors.Is(err, music.ErrInPlaylist):
 				a.toast = "这些歌曲已在歌单中"
 			case err != nil:
 				a.toast = "添加失败，请稍后再试"
 			default:
-				a.toast = fmt.Sprintf("已添加 %d 首到歌单", len(ids))
-				a.playlistChanged(pid)
+				a.toast = fmt.Sprintf("已添加 %d 首到歌单", len(refs))
+				a.playlistChanged(list)
 			}
 		})
 	}()
@@ -648,93 +375,44 @@ func (a *app) addAllTo(pid int64, tracks []netease.Track) {
 
 // addAllMenu opens, under b, the listener's playlists tracks can all be
 // added to, and 新建歌单; signed out, it asks the listener to sign in.
-func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []netease.Track) {
-	localPls := multiBridge.LocalPlaylists()
-	if a.profile == nil && len(a.qqPlaylists) == 0 && len(localPls) == 0 {
+func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
+	if a.profile == nil {
 		a.toast = "登录后才能添加到歌单"
 		a.openLogin()
 		return
 	}
 	tracks = slices.Clone(tracks)
 	var to []menuAction
-	for _, pl := range localPls {
-		id := pl.ID
-		to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: pl.Cover(), key: menuPlaylist(id), do: func() { a.addAllTo(id, tracks) }})
-	}
-	if a.profile != nil {
-		for i := range a.mine {
-			if pl := &a.mine[i]; pl.SpecialType != 5 {
-				id := pl.ID
-				to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: pl.Cover(), key: menuPlaylist(id), do: func() { a.addAllTo(id, tracks) }})
-			}
+	for i := range a.mine {
+		if pl := &a.mine[i]; !pl.Fixed {
+			ref := listRef(pl)
+			to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: a.playlistCover(ref, pl), key: menuPlaylist(ref), do: func() { a.addAllTo(ref, tracks) }})
 		}
 	}
-	for i := range a.qqPlaylists {
-		pl := &a.qqPlaylists[i]
-		id := pl.ID
-		to = append(to, menuAction{label: pl.Name, note: "QQ", icon: iconNote, pictured: true, cover: pl.Cover(), key: menuPlaylist(id), do: func() { a.addAllTo(id, tracks) }})
-	}
-	var groups [][]menuAction
-	var createGroup []menuAction
-	if a.profile != nil {
-		createGroup = append(createGroup, menuAction{label: "新建歌单…", icon: iconPlus, do: func() { a.newPlaylistOf(tracks) }})
-	}
-	if len(a.qqPlaylists) > 0 {
-		createGroup = append(createGroup, menuAction{label: "新建 QQ 歌单…", icon: iconPlus, do: func() { a.newQQPlaylistOf(tracks) }})
-	}
-	createGroup = append(createGroup, menuAction{label: "新建聚合歌单…", icon: iconPlus, do: func() { a.newLocalPlaylistOf(tracks) }})
-	if len(createGroup) > 0 {
-		groups = append(groups, createGroup)
-	}
+	groups := [][]menuAction{{{label: "新建歌单…", icon: iconPlus, do: func() { a.newPlaylistOf(tracks) }}}}
 	if len(to) > 0 {
 		groups = append(groups, to)
 	}
 	a.menuBelow(b, onDark, groups, nil)
 }
 
-// removeFrom takes tr out of the listener's playlist pid, at once in the
-// app and then with NetEase, which may refuse: the song comes back then.
-func (a *app) removeFrom(pid int64, tr *netease.Track) {
-	id := tr.ID
-	pl := a.playlists[pid]
-	var before []netease.Track
+// removeFrom takes tr out of the listener's playlist list, at once in the
+// app and then with its source, which may refuse: the song comes back
+// then.
+func (a *app) removeFrom(list music.Ref, tr *music.Track) {
+	song := tr.Ref()
+	pl := a.playlists[list]
+	var before []music.Track
 	if pl != nil {
 		// A new list: the player may be playing the old one.
 		before = pl.Tracks
-		pl.Tracks = slices.DeleteFunc(slices.Clone(before), func(t netease.Track) bool { return t.ID == id })
-	}
-	if multiBridge.IsLocalPlaylist(pid) {
-		if err := multiBridge.RemoveFromLocalPlaylist(pid, id); err != nil {
-			if pl != nil && a.playlists[pid] == pl {
-				pl.Tracks = before
-			}
-			a.toast = "移除失败，请稍后再试"
-		}
-		return
-	}
-	if multiBridge.IsQQPlaylist(pid) {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			err := multiBridge.RemoveTracksFromQQPlaylist(ctx, pid, []int64{id})
-			a.post(func() {
-				if err != nil {
-					if pl != nil && a.playlists[pid] == pl {
-						pl.Tracks = before
-					}
-					a.toast = "移除失败，请稍后再试"
-					return
-				}
-				a.loadQQPlaylists()
-			})
-		}()
-		return
+		pl.Tracks = slices.DeleteFunc(slices.Clone(before), func(t music.Track) bool { return t.Ref() == song && !t.IsEpisode() })
 	}
 	go func() {
-		err := removeFromPlaylist(pid, id)
+		err := removeFromPlaylist(list, []music.Ref{song})
 		a.post(func() {
 			if err != nil {
-				if pl != nil && a.playlists[pid] == pl {
+				if pl != nil && a.playlists[list] == pl {
 					pl.Tracks = before
 				}
 				a.toast = "移除失败，请稍后再试"
@@ -743,7 +421,7 @@ func (a *app) removeFrom(pid int64, tr *netease.Track) {
 			// The songs listed are right: only the sidebar's covers may
 			// have changed.
 			if a.profile != nil {
-				a.loadMine(a.profile.UserID)
+				a.loadMine(a.uid())
 			}
 		})
 	}()
@@ -756,60 +434,11 @@ var postPlaylistRemoval = (*app).post
 // removeChosen removes all the songs named in the dialog in one request.
 func (a *app) removeChosen() {
 	d := &a.deleting
-	id, ids, gen := d.id, d.songs, d.gen
-	if multiBridge.IsLocalPlaylist(id) {
-		d.busy = false
-		if err := multiBridge.RemoveFromLocalPlaylist(id, ids...); err != nil {
-			a.toast = "移除失败，请稍后再试"
-			return
-		}
-		d.open = false
-		if pl := a.playlists[id]; pl != nil {
-			removed := make(map[int64]bool, len(ids))
-			for _, song := range ids {
-				removed[song] = true
-			}
-			pl.Tracks = slices.DeleteFunc(slices.Clone(pl.Tracks), func(t netease.Track) bool { return removed[t.ID] })
-		}
-		if a.batchActive(id) {
-			a.cancelBatch()
-		}
-		a.say("playlist-remove", fmt.Sprintf("已从歌单移除 %d 首", len(ids)))
-		return
-	}
-	if multiBridge.IsQQPlaylist(id) {
-		d.busy = true
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			err := multiBridge.RemoveTracksFromQQPlaylist(ctx, id, ids)
-			a.post(func() {
-				d.busy = false
-				if err != nil {
-					a.toast = "移除失败，请稍后再试"
-					return
-				}
-				d.open = false
-				if pl := a.playlists[id]; pl != nil {
-					removed := make(map[int64]bool, len(ids))
-					for _, song := range ids {
-						removed[song] = true
-					}
-					pl.Tracks = slices.DeleteFunc(slices.Clone(pl.Tracks), func(t netease.Track) bool { return removed[t.ID] })
-				}
-				if a.batchActive(id) {
-					a.cancelBatch()
-				}
-				a.say("playlist-remove", fmt.Sprintf("已从 QQ 歌单移除 %d 首", len(ids)))
-				a.loadQQPlaylists()
-			})
-		}()
-		return
-	}
+	list, songs, gen := d.id, d.songs, d.gen
 	d.busy = true
 	remove, post := removeFromPlaylist, postPlaylistRemoval
 	go func() {
-		err := remove(id, ids...)
+		err := remove(list, songs)
 		post(a, func() {
 			if gen != a.accountGen {
 				return
@@ -820,99 +449,49 @@ func (a *app) removeChosen() {
 				return
 			}
 			d.open = false
-			if pl := a.playlists[id]; pl != nil {
-				removed := make(map[int64]bool, len(ids))
-				for _, song := range ids {
+			if pl := a.playlists[list]; pl != nil {
+				removed := make(map[music.Ref]bool, len(songs))
+				for _, song := range songs {
 					removed[song] = true
 				}
 				// A new list: the player may be playing the old one.
-				pl.Tracks = slices.DeleteFunc(slices.Clone(pl.Tracks), func(t netease.Track) bool { return removed[t.ID] })
+				pl.Tracks = slices.DeleteFunc(slices.Clone(pl.Tracks), func(t music.Track) bool { return !t.IsEpisode() && removed[t.Ref()] })
 			}
-			if a.batchActive(id) {
+			if a.batchActive(list) {
 				a.cancelBatch()
 			}
-			a.say("playlist-remove", fmt.Sprintf("已从歌单移除 %d 首", len(ids)))
-			if a.profile != nil {
-				a.loadMine(a.profile.UserID)
-			}
+			a.say("playlist-remove", fmt.Sprintf("已从歌单移除 %d 首", len(songs)))
+			a.loadMine(a.uid())
 		})
 	}()
 }
 
 // playlistActions are the actions of a song's menu that put it in the
-// listener's playlists, or take it out of pid, the one it is listed in, if
-// set.
-func (a *app) playlistActions(tr *netease.Track, pid int64) []menuAction {
-	localPls := multiBridge.LocalPlaylists()
-	if a.profile == nil && len(a.qqPlaylists) == 0 && len(localPls) == 0 {
+// listener's playlists, or take it out of list, the one it is listed in,
+// if set.
+func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
+	if a.profile == nil {
 		return nil
 	}
+	// The list can move under the menu; the song it names cannot.
+	song := *t
+	tr := &song
 	var to []menuAction
-	for _, pl := range localPls {
-		if pl.ID != pid {
-			p := pl
-			to = append(to, menuAction{label: p.Name, icon: iconNote, pictured: true, cover: p.Cover(), key: menuPlaylist(p.ID), do: func() { a.addTo(p.ID, tr) }})
+	for i := range a.mine {
+		if pl := &a.mine[i]; !pl.Fixed && listRef(pl) != list {
+			ref := listRef(pl)
+			to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: a.playlistCover(ref, pl), key: menuPlaylist(ref), do: func() { a.addTo(ref, tr) }})
 		}
 	}
-	if a.profile != nil {
-		for i := range a.mine {
-			if pl := &a.mine[i]; pl.SpecialType != 5 && pl.ID != pid {
-				to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: pl.Cover(), key: menuPlaylist(pl.ID), do: func() { a.addTo(pl.ID, tr) }})
-			}
-		}
-	}
-	for i := range a.qqPlaylists {
-		pl := &a.qqPlaylists[i]
-		if pl.ID != pid {
-			id := pl.ID
-			to = append(to, menuAction{label: pl.Name, note: "QQ", icon: iconNote, pictured: true, cover: pl.Cover(), key: menuPlaylist(id), do: func() { a.addTo(id, tr) }})
-		}
-	}
-	var sub [][]menuAction
-	var createGroup []menuAction
-	if a.profile != nil {
-		createGroup = append(createGroup, menuAction{label: "新建歌单…", icon: iconPlus, do: func() { a.newPlaylist(tr) }})
-	}
-	if len(a.qqPlaylists) > 0 {
-		createGroup = append(createGroup, menuAction{label: "新建 QQ 歌单…", icon: iconPlus, do: func() { a.newQQPlaylist(tr) }})
-	}
-	createGroup = append(createGroup, menuAction{label: "新建聚合歌单…", icon: iconPlus, do: func() { a.newLocalPlaylist(tr) }})
-	if len(createGroup) > 0 {
-		sub = append(sub, createGroup)
-	}
+	sub := [][]menuAction{{{label: "新建歌单…", icon: iconPlus, do: func() { a.newPlaylist(tr) }}}}
 	if len(to) > 0 {
 		sub = append(sub, to)
 	}
-	if len(sub) == 0 {
-		return nil
-	}
 	acts := []menuAction{{label: "添加到歌单", icon: iconPlus, sub: sub}}
-	if multiBridge.IsLocalPlaylist(pid) && tr != nil && strings.TrimSpace(tr.Album.PicURL) != "" {
-		pic := tr.Album.PicURL
-		acts = append(acts, menuAction{label: "设为歌单封面", icon: iconAlbum, do: func() { a.setLocalPlaylistSongCover(pid, pic) }})
-	}
-	if a.editable(pid) != nil {
-		acts = append(acts, menuAction{label: "从歌单中移除", icon: iconTrash, do: func() { a.removeFrom(pid, tr) }})
+	if a.editable(list) != nil {
+		acts = append(acts, menuAction{label: "从歌单中移除", icon: iconTrash, do: func() { a.removeFrom(list, tr) }})
 	}
 	return acts
-}
-
-func (a *app) setLocalPlaylistSongCover(pid int64, picURL string) {
-	if err := multiBridge.SetLocalPlaylistCover(pid, picURL); err != nil {
-		a.toast = "设置歌单封面失败：" + err.Error()
-		return
-	}
-	// Clear custom local image override so the chosen song cover displays immediately.
-	a.resetOwnCover(ownPlaylistKey(pid), "")
-	if pl := a.playlists[pid]; pl != nil {
-		pl.CoverURL = picURL
-	}
-	if picURL == "" {
-		a.toast = "已恢复默认歌单封面"
-	} else {
-		a.toast = "已将该歌曲封面设为歌单封面"
-	}
-	a.redraw()
 }
 
 // playlistNameDialog asks for the name of a playlist to make, or a new
@@ -924,12 +503,7 @@ func (a *app) playlistNameDialog(c *ui.Context) {
 		a.dialogPane(panel, 26, false)
 		panel.Width(400).TextColor(a.inkOn(false).text)
 		title, action := "新建歌单", "创建"
-		if d.qq {
-			title = "新建 QQ 歌单"
-		} else if d.local {
-			title = "新建聚合歌单"
-		}
-		if d.rename != 0 {
+		if !d.rename.IsZero() {
 			title, action = "重命名歌单", "保存"
 		}
 		if d.busy {
@@ -999,145 +573,12 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 }
 
 // playlistMenu is what can be done with a playlist of the listener's.
-func (a *app) playlistMenu(pl *netease.Playlist) [][]menuAction {
-	if multiBridge.IsLocalPlaylist(pl.ID) {
-		pid := pl.ID
-		look := []menuAction{
-			{label: "新建聚合歌单…", icon: iconPlus, do: func() { a.newLocalPlaylist(nil) }},
-			{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }},
-		}
-		look = append(look, a.ownCoverActions(ownPlaylistKey(pid), "")...)
-
-		// Offer picking a song's cover from tracks inside this aggregated playlist.
-		var tracks []netease.Track
-		if cached := a.playlists[pid]; cached != nil && len(cached.Tracks) > 0 {
-			tracks = cached.Tracks
-		} else if detail, err := multiBridge.PlaylistDetail(pid); err == nil && detail != nil {
-			tracks = detail.Tracks
-		}
-		if len(tracks) > 0 {
-			var songCovers []menuAction
-			seenPic := make(map[string]bool)
-			for _, t := range tracks {
-				pic := strings.TrimSpace(t.Album.PicURL)
-				if pic == "" || seenPic[pic] {
-					continue
-				}
-				seenPic[pic] = true
-				pURL := pic
-				songCovers = append(songCovers, menuAction{
-					label:    t.Name,
-					pictured: true,
-					cover:    pURL,
-					icon:     iconAlbum,
-					do:       func() { a.setLocalPlaylistSongCover(pid, pURL) },
-				})
-				if len(songCovers) >= 30 {
-					break
-				}
-			}
-			if len(songCovers) > 0 {
-				look = append(look, menuAction{
-					label: "选用歌曲封面",
-					icon:  iconAlbum,
-					sub:   [][]menuAction{songCovers},
-				})
-			}
-		}
-
-		groups := [][]menuAction{
-			look,
-			{
-				{label: "从链接导入歌单…", icon: iconLink, do: func() { a.openPlaylistLinkImport(pid) }},
-				{label: "导入聚合歌单…", icon: iconUpload, do: a.importAggregatedPlaylists},
-				{label: "导出聚合歌单…", icon: iconDownload, do: a.exportAggregatedPlaylists},
-			},
-		}
-		if !multiBridge.IsDefaultLocalPlaylist(pid) {
-			groups = append(groups, []menuAction{{label: "删除歌单…", icon: iconTrash, danger: true, do: func() { a.confirmDelete(pl) }}})
-		}
-		return groups
-	}
-	if multiBridge.IsQQPlaylist(pl.ID) {
-		return [][]menuAction{
-			{{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }}},
-			{{label: "删除歌单…", icon: iconTrash, danger: true, do: func() { a.confirmDelete(pl) }}},
-		}
-	}
+func (a *app) playlistMenu(pl *music.Playlist) [][]menuAction {
 	look := append([]menuAction{{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }}},
-		a.ownCoverActions(ownPlaylistKey(pl.ID), "")...)
+		a.ownCoverActions(ownPlaylistKey(listRef(pl)), "")...)
 	return [][]menuAction{
 		look,
 		{a.shareAction(pl)},
 		{{label: "删除歌单…", icon: iconTrash, danger: true, do: func() { a.confirmDelete(pl) }}},
 	}
-}
-
-// importAggregatedPlaylists reads a JSON backup and refreshes the visible local playlist.
-func (a *app) importAggregatedPlaylists() {
-	win := a.win
-	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:  win,
-			Title:   "导入聚合歌单",
-			Filters: []mygo.FileFilter{{Name: "JSON 配置文件", Extensions: []string{"json"}}},
-		})
-		if err != nil || len(paths) == 0 {
-			return
-		}
-		data, err := os.ReadFile(paths[0])
-		if err != nil {
-			a.post(func() { a.toast = "导入失败：" + err.Error(); a.redraw() })
-			return
-		}
-		playlists, tracks, err := multiBridge.ImportLocalPlaylistsJSON(data)
-		a.post(func() {
-			if err != nil {
-				a.toast = "导入失败：" + err.Error()
-			} else {
-				a.toast = fmt.Sprintf("已导入 %d 个聚合歌单、%d 首歌曲", playlists, tracks)
-				if a.route.page == pagePlaylist && multiBridge.IsLocalPlaylist(a.route.id) {
-					delete(a.playlists, a.route.id)
-					a.loadPlaylist(a.route.id, false)
-				}
-			}
-			a.redraw()
-		})
-	}()
-}
-
-// exportAggregatedPlaylists writes all local aggregated playlists as JSON.
-func (a *app) exportAggregatedPlaylists() {
-	data, err := multiBridge.ExportLocalPlaylistsJSON()
-	if err != nil {
-		a.toast = "导出失败：" + err.Error()
-		a.redraw()
-		return
-	}
-	win := a.win
-	go func() {
-		dir, _ := mygo.App.Path(mygo.PathDocuments)
-		if dir == "" {
-			dir, _ = os.UserHomeDir()
-		}
-		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent: win, Title: "导出聚合歌单", ButtonLabel: "导出",
-			DefaultPath: filepath.Join(dir, "cloudy-aggregated-playlists.json"),
-			Filters:     []mygo.FileFilter{{Name: "JSON 配置文件", Extensions: []string{"json"}}},
-		})
-		if err != nil || path == "" {
-			return
-		}
-		if strings.ToLower(filepath.Ext(path)) != ".json" {
-			path += ".json"
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			a.post(func() { a.toast = "导出失败：" + err.Error(); a.redraw() })
-			return
-		}
-		a.post(func() {
-			a.toast = "已导出聚合歌单"
-			a.redraw()
-		})
-	}()
 }

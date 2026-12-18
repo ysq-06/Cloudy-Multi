@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // skeletonScenes are the views that load, as they show while they do.
@@ -21,25 +21,25 @@ var skeletonScenes = []struct {
 	{"charts", func(a *app) { a.route = route{page: pageCharts} }},
 	{"daily", func(a *app) { a.route = route{page: pageDaily} }},
 	{"playlist", func(a *app) {
-		a.route = route{page: pagePlaylist, id: 7}
-		a.loadingPl[7] = true
+		a.route = route{page: pagePlaylist, ref: neteaseRef(7)}
+		a.loadingPl[neteaseRef(7)] = true
 	}},
 	{"search", func(a *app) {
-		a.route = route{page: pageSearch, query: "春日影", kind: netease.SearchSongs}
+		a.route = route{page: pageSearch, query: "春日影", kind: music.SearchTracks}
 		a.searches[a.route] = &searchData{page: paged{loading: true}}
 	}},
 	{"artists", func(a *app) {
-		a.route = route{page: pageSearch, query: "春日影", kind: netease.SearchArtists}
+		a.route = route{page: pageSearch, query: "春日影", kind: music.SearchArtists}
 		a.searches[a.route] = &searchData{page: paged{loading: true}}
 	}},
 	{"login", func(a *app) { a.login = loginState{open: true} }},
 	{"comments", func(a *app) {
 		a.nowPlaying, a.npComments = true, true
-		a.comments = commentState{track: 1, loading: true}
+		a.comments = commentState{track: neteaseKey(1), loading: true}
 	}},
 	{"more-comments", func(a *app) {
 		a.nowPlaying, a.npComments = true, true
-		a.comments = commentState{track: 1, loading: true, loaded: true, total: 1, latest: []netease.Comment{{ID: 1, Content: "好听"}}}
+		a.comments = commentState{track: neteaseKey(1), loading: true, loaded: true, total: 1, latest: []music.Comment{{ID: "1", Text: "好听"}}}
 	}},
 	{"lyrics", func(a *app) { a.nowPlaying, a.npPane = true, paneLyrics }},
 	{"stage", func(a *app) { a.nowPlaying, a.npPane = true, paneStage }},
@@ -49,7 +49,7 @@ func skeletonApp(set func(a *app)) *app {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.homeLoading = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "春日影"}})
+	a.pl.Cue([]music.Track{namedSong(1, "春日影")})
 	set(a)
 	return a
 }

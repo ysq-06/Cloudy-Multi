@@ -3,7 +3,7 @@ package app
 import (
 	"errors"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A pending share belongs to one login, pane opening and playback selection.
@@ -11,12 +11,12 @@ import (
 type privatePlayRequest struct {
 	key                          privateMediaKey
 	account, epoch, queue, radio int
-	track                        *netease.Track
+	track                        *music.Track
 	playing                      bool
 }
 
-func privateMediaPlayable(media netease.PrivateMessageMedia) bool {
-	if media.ID <= 0 {
+func privateMediaPlayable(media music.MessageMedia) bool {
+	if media.ID == "" {
 		return false
 	}
 	return media.Kind == "song" || media.Kind == "album" || media.Kind == "playlist"
@@ -27,7 +27,7 @@ func (a *app) privatePlayCurrent(req *privatePlayRequest) bool {
 		req.queue == a.pl.RadioGeneration() && req.radio == a.playGen && req.track == a.pl.Current() && req.playing == a.pl.Playing()
 }
 
-func (a *app) playPrivateMedia(media netease.PrivateMessageMedia) {
+func (a *app) playPrivateMedia(media music.MessageMedia) {
 	if !privateMediaPlayable(media) || a.profile == nil || !a.dm.open {
 		return
 	}
@@ -40,43 +40,46 @@ func (a *app) playPrivateMedia(media netease.PrivateMessageMedia) {
 		queue: a.pl.RadioGeneration(), radio: a.playGen, track: a.pl.Current(), playing: a.pl.Playing()}
 	a.dm.play = req
 	// Reuse full lists already loaded in this account, never the cover summary.
+	ref := accountRef(media.ID)
 	if media.Kind == "playlist" {
-		if pl := a.playlists[media.ID]; pl != nil && len(pl.Tracks) > 0 {
+		if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 {
 			a.privatePlayAnswered(req, pl.Tracks, nil)
 			return
 		}
 	}
 	if media.Kind == "album" {
-		if d := a.albums[media.ID]; d != nil && d.album != nil && len(d.album.Songs) > 0 {
-			a.privatePlayAnswered(req, d.album.Songs, nil)
+		if d := a.albums[ref]; d != nil && d.album != nil && len(d.album.Tracks) > 0 {
+			a.privatePlayAnswered(req, d.album.Tracks, nil)
 			return
 		}
 	}
 	go func() {
-		tracks, err := privateMediaTracks(media.Kind, media.ID)
+		tracks, err := privateMediaTracks(media.Kind, ref)
 		a.post(func() { a.privatePlayAnswered(req, tracks, err) })
 	}()
 }
 
-func privateMediaTracks(kind string, id int64) ([]netease.Track, error) {
+// privateMediaTracks are the songs of what a message shares, ref at the
+// account's source, as its messages are.
+func privateMediaTracks(kind string, ref music.Ref) ([]music.Track, error) {
 	switch kind {
 	case "song":
-		tracks, err := trackDetails([]int64{id})
+		tracks, err := trackDetails(ref.Source, []string{ref.ID})
 		for _, track := range tracks {
-			if track.ID == id {
-				return []netease.Track{track}, err
+			if track.Ref() == ref {
+				return []music.Track{track}, err
 			}
 		}
 		return nil, err
 	case "album":
-		al, err := albumDetail(id)
-		if al != nil && al.ID == id {
-			return al.Songs, err
+		al, err := albumDetail(ref)
+		if al != nil && al.Album.ID == ref.ID {
+			return al.Tracks, err
 		}
 		return nil, err
 	case "playlist":
-		pl, err := fetchPlaylist(id)
-		if pl != nil && pl.ID == id {
+		pl, err := fetchPlaylist(ref)
+		if pl != nil && pl.ID == ref.ID {
 			return pl.Tracks, err
 		}
 		return nil, err
@@ -84,7 +87,7 @@ func privateMediaTracks(kind string, id int64) ([]netease.Track, error) {
 	return nil, errors.New("unknown shared resource kind")
 }
 
-func (a *app) privatePlayAnswered(req *privatePlayRequest, tracks []netease.Track, err error) {
+func (a *app) privatePlayAnswered(req *privatePlayRequest, tracks []music.Track, err error) {
 	if a.dm.play != req {
 		return
 	}
@@ -102,7 +105,7 @@ func (a *app) privatePlayAnswered(req *privatePlayRequest, tracks []netease.Trac
 	}
 	playable := false
 	for _, t := range tracks {
-		playable = playable || t.Playable()
+		playable = playable || !t.Unavailable
 	}
 	if !playable {
 		a.toast = "此分享中的歌曲暂不可播放"

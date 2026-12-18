@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"golang.org/x/image/vector"
+
+	"netease-music-mygo/internal/music"
 )
 
 // The window's taskbar thumbnail (Windows), as NetEase's own app has it:
@@ -22,7 +24,7 @@ import (
 
 // thumbState is what the thumbnail shows; it changes only when this does.
 type thumbState struct {
-	track          int64 // 0: no song, nothing shown
+	track          music.TrackKey // none: no song, nothing shown
 	title          string
 	cover          bool // the cover is in, and shows
 	switcher       bool // Alt+Tab is open: the window shows, not the cover
@@ -40,7 +42,7 @@ func (a *app) syncThumbs() {
 	if a.hasSong() {
 		tr := a.pl.Current()
 		st = thumbState{
-			track:   tr.ID,
+			track:   tr.Key(),
 			title:   songTitle(tr.Name, tr.ArtistNames(), mygo.App.Name()),
 			cover:   a.pl.Cover() != nil,
 			playing: a.pl.Playing(),
@@ -63,9 +65,9 @@ func (a *app) syncThumbs() {
 		}
 		a.win.SetTitle(title)
 	}
-	window := at != nil && (at.track == 0 || at.switcher) // what showed
+	window := at != nil && (at.track == (music.TrackKey{}) || at.switcher) // what showed
 	switch {
-	case st.track == 0 || st.switcher:
+	case st.track == (music.TrackKey{}) || st.switcher:
 		if !window {
 			a.win.SetThumbnail(nil) // the window again
 		}
@@ -87,7 +89,7 @@ func (a *app) syncThumbs() {
 		// image decoder needs a still frame rather than the animation.
 		a.win.SetThumbnail(stillCover(a.pl.Cover()))
 	}
-	if st.track == 0 {
+	if st.track == (music.TrackKey{}) {
 		a.win.SetThumbButtons(nil)
 		return
 	}
@@ -134,7 +136,7 @@ func songTitle(name, artists, app string) string {
 // before one is chosen.
 func (a *app) hasSong() bool {
 	tr := a.pl.Current()
-	return tr != nil && tr.ID != 0
+	return tr != nil && tr.ID != "" && tr.ID != "0"
 }
 
 // readTaskbarDark notes whether the taskbar is dark, which the glyphs and

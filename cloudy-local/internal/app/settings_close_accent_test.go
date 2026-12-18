@@ -6,7 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // The settings' switches take the cover's color while the pane shows, its
@@ -20,8 +21,8 @@ func TestSettingsKeepCoverAccentAsTheyClose(t *testing.T) {
 		a.settings.Accent = "#e5484d"
 		a.motion = motionFull
 		url := "https://fixture.invalid/c"
-		a.art.add(netease.Sized(url, 600)+"#backdrop", &artwork{tint: ui.RGB(20, 160, 40)})
-		a.pl.Cue([]netease.Track{{ID: 1, Name: "曲", Duration: 180000, Album: netease.Album{PicURL: url}}})
+		a.art.add(picture.Sized(url, 600)+"#backdrop", &artwork{tint: ui.RGB(20, 160, 40)})
+		a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "曲", Duration: 180000, Album: music.Album{ImageURL: url}})})
 		a.pl.SetLyrics(nil)
 		var accent ui.Color
 		tt := ui.NewTester(func(c *ui.Context) { a.view(c); accent = c.Theme().Accent }, 1200, 800)

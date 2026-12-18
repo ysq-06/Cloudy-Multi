@@ -5,31 +5,32 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The introduction of an artist, an album, a playlist or a podcast shows
 // two lines in its page's header; a click on them shows all of it in a
 // dialog, its paragraphs as they were written. An artist's has more than
-// its page says, which the dialog asks NetEase for.
+// its page says, which the dialog asks their source for, where it has
+// SongInfo.
 
-var fetchArtistIntro = netease.ArtistIntro
+var fetchArtistIntro = sourceArtistIntro
 
 // introView is the dialog of an introduction.
 type introView struct {
 	open     bool
 	title    string
 	text     string
-	artist   int64 // whose whole introduction to ask for, if an artist's
+	artist   music.Ref // whose whole introduction to ask for, if an artist's
 	loading  bool
-	sections []netease.IntroSection
+	sections []music.IntroSection
 	err      string
 	scroll   ui.ScrollState
 }
 
 // introLine is the two lines of an introduction in a page's header, which
-// open the whole of it. artist is the artist's id, for theirs.
-func (a *app) introLine(c *ui.Context, title, text string, artist int64) {
+// open the whole of it. artist is the artist, for theirs.
+func (a *app) introLine(c *ui.Context, title, text string, artist music.Ref) {
 	p := a.pal
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -54,10 +55,10 @@ func (a *app) introLine(c *ui.Context, title, text string, artist int64) {
 	}
 }
 
-func (a *app) openIntro(title, text string, artist int64) {
+func (a *app) openIntro(title, text string, artist music.Ref) {
 	v := &a.more.intro
 	*v = introView{open: true, title: title, text: text, artist: artist}
-	if artist == 0 {
+	if artist.IsZero() || sourceExtensions(artist).SongInfo == nil {
 		return
 	}
 	if got, ok := a.more.introCache[artist]; ok {
@@ -67,8 +68,10 @@ func (a *app) openIntro(title, text string, artist int64) {
 	v.loading = true
 	go func() {
 		var got artistIntro
-		var err error
-		got.brief, got.sections, err = fetchArtistIntro(artist)
+		intro, err := fetchArtistIntro(artist)
+		if err == nil {
+			got.brief, got.sections = intro.Brief, intro.Sections
+		}
 		a.post(func() {
 			if v.artist != artist {
 				return
@@ -79,7 +82,7 @@ func (a *app) openIntro(title, text string, artist int64) {
 				return
 			}
 			if a.more.introCache == nil {
-				a.more.introCache = map[int64]artistIntro{}
+				a.more.introCache = map[music.Ref]artistIntro{}
 			}
 			a.more.introCache[artist] = got
 			v.useArtistIntro(got)
@@ -87,10 +90,10 @@ func (a *app) openIntro(title, text string, artist int64) {
 	}()
 }
 
-// artistIntro is an artist's whole introduction, as NetEase gave it.
+// artistIntro is an artist's whole introduction, as their source gave it.
 type artistIntro struct {
 	brief    string
-	sections []netease.IntroSection
+	sections []music.IntroSection
 }
 
 func (v *introView) useArtistIntro(got artistIntro) {

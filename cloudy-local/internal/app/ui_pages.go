@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -40,7 +40,11 @@ func (a *app) sectionLarge(c *ui.Context, title string) ui.Element {
 }
 
 func (a *app) homePage(c *ui.Context) {
-	loading := len(a.featured) == 0 && len(a.charts) == 0 && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0
+	if a.noSource() {
+		a.addSourcePage(c)
+		return
+	}
+	loading := len(a.featured) == 0 && len(a.charts) == 0
 	if loading && !a.homeLoading {
 		a.centered(c, a.homeErr, a.loadHome)
 		return
@@ -52,20 +56,12 @@ func (a *app) homePage(c *ui.Context) {
 		defer a.endMark(c)
 		hello := greeting(now)
 		if a.profile != nil {
-			hello += "，" + a.profile.Nickname
+			hello += "，" + a.profile.Name
 		}
 		a.heading(c, hello, fmt.Sprintf("%d月%d日 %s", now.Month(), now.Day(), weekday(now)))
 		if loading {
 			a.homeSkeleton(c, a.pageShimmer(c))
 			return
-		}
-		if a.homeNotice != "" && a.profile == nil {
-			fill, edge := a.cardColors()
-			ui.Row(c.Key("home-guest-notice")).Margin(0, 0, 16, 0).Padding(10, 14, 10, 14).Radius(12).
-				Gap(8).AlignItems(ui.Center).Background(fill).Border(0.5, edge).Children(func() {
-				ui.Icon(c, iconInfo).Size(15, 15).TextColor(a.pal.accent).Shrink(0)
-				ui.Text(c, a.homeNotice).FontSize(12.5).TextColor(a.pal.muted).LineHeight(1.4)
-			})
 		}
 		a.homeDeck(c, now)
 		// The sections, in the order the listener chose, those hidden
@@ -76,26 +72,22 @@ func (a *app) homePage(c *ui.Context) {
 			}
 			switch id {
 			case "daily":
-				if len(a.dailyRecommendedPlaylists()) > 0 {
+				if len(a.recPlaylists) > 0 {
 					a.recommendedGrid(c)
 				}
 			case "radar":
 				a.radarSection(c)
 			case "charts":
-				if len(a.charts) > 0 {
-					a.section(c, "官方榜单")
-					official := a.charts[:min(4, len(a.charts))]
-					cols := min(4, max(2, a.columns(c, 260)))
-					ui.Grid(c.Key("home-charts")).Columns(cols).Gap(20).Children(func() {
-						for i := range official {
-							a.chartCard(c.Key(official[i].ID), &official[i])
-						}
-					})
-				}
+				a.section(c, "官方榜单")
+				official := a.charts[:min(4, len(a.charts))]
+				cols := min(4, max(2, a.columns(c, 260)))
+				ui.Grid(c.Key("home-charts")).Columns(cols).Gap(20).Children(func() {
+					for i := range official {
+						a.chartCard(c.Key(official[i].ID), &official[i])
+					}
+				})
 			case "playlists":
-				if len(a.featured) > 0 {
-					a.recommendedPlaylists(c)
-				}
+				a.recommendedPlaylists(c)
 			}
 		}
 	})
@@ -135,19 +127,25 @@ func (a *app) chartsPage(c *ui.Context) {
 			rest := a.charts[4:]
 			ui.Grid(c).Columns(a.columns(c, 150)).GapX(20).GapY(28).Children(func() {
 				for i := range rest {
-					a.playlistCard(c.Key(rest[i].ID), &rest[i])
+					a.listCard(c.Key(rest[i].ID), music.Ref{Source: publicSource("charts"), ID: rest[i].ID}, &rest[i])
 				}
 			})
 		}
 	})
 }
 
-// playlistCard is a square cover with the playlist's name below: it lifts
-// under the pointer, where a play button shows on it.
-func (a *app) playlistCard(c *ui.Context, pl *netease.Playlist) {
-	if a.coverCard(c, pl.Name, pl.Cover(), pl.PlayCount, pl.UpdateFreq, func() { a.loadPlaylist(pl.ID, true) }) {
-		a.open(route{page: pagePlaylist, id: pl.ID})
+// listCard is playlistCard of a playlist at ref.
+func (a *app) listCard(c *ui.Context, ref music.Ref, pl *music.Playlist) {
+	if a.coverCard(c, pl.Name, a.playlistCover(ref, pl), pl.PlayCount, pl.Updates, func() { a.loadPlaylist(ref, true) }) {
+		a.open(route{page: pagePlaylist, ref: ref})
 	}
+}
+
+// playlistCard is a square cover with the playlist's name below: it lifts
+// under the pointer, where a play button shows on it. The playlist is one
+// the account's source picked.
+func (a *app) playlistCard(c *ui.Context, pl *music.Playlist) {
+	a.listCard(c, accountRef(pl.ID), pl)
 }
 
 // coverCard is a playlist's card, or a podcast's: its cover, with how many
@@ -254,9 +252,12 @@ func (a *app) coverPlay(c *ui.Context, shown bool, size float32, label string, r
 	return b
 }
 
-// chartCard shows a chart with its top three songs beside its cover.
-func (a *app) chartCard(c *ui.Context, pl *netease.Playlist) {
+// chartCard shows a chart of the account's source with its top three songs
+// beside its cover.
+func (a *app) chartCard(c *ui.Context, pl *music.Playlist) {
 	p := a.pal
+	ref := music.Ref{Source: publicSource("charts"), ID: pl.ID}
+	cover := a.playlistCover(ref, pl)
 	card := ui.ButtonBase(c).Gap(14).Padding(12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(pl.Name)
 	hovered := card.Hovered()
 	bg := p.hover
@@ -269,12 +270,12 @@ func (a *app) chartCard(c *ui.Context, pl *netease.Playlist) {
 	card.Children(func() {
 		art := ui.Box(c).Size(84, 84).Radius(8).Shadow(0, 3, 10, -2, p.cardShade)
 		artAt = art.Bounds()
-		a.landBack(c, art, pl.Cover())
-		art.Children(func() { a.coverFill(c, pl.Cover(), 200, 8) })
+		a.landBack(c, art, cover)
+		art.Children(func() { a.coverFill(c, cover, 200, 8) })
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(5).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Baseline).Children(func() {
 				ui.Text(c, pl.Name).FontSize(14).FontWeight(700).SingleLine()
-				ui.Text(c, pl.UpdateFreq).FontSize(11).TextColor(p.faint).SingleLine()
+				ui.Text(c, pl.Updates).FontSize(11).TextColor(p.faint).SingleLine()
 			})
 			for i, line := range pl.Preview {
 				ui.Row(c).Gap(7).Children(func() {
@@ -288,55 +289,55 @@ func (a *app) chartCard(c *ui.Context, pl *netease.Playlist) {
 		})
 	})
 	if card.Clicked() {
-		a.flyFrom(c, pl.Cover(), artAt, 8)
-		a.open(route{page: pagePlaylist, id: pl.ID})
+		a.flyFrom(c, cover, artAt, 8)
+		a.open(route{page: pagePlaylist, ref: ref})
 	}
 }
 
 func (a *app) playlistPage(c *ui.Context) {
-	id := a.route.id
-	pl := a.playlists[id]
+	ref := a.route.ref
+	pl := a.playlists[ref]
 	if pl == nil {
-		if !a.loadingPl[id] {
-			a.centered(c, a.plErr[id], func() { a.loadPlaylist(id, false) })
+		if !a.loadingPl[ref] {
+			a.centered(c, a.plErr[ref], func() { a.load(route{page: pagePlaylist, ref: ref}) })
 			return
 		}
 		s := a.pageShimmer(c)
 		a.trackSkeleton(c, s, true, func(c *ui.Context) { a.playlistHeaderSkeleton(c, s) })
 		return
 	}
-	a.toolRows(c, pl.Tracks, true, func(c *ui.Context) { a.playlistHeader(c, pl) })
+	a.toolRows(c, pl.Tracks, true, func(c *ui.Context) { a.playlistHeader(c, ref, pl) })
 }
 
-func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
+func (a *app) playlistHeader(c *ui.Context, ref music.Ref, pl *music.Playlist) {
 	p := a.pal
 	head := ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 26, 0)
 	head.Children(func() {
-		a.headCover(c, pl.Cover())
+		a.headCover(c, a.playlistCover(ref, pl))
 		info := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8)
 		a.loadedIn(info, 0)
 		info.Children(func() {
 			kind := "歌单"
-			if pl.UpdateFreq != "" {
-				kind = "榜单 · " + pl.UpdateFreq
+			if pl.Updates != "" {
+				kind = "榜单 · " + pl.Updates
 			}
 			ui.Text(c, kind).FontSize(12).FontWeight(600).TextColor(p.accent)
 			ui.Text(c, pl.Name).FontSize(30).FontWeight(800).LetterSpacing(-0.6).MaxLines(2).LineHeight(1.2)
 			var meta []string
-			if pl.Creator.Nickname != "" {
-				meta = append(meta, pl.Creator.Nickname)
+			if pl.Owner != "" {
+				meta = append(meta, pl.Owner)
 			}
 			if pl.PlayCount > 0 {
 				meta = append(meta, plays(pl.PlayCount)+" 次播放")
 			}
-			if !a.savable(pl) && pl.SubscribedCount > 0 {
-				meta = append(meta, savedBy(pl.SubscribedCount))
+			if !a.savable(ref, pl) && pl.SavedCount > 0 {
+				meta = append(meta, savedBy(pl.SavedCount))
 			}
 			ui.Text(c, strings.Join(meta, " · ")).FontSize(13).TextColor(p.muted)
-			a.introLine(c, "歌单简介", pl.Description, 0)
-			if a.batchActive(pl.ID) {
+			a.introLine(c, "歌单简介", pl.Description, music.Ref{})
+			if a.batchActive(ref) {
 				hint := "选择歌曲，完成后在下方选择下载、喜欢、下一首播放或加入队列"
-				if pl.SpecialType == 5 {
+				if pl.Fixed {
 					hint = "选择歌曲，完成后在下方选择下载、取消喜欢或加入队列"
 				}
 				if a.batch.order {
@@ -351,7 +352,7 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 				a.loadedIn(buttons, 2)
 				buttons.Children(func() {
 					// Left midway, it goes on from there (#145).
-					if i, at, ok := a.resumeAt(pl); ok {
+					if i, at, ok := a.resumeAt(ref, pl); ok {
 						b := pillButton(c.Key("play"), iconPlay, "继续播放", p.accent, p.onAccent).
 							Tooltip("从「" + pl.Tracks[i].Name + "」继续")
 						if b.Clicked() {
@@ -363,11 +364,11 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 					if a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", !tight).Clicked() {
 						a.playList(pl.Tracks, true)
 					}
-					if a.savable(pl) && a.savePill(c, a.isSaved(pl), pl.SubscribedCount, fit).Clicked() {
-						a.toggleSaved(*pl)
+					if a.savable(ref, pl) && a.savePill(c, a.isSaved(ref, pl), pl.SavedCount, fit).Clicked() {
+						a.toggleSaved(ref, *pl)
 					}
 					switch {
-					case pl.SpecialType != 5:
+					case !pl.Fixed:
 					case a.pl.Radio() == heartRadio:
 						if a.wordPill(c.Key("heart"), iconX, "退出心动模式", !tight).Clicked() {
 							a.exitRadio()
@@ -381,17 +382,17 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 							a.startHeartMode()
 						}
 					}
-					a.commentPill(c, pl.CommentCount, fit)
-					if pl.Privacy != privatePlaylist {
+					a.commentPill(c, pl.Comments, fit)
+					if !pl.Private && pl.URL != "" {
 						// Nobody else can open a private one's link.
-						a.sharePill(c, "歌单", pl.Name, pl.URL(), pl.ShareCount, fit)
+						a.sharePill(c, "歌单", pl.Name, pl.URL, pl.Shares, fit)
 					}
 					// One ⋯, with what the listener can do to the playlist and
 					// what there is to know of it, rather than two side by side.
 					// The listener's own playlists have them too: they were
 					// left with renaming and deleting alone.
-					mine := a.editable(pl.ID)
-					details := a.savable(pl) || pl.SpecialType == 5 || mine != nil
+					mine := a.editable(ref)
+					details := a.savable(ref, pl) || pl.Fixed || mine != nil
 					if details {
 						label := "歌单详情"
 						if mine != nil {
@@ -399,25 +400,25 @@ func (a *app) playlistHeader(c *ui.Context, pl *netease.Playlist) {
 						}
 						more := iconButton(c.Key("more"), iconMore, 18, p.muted, label)
 						if more.Clicked() {
-							a.menuBelow(more, false, a.playlistDetailsMenu(pl), a.playlistDetailsHead(pl))
+							a.menuBelow(more, false, a.playlistDetailsMenu(ref, pl), a.playlistDetailsHead(ref, pl))
 						}
 					}
 				})
 			}
 		})
-		a.coverStack(c, pl)
+		a.coverStack(c, pl.Tracks)
 	})
 }
 
 // trackRows lists tracks under a header, which scrolls with them; a click
 // plays the list from the track clicked.
-func (a *app) trackRows(c *ui.Context, tracks []netease.Track, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
+func (a *app) trackRows(c *ui.Context, tracks []music.Track, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
 	a.trackRowsGrouped(c, tracks, nil, covers, header, footer...)
 }
 
 // trackRowsGrouped lists tracks as trackRows does, each of groups, the
 // albums of a list sorted by album, under a title of its own.
-func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []albumGroup, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
+func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []albumGroup, covers bool, header func(c *ui.Context), footer ...func(c *ui.Context)) {
 	p := a.pal
 	// What each row of the list is, after the header: a song, by where it
 	// is in tracks, or the title of an album, as -1 - which.
@@ -437,10 +438,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	batch := a.rowsBatchActive()
 	cur := a.pl.Current()
 	// A song's menu can take it out of the playlist it is listed in.
-	var pid int64
-	if a.route.page == pagePlaylist {
-		pid = a.route.id
-	}
+	pid := a.openPlaylist()
 	// An album's page has no column of the album its songs are on.
 	wide := a.pageWidth(c) > 820 && a.route.page != pageAlbum
 	top, bottom := a.insets(c)
@@ -468,7 +466,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	}
 	// Stable song identities let a row carry its animation to a new slot.
 	// Keep the viewport offset while neighboring rows close a removed gap.
-	likedRows := !grid && a.route.page == pagePlaylist && a.isLikedPlaylist(a.route.id)
+	likedRows := !grid && a.route.page == pagePlaylist && a.isLikedPlaylist(a.route.ref)
 	// Songs of their own playlist are dragged to where they should be.
 	own := a.orderable(tracks)
 	if grid || len(groups) > 0 {
@@ -476,13 +474,13 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	}
 	a.trackList.Reorder, a.trackList.Fixed, a.trackList.Lift = nil, nil, false
 	if own != nil {
-		a.trackList.Reorder = func([]int, int) { a.dropSongs(own) }
+		a.trackList.Reorder = func([]int, int) { a.dropSongs(own, tracks) }
 		a.trackList.Lift = true
 		a.trackList.Fixed = func(row int) bool { return row == 0 || row > len(items) }
 	}
 	d := &a.songDrag
 	_, h := c.Size()
-	a.followSongDrag(own, h-listBottom)
+	a.followSongDrag(own, tracks, h-listBottom)
 	moveRows := likedRows || own != nil
 	var positions []float32
 	if moveRows {
@@ -496,14 +494,15 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	}
 	// The columns of a song's row, the at-th, which its card shows too as it
 	// is dragged.
-	ordering := own != nil && a.ordering(own.ID)
+	ordering := own != nil && a.ordering(a.route.ref)
 	// What can be done with a song, in its row as it is looked at (#245).
 	actsFit := !batch && !ordering && rowActsFit(a.pageWidth(c))
-	cells := func(c *ui.Context, row ui.Element, tr *netease.Track, at int, hovered bool) {
-		playing := cur != nil && cur.ID == tr.ID
-		selected := batch && a.batch.selected[tr.ID]
+	cells := func(c *ui.Context, row ui.Element, tr *music.Track, at int, hovered bool) {
+		id := tr.Key()
+		playing := cur != nil && cur.Ref() == tr.Ref()
+		selected := batch && a.batch.selected[id]
 		length, faint := clock(tr.Length()), p.faint
-		if d.moving() && tr.ID == d.id && len(d.ids) > 1 {
+		if d.moving() && id == d.id && len(d.ids) > 1 {
 			// How many its card stands for.
 			length, faint = fmt.Sprintf("%d 首", len(d.ids)), p.accent
 		}
@@ -520,7 +519,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				a.nowPlayingBars(c)
 				return
 			}
-			a.indexOrPlay(c, row, at+1, hovered && (tr.Playable() || !a.dimUnplayable()), p.text, p.faint)
+			a.indexOrPlay(c, row, at+1, hovered && !tr.Unavailable, p.text, p.faint)
 		})
 		if covers {
 			grown := float32(1)
@@ -535,18 +534,18 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				name = p.accent
 			}
 			spans := []ui.Span{{Text: tr.Name, Weight: 600, Color: name}}
-			if len(tr.Alias) > 0 {
-				spans = append(spans, ui.Span{Text: "（" + tr.Alias[0] + "）", Color: p.faint})
+			if len(tr.Aliases) > 0 {
+				spans = append(spans, ui.Span{Text: "（" + tr.Aliases[0] + "）", Color: p.faint})
 			}
 			ui.RichText(c, spans...).FontSize(14).SingleLine()
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if tr.Explicit() {
+				if tr.Explicit {
 					explicitBadge(c, p.muted, p.bg, 13)
 				}
 				if a.route.page == pageSearch && a.isSearchOriginal(tr) {
 					originalBadge(c, p.muted)
 				}
-				if tr != nil && a.showVIPBadge(*tr) {
+				if tr.Unavailable {
 					ui.Text(c, "VIP").FontSize(9).FontWeight(800).TextColor(p.accent).Padding(0, 4).Radius(3).Border(1, p.accent.Alpha(0.6))
 				}
 				if batch {
@@ -576,10 +575,10 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				album.Transition(ui.ElementTransition{Animation: &motionFade, Colors: true, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
 			}
 			album.Children(func() {
-				if batch || tr.Album.ID == 0 {
+				if batch || tr.Album.ID == "" {
 					ui.Text(c, tr.Album.Name)
 				} else {
-					a.link(c.Key("album"), tr.Album.Name, shade, p.text, route{page: pageAlbum, id: tr.Album.ID})
+					a.link(c.Key("album"), tr.Album.Name, shade, p.text, route{page: pageAlbum, ref: music.Ref{Source: tr.Source, ID: tr.Album.ID}})
 				}
 			})
 		}
@@ -588,14 +587,14 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 		// file NetEase knows nothing of keeps the room, its row in line.
 		if !batch {
 			ui.Box(c).Size(32, 32).Center().Children(func() {
-				if !heartless(tr) && (a.liked[tr.ID] || hovered) {
+				if !heartless(tr) && (a.isLiked(tr) || hovered) {
 					a.likeButton(c.Key("like"), tr, 15, p.muted)
 				}
 			})
 		}
 		ui.Text(c, length).FontSize(12.5).FontFeatures("tnum").TextColor(faint).Width(44).TextAlign(ui.End)
 		if ordering {
-			songGrip(c, p, hovered || d.moving() && tr.ID == d.id)
+			songGrip(c, p, hovered || d.moving() && id == d.id)
 		}
 	}
 	rowAt := func(i int) {
@@ -623,9 +622,10 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			return
 		}
 		tr := &tracks[i]
-		playing := cur != nil && cur.ID == tr.ID
-		selected := batch && a.batch.selected[tr.ID]
-		row := ui.ButtonBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+		id := tr.Key()
+		playing := cur != nil && cur.Ref() == tr.Ref()
+		selected := batch && a.batch.selected[id]
+		row := ui.ButtonBase(c.Key(tr.Key())).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 		shift := float32(0)
 		if moveRows {
 			shift = a.trackRowShift(row, positions[slot], float32(d.part(i)*songRowH))
@@ -654,7 +654,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			bg = p.accent.Alpha(0.09)
 		case held:
 			bg = p.hover
-			if tint, ok := a.rowTint(tr.Album.PicURL); ok {
+			if tint, ok := a.rowTint(tr.Album.ImageURL); ok {
 				bg = tint.Alpha(0.16)
 			}
 		}
@@ -667,17 +667,17 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			shift += 10 * (1 - shown)
 		}
 		row.Translate(0, shift)
-		if !tr.Playable() && a.dimUnplayable() {
+		if tr.Unavailable {
 			shown *= 0.42
 		}
 		if own != nil {
-			along := b2f(d.goesAlong(tr.ID))
+			along := b2f(d.goesAlong(id))
 			if a.motion != motionOff {
 				along = row.AnimateTo("along", along, motionHover)
 			}
 			shown *= 1 - 0.65*along
 		}
-		if d.on && own != nil && tr.ID == d.id {
+		if d.on && own != nil && id == d.id {
 			// Its card shows it.
 			shown = 0
 		}
@@ -690,21 +690,21 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			switch {
 			case batch:
 				a.clickBatch(tracks, i, row.ClickModifiers())
-			case tr.Playable() && a.route.page == pageSearch:
+			case !tr.Unavailable && a.route.page == pageSearch:
 				// A song searched for joins what plays, after the one
 				// playing, rather than the results replacing the queue.
 				a.pl.PlayNow(*tr)
-			case tr.Playable():
+			case !tr.Unavailable:
 				a.playPicked(a.queueShown(tracks, i))
 			default:
 				// Grey, as it came: it may play now, a membership renewed.
 				search := a.route.page == pageSearch
 				queue, at := a.queueShown(tracks, i)
-				a.playGrey(tracks, i, func() {
+				a.playGrey(tracks, i, func(now music.Track) {
 					if search {
-						a.pl.PlayNow(tracks[i])
+						a.pl.PlayNow(now)
 					} else {
-						queue[at] = tracks[i] // as it is now
+						queue[at] = now
 						a.playPicked(queue, at)
 					}
 				})
@@ -774,13 +774,13 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 	a.listBox = list.LayoutBounds()
 	a.listFloats(c, listBottom, grid)
 	a.orderGlides(c, top)
-	a.songCard(c, own, top, h-listBottom, func(c *ui.Context, card ui.Element, tr *netease.Track, at int, lift float32) {
+	a.songCard(c, own, tracks, top, h-listBottom, func(c *ui.Context, card ui.Element, tr *music.Track, at int, lift float32) {
 		// The row it comes to be, chosen or playing, shows as its pane goes.
 		rest := float32(0)
 		switch {
-		case batch && a.batch.selected[tr.ID]:
+		case batch && a.batch.selected[tr.Key()]:
 			rest = 0.14
-		case cur != nil && cur.ID == tr.ID:
+		case cur != nil && cur.Ref() == tr.Ref():
 			rest = 0.09
 		}
 		ui.Row(c.Key("cells")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PaddingX(12).Gap(14).AlignItems(ui.Center).

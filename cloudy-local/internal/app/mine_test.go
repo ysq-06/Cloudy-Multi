@@ -6,28 +6,29 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // madePlaylists are n playlists the listener made, the liked songs first.
-func madePlaylists(n int) []netease.Playlist {
-	lists := make([]netease.Playlist, n)
+func madePlaylists(n int) []music.Playlist {
+	lists := make([]music.Playlist, n)
 	for i := range lists {
-		lists[i] = netease.Playlist{ID: int64(100 + i), Name: fmt.Sprintf("歌单 %d", i+1), TrackCount: i}
+		lists[i] = music.Playlist{ID: strconv.Itoa(100 + i), Name: fmt.Sprintf("歌单 %d", i+1), TrackCount: i}
 	}
-	lists[0].Name, lists[0].SpecialType = "我喜欢的音乐", 5
+	lists[0].Name, lists[0].Fixed = "我喜欢的音乐", true
 	return lists
 }
 
-func playlistIDs(lists []netease.Playlist) []int64 {
+func playlistIDs(lists []music.Playlist) []int64 {
 	var out []int64
 	for _, pl := range lists {
-		out = append(out, pl.ID)
+		out = append(out, neteaseNum(pl.ID))
 	}
 	return out
 }
@@ -37,36 +38,36 @@ func playlistIDs(lists []netease.Playlist) []int64 {
 func mineApp(t *testing.T, made int) *app {
 	ars, pods := followedArtists, subscribedPodcasts
 	t.Cleanup(func() { followedArtists, subscribedPodcasts = ars, pods })
-	followedArtists = func() ([]netease.ArtistProfile, error) {
-		return []netease.ArtistProfile{{Artist: netease.Artist{ID: 7, Name: "Gamma"}}}, nil
+	followedArtists = func() ([]music.Artist, error) {
+		return []music.Artist{{ID: "7", Name: "Gamma"}}, nil
 	}
-	subscribedPodcasts = func() ([]netease.Podcast, error) {
-		return []netease.Podcast{{ID: 8, Name: "夜谈", DJ: netease.User{Nickname: "主播"}}}, nil
+	subscribedPodcasts = func() ([]music.Show, error) {
+		return []music.Show{fixtureShow(music.Show{ID: "8", Name: "夜谈", Publisher: "主播"})}, nil
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "nya_owo"}
+	a.profile = &music.Account{ID: "1", Name: "nya_owo"}
 	a.mine = madePlaylists(made)
-	a.saved = []netease.Playlist{{ID: 900, Name: "别人的歌单", TrackCount: 20}}
-	a.saved[0].Creator.Nickname = "云音乐"
+	a.saved = []music.Playlist{fixtureList(music.Playlist{ID: "900", Name: "别人的歌单", TrackCount: 20})}
+	a.saved[0].Owner = "云音乐"
 	a.myAlbums = savedAlbums()
-	a.users[1] = &userData{user: &netease.User{UserID: 1, Nickname: "nya_owo"}}
-	a.users[1].artists, _ = followedArtists()
-	a.users[1].podcasts, _ = subscribedPodcasts()
-	a.users[1].artistsShown, a.users[1].podcastsShown = true, true
+	a.users[neteaseRef(1)] = &userData{user: &music.User{ID: "1", Name: "nya_owo"}}
+	a.users[neteaseRef(1)].artists, _ = followedArtists()
+	a.users[neteaseRef(1)].podcasts, _ = subscribedPodcasts()
+	a.users[neteaseRef(1)].artistsShown, a.users[neteaseRef(1)].podcastsShown = true, true
 	return a
 }
 
 // Playlists are found by their name or their creator, in any case, and
 // sorted with the liked songs kept first.
 func TestFilterAndSortPlaylists(t *testing.T) {
-	lists := []netease.Playlist{
-		{ID: 1, Name: "我喜欢的音乐", SpecialType: 5, TrackCount: 3},
-		{ID: 2, Name: "Night Drive", TrackCount: 40},
-		{ID: 3, Name: "afternoon", TrackCount: 9},
-		{ID: 4, Name: "杂", TrackCount: 12},
+	lists := []music.Playlist{
+		fixtureList(music.Playlist{ID: "1", Name: "我喜欢的音乐", TrackCount: 3, Fixed: true}),
+		fixtureList(music.Playlist{ID: "2", Name: "Night Drive", TrackCount: 40}),
+		fixtureList(music.Playlist{ID: "3", Name: "afternoon", TrackCount: 9}),
+		fixtureList(music.Playlist{ID: "4", Name: "杂", TrackCount: 12}),
 	}
-	lists[3].Creator.Nickname = "Nightingale"
+	lists[3].Owner = "Nightingale"
 	if got := playlistIDs(filterPlaylists(lists, mineQuery("  NIGHT "))); !slices.Equal(got, []int64{2, 4}) {
 		t.Errorf("searching night found %v", got)
 	}
@@ -87,17 +88,17 @@ func TestFilterAndSortPlaylists(t *testing.T) {
 // Searched, the albums of an artist found come first, then those found by
 // their own name, each once.
 func TestFilterAlbums(t *testing.T) {
-	albums := []netease.AlbumProfile{
-		{Album: netease.Album{ID: 1, Name: "Go Go"}, Artists: []netease.Artist{{Name: "Other"}}},
-		{Album: netease.Album{ID: 2, Name: "Blue"}, Artists: []netease.Artist{{Name: "MyGO!!!!!"}}},
-		{Album: netease.Album{ID: 3, Name: "Go"}, Artists: []netease.Artist{{Name: "Guest"}, {Name: "MyGO!!!!!"}}},
-		{Album: netease.Album{ID: 4, Name: "Red"}, Artists: []netease.Artist{{Name: "Ave Mujica"}}},
+	albums := []music.Album{
+		fixtureAlbum(music.Album{ID: "1", Name: "Go Go", Thread: "R_AL_3_" + "1", Artists: []music.Artist{{Name: "Other"}}}),
+		fixtureAlbum(music.Album{ID: "2", Name: "Blue", Thread: "R_AL_3_" + "2", Artists: []music.Artist{{Name: "MyGO!!!!!"}}}),
+		fixtureAlbum(music.Album{ID: "3", Name: "Go", Thread: "R_AL_3_" + "3", Artists: []music.Artist{{Name: "Guest"}, {Name: "MyGO!!!!!"}}}),
+		fixtureAlbum(music.Album{ID: "4", Name: "Red", Thread: "R_AL_3_" + "4", Artists: []music.Artist{{Name: "Ave Mujica"}}}),
 	}
-	var ids []int64
+	var ids []string
 	for _, al := range filterAlbums(albums, mineQuery("go")) {
 		ids = append(ids, al.ID)
 	}
-	if !slices.Equal(ids, []int64{2, 3, 1}) {
+	if !slices.Equal(ids, []string{"2", "3", "1"}) {
 		t.Errorf("searching go found %v", ids)
 	}
 	if len(filterAlbums(albums, "")) != 4 {
@@ -107,15 +108,15 @@ func TestFilterAlbums(t *testing.T) {
 
 // Artists are found by a name they go by too, and podcasts by their host.
 func TestFilterArtistsAndPodcasts(t *testing.T) {
-	artists := []netease.ArtistProfile{
-		{Artist: netease.Artist{ID: 1, Name: "長崎そよ"}, Alias: []string{"Soyo"}},
-		{Artist: netease.Artist{ID: 2, Name: "Other"}},
+	artists := []music.Artist{
+		{ID: "1", Name: "長崎そよ", Alias: []string{"Soyo"}},
+		{ID: "2", Name: "Other"},
 	}
-	if got := filterArtists(artists, mineQuery("soyo")); len(got) != 1 || got[0].ID != 1 {
+	if got := filterArtists(artists, mineQuery("soyo")); len(got) != 1 || got[0].ID != "1" {
 		t.Errorf("searching soyo found %+v", got)
 	}
-	pods := []netease.Podcast{{ID: 1, Name: "夜谈", DJ: netease.User{Nickname: "主播"}}, {ID: 2, Name: "早安"}}
-	if got := filterPodcasts(pods, mineQuery("主播")); len(got) != 1 || got[0].ID != 1 {
+	pods := []music.Show{{ID: "1", Name: "夜谈", Publisher: "主播"}, {ID: "2", Name: "早安"}}
+	if got := filterPodcasts(pods, mineQuery("主播")); len(got) != 1 || got[0].ID != "1" {
 		t.Errorf("searching the host found %+v", got)
 	}
 }
@@ -135,7 +136,7 @@ func TestSidebarListsTheFirstFew(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 	// Sidebar 查看全部 jumps to the listener's page narrowed to that kind.
-	if a.route != (route{page: pageUser, id: 1}) || !a.mineView.open[mineMade] || a.mineView.only != onlyPlaylists {
+	if a.route != (route{page: pageUser, ref: neteaseRef(1)}) || !a.mineView.open[mineMade] || a.mineView.only != onlyPlaylists {
 		t.Fatalf("查看全部 opened %+v, only %d, opened kinds %v", a.route, a.mineView.only, a.mineView.open)
 	}
 	if !tt.HasText("歌单 12") || tt.HasText("收藏的专辑") {
@@ -162,7 +163,7 @@ func TestSidebarListsTheFirstFew(t *testing.T) {
 func TestSidebarLocatesSavedPlaylists(t *testing.T) {
 	a := mineApp(t, 48)
 	for i := range sidebarShown + 1 {
-		a.saved = append(a.saved, netease.Playlist{ID: int64(901 + i), Name: fmt.Sprintf("收藏歌单 %d", i+2)})
+		a.saved = append(a.saved, music.Playlist{ID: strconv.Itoa(901 + i), Name: fmt.Sprintf("收藏歌单 %d", i+2)})
 	}
 	a.route = route{page: pageHome}
 	tt := ui.NewTester(a.view, 1280, 1400)
@@ -171,7 +172,7 @@ func TestSidebarLocatesSavedPlaylists(t *testing.T) {
 	}
 	tt.Advance(time.Second)
 	tt.Frame()
-	if a.route != (route{page: pageUser, id: 1}) || a.mineView.only != onlyPlaylists || a.pageScroll.Y <= 0 {
+	if a.route != (route{page: pageUser, ref: neteaseRef(1)}) || a.mineView.only != onlyPlaylists || a.pageScroll.Y <= 0 {
 		t.Fatalf("saved playlists opened at %+v, filter %d, scroll %v", a.route, a.mineView.only, a.pageScroll.Y)
 	}
 	card, ok := tt.Find("收藏歌单 10") // beyond the eight sidebar entries
@@ -204,7 +205,7 @@ func TestOpenMineNarrows(t *testing.T) {
 	for _, tc := range cases {
 		a.mineView.query = "stale"
 		a.openMine(tc.kind)
-		if a.route != (route{page: pageUser, id: 1}) {
+		if a.route != (route{page: pageUser, ref: neteaseRef(1)}) {
 			t.Fatalf("openMine(%q) opened %+v", tc.kind, a.route)
 		}
 		if a.mineView.only != tc.want || !a.mineView.open[tc.kind] || a.mineView.query != "" {
@@ -218,7 +219,7 @@ func TestOpenMineNarrows(t *testing.T) {
 // closes again.
 func TestMinePageFolds(t *testing.T) {
 	a := mineApp(t, 14)
-	a.route = route{page: pageUser, id: 1}
+	a.route = route{page: pageUser, ref: neteaseRef(1)}
 	tt := ui.NewTester(a.view, 1280, 820)
 	tt.Frame()
 	// The sidebar lists the first 8; the page's first row is fewer.
@@ -250,7 +251,7 @@ func TestMinePageFolds(t *testing.T) {
 // finds nothing in, and opens what it finds.
 func TestMinePageSearches(t *testing.T) {
 	a := mineApp(t, 14)
-	a.route = route{page: pageUser, id: 1}
+	a.route = route{page: pageUser, ref: neteaseRef(1)}
 	tt := ui.NewTester(a.view, 1280, 820)
 	tt.Frame()
 	a.mineView.query = "gam"
@@ -297,7 +298,7 @@ func TestMinePageFrames(t *testing.T) {
 			appearance = "dark"
 		}
 		a := mineApp(t, 14)
-		a.route = route{page: pageUser, id: 1}
+		a.route = route{page: pageUser, ref: neteaseRef(1)}
 		tt := ui.NewTester(a.view, 1280, 820)
 		tt.SetDark(dark)
 		save("mine-"+appearance, tt)
@@ -314,7 +315,7 @@ func TestMinePageFrames(t *testing.T) {
 // albums, an artist's name finds theirs.
 func TestMinePageNarrows(t *testing.T) {
 	a := mineApp(t, 14)
-	a.route = route{page: pageUser, id: 1}
+	a.route = route{page: pageUser, ref: neteaseRef(1)}
 	tt := ui.NewTester(a.view, 1280, 820)
 	tt.Frame()
 	if err := tt.Click("歌单"); err != nil {

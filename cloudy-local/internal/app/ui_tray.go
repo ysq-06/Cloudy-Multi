@@ -354,7 +354,7 @@ func (a *app) trayNowPlaying(c *ui.Context) {
 			name, artists := "未在播放", ""
 			if tr != nil {
 				name, artists = tr.Name, tr.ArtistNames()
-				a.cover(c, tr.Album.PicURL, 96, 32, 8).Shrink(0)
+				a.cover(c, tr.Album.ImageURL, 96, 32, 8).Shrink(0)
 			} else {
 				ui.Box(c).Size(32, 32).Radius(8).Shrink(0).Center().Background(p.hover).TextColor(p.faint).Children(func() {
 					ui.Icon(c, iconNote).Size(15, 15)

@@ -7,14 +7,15 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/player"
 )
 
 func TestNowPlayingClosesAsOneLayer(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 1, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	tr := fixtureTrack(1, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}}, Duration: 200000})
+	a.pl.Cue([]music.Track{tr})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.SetDark(false)
@@ -52,7 +53,7 @@ func TestGlobalGlassFadesPageBehindLyrics(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.GlobalGlass = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000})})
 	tt := ui.NewTester(a.view, 1100, 700)
 	tt.SetDark(true)
 	tt.SetVibrancy(true)
@@ -108,7 +109,7 @@ func TestGlobalGlassNowPlayingDoesNotFlash(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.GlobalGlass = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(a.view, 1100, 700)
 	tt.SetDark(true)
@@ -139,9 +140,9 @@ func TestGlobalGlassNowPlayingDoesNotFlash(t *testing.T) {
 
 func TestQueueStaysAsATrackIsPlayed(t *testing.T) {
 	a := newTestApp()
-	var tracks []netease.Track
+	var tracks []music.Track
 	for i := range 12 {
-		tracks = append(tracks, netease.Track{ID: int64(i + 1), Name: fmt.Sprintf("歌%02d", i), Duration: 200000})
+		tracks = append(tracks, fixtureTrack(int64(i+1), music.Track{Name: fmt.Sprintf("歌%02d", i), Duration: 200000}))
 	}
 	a.pl.Cue(tracks)
 	a.nowPlaying, a.npPane = true, paneQueue
@@ -178,7 +179,7 @@ func TestLyricsPaneBeforePlayer(t *testing.T) {
 func TestPrevGoesBackASong(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一", Duration: 200000}, {ID: 2, Name: "二", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "一", Duration: 200000}), fixtureTrack(2, music.Track{Name: "二", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	a.pl.Hold(30 * time.Second)
 	a.nowPlaying = true
@@ -190,8 +191,8 @@ func TestPrevGoesBackASong(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if id := a.pl.Current().ID; id != 2 {
-		t.Errorf("playing %d, want the one before, 2", id)
+	if id := a.pl.Current().ID; id != "2" {
+		t.Errorf("playing %v, want the one before, 2", id)
 	}
 }
 
@@ -202,12 +203,12 @@ func TestNowPlayingHoldsStillWithoutBadge(t *testing.T) {
 	a.settings = defaultSettings()
 	// Left alone it calms, which folds the column on purpose.
 	a.settings.NpCalm = false
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "一", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
 	var at []float32
-	for _, st := range []*netease.Stream{{Level: "lossless"}, nil} {
+	for _, st := range []*player.Stream{{Level: "lossless"}, nil} {
 		a.pl.SetStream(st)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -228,16 +229,16 @@ func TestNowPlayingHoldsStillWithoutBadge(t *testing.T) {
 // the captions it may have put it.
 func TestCmdNumberChoosesTab(t *testing.T) {
 	for _, c := range []struct {
-		track netease.Track
+		track music.Track
 		keys  []int // from 1, 0 for the last tab
 		panes []int
 	}{
-		{netease.Track{ID: 1, Name: "宝船", Duration: 200000}, []int{5, 3, 2, 1}, []int{paneWall, paneAnalysis, paneStage, paneLyrics}},
-		{netease.Track{ID: 2, Name: "节目", ProgramID: 9, Duration: 200000}, []int{0, 1}, []int{paneQueue, paneProgram}},
+		{fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000}), []int{5, 3, 2, 1}, []int{paneWall, paneAnalysis, paneStage, paneLyrics}},
+		{fixtureTrack(2, music.Track{Name: "节目", Duration: 200000, EpisodeID: "9"}), []int{0, 1}, []int{paneQueue, paneProgram}},
 	} {
 		a := newTestApp()
 		a.settings = defaultSettings()
-		a.pl.Cue([]netease.Track{c.track})
+		a.pl.Cue([]music.Track{c.track})
 		a.pl.SetLyrics(nil)
 		a.nowPlaying = true
 		tt := ui.NewTester(a.view, 1200, 800)
@@ -262,7 +263,7 @@ func TestCmdNumberChoosesTab(t *testing.T) {
 func TestNowPlayingTabsStayPut(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "一", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)

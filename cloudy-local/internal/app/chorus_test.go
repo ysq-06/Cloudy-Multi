@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The chorus is asked of NetEase once a song, and none for programs or
@@ -20,12 +20,14 @@ import (
 func TestChorusAskedOnce(t *testing.T) {
 	asked := make(chan int64, 4)
 	a := newTestApp()
-	songChoruses = func(ids []int64) (map[int64]netease.Chorus, error) {
-		asked <- ids[0]
-		return map[int64]netease.Chorus{ids[0]: {Start: time.Minute, End: 90 * time.Second}}, nil
+	songChoruses = func(refs []music.Ref) (map[music.Ref]songChorus, error) {
+		asked <- neteaseNum(refs[0].ID)
+		return map[music.Ref]songChorus{refs[0]: {Start: time.Minute, End: 90 * time.Second}}, nil
 	}
-	defer func() { songChoruses = func([]int64) (map[int64]netease.Chorus, error) { return nil, os.ErrNotExist } }()
-	tr := &netease.Track{ID: 7}
+	defer func() {
+		songChoruses = func([]music.Ref) (map[music.Ref]songChorus, error) { return nil, os.ErrNotExist }
+	}()
+	tr := new(fixtureSong(7))
 	if _, ok := a.chorusOf(tr); ok {
 		t.Fatal("known before asked")
 	}
@@ -43,7 +45,7 @@ func TestChorusAskedOnce(t *testing.T) {
 		t.Error("asked twice")
 	case <-time.After(50 * time.Millisecond):
 	}
-	for _, tr := range []*netease.Track{{ID: -3}, {ID: 9, ProgramID: 4}, nil} {
+	for _, tr := range []*music.Track{new(fixtureSong(-3)), new(fixtureTrack(9, music.Track{EpisodeID: "4"})), nil} {
 		a.chorusOf(tr)
 	}
 	select {
@@ -55,15 +57,15 @@ func TestChorusAskedOnce(t *testing.T) {
 
 // Where the chorus lies along a bar.
 func TestChorusSpan(t *testing.T) {
-	span := netease.Chorus{Start: 60 * time.Second, End: 90 * time.Second}
+	span := songChorus{Start: 60 * time.Second, End: 90 * time.Second}
 	x0, x1, ok := chorusSpan(span, 100, 200, 120)
 	if !ok || x0 != 200 || x1 != 250 {
 		t.Errorf("at %v to %v, %v", x0, x1, ok)
 	}
-	if c, ok := chorusUnder([]netease.Chorus{span}, 220, 100, 200, 120); !ok || c != span {
+	if c, ok := chorusUnder([]songChorus{span}, 220, 100, 200, 120); !ok || c != span {
 		t.Error("the chorus under the pointer is not found")
 	}
-	if _, ok := chorusUnder([]netease.Chorus{span}, 150, 100, 200, 120); ok {
+	if _, ok := chorusUnder([]songChorus{span}, 150, 100, 200, 120); ok {
 		t.Error("a chorus found where there is none")
 	}
 	if _, _, ok := chorusSpan(span, 0, 200, 0); ok {
@@ -96,7 +98,7 @@ func TestChorusFrames(t *testing.T) {
 			a := playerBarLayoutApp()
 			a.settings.ChorusMarks = true
 			if chorus {
-				a.chorus = chorusState{spans: map[int64]netease.Chorus{7: {Start: 140 * time.Second, End: 190 * time.Second}}, asked: map[int64]bool{7: true}}
+				a.chorus = chorusState{spans: map[music.Ref]songChorus{neteaseRef(7): {Start: 140 * time.Second, End: 190 * time.Second}}, asked: map[music.Ref]bool{neteaseRef(7): true}}
 			}
 			tt := ui.NewTester(a.view, 1200, 780)
 			tt.SetDark(dark)
@@ -125,7 +127,7 @@ func TestChorusFrames(t *testing.T) {
 	}
 	a := playerBarLayoutApp()
 	a.settings.ChorusMarks = true
-	a.chorus = chorusState{spans: map[int64]netease.Chorus{7: {Start: 140 * time.Second, End: 190 * time.Second}}, asked: map[int64]bool{7: true}}
+	a.chorus = chorusState{spans: map[music.Ref]songChorus{neteaseRef(7): {Start: 140 * time.Second, End: 190 * time.Second}}, asked: map[music.Ref]bool{neteaseRef(7): true}}
 	a.nowPlaying = true
 	a.settings.NpCalm = false
 	tt := ui.NewTester(a.view, 1200, 780)
@@ -156,12 +158,12 @@ func chorusLyrics() []lyrics.Line {
 // NetEase marks one chorus: those sung again are found in the lyrics, the
 // two last as one; with none marked, the lines sung most often are (#94).
 func TestChorusSegments(t *testing.T) {
-	s := func(a, b int) netease.Chorus {
-		return netease.Chorus{Start: time.Duration(a) * time.Second, End: time.Duration(b) * time.Second}
+	s := func(a, b int) songChorus {
+		return songChorus{Start: time.Duration(a) * time.Second, End: time.Duration(b) * time.Second}
 	}
 	lines := chorusLyrics()
 	official := s(12, 24)
-	want := []netease.Chorus{s(12, 24), s(32, 44), s(52, 76)}
+	want := []songChorus{s(12, 24), s(32, 44), s(52, 76)}
 	if got := chorusSegments(&official, lines); !slices.Equal(got, want) {
 		t.Errorf("marked: %v, want %v", got, want)
 	}
@@ -169,7 +171,7 @@ func TestChorusSegments(t *testing.T) {
 		t.Errorf("none marked: %v, want %v", got, want)
 	}
 	// No lyrics: NetEase's alone; neither, none.
-	if got := chorusSegments(&official, nil); !slices.Equal(got, []netease.Chorus{official}) {
+	if got := chorusSegments(&official, nil); !slices.Equal(got, []songChorus{official}) {
 		t.Errorf("no lyrics: %v", got)
 	}
 	if got := chorusSegments(nil, lines[:8]); len(got) != 0 {

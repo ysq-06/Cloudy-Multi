@@ -9,18 +9,23 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // What the download and upload queues hold, read the same way before and
 // after the queues share their code.
 
-func dlRunning(a *app) (netease.Track, bool) { return a.dl.queue.current() }
+type runningDownload struct{ ID int64 }
+
+func dlRunning(a *app) (runningDownload, bool) {
+	tr, ok := a.dl.queue.current()
+	return runningDownload{trackNum(tr)}, ok
+}
 
 func dlWaiting(a *app) []int64 {
 	var ids []int64
 	for _, tr := range a.dl.queue.waiting {
-		ids = append(ids, tr.ID)
+		ids = append(ids, trackNum(tr))
 	}
 	return ids
 }
@@ -28,7 +33,7 @@ func dlWaiting(a *app) []int64 {
 func dlFailed(a *app) map[int64]string {
 	out := map[int64]string{}
 	for _, f := range a.dl.queue.failed {
-		out[f.item.ID] = f.reason
+		out[trackNum(f.item)] = f.reason
 	}
 	return out
 }
@@ -58,7 +63,7 @@ func queueDownloadApp(t *testing.T) *app {
 	a := testDownloadApp(t)
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr music.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
@@ -66,8 +71,8 @@ func queueDownloadApp(t *testing.T) *app {
 	return a
 }
 
-func qsong(id int64, name string) netease.Track {
-	return netease.Track{ID: id, Name: name, Duration: 200000}
+func qsong(id int64, name string) music.Track {
+	return fixtureTrack(id, music.Track{Name: name, Duration: 200000})
 }
 
 func sameIDs(a, b []int64) bool {
@@ -86,7 +91,7 @@ func sameIDs(a, b []int64) bool {
 // the next starts, and trying again queues it at the end.
 func TestDownloadQueueFailAndRetry(t *testing.T) {
 	a := queueDownloadApp(t)
-	for _, tr := range []netease.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三")} {
+	for _, tr := range []music.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三")} {
 		a.startDownload(tr)
 	}
 	if tr, ok := dlRunning(a); !ok || tr.ID != 1 || !sameIDs(dlWaiting(a), []int64{2, 3}) {
@@ -99,12 +104,12 @@ func TestDownloadQueueFailAndRetry(t *testing.T) {
 	if tr, _ := dlRunning(a); tr.ID != 2 || !sameIDs(dlWaiting(a), []int64{3}) {
 		t.Fatalf("next not started: running %d waiting %v", tr.ID, dlWaiting(a))
 	}
-	a.finishDownload(download.Item{}, netease.ErrUnavailable)
+	a.finishDownload(download.Item{}, music.Fail(music.ErrUnavailable, "这首歌需要 VIP 才能播放"))
 	if dlFailed(a)[2] != "没有下载权限" {
 		t.Fatalf("failed %v", dlFailed(a))
 	}
 
-	a.retryDownloads(1)
+	a.retryDownloads(neteaseRef(1).Key())
 	if len(dlFailed(a)) != 1 || !sameIDs(dlWaiting(a), []int64{1}) || a.toast != "重新下载 1 首" {
 		t.Fatalf("retry one: failed %v waiting %v toast %q", dlFailed(a), dlWaiting(a), a.toast)
 	}
@@ -126,19 +131,19 @@ func TestDownloadQueueFailAndRetry(t *testing.T) {
 // starts, one waiting leaves the queue, one that failed is forgotten.
 func TestDownloadQueueRemove(t *testing.T) {
 	a := queueDownloadApp(t)
-	for _, tr := range []netease.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三"), qsong(4, "四")} {
+	for _, tr := range []music.Track{qsong(1, "一"), qsong(2, "二"), qsong(3, "三"), qsong(4, "四")} {
 		a.startDownload(tr)
 	}
 	a.finishDownload(download.Item{}, errors.New("x")) // 1 fails, 2 starts
-	a.removeDownload(3)
+	a.removeDownload(neteaseRef(3).Key())
 	if !sameIDs(dlWaiting(a), []int64{4}) || a.toast != "已从下载队列移除：三" {
 		t.Fatalf("waiting %v toast %q", dlWaiting(a), a.toast)
 	}
-	a.removeDownload(2)
+	a.removeDownload(neteaseRef(2).Key())
 	if tr, _ := dlRunning(a); tr.ID != 4 || a.toast != "已取消下载" {
 		t.Fatalf("running %d toast %q", tr.ID, a.toast)
 	}
-	a.removeDownload(1)
+	a.removeDownload(neteaseRef(1).Key())
 	if len(dlFailed(a)) != 0 {
 		t.Fatalf("failed %v", dlFailed(a))
 	}
@@ -258,5 +263,18 @@ func TestUploadQueueRemove(t *testing.T) {
 	a.cancelSelectedUploads()
 	if _, ok := upRunning(a); ok || len(upFailed(a)) != 0 || a.toast != "已取消 2 项上传" {
 		t.Fatalf("failed %v toast %q", upFailed(a), a.toast)
+	}
+}
+
+// The failed queue distinguishes a missing license from an account restriction.
+func TestDownloadNoCopyright(t *testing.T) {
+	a := queueDownloadApp(t)
+	for i, err := range []error{music.Fail(music.ErrNoCopyright, "plugin")} {
+		id := int64(i + 1)
+		a.startDownload(qsong(id, "song"))
+		a.finishDownload(download.Item{}, err)
+		if dlFailed(a)[id] != "暂无版权" {
+			t.Fatal(dlFailed(a))
+		}
 	}
 }

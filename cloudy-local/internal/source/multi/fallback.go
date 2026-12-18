@@ -12,7 +12,7 @@ import (
 
 	"netease-music-mygo/internal/legacymusic"
 	ncm "netease-music-mygo/internal/netease"
-	"netease-music-mygo/internal/songmatch"
+	"netease-music-mygo/internal/legacysongmatch"
 	"netease-music-mygo/internal/source/lx"
 )
 

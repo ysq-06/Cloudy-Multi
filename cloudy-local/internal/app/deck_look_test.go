@@ -12,7 +12,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // With NM_FRAMES set, saves the home page's calendar at rest and under the
@@ -37,12 +38,12 @@ func TestDeckLookFrames(t *testing.T) {
 	} {
 		a := newTestApp()
 		accentHome(a)
-		a.profile = &netease.Profile{UserID: 1, Nickname: "听众"}
+		a.profile = &music.Account{ID: "1", Name: "听众"}
 		a.settings.DeckOff = []string{"fm", "radar", "week"}
 		cover := func(url string, c [2]string) {
 			img := deckLookCover(ui.Hex(c[0]), ui.Hex(c[1]))
 			art := &artwork{bmp: ui.NewBitmap(img), backdrop: ui.NewBitmap(img), tint: ui.Hex(c[0]), palette: []ui.Color{ui.Hex(c[0]).Mix(ui.Hex(c[1]), 0.4)}, light: meanLight(img), used: time.Now(), size: 1}
-			for _, key := range []string{netease.Sized(url, 600), netease.Sized(url, 600) + "#backdrop"} {
+			for _, key := range []string{picture.Sized(url, 600), picture.Sized(url, 600) + "#backdrop"} {
 				a.art.add(key, art)
 			}
 		}
@@ -50,20 +51,20 @@ func TestDeckLookFrames(t *testing.T) {
 		for i, c := range [][2]string{sc.daily, {"#3f5f86", "#a8c4dc"}, {"#e7b5c8", "#f6e4ea"}} {
 			url := fmt.Sprintf("daily-%d", i)
 			cover(url, c)
-			a.daily = append(a.daily, netease.Track{ID: int64(1 + i), Name: fmt.Sprintf("第%d首", i+1), Duration: 200000, Artists: []netease.Artist{{Name: "歌手"}}, Album: netease.Album{PicURL: url}})
+			a.daily = append(a.daily, fixtureTrack(int64(1+i), music.Track{Name: fmt.Sprintf("第%d首", i+1), Duration: 200000, Artists: []music.Artist{{Name: "歌手"}}, Album: music.Album{ImageURL: url}}))
 		}
-		var songs []netease.Track
+		var songs []music.Track
 		for i := range 4 {
 			url := fmt.Sprintf("style-%d", i)
 			cover(url, [2]string{"#4e9e60", "#bfe3c6"})
-			songs = append(songs, netease.Track{ID: int64(100 + i), Name: fmt.Sprintf("风格 %d", i), Duration: 200000, Album: netease.Album{PicURL: url}})
+			songs = append(songs, fixtureTrack(int64(100+i), music.Track{Name: fmt.Sprintf("风格 %d", i), Duration: 200000, Album: music.Album{ImageURL: url}}))
 		}
-		a.style.songs = netease.StyleSongs{Songs: songs, Picked: netease.StyleCategory{ID: 1000, Tags: []netease.StyleTag{{ID: 1, Name: "R&B"}}}}
+		a.style.songs = music.StyleSongs{Picked: music.StyleCategory{ID: "1000", Tags: []music.StyleTag{{ID: "1", Name: "R&B", Category: "0"}}}, Tracks: songs}
 		a.style.loaded = true
-		a.style.cats = []netease.StyleCategory{{ID: 1000, Name: "曲风"}}
+		a.style.cats = []music.StyleCategory{{ID: "1000", Name: "曲风"}}
 		if sc.playing[0] != "" {
 			cover("playing", sc.playing)
-			a.pl.Cue([]netease.Track{{ID: 900, Name: "在放的歌", Duration: 200000, Album: netease.Album{PicURL: "playing"}}})
+			a.pl.Cue([]music.Track{fixtureTrack(900, music.Track{Name: "在放的歌", Duration: 200000, Album: music.Album{ImageURL: "playing"}})})
 		}
 		tt := ui.NewTester(a.view, 1500, 760)
 		tt.SetDark(sc.dark)

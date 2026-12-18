@@ -1,11 +1,7 @@
 package player
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,8 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"netease-music-mygo/internal/netease"
 )
 
 // Cache keeps the songs played on disk, so that they play again at once,
@@ -85,73 +79,37 @@ func (c *Cache) SetDir(dir string) {
 	c.pruneWait()
 }
 
-func cacheKey(id int64, level string) string { return fmt.Sprintf("%d-%s", id, level) }
+func cacheKey(name, level string) string { return name + "-" + level }
+
+// cacheLevels are the qualities a song may be kept at, from the lowest:
+// NetEase's, whose names the cache's files have had since 1.0.
+var cacheLevels = []string{"standard", "higher", "exhigh", "lossless", "hires", "jymaster"}
+
+// streamTypes are the formats the player takes from a source's stream.
+var streamTypes = []string{"mp3", "flac", "wav", "m4a", "aac", "wma"}
 
 // keepable reports whether a song of level and type ext may be kept: they
 // name its file, so only those known, which keep it in the cache's folder.
 func keepable(level, ext string) bool {
-	return slices.Contains(netease.Levels, level) && slices.Contains(netease.StreamTypes, ext)
+	return slices.Contains(cacheLevels, level) && slices.Contains(streamTypes, ext)
 }
 
 // lookup returns a song kept at level or a better one, open to read, with
 // its stream.
-func (c *Cache) lookup(id int64, level string) (*download, *netease.Stream, bool) {
-	return c.lookupLevel(id, level, "")
-}
-
-// DropTrack removes any cached stream files and metadata for id across all levels.
-func (c *Cache) DropTrack(id int64) {
-	if c == nil {
-		return
-	}
-	dir := c.Dir()
-	if dir == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, lv := range netease.Levels {
-		key := cacheKey(id, lv)
-		jsonPath := filepath.Join(dir, key+".json")
-		if meta, err := os.ReadFile(jsonPath); err == nil {
-			var st netease.Stream
-			if json.Unmarshal(meta, &st) == nil && st.Type != "" {
-				c.remove(filepath.Join(dir, key+"."+st.Type))
-			}
-		}
-		matches, _ := filepath.Glob(filepath.Join(dir, key+".*"))
-		for _, m := range matches {
-			c.remove(m)
-		}
-		_ = os.Remove(jsonPath)
-	}
-}
-
-// QQ 缓存只接受源及实际档位均匹配的记录；旧侧车没有来源且档位可能标错。
-func (c *Cache) lookupLevel(id int64, level, source string) (*download, *netease.Stream, bool) {
+func (c *Cache) lookup(name, level string) (*download, *Stream, bool) {
 	if c == nil {
 		return nil, nil, false
 	}
 	dir := c.Dir()
-	at := max(slices.Index(netease.Levels, level), 0)
-	levels := netease.Levels[at:]
-	if source == "qq" {
-		if !slices.Contains(netease.Levels, level) {
-			return nil, nil, false
-		}
-		levels = []string{level}
-	}
-	for _, lv := range levels {
-		key := cacheKey(id, lv)
+	at := max(slices.Index(cacheLevels, level), 0)
+	for _, lv := range cacheLevels[at:] {
+		key := cacheKey(name, lv)
 		meta, err := os.ReadFile(filepath.Join(dir, key+".json"))
 		if err != nil {
 			continue
 		}
-		var st netease.Stream
+		var st Stream
 		if json.Unmarshal(meta, &st) != nil || !keepable(lv, st.Type) {
-			continue
-		}
-		if source == "qq" && (st.Source != source || st.Level != level) {
 			continue
 		}
 		path := filepath.Join(dir, key+"."+st.Type)
@@ -163,15 +121,6 @@ func (c *Cache) lookupLevel(id int64, level, source string) (*download, *netease
 			f.Close()
 			continue
 		}
-		if st.MD5 != "" {
-			h := md5.New()
-			if _, err := io.Copy(h, io.NewSectionReader(f, 0, st.Size)); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), st.MD5) {
-				f.Close()
-				c.remove(path)
-				_ = os.Remove(filepath.Join(dir, key+".json"))
-				continue
-			}
-		}
 		// Played now: the last to go.
 		now := time.Now()
 		os.Chtimes(path, now, now)
@@ -182,35 +131,28 @@ func (c *Cache) lookupLevel(id int64, level, source string) (*download, *netease
 
 // download fetches the song into a file. Songs the cache does not keep use
 // a temporary spool, removed when playback and its readers have finished.
-func (c *Cache) download(id int64, st *netease.Stream) *download {
+func (c *Cache) download(name string, st *Stream) *download {
 	part := c.part(st)
-	var dl *download
 	if part == nil {
 		part, _ = os.CreateTemp("", streamSpools)
-		dl = startDownloadWithHeaders(st.URL, st.Size, st.MD5, st.Headers, part, nil, nil)
-	} else {
-		keep, settle := c.keeper(id, st)
-		dl = startDownloadWithHeaders(st.URL, st.Size, st.MD5, st.Headers, part, keep, settle)
+		return startDownload(st.URL, st.Headers, st.Size, part, nil, nil)
 	}
-	if dl != nil {
-		dl.trackID = id
-	}
-	return dl
+	keep, settle := c.keeper(name, st)
+	return startDownload(st.URL, st.Headers, st.Size, part, keep, settle)
 }
 
 // part makes a file for a song of the stream st to come into, or returns
 // nil if the cache would not keep it. Each has a name of its own: the same
 // song played again while it still comes in has another.
-func (c *Cache) part(st *netease.Stream) *os.File {
+func (c *Cache) part(st *Stream) *os.File {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
 	limit, dir := c.limit, c.dir
 	c.mu.Unlock()
-	// A song of more than a quarter of it would push out too many, and trial/preview
-	// snippets must never be persisted as complete cached tracks.
-	if limit <= 0 || st.IsPreview || st.Size > limit/4 {
+	// A song of more than a quarter of it would push out too many.
+	if limit <= 0 || st.Size > limit/4 {
 		return nil
 	}
 	if os.MkdirAll(dir, 0o700) != nil {
@@ -223,9 +165,9 @@ func (c *Cache) part(st *netease.Stream) *os.File {
 	return f
 }
 
-func (c *Cache) keeper(id int64, st *netease.Stream) (func(string, int64) (string, bool), func(string)) {
+func (c *Cache) keeper(name string, st *Stream) (func(string, int64) (string, bool), func(string)) {
 	return func(part string, n int64) (string, bool) {
-		return c.keep(id, st, part, n)
+		return c.keep(name, st, part, n)
 	}, c.settled
 }
 
@@ -239,7 +181,7 @@ func (c *Cache) settled(path string) {
 // keep keeps the song of the stream st, n bytes, from the file part, which
 // is closed. It returns where the song is: kept, or still at part. The
 // caller settles the file once it has opened it.
-func (c *Cache) keep(id int64, st *netease.Stream, part string, n int64) (string, bool) {
+func (c *Cache) keep(name string, st *Stream, part string, n int64) (string, bool) {
 	c.mu.Lock()
 	limit, dir := c.limit, c.dir
 	c.mu.Unlock()
@@ -254,7 +196,7 @@ func (c *Cache) keep(id int64, st *netease.Stream, part string, n int64) (string
 	if !keepable(kept.Level, kept.Type) {
 		return part, false
 	}
-	key := cacheKey(id, kept.Level)
+	key := cacheKey(name, kept.Level)
 	meta, _ := json.Marshal(kept)
 	path := filepath.Join(dir, key+"."+kept.Type)
 	// keep is called with the download lock held, and the decoder waits
@@ -303,7 +245,7 @@ func songsIn(dir string) []cachedSong {
 	var out []cachedSong
 	for _, e := range entries {
 		ext := strings.TrimPrefix(filepath.Ext(e.Name()), ".")
-		if !slices.Contains(netease.StreamTypes, ext) {
+		if !slices.Contains(streamTypes, ext) {
 			continue
 		}
 		info, err := e.Info()

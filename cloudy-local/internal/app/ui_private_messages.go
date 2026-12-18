@@ -45,7 +45,7 @@ func (a *app) privateMessagesPanel(c *ui.Context) {
 				ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 					a.privateContacts(c, min(264, (w-48)*0.34))
 					ui.Box(c).Width(0.5).Background(ink.line)
-					if p.chat || d.selected == 0 {
+					if p.chat || d.selected == "" {
 						a.privateChatBody(c)
 					} else {
 						ui.Box(c.Key("dm-chat-wait")).Grow(1).MinWidth(0)
@@ -87,17 +87,17 @@ func (a *app) privateContacts(c *ui.Context, width float32) {
 			laidOut := viewport.H > 0
 			shown := 0
 			for _, contact := range d.contacts {
-				name := privateDisplayName(contact.User.Nickname)
+				name := privateDisplayName(contact.User.Name)
 				if !strings.Contains(strings.ToLower(name), query) {
 					continue
 				}
 				shown++
-				row := ui.ButtonBase(c.Key(contact.User.UserID)).Padding(10, 8).Radius(14).Gap(10).AlignItems(ui.Center).FocusRing(false).Label("会话："+name).Border(0.5, ui.Transparent)
-				selected := d.selected == contact.User.UserID
+				row := ui.ButtonBase(c.Key(contact.User.ID)).Padding(10, 8).Radius(14).Gap(10).AlignItems(ui.Center).FocusRing(false).Label("会话："+name).Border(0.5, ui.Transparent)
+				selected := d.selected == contact.User.ID
 				if !selected && row.Hovered() {
 					row.Background(ink.hover)
 				}
-				key := privateMessageIdentity{id: contact.User.UserID}
+				key := privateMessageIdentity{id: contact.User.ID}
 				entering = append(entering, row)
 				contactKeys = append(contactKeys, key)
 				bounds := row.LayoutBounds()
@@ -121,7 +121,7 @@ func (a *app) privateContacts(c *ui.Context, width float32) {
 							ui.Text(c, privateMessageTime(contact.Time)).FontSize(10.5).TextColor(ink.faint)
 						}
 					})
-					if chat := d.chats[contact.User.UserID]; chat != nil && chat.unread > 0 {
+					if chat := d.chats[contact.User.ID]; chat != nil && chat.unread > 0 {
 						privateUnreadBadge(c, chat.unread, "会话未读私信")
 					}
 				})
@@ -169,11 +169,11 @@ func (a *app) privateChatBody(c *ui.Context) {
 			return
 		}
 		ui.Column(c.Key("dm-viewport")).Grow(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
-			ui.Column(c.Key(chat.user.UserID)).Grow(1).MinWidth(0).MinHeight(0).Gap(12).
+			ui.Column(c.Key(chat.user.ID)).Grow(1).MinWidth(0).MinHeight(0).Gap(12).
 				Children(func() { a.privateChatContent(c, chat) })
 		})
 		t := c.Theme()
-		composer := ui.TextAreaBase(c.Key(fmt.Sprintf("dm-compose-%d", chat.user.UserID)), &chat.draft).
+		composer := ui.TextAreaBase(c.Key("dm-compose-"+chat.user.ID), &chat.draft).
 			Bind(&d.composer).Label("私信内容").Placeholder("输入消息…").
 			Padding(t.Space(1.5), t.Space(2.5)).Height(80).MinHeight(t.Space(20)).Radius(14).
 			Background(t.Surface).Border(1, t.Border).FocusRing(false).FontSize(13)
@@ -211,7 +211,7 @@ func (a *app) privateChatBody(c *ui.Context) {
 func (a *app) privateChatContent(c *ui.Context, chat *privateChat) {
 	ink := a.inkOn(false)
 	historyReady := chat.historyRows != nil && chat.historyCount == len(chat.messages)
-	if historyReady && chat.loaded && a.privateReading(chat.user.UserID) && chat.history.AtEnd() {
+	if historyReady && chat.loaded && a.privateReading(chat.user.ID) && chat.history.AtEnd() {
 		if (chat.unread > 0 || chat.hasNewTail) && a.privateChatReadReady(chat) {
 			chat.clearPrivateUnread()
 			c.After(time.Millisecond)
@@ -219,14 +219,14 @@ func (a *app) privateChatContent(c *ui.Context, chat *privateChat) {
 	}
 	ui.Row(c).Height(46).Gap(10).AlignItems(ui.Center).Children(func() {
 		a.privateAvatar(c, chat.user, 36, ink.hover, true)
-		ui.Text(c, privateDisplayName(chat.user.Nickname)).FontSize(14).FontWeight(600).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(c, privateDisplayName(chat.user.Name)).FontSize(14).FontWeight(600).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		if (chat.unread > 0 || chat.hasNewTail) && textLink(c.Key("dm-new-messages"), "有新消息", a.pal.accent).Clicked() {
 			chat.history.ScrollToEnd()
 		}
 		if textLink(c.Key("dm-profile"), "查看主页", ink.muted).Clicked() {
-			id := chat.user.UserID
+			id := chat.user.ID
 			a.closePrivateMessages()
-			a.open(route{page: pageUser, id: id})
+			a.open(route{page: pageUser, ref: accountRef(id)})
 		}
 		refresh := iconButton(c.Key("dm-refresh-history"), iconRefresh, 15, ink.muted, "刷新消息").Disabled(chat.loading)
 		if chat.err != "" {
@@ -247,7 +247,7 @@ func (a *app) privateChatContent(c *ui.Context, chat *privateChat) {
 	if a.motion == motionFull {
 		chat.history.FollowAnimation = &privateHistoryFollow
 	}
-	list := ui.List(c.Key(fmt.Sprintf("dm-history-%d", chat.user.UserID)), &chat.history, len(entries)).
+	list := ui.List(c.Key("dm-history-"+chat.user.ID), &chat.history, len(entries)).
 		Label("私信消息列表").Grow(1).MinHeight(0).Gap(12).Padding(4, 0).
 		ItemKey(func(i int) any { return entries[i].key })
 	if a.dm.messagesIn.pending && (len(chat.messages) > 0 || len(chat.outgoing) > 0) {
@@ -277,16 +277,15 @@ func (a *app) privateChatContent(c *ui.Context, chat *privateChat) {
 		case privateHistoryOutgoing:
 			a.privateOutgoingRow(cc, entry.outgoing, &chat.history)
 		case privateHistoryMessage:
-			msg := chat.messages[entry.message].WithContentCache()
-			chat.messages[entry.message] = msg
-			own := msg.From.UserID == a.profile.UserID
+			msg := chat.messages[entry.message]
+			own := msg.From.ID == a.profile.ID
 			row := ui.Row(cc.Key(entry.key.message)).AlignItems(ui.Start)
 			a.privateMessageMotion(cc, row, chat, msg)
 			row.Children(func() {
 				if own {
 					ui.Box(cc).Grow(1)
 				}
-				if sticker := msg.Content().Sticker; sticker != nil {
+				if sticker := msg.Sticker; sticker != nil {
 					a.privateStickerImage(cc, *sticker, 112, true)
 				} else {
 					a.privateMessageBubble(cc, msg, own)
@@ -297,7 +296,7 @@ func (a *app) privateChatContent(c *ui.Context, chat *privateChat) {
 			})
 		}
 	})
-	if !historyReady && chat.loaded && a.privateReading(chat.user.UserID) {
+	if !historyReady && chat.loaded && a.privateReading(chat.user.ID) {
 		// Check after the new list has committed its tail, including when
 		// reduced motion and zero local unread would otherwise leave it idle.
 		c.After(time.Millisecond)

@@ -15,7 +15,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 func TestCommentTime(t *testing.T) {
@@ -42,9 +43,9 @@ func TestCommentTime(t *testing.T) {
 func TestExitHeartMode(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "听众"}
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "晚风"}, {ID: 2, Name: "推荐的歌"}})
-	a.pl.AttachRadio(heartRadio, func(got func([]netease.Track)) {})
+	a.profile = &music.Account{ID: "1", Name: "听众"}
+	a.pl.Cue([]music.Track{namedSong(1, "晚风"), namedSong(2, "推荐的歌")})
+	a.pl.AttachRadio(heartRadio, func(got func([]music.Track)) {})
 	a.route = route{page: pageFM}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -52,21 +53,21 @@ func TestExitHeartMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.pl.Radio() != "" || a.pl.Current().ID != 1 || len(a.pl.Queue()) != 1 {
+	if a.pl.Radio() != "" || a.pl.Current().ID != "1" || len(a.pl.Queue()) != 1 {
 		t.Fatalf("radio %q, current %v, queue %d", a.pl.Radio(), a.pl.Current(), len(a.pl.Queue()))
 	}
 	if !tt.HasText("开启心动模式") {
 		t.Errorf("card still on: %q", tt.Texts())
 	}
 
-	a.pl.AttachRadio(heartRadio, func(got func([]netease.Track)) {})
+	a.pl.AttachRadio(heartRadio, func(got func([]music.Track)) {})
 	a.nowPlaying = true
 	tt.Advance(time.Second)
 	tt.Frame()
 	if err := tt.Click("退出心动模式"); err != nil {
 		t.Fatal(err)
 	}
-	if a.pl.Radio() != "" || a.pl.Current().ID != 1 {
+	if a.pl.Radio() != "" || a.pl.Current().ID != "1" {
 		t.Fatalf("from Now Playing: radio %q, current %v", a.pl.Radio(), a.pl.Current())
 	}
 }
@@ -75,48 +76,48 @@ func TestExitHeartMode(t *testing.T) {
 // mode from that song, rather than heart mode ending; one picked in another
 // list ends it, as playing anything else does.
 func TestHeartModePickInLikedSongs(t *testing.T) {
-	type ask struct{ id, start, pid int64 }
+	type ask struct{ id, start, pid string }
 	asked := make(chan ask, 4)
 	old := heartMode
-	heartMode = func(id, start, pid int64) ([]netease.Track, error) {
+	heartMode = func(id, start, pid string) ([]music.Track, error) {
 		asked <- ask{id, start, pid}
 		return nil, nil
 	}
 	defer func() { heartMode = old }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "听众"}
-	liked := &netease.Playlist{ID: 9, SpecialType: 5, Tracks: []netease.Track{{ID: 1, Name: "晚风"}, {ID: 2, Name: "夏夜"}, {ID: 3, Name: "海边"}}}
-	a.mine = []netease.Playlist{*liked}
-	a.playlists = map[int64]*netease.Playlist{9: liked}
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "晚风"}, {ID: 50, Name: "推荐的歌"}})
-	a.pl.AttachRadio(heartRadio, func(func([]netease.Track)) {})
-	a.route = route{page: pagePlaylist, id: 9}
+	a.profile = &music.Account{ID: "1", Name: "听众"}
+	liked := new(fixtureList(music.Playlist{ID: "9", Tracks: []music.Track{namedSong(1, "晚风"), namedSong(2, "夏夜"), namedSong(3, "海边")}, Fixed: true}))
+	a.mine = []music.Playlist{*liked}
+	a.playlists = map[music.Ref]*music.Playlist{neteaseRef(9): new(*liked)}
+	a.pl.Cue([]music.Track{namedSong(1, "晚风"), namedSong(50, "推荐的歌")})
+	a.pl.AttachRadio(heartRadio, func(func([]music.Track)) {})
+	a.route = route{page: pagePlaylist, ref: neteaseRef(9)}
 
 	a.playPicked(liked.Tracks, 2)
-	if a.pl.Radio() != heartRadio || a.pl.Current() == nil || a.pl.Current().ID != 3 {
+	if a.pl.Radio() != heartRadio || a.pl.Current() == nil || a.pl.Current().ID != "3" {
 		t.Fatalf("radio %q, current %v", a.pl.Radio(), a.pl.Current())
 	}
 	select {
 	case got := <-asked:
-		if got != (ask{3, 3, 9}) {
+		if got != (ask{"3", "3", "9"}) {
 			t.Errorf("heart mode asked %+v, want from the song picked", got)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("heart mode asked for no songs like the one picked")
 	}
 
-	other := []netease.Track{{ID: 7, Name: "别的歌单"}, {ID: 8, Name: "也是"}}
-	a.route = route{page: pagePlaylist, id: 20}
+	other := []music.Track{namedSong(7, "别的歌单"), namedSong(8, "也是")}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(20)}
 	a.playPicked(other, 1)
-	if a.pl.Radio() != "" || a.pl.Current().ID != 8 || len(a.pl.Queue()) != 2 {
+	if a.pl.Radio() != "" || a.pl.Current().ID != "8" || len(a.pl.Queue()) != 2 {
 		t.Fatalf("another list: radio %q, current %v, queue %d", a.pl.Radio(), a.pl.Current(), len(a.pl.Queue()))
 	}
 
 	// Heart mode off, the liked songs play as a list, as before.
-	a.route = route{page: pagePlaylist, id: 9}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(9)}
 	a.playPicked(liked.Tracks, 1)
-	if a.pl.Radio() != "" || len(a.pl.Queue()) != 3 || a.pl.Current().ID != 2 {
+	if a.pl.Radio() != "" || len(a.pl.Queue()) != 3 || a.pl.Current().ID != "2" {
 		t.Fatalf("heart mode off: radio %q, queue %d", a.pl.Radio(), len(a.pl.Queue()))
 	}
 }
@@ -125,8 +126,8 @@ func TestHeartModePickInLikedSongs(t *testing.T) {
 func TestFMNextCoverFollowsPlayback(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}, {ID: 4, Name: "四"}})
-	a.pl.AttachRadio(fmRadio(netease.FMDefault), func(func([]netease.Track)) {})
+	a.pl.Cue([]music.Track{namedSong(1, "一"), namedSong(2, "二"), namedSong(3, "三"), namedSong(4, "四")})
+	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
 	a.pl.ToggleShuffle()
 	tt := ui.NewTester(a.fmCard, 1000, 400)
 	tt.Frame()
@@ -157,8 +158,8 @@ func TestFMNextCoverFollowsPlayback(t *testing.T) {
 // Rapid skips and reversals keep one copy of each cover, then release the old ones.
 func TestFMCoversKeepDepartingUntilFaded(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}, {ID: 4, Name: "四"}})
-	a.pl.AttachRadio(fmRadio(netease.FMDefault), func(func([]netease.Track)) {})
+	a.pl.Cue([]music.Track{namedSong(1, "一"), namedSong(2, "二"), namedSong(3, "三"), namedSong(4, "四")})
+	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
 	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current()) }, 360, 300)
 	tt.Frame()
 	a.pl.Next()
@@ -172,7 +173,7 @@ func TestFMCoversKeepDepartingUntilFaded(t *testing.T) {
 	a.pl.Prev()
 	tt.Frame()
 	for _, item := range a.fmCoversState.leaving {
-		if item.track.ID == 2 || item.track.ID == 3 {
+		if item.track.ID == "2" || item.track.ID == "3" {
 			t.Fatal("a queued cover was also drawn as departing")
 		}
 	}
@@ -200,19 +201,19 @@ func TestFMCoverKeepsMovingWhenBackdropLoads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
-			tracks := []netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}}
+			tracks := []music.Track{namedSong(1, "一"), namedSong(2, "二"), namedSong(3, "三")}
 			for i := range tracks {
-				tracks[i].Album.PicURL = "https://example.com/fm" + tracks[i].Name
-				markArt(a, tracks[i].Album.PicURL, 600)
-				a.art.busy[netease.Sized(tracks[i].Album.PicURL, 600)+"#backdrop"] = true
+				tracks[i].Album.ImageURL = "https://example.com/fm" + tracks[i].Name
+				markArt(a, tracks[i].Album.ImageURL, 600)
+				a.art.busy[picture.Sized(tracks[i].Album.ImageURL, 600)+"#backdrop"] = true
 			}
 			if tc.oldReady {
-				first := a.art.peek(netease.Sized(tracks[0].Album.PicURL, 600))
-				a.art.add(netease.Sized(tracks[0].Album.PicURL, 600)+"#backdrop", &artwork{backdrop: first.bmp})
+				first := a.art.peek(picture.Sized(tracks[0].Album.ImageURL, 600))
+				a.art.add(picture.Sized(tracks[0].Album.ImageURL, 600)+"#backdrop", &artwork{backdrop: first.bmp})
 			}
 			a.pl.Cue(tracks)
 			a.pl.Hold(0)
-			a.pl.AttachRadio(fmRadio(netease.FMDefault), func(func([]netease.Track)) {})
+			a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
 			tt := ui.NewTester(a.fmCard, 1000, 400)
 			tt.Frame()
 			a.pl.Next()
@@ -223,8 +224,8 @@ func TestFMCoverKeepsMovingWhenBackdropLoads(t *testing.T) {
 			if !ok || before.X <= 45 {
 				t.Fatalf("the next cover did not start moving forward: %+v", before)
 			}
-			second := a.art.peek(netease.Sized(tracks[1].Album.PicURL, 600))
-			a.art.add(netease.Sized(tracks[1].Album.PicURL, 600)+"#backdrop", &artwork{backdrop: second.bmp})
+			second := a.art.peek(picture.Sized(tracks[1].Album.ImageURL, 600))
+			a.art.add(picture.Sized(tracks[1].Album.ImageURL, 600)+"#backdrop", &artwork{backdrop: second.bmp})
 			tt.Frame()
 			tt.Advance(time.Millisecond)
 			tt.Frame()
@@ -266,11 +267,11 @@ func TestFMPageFrames(t *testing.T) {
 			for i := 0; i < len(img.Pix); i += 4 {
 				img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 60, 180, 110, 255
 			}
-			a.art.add(netease.Sized(url, 600), &artwork{bmp: ui.NewBitmap(img), backdrop: ui.NewBitmap(img), tint: ui.RGB(60, 180, 110), used: time.Now(), size: 1})
-			a.art.add(netease.Sized(url, 600)+"#backdrop", a.art.peek(netease.Sized(url, 600)))
-			a.pl.Cue([]netease.Track{{ID: 1, Name: "一", Album: netease.Album{PicURL: url}}})
+			a.art.add(picture.Sized(url, 600), &artwork{bmp: ui.NewBitmap(img), backdrop: ui.NewBitmap(img), tint: ui.RGB(60, 180, 110), used: time.Now(), size: 1})
+			a.art.add(picture.Sized(url, 600)+"#backdrop", a.art.peek(picture.Sized(url, 600)))
+			a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "一", Album: music.Album{ImageURL: url}})})
 		}
-		a.pl.AttachRadio(styleRadio("欢快"), func(func([]netease.Track)) {})
+		a.pl.AttachRadio(styleRadio("欢快"), func(func([]music.Track)) {})
 		tt := ui.NewTester(a.view, tc.w, 1120)
 		tt.SetDark(tc.dark)
 		tt.Frame()
@@ -302,21 +303,21 @@ func TestFMCoverFrames(t *testing.T) {
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tracks := []netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}}
+	tracks := []music.Track{namedSong(1, "一"), namedSong(2, "二"), namedSong(3, "三")}
 	colors := []color.RGBA{{220, 65, 65, 255}, {65, 145, 220, 255}, {75, 190, 120, 255}}
 	for i := range tracks {
-		tracks[i].Album.PicURL = "https://example.com/cover" + tracks[i].Name
+		tracks[i].Album.ImageURL = "https://example.com/cover" + tracks[i].Name
 		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
 		for y := range 64 {
 			for x := range 64 {
 				img.SetRGBA(x, y, colors[i])
 			}
 		}
-		a.art.add(netease.Sized(tracks[i].Album.PicURL, 600), &artwork{bmp: ui.NewBitmap(img), used: time.Now(), size: 1})
+		a.art.add(picture.Sized(tracks[i].Album.ImageURL, 600), &artwork{bmp: ui.NewBitmap(img), used: time.Now(), size: 1})
 	}
 	a.pl.Cue(tracks)
 	a.pl.Hold(0)
-	a.pl.AttachRadio(fmRadio(netease.FMDefault), func(func([]netease.Track)) {})
+	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
 	tt := ui.NewTester(a.fmCard, 1000, 400)
 	tt.Frame()
 	tt.Advance(time.Second)
@@ -364,5 +365,14 @@ func TestFMCoverFrames(t *testing.T) {
 	defer f.Close()
 	if err := gif.EncodeAll(f, animation); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Saved FM stations still select the same plugin modes.
+func TestFMStationModes(t *testing.T) {
+	for i, station := range []string{"fm:DEFAULT", "fm:FAMILIAR", "fm:EXPLORE"} {
+		if got := fmRadio(fmModes[i].mode); got != station {
+			t.Errorf("mode %d: got %q, want %q", i, got, station)
+		}
 	}
 }

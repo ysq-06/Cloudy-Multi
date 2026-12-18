@@ -13,32 +13,33 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // An unlike failure after logout must neither panic nor put hearts in a new login.
 func TestFixLikeReplyAfterLogout(t *testing.T) {
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 1}
-	a.liked = map[int64]bool{7: true}
+	a.profile = &music.Account{ID: "1"}
+	a.liked = map[music.Ref]bool{neteaseRef(7): true}
 	gen := a.accountGen
-	a.setLiked(7, false)
+	a.setLiked(neteaseRef(7), false)
 	// The state reset by signedIn, without starting account requests.
 	a.accountGen++
 	a.profile, a.liked, a.likedPrograms = nil, nil, nil
 	err := errors.New("offline")
-	a.likeAnswered(gen, 7, false, err)
+	a.likeAnswered(gen, neteaseRef(7), false, err)
 	if a.liked != nil || a.toast != "" {
 		t.Fatal("a signed-out reply changed hearts or toast")
 	}
-	a.profile = &netease.Profile{UserID: 1} // the same account can sign in again
-	a.likeAnswered(gen, 7, false, err)
-	a.programLikeAnswered(gen, 9, false, err)
+	a.profile = &music.Account{ID: "1"} // the same account can sign in again
+	a.likeAnswered(gen, neteaseRef(7), false, err)
+	a.programLikeAnswered(gen, neteaseRef(9), false, err)
 	if a.liked != nil || a.likedPrograms != nil || a.toast != "" {
 		t.Fatal("an earlier login's reply changed the current one")
 	}
-	a.likeAnswered(a.accountGen, 7, false, err)
-	if !a.liked[7] {
+	a.likeAnswered(a.accountGen, neteaseRef(7), false, err)
+	if !a.liked[neteaseRef(7)] {
 		t.Fatal("a current login's failed unlike was not rolled back")
 	}
 }
@@ -48,16 +49,16 @@ func TestFixPlaylistReplyAfterAccountChange(t *testing.T) {
 	a := newTestApp()
 	gen := a.accountGen
 	a.accountGen++
-	a.loadingPl[42] = true
-	old := &netease.Playlist{ID: 42, Tracks: []netease.Track{{ID: 1}}}
-	a.playlistAnswered(gen, 42, old, nil)
-	a.playlistAnswered(gen, 42, nil, errors.New("offline"))
-	if !a.loadingPl[42] || a.playlists[42] != nil || a.plErr[42] != "" || a.pl.Current() != nil {
+	a.loadingPl[neteaseRef(42)] = true
+	old := new(fixtureList(music.Playlist{ID: "42", Tracks: []music.Track{fixtureSong(1)}}))
+	a.playlistAnswered(gen, neteaseRef(42), old, nil)
+	a.playlistAnswered(gen, neteaseRef(42), nil, errors.New("offline"))
+	if !a.loadingPl[neteaseRef(42)] || a.playlists[neteaseRef(42)] != nil || a.plErr[neteaseRef(42)] != "" || a.pl.Current() != nil {
 		t.Fatal("a stale playlist changed the new login or playback")
 	}
-	current := &netease.Playlist{ID: 42, Name: "current"}
-	a.playlistAnswered(a.accountGen, 42, current, nil)
-	if a.loadingPl[42] || a.playlists[42] != current {
+	current := new(fixtureList(music.Playlist{ID: "42", Name: "current"}))
+	a.playlistAnswered(a.accountGen, neteaseRef(42), current, nil)
+	if a.loadingPl[neteaseRef(42)] || a.playlists[neteaseRef(42)] != current {
 		t.Fatal("the current playlist reply was not accepted")
 	}
 }
@@ -66,7 +67,7 @@ func TestFixPlaylistReplyAfterAccountChange(t *testing.T) {
 func TestFixRadioRequestOwnership(t *testing.T) {
 	a := newTestApp()
 	old := a.requestRadio(styleRadio("摇滚"))
-	a.pl.AttachRadio("manual selection", func(func([]netease.Track)) {})
+	a.pl.AttachRadio("manual selection", func(func([]music.Track)) {})
 	if a.acceptRadio(old) || a.radioStarting != "" {
 		t.Fatal("accepted a reply after playback was replaced")
 	}
@@ -91,10 +92,10 @@ func TestFixRadioRequestOwnership(t *testing.T) {
 func TestRoamStyleLanguageToggle(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.roam = &roamer{pools: map[string][]netease.Playlist{}, dealing: map[string][]netease.Track{}, played: map[int64]bool{}}
+	a.roam = &roamer{pools: map[string][]music.Playlist{}, dealing: map[string][]music.Track{}, played: map[music.Ref]bool{}}
 	for i, label := range []string{"伤感", "伤感|日语", "摇滚|日语", "摇滚"} {
 		for j := range 32 {
-			a.roam.dealing[label] = append(a.roam.dealing[label], netease.Track{ID: int64(100*i + j + 1)})
+			a.roam.dealing[label] = append(a.roam.dealing[label], fixtureSong(int64(100*i+j+1)))
 		}
 	}
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -133,13 +134,13 @@ func TestRoamStyleLanguageToggle(t *testing.T) {
 func TestRoamReturnToOrdinaryFM(t *testing.T) {
 	oldFM := personalFM
 	calls := make(chan string, 1)
-	personalFM = func(mode string) ([]netease.Track, error) { calls <- mode; return nil, errors.New("test feed") }
+	personalFM = func(mode string) ([]music.Track, error) { calls <- mode; return nil, errors.New("test feed") }
 	defer func() { personalFM = oldFM }()
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.fmMode = 2
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "current"}})
-	a.pl.AttachRadio(styleRadio("伤感|日语"), func(func([]netease.Track)) {})
+	a.pl.Cue([]music.Track{namedSong(1, "current")})
+	a.pl.AttachRadio(styleRadio("伤感|日语"), func(func([]music.Track)) {})
 	a.route = route{page: pageFM}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.SetDark(true)
@@ -148,10 +149,10 @@ func TestRoamReturnToOrdinaryFM(t *testing.T) {
 	if err := tt.Click("探索"); err != nil {
 		t.Fatal(err)
 	}
-	if mode := wait(t, calls, "ordinary FM mode"); mode != netease.FMExplore {
+	if mode := wait(t, calls, "ordinary FM mode"); mode != "EXPLORE" {
 		t.Fatalf("requested %q", mode)
 	}
-	if a.radioStarting != fmRadio(netease.FMExplore) {
+	if a.radioStarting != fmRadio("EXPLORE") {
 		t.Fatalf("still roaming: %q", a.radioStarting)
 	}
 	tt.Frame()
@@ -161,7 +162,7 @@ func TestRoamReturnToOrdinaryFM(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyLeft)
 	tt.Frame()
-	if mode := wait(t, calls, "keyboard FM mode"); mode != netease.FMFamiliar {
+	if mode := wait(t, calls, "keyboard FM mode"); mode != "FAMILIAR" {
 		t.Fatalf("keyboard requested %q", mode)
 	}
 }
@@ -185,8 +186,8 @@ func saveFixFrame(t *testing.T, tt *ui.Tester, name string) {
 func TestRoamDeselectPlayingStyle(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "current"}, {ID: 2}})
-	a.pl.AttachRadio(styleRadio("伤感"), func(func([]netease.Track)) {})
+	a.pl.Cue([]music.Track{namedSong(1, "current"), fixtureSong(2)})
+	a.pl.AttachRadio(styleRadio("伤感"), func(func([]music.Track)) {})
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		a.styleTile(c, &roamStyle{label: "伤感", glyph: "心"})
@@ -195,7 +196,7 @@ func TestRoamDeselectPlayingStyle(t *testing.T) {
 	if err := tt.Click("伤感"); err != nil {
 		t.Fatal(err)
 	}
-	if a.pl.Radio() != "" || a.pl.Current().ID != 1 || len(a.pl.Queue()) != 1 || a.nowPlaying {
+	if a.pl.Radio() != "" || a.pl.Current().ID != "1" || len(a.pl.Queue()) != 1 || a.nowPlaying {
 		t.Fatal("the second click did not leave the style and retain its current song")
 	}
 }

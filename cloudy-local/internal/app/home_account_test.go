@@ -2,10 +2,11 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // What the home page showed one listener does not come back for the next:
@@ -17,9 +18,9 @@ func TestHomeOfEarlierLogin(t *testing.T) {
 
 	reply := func(id int64) homeReply {
 		return homeReply{
-			charts: []netease.Playlist{{ID: 1}},
-			rec:    []netease.Playlist{{ID: id}},
-			daily:  []netease.Track{{ID: id}},
+			charts: []music.Playlist{{ID: "1"}},
+			rec:    []music.Playlist{{ID: fmt.Sprint(id)}},
+			daily:  []music.Track{{Source: accountSource, ID: fmt.Sprint(id)}},
 		}
 	}
 	a := newTestApp()
@@ -48,7 +49,7 @@ func TestHomeOfEarlierLogin(t *testing.T) {
 	}
 
 	a.homeAnswered(a.homeGen, time.Now(), reply(200))
-	if len(a.daily) != 1 || a.daily[0].ID != 200 {
+	if len(a.daily) != 1 || a.daily[0].ID != "200" {
 		t.Fatalf("daily %+v", a.daily)
 	}
 }

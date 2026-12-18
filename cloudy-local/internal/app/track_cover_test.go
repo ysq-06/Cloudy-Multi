@@ -13,7 +13,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 func solidImage(c color.RGBA) *image.RGBA {
@@ -57,45 +58,42 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	newPath := writeSolidPNG(t, t.TempDir(), "new-track-cover.png", red)
 
 	for _, px := range []int{96, 240} {
-		a.art.add(netease.Sized(oldURL, px), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
-		a.art.add(netease.Sized(otherURL1, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
-		a.art.add(netease.Sized(otherURL2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(picture.Sized(oldURL, px), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
+		a.art.add(picture.Sized(otherURL1, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(picture.Sized(otherURL2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 	}
-	tracksWith := func(firstURL string) []netease.Track {
-		return []netease.Track{
-			{ID: 101, Name: "Song One", Duration: 200000, Album: netease.Album{ID: 10, Name: "Alb 1", PicURL: firstURL}},
-			{ID: 102, Name: "Song Two", Duration: 200000, Album: netease.Album{ID: 11, Name: "Alb 2", PicURL: otherURL1}},
-			{ID: 103, Name: "Song Three", Duration: 200000, Album: netease.Album{ID: 12, Name: "Alb 3", PicURL: otherURL2}},
+	tracksWith := func(firstURL string) []music.Track {
+		return []music.Track{
+			fixtureTrack(101, music.Track{Name: "Song One", Duration: 200000, Album: music.Album{ID: "10", Name: "Alb 1", ImageURL: firstURL, Thread: "R_AL_3_" + "10"}}),
+			fixtureTrack(102, music.Track{Name: "Song Two", Duration: 200000, Album: music.Album{ID: "11", Name: "Alb 2", ImageURL: otherURL1, Thread: "R_AL_3_" + "11"}}),
+			fixtureTrack(103, music.Track{Name: "Song Three", Duration: 200000, Album: music.Album{ID: "12", Name: "Alb 3", ImageURL: otherURL2, Thread: "R_AL_3_" + "12"}}),
 		}
 	}
-	a.playlists[1] = &netease.Playlist{ID: 1, Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(oldURL)}
-	a.playlists[2] = &netease.Playlist{
-		ID: 2, Name: "Playlist B", TrackCount: 1,
-		Tracks: []netease.Track{{ID: 202, Name: "Song B", Duration: 200000}},
-	}
-	a.playlistAt = map[int64]time.Time{
-		1: time.Now().Add(-personalRefreshGap - time.Second),
-		2: time.Now(),
+	a.playlists[neteaseRef(1)] = new(fixtureList(music.Playlist{ID: "1", Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(oldURL)}))
+	a.playlists[neteaseRef(2)] = new(fixtureList(music.Playlist{ID: "2", Name: "Playlist B", TrackCount: 1, Tracks: []music.Track{fixtureTrack(202, music.Track{Name: "Song B", Duration: 200000})}}))
+	a.playlistAt = map[music.Ref]time.Time{
+		neteaseRef(1): time.Now().Add(-personalRefreshGap - time.Second),
+		neteaseRef(2): time.Now(),
 	}
 
-	fetched := make(chan *netease.Playlist, 1)
+	fetched := make(chan *music.Playlist, 1)
 	origFetch := fetchPlaylist
 	defer func() { fetchPlaylist = origFetch }()
-	fetchPlaylist = func(id int64) (*netease.Playlist, error) {
-		pl := &netease.Playlist{ID: id, Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(newPath)}
+	fetchPlaylist = func(ref music.Ref) (*music.Playlist, error) {
+		pl := new(fixtureList(music.Playlist{ID: fixtureID(neteaseNum(ref.ID)), Name: "Playlist A", TrackCount: 3, Tracks: tracksWith(newPath)}))
 		fetched <- pl
 		return pl, nil
 	}
 
-	a.route = route{page: pagePlaylist, id: 1}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(1)}
 	tt := ui.NewTester(a.view, 1200, 760)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
 	// Switch A -> B -> A; returning to A renders cached data and starts refresh.
-	a.open(route{page: pagePlaylist, id: 2})
+	a.open(route{page: pagePlaylist, ref: neteaseRef(2)})
 	tt.Frame()
-	a.open(route{page: pagePlaylist, id: 1})
+	a.open(route{page: pagePlaylist, ref: neteaseRef(1)})
 	tt.Frame()
 
 	rowRect, ok := tt.Find("Song One")
@@ -128,13 +126,13 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	checkColor("before refresh", green)
 
 	// Apply background playlist refresh that swaps Song One's cover URL.
-	var refreshed *netease.Playlist
+	var refreshed *music.Playlist
 	select {
 	case refreshed = <-fetched:
 	case <-time.After(5 * time.Second):
 		t.Fatal("background playlist refresh did not run")
 	}
-	a.playlistAnswered(a.accountGen, 1, refreshed, nil)
+	a.playlistAnswered(a.accountGen, neteaseRef(1), refreshed, nil)
 	tt.Frame()
 	checkColor("while replacement loads", green)
 
@@ -157,18 +155,19 @@ func TestTrackCoverKeepsImageOnlyForSameIdentity(t *testing.T) {
 	green := color.RGBA{G: 220, A: 255}
 	for _, tc := range []struct {
 		name   string
-		mutate func(a *app, tr *netease.Track)
+		mutate func(a *app, tr *music.Track)
 	}{
-		{"different track", func(a *app, tr *netease.Track) { tr.ID++; tr.Album.PicURL = "waiting-cover" }},
-		{"different account", func(a *app, tr *netease.Track) { a.accountGen++; tr.Album.PicURL = "waiting-cover" }},
-		{"empty url", func(a *app, tr *netease.Track) { tr.Album.PicURL = "" }},
+		{"different track", func(a *app, tr *music.Track) { tr.ID = "43"; tr.Album.ImageURL = "waiting-cover" }},
+		{"different source", func(a *app, tr *music.Track) { tr.Source = "other"; tr.Album.ImageURL = "waiting-cover" }},
+		{"different account", func(a *app, tr *music.Track) { a.accountGen++; tr.Album.ImageURL = "waiting-cover" }},
+		{"empty url", func(a *app, tr *music.Track) { tr.Album.ImageURL = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
 			a.art.add("loaded-cover", &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
 			a.art.add("waiting-cover", &artwork{failed: true, retryAt: time.Now().Add(time.Hour)})
-			tr := netease.Track{ID: 42, Album: netease.Album{PicURL: "loaded-cover"}}
+			tr := music.Track{Source: "netease", ID: "42", Album: music.Album{ImageURL: "loaded-cover"}}
 			tt := ui.NewTester(func(c *ui.Context) {
 				a.pal = paletteFor(c.Theme())
 				ui.Row(c).Children(func() {
@@ -208,30 +207,27 @@ func TestCoverStackUsesCachedThumbnailWhileFullSizeLoads(t *testing.T) {
 	cover3 := "https://p1.music.126.net/stack-other-3.jpg"
 
 	// Only the 96px thumbnail for cover1 is cached; its 240px copy is not ready.
-	a.art.add(netease.Sized(cover1, 96), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
+	a.art.add(picture.Sized(cover1, 96), &artwork{bmp: ui.NewBitmap(solidImage(green)), used: time.Now(), size: 1})
 	for _, px := range []int{96, 240} {
-		a.art.add(netease.Sized(cover2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
-		a.art.add(netease.Sized(cover3, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(picture.Sized(cover2, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
+		a.art.add(picture.Sized(cover3, px), &artwork{bmp: ui.NewBitmap(solidImage(blue)), used: time.Now(), size: 1})
 	}
-	a.playlists[1] = &netease.Playlist{
-		ID: 1, Name: "Playlist A", TrackCount: 3,
-		Tracks: []netease.Track{
-			{ID: 101, Name: "Song One", Duration: 200000, Album: netease.Album{ID: 10, Name: "Alb 1", PicURL: cover1}},
-			{ID: 102, Name: "Song Two", Duration: 200000, Album: netease.Album{ID: 11, Name: "Alb 2", PicURL: cover2}},
-			{ID: 103, Name: "Song Three", Duration: 200000, Album: netease.Album{ID: 12, Name: "Alb 3", PicURL: cover3}},
-		},
-	}
-	a.playlists[2] = &netease.Playlist{ID: 2, Name: "Playlist B"}
-	a.playlistAt = map[int64]time.Time{1: time.Now(), 2: time.Now()}
+	a.playlists[neteaseRef(1)] = new(fixtureList(music.Playlist{ID: "1", Name: "Playlist A", TrackCount: 3, Tracks: []music.Track{
+		fixtureTrack(101, music.Track{Name: "Song One", Duration: 200000, Album: music.Album{ID: "10", Name: "Alb 1", ImageURL: cover1, Thread: "R_AL_3_" + "10"}}),
+		fixtureTrack(102, music.Track{Name: "Song Two", Duration: 200000, Album: music.Album{ID: "11", Name: "Alb 2", ImageURL: cover2, Thread: "R_AL_3_" + "11"}}),
+		fixtureTrack(103, music.Track{Name: "Song Three", Duration: 200000, Album: music.Album{ID: "12", Name: "Alb 3", ImageURL: cover3, Thread: "R_AL_3_" + "12"}}),
+	}}))
+	a.playlists[neteaseRef(2)] = new(fixtureList(music.Playlist{ID: "2", Name: "Playlist B"}))
+	a.playlistAt = map[music.Ref]time.Time{neteaseRef(1): time.Now(), neteaseRef(2): time.Now()}
 
-	a.route = route{page: pagePlaylist, id: 2}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(2)}
 	tt := ui.NewTester(a.view, 1200, 760)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
 	// Switch B -> A: first frame must render the cached 96px fallback (green),
 	// not a grey placeholder, while 240px loads asynchronously.
-	a.open(route{page: pagePlaylist, id: 1})
+	a.open(route{page: pagePlaylist, ref: neteaseRef(1)})
 	tt.Frame()
 	stackRect, ok := tt.Find("页面中的封面")
 	if !ok {

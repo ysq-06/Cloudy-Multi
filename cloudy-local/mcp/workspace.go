@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	cloudyModule = "netease-music-mygo"
+	cloudyModule = "github.com/nya-owo/cloudy"
 	mygoModule   = "github.com/egoist/mygo"
 )
 

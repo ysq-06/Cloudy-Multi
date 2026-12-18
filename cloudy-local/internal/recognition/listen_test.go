@@ -6,16 +6,16 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // listenTo has Recognize hear seconds of sound after quiet seconds of
 // silence, at once, and ask answer.
-func listenTo(t *testing.T, quiet, seconds int, answer func(heard time.Duration) ([]Result, error)) {
+func listenTo(t *testing.T, quiet, seconds int, answer func(heard time.Duration) ([]music.Recognized, error)) Matcher {
 	t.Helper()
 	const rate = 100
-	oldCapture, oldMatch, oldStalled, oldNone := capture, match, stalledAfter, noAudioAfter
-	t.Cleanup(func() { capture, match, stalledAfter, noAudioAfter = oldCapture, oldMatch, oldStalled, oldNone })
+	oldCapture, oldStalled, oldNone := capture, stalledAfter, noAudioAfter
+	t.Cleanup(func() { capture, stalledAfter, noAudioAfter = oldCapture, oldStalled, oldNone })
 	stalledAfter, noAudioAfter = 300*time.Millisecond, 300*time.Millisecond
 	capture = func(ctx context.Context, _ Source, sink func([]float32, int)) error {
 		sink(make([]float32, quiet*rate), rate)
@@ -30,7 +30,7 @@ func listenTo(t *testing.T, quiet, seconds int, answer func(heard time.Duration)
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	match = func(_ context.Context, pcm []float32, rate int) ([]Result, error) {
+	return func(_ context.Context, pcm []float32, rate int) ([]music.Recognized, error) {
 		return answer(time.Duration(len(pcm)) * time.Second / time.Duration(rate))
 	}
 }
@@ -39,15 +39,15 @@ func listenTo(t *testing.T, quiet, seconds int, answer func(heard time.Duration)
 // about again with all that was heard, the silence before it left out.
 func TestListensOnUntilKnown(t *testing.T) {
 	var asked []time.Duration
-	listenTo(t, 4, 30, func(heard time.Duration) ([]Result, error) {
+	match := listenTo(t, 4, 30, func(heard time.Duration) ([]music.Recognized, error) {
 		asked = append(asked, heard)
 		if heard < 12*time.Second {
 			return nil, nil
 		}
-		return []Result{{Track: netease.Track{ID: 19}}}, nil
+		return []music.Recognized{{Track: music.Track{Source: "netease", ID: "19", Name: "Nineteen"}}}, nil
 	})
 	before := time.Now()
-	results, err := Recognize(context.Background(), System, nil)
+	results, err := Recognize(context.Background(), System, match, nil)
 	if err != nil || len(results) != 1 || results[0].HeardAt.Before(before.Add(-31*time.Second)) || results[0].HeardAt.IsZero() {
 		t.Fatalf("results=%+v, err=%v", results, err)
 	}
@@ -65,12 +65,12 @@ func TestListensOnUntilKnown(t *testing.T) {
 // silent one is told apart from a song not known.
 func TestListensToSourcesThatEnd(t *testing.T) {
 	var asked time.Duration
-	listenTo(t, 0, 4, func(heard time.Duration) ([]Result, error) { asked = heard; return nil, nil })
-	if results, err := Recognize(context.Background(), System, nil); err != nil || results != nil || asked != 4*time.Second {
+	match := listenTo(t, 0, 4, func(heard time.Duration) ([]music.Recognized, error) { asked = heard; return nil, nil })
+	if results, err := Recognize(context.Background(), System, match, nil); err != nil || results != nil || asked != 4*time.Second {
 		t.Fatalf("results=%v, err=%v, asked about %v", results, err, asked)
 	}
-	listenTo(t, 3, 0, func(time.Duration) ([]Result, error) { t.Error("asked about silence"); return nil, nil })
-	if _, err := Recognize(context.Background(), System, nil); !errors.Is(err, ErrNoAudio) {
+	match = listenTo(t, 3, 0, func(time.Duration) ([]music.Recognized, error) { t.Error("asked about silence"); return nil, nil })
+	if _, err := Recognize(context.Background(), System, match, nil); !errors.Is(err, ErrNoAudio) {
 		t.Fatalf("err=%v", err)
 	}
 }
@@ -78,28 +78,28 @@ func TestListensToSourcesThatEnd(t *testing.T) {
 // A network that fails only as the first is asked does not end the listening.
 func TestListensThroughAFailure(t *testing.T) {
 	n := 0
-	listenTo(t, 0, 30, func(time.Duration) ([]Result, error) {
+	match := listenTo(t, 0, 30, func(time.Duration) ([]music.Recognized, error) {
 		if n++; n == 1 {
 			return nil, errors.New("offline")
 		}
-		return []Result{{Track: netease.Track{ID: 19}}}, nil
+		return []music.Recognized{{Track: music.Track{Source: "netease", ID: "19", Name: "Nineteen"}}}, nil
 	})
-	if results, err := Recognize(context.Background(), System, nil); err != nil || len(results) != 1 || n < 2 {
+	if results, err := Recognize(context.Background(), System, match, nil); err != nil || len(results) != 1 || n < 2 {
 		t.Fatalf("results=%v, err=%v after %d asks", results, err, n)
 	}
 }
 
 // A device that cannot be opened says which way.
 func TestListeningFailures(t *testing.T) {
-	listenTo(t, 0, 0, nil)
+	match := listenTo(t, 0, 0, nil)
 	for _, want := range []error{ErrDenied, ErrNoDevice} {
 		capture = func(context.Context, Source, func([]float32, int)) error { return want }
-		if _, err := Recognize(context.Background(), Microphone, nil); !errors.Is(err, want) || errors.Is(err, ErrCapture) {
+		if _, err := Recognize(context.Background(), Microphone, match, nil); !errors.Is(err, want) || errors.Is(err, ErrCapture) {
 			t.Fatalf("err=%v, want %v", err, want)
 		}
 	}
 	capture = func(context.Context, Source, func([]float32, int)) error { return errors.New("broken") }
-	if _, err := Recognize(context.Background(), System, nil); !errors.Is(err, ErrCapture) {
+	if _, err := Recognize(context.Background(), System, match, nil); !errors.Is(err, ErrCapture) {
 		t.Fatalf("err=%v, want %v", err, ErrCapture)
 	}
 }
@@ -108,7 +108,7 @@ func TestListeningFailures(t *testing.T) {
 func TestPositionGoesOn(t *testing.T) {
 	at := 75 * time.Second
 	heard := time.Now()
-	r := Result{Track: netease.Track{Duration: 100_000}, Start: &at, HeardAt: heard}
+	r := Result{Track: music.Track{Duration: 100_000}, Start: &at, HeardAt: heard}
 	if p, ok := r.Position(heard.Add(10 * time.Second)); !ok || p != 85*time.Second {
 		t.Fatalf("position %v", p)
 	}

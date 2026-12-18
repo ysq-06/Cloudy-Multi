@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 // moreState holds what 1.2.13's additions keep between frames.
@@ -18,7 +20,7 @@ type moreState struct {
 	// social is the comments of the album, playlist or podcast shown.
 	social pageSocial
 	// rowActs is the song whose row's buttons opened the menu open (#245).
-	rowActs int64
+	rowActs music.TrackKey
 	// numbers are the album places of NetEase songs whose copies lacked
 	// them, as songs kept before 1.2.13 do (album_numbers.go).
 	numbers numberCache
@@ -38,7 +40,7 @@ type moreState struct {
 	slideX float32
 	// intro is the dialog of an introduction; introCache, the artists'.
 	intro      introView
-	introCache map[int64]artistIntro
+	introCache map[music.Ref]artistIntro
 	// The mini window's resize under way, when its wheel last turned the
 	// volume, and where its cover was laid out, for the morph to go to.
 	miniResize     miniResize

@@ -2,30 +2,33 @@ package app
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
-type privateMessageBackend interface {
-	Conversations(context.Context, int) (netease.PrivateConversationPage, error)
-	History(context.Context, int64, int64) (netease.PrivateHistoryPage, error)
-	Send(context.Context, int64, string) error
-	Read(context.Context, int64) error
-	StickerGroups(context.Context) ([]netease.PrivateStickerGroup, error)
-	StickerPage(context.Context, string, string) (netease.PrivateStickerPage, error)
-	SendSticker(context.Context, int64, netease.PrivateSticker) error
+// privateMessageBackend is the account's Messages, held to the login that
+// opened the pane.
+type privateMessageBackend = music.Messages
+
+// Freeze shared credentials for the pane when the source supports it.
+func newPrivateMessageBackend() music.Messages {
+	group := accountExtensions().Messages
+	if m, ok := group.(interface{ ForSession() music.Messages }); ok {
+		return m.ForSession()
+	}
+	return group
 }
 
-var newPrivateMessageBackend = func(id int64) privateMessageBackend { return netease.NewPrivateMessageClient(id) }
-
 type privateChat struct {
-	user                           netease.MessageUser
-	messages                       []netease.PrivateMessage
+	user                           music.User
+	messages                       []music.PrivateMessage
 	draft, err                     string
 	loaded, loading, sending, more bool
 	refreshSent, refreshingSent    bool
@@ -55,11 +58,12 @@ type privateMessagesState struct {
 	open, loaded, loading, more bool
 	epoch                       int
 	query, err                  string
-	contacts                    []netease.PrivateConversation
+	contacts                    []music.Conversation
 	next, contactsOffset        int
-	selected                    int64
-	chats                       map[int64]*privateChat
+	selected                    string // the user of the chat open, "" for none
+	chats                       map[string]*privateChat
 	media                       *privateMediaCache
+	emoji                       messageEmoji
 	play                        *privatePlayRequest
 	contactsIn, messagesIn      privateRowEntrance
 	listScroll                  ui.ScrollState
@@ -118,7 +122,15 @@ func (a *app) closePrivateMessages() {
 	}
 }
 
-func (a *app) openPrivateMessages(user *netease.MessageUser) {
+// messageUser opens the chat with u, a user of the account's source.
+func (a *app) messageUser(u music.User) {
+	a.openPrivateMessages(&u)
+}
+
+func (a *app) openPrivateMessages(user *music.User) {
+	if accountExtensions().Messages == nil {
+		return
+	}
 	a.accountOpen = false
 	a.settingsView.open = false
 	if a.login.open {
@@ -139,19 +151,20 @@ func (a *app) openPrivateMessages(user *netease.MessageUser) {
 	}
 	if a.profile != nil {
 		if d.client == nil {
-			d.client = newPrivateMessageBackend(a.profile.UserID)
+			d.client = newPrivateMessageBackend()
 		}
 		if opening {
 			a.startPrivateInbox()
+			a.loadPrivateEmoji()
 			a.preloadPrivateStickers()
 		}
 		if d.chats == nil {
-			d.chats = map[int64]*privateChat{}
+			d.chats = map[string]*privateChat{}
 		}
 		if !d.loaded && !d.loading {
 			a.loadPrivateContacts(false)
 		}
-		if user != nil && user.UserID > 0 && user.UserID != a.profile.UserID {
+		if user != nil && user.ID != "" && user.ID != a.profile.ID {
 			a.selectPrivateChat(*user)
 		}
 		if chat := d.chats[d.selected]; opening && chat != nil {
@@ -165,17 +178,17 @@ func (a *app) openPrivateMessages(user *netease.MessageUser) {
 	a.redraw()
 }
 
-func (a *app) selectPrivateChat(user netease.MessageUser) {
+func (a *app) selectPrivateChat(user music.User) {
 	d := &a.dm
 	prevID := d.selected
-	changed := prevID != user.UserID
+	changed := prevID != user.ID
 	chat := a.privateChatFor(user)
 	if changed {
 		d.stickers.open = false
 		if previous := d.chats[prevID]; previous != nil {
 			clear(previous.arriving)
 		}
-		if in := d.inbox; in != nil && prevID != 0 {
+		if in := d.inbox; in != nil && prevID != "" {
 			if in.pending != nil && in.pending.id == prevID {
 				in.pending = nil
 			}
@@ -184,7 +197,7 @@ func (a *app) selectPrivateChat(user netease.MessageUser) {
 		chat.bottom = true
 		d.messagesIn = privateRowEntrance{pending: true}
 	}
-	d.selected = user.UserID
+	d.selected = user.ID
 	if (changed || !chat.loaded || chat.refreshSent) && !chat.loading {
 		a.requestPrivateHistory(false, changed)
 	} else if changed {
@@ -208,7 +221,7 @@ func (a *app) loadPrivateContacts(older bool) {
 		}
 		offset = d.next
 	}
-	a.yieldPrivateInbox(0)
+	a.yieldPrivateInbox("")
 	if offset == 0 {
 		a.notePrivateContactsStart(time.Now())
 	}
@@ -222,7 +235,7 @@ func (a *app) loadPrivateContacts(older bool) {
 	}()
 }
 
-func (a *app) privateContactsAnswered(account, epoch, offset int, page netease.PrivateConversationPage, err error) {
+func (a *app) privateContactsAnswered(account, epoch, offset int, page music.ConversationsPage, err error) {
 	if !a.privateRequestCurrent(account, epoch) {
 		return
 	}
@@ -274,14 +287,11 @@ func (a *app) requestPrivateHistory(older, admission bool) {
 	account, epoch, gen, id, client, ctx := a.accountGen, d.epoch, chat.gen, d.selected, d.client, d.ctx
 	go func() {
 		page, err := client.History(ctx, id, before)
-		for i := range page.Items {
-			page.Items[i] = page.Items[i].WithContentCache()
-		}
 		a.post(func() { a.privateHistoryAnswered(account, epoch, id, gen, before, page, err) })
 	}()
 }
 
-func (a *app) privateHistoryAnswered(account, epoch int, id int64, gen int, before int64, page netease.PrivateHistoryPage, err error) {
+func (a *app) privateHistoryAnswered(account, epoch int, id string, gen int, before int64, page music.HistoryPage, err error) {
 	if !a.privateRequestCurrent(account, epoch) {
 		return
 	}
@@ -332,23 +342,23 @@ func (a *app) privateHistoryAnswered(account, epoch int, id int64, gen int, befo
 
 // All history sources share the existing server collection and native list.
 // A nonnegative after enables bounded local unread fallback beyond serverUnreadAt.
-func (a *app) updatePrivateHistory(id, before int64, page netease.PrivateHistoryPage, incremental bool, after int64) bool {
+func (a *app) updatePrivateHistory(id string, before int64, page music.HistoryPage, incremental bool, after int64) bool {
 	return a.applyPrivateHistory(id, before, page, incremental, after, false)
 }
 
-func (a *app) applyPrivateHistory(id, before int64, page netease.PrivateHistoryPage, incremental bool, after int64, fromAuto bool) bool {
+func (a *app) applyPrivateHistory(id string, before int64, page music.HistoryPage, incremental bool, after int64, fromAuto bool) bool {
 	chat := a.dm.chats[id]
 	initial := !chat.loaded
 	known := make(map[privateMessageIdentity]bool, len(chat.messages))
 	for _, msg := range chat.messages {
 		known[privateMessageID(msg)] = true
 	}
-	selfID := int64(0)
+	selfID := ""
 	if a.profile != nil {
-		selfID = a.profile.UserID
+		selfID = a.profile.ID
 	}
 	oldCount := len(chat.messages)
-	var oldTail netease.PrivateMessage
+	var oldTail music.PrivateMessage
 	if oldCount > 0 {
 		oldTail = chat.messages[oldCount-1]
 	}
@@ -408,7 +418,7 @@ func (a *app) applyPrivateHistory(id, before int64, page netease.PrivateHistoryP
 		if live {
 			arrivals = append(arrivals, key)
 		}
-		isPeerIncoming := msg.From.UserID > 0 && msg.From.UserID != selfID
+		isPeerIncoming := msg.From.ID != "" && msg.From.ID != selfID
 		if before == 0 && isPeerIncoming {
 			atOrAfterTail := oldCount == 0 || msg.Time >= oldTail.Time
 			if live && !reading && atOrAfterTail {
@@ -484,15 +494,15 @@ func (a *app) applyPrivateHistory(id, before int64, page netease.PrivateHistoryP
 	return changed
 }
 
-func (chat *privateChat) mergePrivateMessages(page netease.PrivateHistoryPage, authoritative bool) (removed, tailRemoved bool) {
+func (chat *privateChat) mergePrivateMessages(page music.HistoryPage, authoritative bool) (removed, tailRemoved bool) {
 	old := chat.messages
-	var result []netease.PrivateMessage
+	var result []music.PrivateMessage
 	if authoritative && len(old) > 0 {
 		present := make(map[privateMessageIdentity]bool, len(page.Items))
 		for _, msg := range page.Items {
 			present[privateMessageID(msg)] = true
 		}
-		result = make([]netease.PrivateMessage, 0, len(old))
+		result = make([]music.PrivateMessage, 0, len(old))
 		for i, msg := range old {
 			key := privateMessageID(msg)
 			// The cursor is the newest page's oldest time. Other messages at
@@ -511,7 +521,7 @@ func (chat *privateChat) mergePrivateMessages(page netease.PrivateHistoryPage, a
 	for _, msg := range page.Items {
 		found := false
 		for _, prior := range result {
-			if (msg.ID != 0 && prior.ID == msg.ID) || (msg.ID == 0 && prior.ID == 0 && msg.Time == prior.Time && msg.From.UserID == prior.From.UserID && msg.Raw == prior.Raw) {
+			if (msg.ID != "" && prior.ID == msg.ID) || (msg.ID == "" && prior.ID == "" && msg.Time == prior.Time && msg.From.ID == prior.From.ID && msg.Key == prior.Key) {
 				found = true
 				break
 			}
@@ -522,7 +532,7 @@ func (chat *privateChat) mergePrivateMessages(page netease.PrivateHistoryPage, a
 	}
 	sort.SliceStable(result, func(i, j int) bool {
 		if result[i].Time == result[j].Time {
-			return result[i].ID < result[j].ID
+			return cmpID(result[i].ID, result[j].ID) < 0
 		}
 		return result[i].Time < result[j].Time
 	})
@@ -530,11 +540,11 @@ func (chat *privateChat) mergePrivateMessages(page netease.PrivateHistoryPage, a
 	return removed, tailRemoved
 }
 
-func (a *app) refreshPrivateDeletedPreview(chat *privateChat, oldTail netease.PrivateMessage) {
+func (a *app) refreshPrivateDeletedPreview(chat *privateChat, oldTail music.PrivateMessage) {
 	newTailTime, newTailSummary := int64(0), ""
 	if n := len(chat.messages); n > 0 {
 		latest := chat.messages[n-1]
-		newTailTime, newTailSummary = latest.Time, latest.Text()
+		newTailTime, newTailSummary = latest.Time, privateSummary(latest)
 	}
 	rolledBack := len(chat.messages) == 0 || newTailTime < oldTail.Time
 	if rolledBack {
@@ -548,10 +558,10 @@ func (a *app) refreshPrivateDeletedPreview(chat *privateChat, oldTail netease.Pr
 	for i := range a.dm.contacts {
 		item := &a.dm.contacts[i]
 		// A conversation snapshot may already refer to something newer.
-		if item.User.UserID != chat.user.UserID || item.Time != oldTail.Time {
+		if item.User.ID != chat.user.ID || item.Time != oldTail.Time {
 			continue
 		}
-		if !rolledBack && item.Summary != oldTail.Text() {
+		if !rolledBack && item.Summary != privateSummary(oldTail) {
 			continue
 		}
 		item.Time, item.Summary = newTailTime, newTailSummary
@@ -569,19 +579,19 @@ func (a *app) sendPrivateMessage(at time.Time) {
 	chat.sending = true
 	d.messagesIn = privateRowEntrance{}
 	account, epoch, id, text, client, ctx := a.accountGen, d.epoch, d.selected, chat.draft, d.client, d.ctx
-	out := chat.addOutgoing(text, at, a.profile.UserID)
+	out := chat.addOutgoing(text, at, a.profile.ID)
 	if !chat.bottom && !chat.history.AtEnd() {
 		out.entrance.done = true
 	}
 	chat.activeOutgoing = out
 	chat.draft = ""
 	go func() {
-		err := client.Send(ctx, id, text)
+		err := client.Send(ctx, id, music.Outgoing{Kind: "text", Text: text})
 		a.post(func() { a.privateSendAnswered(account, epoch, id, out.key, err) })
 	}()
 }
 
-func (a *app) privateSendAnswered(account, epoch int, id int64, key uint64, err error) {
+func (a *app) privateSendAnswered(account, epoch int, id string, key uint64, err error) {
 	if !a.privateRequestCurrent(account, epoch) {
 		return
 	}
@@ -594,17 +604,25 @@ func (a *app) privateSendAnswered(account, epoch int, id int64, key uint64, err 
 	chat.activeOutgoing = nil
 	if err != nil {
 		out.fail(err)
-		return
+		if !out.uncertain {
+			return
+		}
 	}
 	// ACK has no message ID. Only unique server history may reconcile the local row.
 	a.refreshPrivateAfterSend(chat)
+}
+
+// A lost response (including a stopped VM) says nothing about delivery.
+func privateSendUncertain(err error) bool {
+	return !errors.Is(err, music.ErrSendRejected) && !errors.Is(err, music.ErrRateLimited) &&
+		!errors.Is(err, music.ErrSignIn) && !errors.Is(err, music.ErrUnsupported) && !errors.Is(err, music.ErrUnavailable)
 }
 
 func (a *app) refreshPrivateAfterSend(chat *privateChat) {
 	chat.refreshSent = true
 	chat.loading = false
 	chat.gen++ // supersede every pre-send history request, including another chat
-	if a.dm.selected == chat.user.UserID {
+	if a.dm.selected == chat.user.ID {
 		a.loadPrivateHistory(false)
 	} else {
 		a.schedulePrivateInbox(time.Now())

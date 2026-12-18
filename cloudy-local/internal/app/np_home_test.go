@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Closing playback must restore the home scroll and let a recommendation
@@ -14,13 +14,13 @@ import (
 func TestClosingPlaybackRestoresHomeCards(t *testing.T) {
 	a := transitionPlaylist()
 	a.route = route{page: pageHome}
-	a.playlistAt = map[int64]time.Time{}
+	a.playlistAt = map[music.Ref]time.Time{}
 	for i := range 30 {
-		pl := netease.Playlist{ID: int64(i + 100), Name: "Recommendation " + string(rune('A'+i))}
+		pl := fixtureList(music.Playlist{ID: fixtureID(int64(i + 100)), Name: "Recommendation " + string(rune('A'+i))})
 		a.featured = append(a.featured, pl)
 		a.recPlaylists = append(a.recPlaylists, pl)
-		a.playlists[pl.ID] = &pl
-		a.playlistAt[pl.ID] = time.Now()
+		a.playlists[neteaseRef(neteaseNum(pl.ID))] = new(pl)
+		a.playlistAt[neteaseRef(neteaseNum(pl.ID))] = time.Now()
 	}
 	a.charts = a.featured[:4]
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -53,8 +53,8 @@ func TestClosingPlaybackRestoresHomeCards(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			if a.route != (route{page: pagePlaylist, id: pl.ID}) {
-				t.Fatalf("card opened %+v, want playlist %d", a.route, pl.ID)
+			if a.route != (route{page: pagePlaylist, ref: accountRef(pl.ID)}) {
+				t.Fatalf("card opened %+v, want playlist %s", a.route, pl.ID)
 			}
 			return
 		}

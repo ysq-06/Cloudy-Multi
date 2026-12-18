@@ -12,37 +12,43 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
-func testTrack() netease.Track {
-	return netease.Track{
-		ID:      2652820720,
+func testTrack() music.Track {
+	return music.Track{
+		Source:  "netease",
+		ID:      "2652820720",
 		Name:    "晴天",
-		Artists: []netease.Artist{{Name: "测试歌手"}},
-		Album:   netease.Album{Name: "叶惠美"},
+		Artists: []music.Artist{{Name: "测试歌手"}},
+		Album:   music.Album{Name: "叶惠美"},
 	}
+}
+
+// stream is a source's download leave, as a function.
+type stream func(id, level string) (*music.Stream, error)
+
+func (f stream) Stream(_ context.Context, id, level string) (*music.Stream, error) {
+	return f(id, level)
 }
 
 // A song arrives as a file named for it, with its bytes and size kept.
 func TestFetchSavesSong(t *testing.T) {
-	old := songURL
-	defer func() { songURL = old }()
 	payload := append([]byte("ID3"), bytes.Repeat([]byte{0x55}, 4096)...)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Referer") != "https://music.163.com/" {
+		if r.Header.Get("Referer") != "https://music.test/" {
 			t.Errorf("referer %q", r.Header.Get("Referer"))
 		}
 		w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
 		w.Write(payload)
 	}))
 	defer srv.Close()
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
-		return &netease.Stream{URL: srv.URL + "/song.mp3", Type: "mp3", Level: "exhigh", Size: int64(len(payload))}, nil
-	}
+	src := stream(func(id, level string) (*music.Stream, error) {
+		return &music.Stream{URL: srv.URL + "/song.mp3", Type: "mp3", Quality: "exhigh", Size: int64(len(payload)), Headers: map[string]string{"Referer": "https://music.test/"}}, nil
+	})
 	dir := t.TempDir()
 	var lastDone, lastTotal int64
-	item, err := Fetch(context.Background(), testTrack(), "exhigh", dir, func(done, total int64) {
+	item, err := Fetch(context.Background(), src, testTrack(), "exhigh", dir, func(done, total int64) {
 		lastDone, lastTotal = done, total
 	})
 	if err != nil {
@@ -68,17 +74,15 @@ func TestFetchSavesSong(t *testing.T) {
 
 // A lossless stream is kept as FLAC, under that extension.
 func TestFetchSavesFLAC(t *testing.T) {
-	old := songURL
-	defer func() { songURL = old }()
 	payload := append([]byte("fLaC"), bytes.Repeat([]byte{0x77}, 2048)...)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write(payload)
 	}))
 	defer srv.Close()
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
-		return &netease.Stream{URL: srv.URL + "/song.flac", Type: "flac", Level: "lossless", Size: int64(len(payload))}, nil
-	}
-	item, err := Fetch(context.Background(), testTrack(), "lossless", t.TempDir(), nil)
+	src := stream(func(id, level string) (*music.Stream, error) {
+		return &music.Stream{URL: srv.URL + "/song.flac", Type: "flac", Quality: "lossless", Size: int64(len(payload))}, nil
+	})
+	item, err := Fetch(context.Background(), src, testTrack(), "lossless", t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,22 +100,20 @@ func TestFetchSavesFLAC(t *testing.T) {
 
 // A second song of the same name does not write over the first.
 func TestFetchKeepsBothOfTheSameName(t *testing.T) {
-	old := songURL
-	defer func() { songURL = old }()
 	payload := append([]byte("ID3"), bytes.Repeat([]byte{0x66}, 128)...)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write(payload)
 	}))
 	defer srv.Close()
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
-		return &netease.Stream{URL: srv.URL + "/song.mp3", Type: "mp3", Level: "exhigh"}, nil
-	}
+	src := stream(func(id, level string) (*music.Stream, error) {
+		return &music.Stream{URL: srv.URL + "/song.mp3", Type: "mp3", Quality: "exhigh"}, nil
+	})
 	dir := t.TempDir()
-	first, err := Fetch(context.Background(), testTrack(), "exhigh", dir, nil)
+	first, err := Fetch(context.Background(), src, testTrack(), "exhigh", dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Fetch(context.Background(), testTrack(), "exhigh", dir, nil)
+	second, err := Fetch(context.Background(), src, testTrack(), "exhigh", dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,17 +129,15 @@ func TestFetchKeepsBothOfTheSameName(t *testing.T) {
 
 // A page served where the song should be is not kept as a song.
 func TestFetchRejectsWhatIsNotAudio(t *testing.T) {
-	old := songURL
-	defer func() { songURL = old }()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("<!doctype html><title>not a song</title>"))
 	}))
 	defer srv.Close()
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
-		return &netease.Stream{URL: srv.URL + "/song.mp3", Type: "mp3", Level: "exhigh"}, nil
-	}
+	src := stream(func(id, level string) (*music.Stream, error) {
+		return &music.Stream{URL: srv.URL + "/song.mp3", Type: "mp3", Quality: "exhigh"}, nil
+	})
 	dir := t.TempDir()
-	if _, err := Fetch(context.Background(), testTrack(), "exhigh", dir, nil); err == nil {
+	if _, err := Fetch(context.Background(), src, testTrack(), "exhigh", dir, nil); err == nil {
 		t.Fatal("kept a page as a song")
 	}
 	entries, err := os.ReadDir(dir)
@@ -153,7 +153,7 @@ func TestFetchRejectsWhatIsNotAudio(t *testing.T) {
 func TestFileName(t *testing.T) {
 	tr := testTrack()
 	tr.Name = "晴:天?"
-	tr.Artists = []netease.Artist{{Name: "A/B"}}
+	tr.Artists = []music.Artist{{Name: "A/B"}}
 	if got, want := FileName(tr, "flac"), "A-B - 晴-天-.flac"; got != want {
 		t.Errorf("name %q, want %q", got, want)
 	}
@@ -174,7 +174,7 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatalf("missing: %v, %d", err, len(items))
 	}
 	items := []Item{{
-		Track: testTrack(),
+		Track: music.Track{ID: "2652820720", Source: "netease", Name: "晴天"},
 		Path:  filepath.Join("C:", "Music", "晴天.mp3"),
 		Level: "exhigh",
 		Size:  1234,
@@ -187,7 +187,11 @@ func TestStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].Track.Name != "晴天" || got[0].Path != items[0].Path || got[0].Size != 1234 {
+	if len(got) != 1 || got[0].Track.Name != "晴天" || got[0].Track.Ref() != items[0].Track.Ref() || got[0].Path != items[0].Path || got[0].Size != 1234 {
 		t.Fatalf("loaded %+v", got)
+	}
+	// The index keeps the song as 1.5 wrote it: NetEase's numbers.
+	if b, _ := os.ReadFile(store.Path); !strings.Contains(string(b), `"id": 2652820720`) {
+		t.Fatalf("index = %s", b)
 	}
 }

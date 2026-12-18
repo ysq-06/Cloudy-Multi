@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // orderTestApp shows the listener's playlist 10, of five songs, and hands
@@ -20,40 +20,46 @@ func orderTestApp(t *testing.T) (a *app, calls chan orderMove, answers chan erro
 	fetched, mine := fetchPlaylist, movePlaylistSongs
 	t.Cleanup(func() { fetchPlaylist, movePlaylistSongs = fetched, mine })
 	a = editTestApp()
-	var tracks []netease.Track
-	var ids []int64
+	var tracks []music.Track
+	var ids []string
 	for i := int64(1); i <= 5; i++ {
-		tracks = append(tracks, netease.Track{ID: i, Name: fmt.Sprintf("歌曲 %d", i), Artists: []netease.Artist{{Name: "歌手"}}, Duration: 200000})
-		ids = append(ids, i)
+		tracks = append(tracks, fixtureTrack(i, music.Track{Name: fmt.Sprintf("歌曲 %d", i), Artists: []music.Artist{{Name: "歌手"}}, Duration: 200000}))
+		ids = append(ids, strIDs(i)...)
 	}
-	a.playlists[10].Tracks = tracks
+	a.playlists[neteaseRef(10)].Tracks = tracks
 	a.motion = motionOff
-	movePlaylistSongs = func(_ int64, songs []int64, before int64) ([]int64, error) {
+	movePlaylistSongs = func(_ music.Ref, songs []string, before string) ([]string, error) {
 		calls <- orderMove{songs, before}
 		if err := <-answers; err != nil {
 			return nil, err
 		}
-		ids, _ = netease.MoveIDs(ids, songs, before)
+		ids, _ = moveIDs(ids, songs, before)
 		return ids, nil
 	}
-	fetchPlaylist = func(int64) (*netease.Playlist, error) {
-		return &netease.Playlist{ID: 10, Name: "通勤", Tracks: tracks}, nil
+	fetchPlaylist = func(music.Ref) (*music.Playlist, error) {
+		return new(fixtureList(music.Playlist{ID: "10", Name: "通勤", Tracks: tracks})), nil
 	}
 	return a, calls, answers
 }
 
 func listed(a *app) (ids []int64) {
-	for _, tr := range a.playlists[10].Tracks {
-		ids = append(ids, tr.ID)
+	for _, tr := range a.playlists[neteaseRef(10)].Tracks {
+		ids = append(ids, trackNum(tr))
 	}
 	return ids
 }
 
+// wantCall waits for songs to be sent, to before the song before, 0 for
+// the end.
 func wantCall(t *testing.T, calls chan orderMove, songs []int64, before int64) {
 	t.Helper()
+	to := ""
+	if before != 0 {
+		to = strIDs(before)[0]
+	}
 	select {
 	case m := <-calls:
-		if !slices.Equal(m.songs, songs) || m.before != before {
+		if !slices.Equal(m.songs, strIDs(songs...)) || m.before != to {
 			t.Fatalf("sent %+v, want %v before %d", m, songs, before)
 		}
 	case <-time.After(3 * time.Second):
@@ -100,8 +106,8 @@ func TestDragSongInPlaylist(t *testing.T) {
 // Of songs chosen, dragging one moves them all, in their order.
 func TestDragChosenSongs(t *testing.T) {
 	a, calls, answers := orderTestApp(t)
-	a.startBatch(a.playlists[10])
-	a.batch.selected = map[int64]bool{1: true, 3: true}
+	a.startBatch(neteaseRef(10))
+	a.batch.selected = map[music.TrackKey]bool{neteaseKey(1): true, neteaseKey(3): true}
 	tt := ui.NewTester(a.view, 1200, 900)
 	tt.Frame()
 	dragSong(t, tt, "歌曲 3", "歌曲 4")
@@ -119,11 +125,11 @@ func TestDragChosenSongs(t *testing.T) {
 // move refused keeps the songs liked meanwhile.
 func TestOrderLikedSongs(t *testing.T) {
 	a, calls, answers := orderTestApp(t)
-	pl := a.playlists[10]
-	pl.SpecialType = 5
-	a.mine = []netease.Playlist{{ID: 10, Name: "小明喜欢的音乐", SpecialType: 5}}
+	pl := a.playlists[neteaseRef(10)]
+	pl.Fixed = true
+	a.mine = []music.Playlist{fixtureList(music.Playlist{ID: "10", Name: "小明喜欢的音乐", Fixed: true})}
 	found := false
-	for _, g := range a.playlistDetailsMenu(pl) {
+	for _, g := range a.playlistDetailsMenu(neteaseRef(10), pl) {
 		for _, act := range g {
 			found = found || act.label == "调整顺序"
 			if act.label == "重命名…" || act.label == "删除歌单…" {
@@ -139,12 +145,12 @@ func TestOrderLikedSongs(t *testing.T) {
 	dragSong(t, tt, "歌曲 1", "歌曲 3")
 	wantCall(t, calls, []int64{1}, 4)
 	answers <- errors.New("refused")
-	pl.Tracks = slices.Insert(slices.Clone(pl.Tracks), 0, netease.Track{ID: 9, Name: "新的"})
-	a.moveAnswered(10, a.orderEdits[10], nil, errors.New("refused"))
+	pl.Tracks = slices.Insert(slices.Clone(pl.Tracks), 0, namedSong(9, "新的"))
+	a.moveAnswered(neteaseRef(10), a.orderEdits[neteaseRef(10)], nil, errors.New("refused"))
 	if got := listed(a); !slices.Equal(got, []int64{9, 1, 2, 3, 4, 5}) {
 		t.Fatalf("listed %v", got)
 	}
-	a.likeEdits = map[int64]*likeEdit{9: {}}
+	a.likeEdits = map[music.Ref]*likeEdit{neteaseRef(9): {}}
 	if a.orderable(pl.Tracks) != nil {
 		t.Error("ordered with a heart on its way")
 	}
@@ -153,7 +159,7 @@ func TestOrderLikedSongs(t *testing.T) {
 // Sorted, searched, or not their own, a playlist's songs stay.
 func TestNotOrderable(t *testing.T) {
 	a, _, _ := orderTestApp(t)
-	tracks := a.playlists[10].Tracks
+	tracks := a.playlists[neteaseRef(10)].Tracks
 	a.plView.route = a.route
 	if a.orderable(tracks) == nil {
 		t.Fatal("their own cannot be ordered")
@@ -246,22 +252,22 @@ func TestDragMakesRoom(t *testing.T) {
 // Moves go one at a time, the next once the one before is kept.
 func TestMovesGoOneByOne(t *testing.T) {
 	a, calls, answers := orderTestApp(t)
-	a.moveSongs(10, []int64{5}, netease.AtTop)
-	a.moveSongs(10, []int64{1}, netease.AtEnd)
-	wantCall(t, calls, []int64{5}, netease.AtTop)
+	a.moveSongs(neteaseRef(10), strIDs(5), strIDs(1)[0])
+	a.moveSongs(neteaseRef(10), strIDs(1), "")
+	wantCall(t, calls, []int64{5}, 1)
 	select {
 	case m := <-calls:
 		t.Fatalf("%+v went before the one before it was kept", m)
 	case <-time.After(50 * time.Millisecond):
 	}
 	answers <- nil
-	e := a.orderEdits[10]
-	a.moveAnswered(10, e, []int64{5, 1, 2, 3, 4}, nil)
-	wantCall(t, calls, []int64{1}, netease.AtEnd)
+	e := a.orderEdits[neteaseRef(10)]
+	a.moveAnswered(neteaseRef(10), e, strIDs(5, 1, 2, 3, 4), nil)
+	wantCall(t, calls, []int64{1}, 0)
 	answers <- nil
 	a.profile = nil // the sidebar is not asked for
-	a.moveAnswered(10, e, []int64{5, 2, 3, 4, 1}, nil)
-	if a.orderEdits[10] != nil || a.loadingPl[10] {
+	a.moveAnswered(neteaseRef(10), e, strIDs(5, 2, 3, 4, 1), nil)
+	if a.orderEdits[neteaseRef(10)] != nil || a.loadingPl[neteaseRef(10)] {
 		t.Error("not done, or asked for again though it is in order")
 	}
 	if got := listed(a); !slices.Equal(got, []int64{5, 2, 3, 4, 1}) {
@@ -273,16 +279,16 @@ func TestMovesGoOneByOne(t *testing.T) {
 // playlist is asked for again.
 func TestMoveRefused(t *testing.T) {
 	a, calls, answers := orderTestApp(t)
-	a.moveSongs(10, []int64{5}, netease.AtTop)
-	a.moveSongs(10, []int64{1}, netease.AtEnd)
-	wantCall(t, calls, []int64{5}, netease.AtTop)
+	a.moveSongs(neteaseRef(10), strIDs(5), strIDs(1)[0])
+	a.moveSongs(neteaseRef(10), strIDs(1), "")
+	wantCall(t, calls, []int64{5}, 1)
 	answers <- errors.New("refused")
-	a.moveAnswered(10, a.orderEdits[10], nil, errors.New("refused"))
+	a.moveAnswered(neteaseRef(10), a.orderEdits[neteaseRef(10)], nil, errors.New("refused"))
 	if got := listed(a); !slices.Equal(got, []int64{1, 2, 3, 4, 5}) {
 		t.Fatalf("listed %v", got)
 	}
-	if a.toast == "" || !a.loadingPl[10] || a.orderEdits[10] != nil {
-		t.Errorf("toast %q, asked again %v", a.toast, a.loadingPl[10])
+	if a.toast == "" || !a.loadingPl[neteaseRef(10)] || a.orderEdits[neteaseRef(10)] != nil {
+		t.Errorf("toast %q, asked again %v", a.toast, a.loadingPl[neteaseRef(10)])
 	}
 	select {
 	case m := <-calls:
@@ -294,22 +300,22 @@ func TestMoveRefused(t *testing.T) {
 // Changed elsewhere meanwhile, the playlist is asked for again.
 func TestMoveInAChangedPlaylist(t *testing.T) {
 	a, calls, answers := orderTestApp(t)
-	a.moveSongs(10, []int64{5}, netease.AtTop)
-	wantCall(t, calls, []int64{5}, netease.AtTop)
+	a.moveSongs(neteaseRef(10), strIDs(5), strIDs(1)[0])
+	wantCall(t, calls, []int64{5}, 1)
 	answers <- nil
 	a.profile = nil
-	a.moveAnswered(10, a.orderEdits[10], []int64{5, 2, 1, 3, 4}, nil)
-	if !a.loadingPl[10] {
+	a.moveAnswered(neteaseRef(10), a.orderEdits[neteaseRef(10)], strIDs(5, 2, 1, 3, 4), nil)
+	if !a.loadingPl[neteaseRef(10)] {
 		t.Error("not asked for again")
 	}
 }
 
 func TestListedIn(t *testing.T) {
-	tracks := []netease.Track{{ID: 1}, {ID: 3}}
-	if !listedIn(tracks, []int64{1, 2, 3}) {
+	tracks := []music.Track{fixtureSong(1), fixtureSong(3)}
+	if !listedIn(tracks, strIDs(1, 2, 3)) {
 		t.Error("a song not listed is in the way")
 	}
-	if listedIn(tracks, []int64{3, 2, 1}) || listedIn(tracks, []int64{1, 2}) {
+	if listedIn(tracks, strIDs(3, 2, 1)) || listedIn(tracks, strIDs(1, 2)) {
 		t.Error("in another order")
 	}
 }

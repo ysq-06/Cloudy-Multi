@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 type shortcutAction struct {
@@ -238,15 +240,15 @@ func (a *app) sleepRow(c *ui.Context, row func(string, string, func())) {
 
 // lyricShift is how far the lyrics of a song are moved on from what plays,
 // as the listener set them.
-func (a *app) lyricShift(id int64) time.Duration {
-	return time.Duration(a.settings.LyricShift[id]) * time.Millisecond
+func (a *app) lyricShift(ref music.Ref) time.Duration {
+	return time.Duration(a.settings.LyricShift[ref]) * time.Millisecond
 }
 
 // lyricPos is where in the lyrics of the song playing the music is.
 func (a *app) lyricPos() time.Duration {
 	pos := a.pl.Position()
 	if tr := a.pl.Current(); tr != nil {
-		pos += a.lyricShift(tr.ID)
+		pos += a.lyricShift(tr.Ref())
 	}
 	return pos
 }
@@ -265,12 +267,15 @@ func (a *app) lyricScale() float32 {
 // it, as the tabs are: two capsules in a hairline, their words as faint as
 // the tabs' until the pointer is on them, and a value set brighter than one
 // left as it was. set says which of them the lyrics showing have use for.
-func (a *app) lyricTools(c *ui.Context, id int64, at ui.Rect, set lyricToolSet) {
+func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolSet) {
+	if !a.settings.keeps(id) {
+		return
+	}
 	s := &a.settings
 	shift := s.LyricShift[id]
 	move := func(by int) {
 		if s.LyricShift == nil {
-			s.LyricShift = map[int64]int{}
+			s.LyricShift = savedMap[int]{}
 		}
 		if shift += by; shift == 0 {
 			delete(s.LyricShift, id)

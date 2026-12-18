@@ -17,7 +17,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A mid-stream connection drop on a Range-capable server resumes transparently
@@ -67,8 +67,8 @@ func TestDownloadResumesMidStreamRange(t *testing.T) {
 	defer srv.Close()
 
 	c := NewCache(t.TempDir(), 1<<30)
-	st := &netease.Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: "mp3"}
-	dl := c.download(11, st)
+	st := &Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: "mp3"}
+	dl := c.download("11", st)
 	s, err := openStream(dl, int64(len(ref)/2)*1000/44100)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestDownloadResumesMidStreamRange(t *testing.T) {
 	if len(got) != len(ref) || maxDiff(got, ref) != 0 {
 		t.Fatalf("decoded %d of %d samples, diff=%v", len(got), len(ref), maxDiff(got, ref))
 	}
-	if kept, _, ok := c.lookup(11, "exhigh"); !ok {
+	if kept, _, ok := c.lookup("11", "exhigh"); !ok {
 		t.Fatal("resumed download was not cached")
 	} else {
 		kept.Close()
@@ -114,8 +114,8 @@ func TestDownloadContentLengthOverridesStaleAPISize(t *testing.T) {
 
 	c := NewCache(t.TempDir(), 1<<30)
 	// API claims the song is 4096 bytes larger than the real file on CDN.
-	st := &netease.Stream{URL: srv.URL, Size: int64(len(b)) + 4096, Level: "exhigh", Type: "mp3"}
-	dl := c.download(12, st)
+	st := &Stream{URL: srv.URL, Size: int64(len(b)) + 4096, Level: "exhigh", Type: "mp3"}
+	dl := c.download("12", st)
 	dl.waitFor(int64(len(b)))
 	// Wait for fetch to finish hand-off.
 	dl.mu.Lock()
@@ -129,7 +129,7 @@ func TestDownloadContentLengthOverridesStaleAPISize(t *testing.T) {
 	if dlErr != nil || dlSize != int64(len(b)) {
 		t.Fatalf("stale API size broke completion: err=%v size=%d want=%d", dlErr, dlSize, len(b))
 	}
-	if kept, _, ok := c.lookup(12, "exhigh"); !ok {
+	if kept, _, ok := c.lookup("12", "exhigh"); !ok {
 		t.Fatal("download with shorter Content-Length was not cached")
 	} else {
 		kept.Close()
@@ -225,7 +225,7 @@ func TestFLACLargePictureBlockOpensViaRange(t *testing.T) {
 	defer srv.Close()
 
 	c := NewCache(t.TempDir(), 1<<30)
-	dl := c.download(13, &netease.Stream{URL: srv.URL, Size: int64(len(full)), Level: "lossless", Type: "flac"})
+	dl := c.download("13", &Stream{URL: srv.URL, Size: int64(len(full)), Level: "lossless", Type: "flac"})
 	s, err := openStream(dl, 5000)
 	if err != nil {
 		dl.Close()
@@ -284,7 +284,8 @@ func (unknownLenSilence) Read(b []float32) (int, error) { clear(b); return len(b
 func TestTogglePlayUnknownDurationDoesNotRewind(t *testing.T) {
 	ch := make(chan func(), 16)
 	p := New(func(fn func()) { ch <- fn })
-	p.Cue([]netease.Track{{ID: 1, Name: "live"}})
+	p.Media = testMedia{}
+	p.Cue([]music.Track{{Source: "netease", ID: "1", Name: "live"}})
 	out := audio.NewPlayer(unknownLenSilence{})
 	defer out.Close()
 	out.SetVolume(0)
@@ -322,7 +323,7 @@ func TestFinishWholeStreamToleratesShortMetadataDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 600000}, {ID: 2, Duration: 5000}})
+	p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1", Duration: 600000}, {Source: "netease", ID: "2", Duration: 5000}})
 	cacheNavigationTrack(t, p, 2)
 	dl := downloaded(b)
 	s := &checkedStream{stream: &mp3Stream{dl: dl, drop: dl.Close, rate: 48000, frames: 48000 * 600}}
@@ -331,22 +332,22 @@ func TestFinishWholeStreamToleratesShortMetadataDrift(t *testing.T) {
 	p.out.Seek(595 * time.Second)
 	p.finish(s)
 	finishNavigation(t, p, ch)
-	if p.Current().ID != 2 || !p.Playing() || p.Err() != "" {
-		t.Fatalf("whole stream with 5s metadata drift did not advance: id=%d error=%q", p.Current().ID, p.Err())
+	if p.Current().ID != "2" || !p.Playing() || p.Err() != "" {
+		t.Fatalf("whole stream with 5s metadata drift did not advance: id=%v error=%q", p.Current().ID, p.Err())
 	}
 }
 
 // takePreload discards a preloaded stream whose background download has
 // already failed instead of handing a broken stream to opened().
 func TestTakePreloadDiscardsFailedDownload(t *testing.T) {
-	p := &Player{at: 0, queue: []netease.Track{{ID: 1}, {ID: 2}}, order: []int{0, 1}}
+	p := &Player{Media: testMedia{}, at: 0, queue: []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}}, order: []int{0, 1}}
 	dl := downloaded(nil)
 	dl.err = io.ErrUnexpectedEOF
 	ch := make(chan struct{})
 	close(ch)
 	p.pre = &preload{
 		at:     1,
-		id:     2,
+		ref:    music.Ref{Source: "netease", ID: "2"},
 		level:  "exhigh",
 		cancel: func() {},
 		audio:  ch,
@@ -432,8 +433,8 @@ func TestDownloadReconnectsSlowConnection(t *testing.T) {
 	defer srv.Close()
 
 	c := NewCache(t.TempDir(), 1<<30)
-	st := &netease.Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: "mp3"}
-	dl := c.download(12, st)
+	st := &Stream{URL: srv.URL, Size: int64(len(b)), Level: "exhigh", Type: "mp3"}
+	dl := c.download("12", st)
 	s, err := openStream(dl, int64(len(ref)/2)*1000/44100)
 	if err != nil {
 		t.Fatal(err)

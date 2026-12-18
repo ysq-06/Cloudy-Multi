@@ -9,7 +9,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // Opening Now Playing from the light theme used to keep the flying title dark
@@ -26,17 +27,11 @@ func TestNowPlayingTitleFlightNoColorOrHandoverFlash(t *testing.T) {
 			a.settings.BarSpin = false
 			url := "https://fixture.invalid/nib-title"
 			markArt(a, url, 120)
-			art := a.art.peek(netease.Sized(url, 120))
-			a.art.add(netease.Sized(url, 600)+"#backdrop", art)
-			a.art.add(netease.Sized(url, 600), art)
-			tr := netease.Track{
-				ID:       101,
-				Name:     "NIB",
-				Duration: 366000,
-				Artists:  []netease.Artist{{ID: 1, Name: "Black Sabbath"}},
-				Album:    netease.Album{ID: 1, Name: "Under Wheels of Confusion", PicURL: url},
-			}
-			a.pl.Cue([]netease.Track{tr})
+			art := a.art.peek(picture.Sized(url, 120))
+			a.art.add(picture.Sized(url, 600)+"#backdrop", art)
+			a.art.add(picture.Sized(url, 600), art)
+			tr := fixtureTrack(101, music.Track{Name: "NIB", Duration: 366000, Artists: []music.Artist{{ID: "1", Name: "Black Sabbath"}}, Album: music.Album{ID: "1", Name: "Under Wheels of Confusion", ImageURL: url, Thread: "R_AL_3_" + "1"}})
+			a.pl.Cue([]music.Track{tr})
 
 			tt := ui.NewTester(a.view, 1100, 760)
 			tt.SetScale(scale)

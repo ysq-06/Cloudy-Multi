@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // togetherDialog is the panel of 一起听, flown out of the row of the song
@@ -64,7 +64,7 @@ func (a *app) togetherStartView(c *ui.Context, ink paneInk) {
 		a.togetherFriends(c, ink)
 		menuLine(c.Key("line"), ink)
 		if row := a.menuRow(c, menuAction{label: "复制邀请链接", icon: iconLink}, false, true, ink); row.Clicked() && t.busy == "" {
-			a.togetherCreate(t.song, 0)
+			a.togetherCreate(t.song, "")
 		}
 		if t.pasting {
 			field := ui.Row(c.Key("link-row")).Height(36).Margin(4, 0, 0, 0).Padding(0, 4, 0, 14).Gap(6).Radius(999).
@@ -103,16 +103,16 @@ func (a *app) togetherFriends(c *ui.Context, ink paneInk) {
 	}
 	ui.Text(c.Key("friends"), "邀请好友").FontSize(12.5).FontWeight(600).TextColor(ink.muted).Padding(6, 10, 4, 10)
 	for _, u := range t.friends {
-		row := ui.Row(c.Key(u.UserID)).Height(44).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center)
+		row := ui.Row(c.Key(u.ID)).Height(44).PaddingX(10).Gap(10).Radius(14).AlignItems(ui.Center)
 		row.Children(func() {
-			a.avatar(c, u.AvatarURL, 28, ink.hover)
-			ui.Text(c, u.Nickname).FontSize(13).Grow(1).Shrink(1).MinWidth(0).SingleLine()
-			label, done := "邀请", t.invited[u.UserID]
+			a.avatar(c, u.ImageURL, 28, ink.hover)
+			ui.Text(c, u.Name).FontSize(13).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+			label, done := "邀请", t.invited[u.ID]
 			if done {
 				label = "已邀请"
 			}
 			if settingAction(c.Key("invite"), ink, a.pal.accent, label, nil, done || t.busy != "", false).Clicked() {
-				a.togetherInvite(u.UserID)
+				a.togetherInvite(u.ID)
 			}
 		})
 	}
@@ -120,10 +120,10 @@ func (a *app) togetherFriends(c *ui.Context, ink paneInk) {
 
 // togetherSeats is the two of a room, side by side, or one by the other's
 // empty seat; met draws them together.
-func (a *app) togetherSeats(c *ui.Context, ink paneInk, other *netease.TogetherUser) {
+func (a *app) togetherSeats(c *ui.Context, ink paneInk, other *music.User) {
 	me := ""
 	if a.profile != nil {
-		me = a.profile.AvatarURL
+		me = a.profile.ImageURL
 	}
 	gap := float32(16)
 	if other != nil {
@@ -137,7 +137,7 @@ func (a *app) togetherSeats(c *ui.Context, ink paneInk, other *netease.TogetherU
 			return
 		}
 		ui.Box(c.Key("other")).Margin(0, 0, 0, -12).Shrink(0).Children(func() {
-			a.avatar(c, other.Avatar, 46, ink.hover)
+			a.avatar(c, other.ImageURL, 46, ink.hover)
 		})
 	})
 }
@@ -151,7 +151,7 @@ func (a *app) togetherWaitView(c *ui.Context, ink paneInk) {
 		ui.Text(c, "对方打开链接就能进来，手机和电脑都行").FontSize(12.5).TextColor(ink.muted).TextAlign(ui.Center).Margin(0, 0, 12, 0)
 		link := ui.Row(c.Key("link")).Height(36).Padding(0, 4, 0, 14).Gap(8).Radius(999).AlignItems(ui.Center).Background(ink.hover)
 		link.Children(func() {
-			ui.Text(c, strings.TrimPrefix(a.togetherLink(), "https://")).FontSize(12).TextColor(ink.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+			ui.Text(c, strings.TrimPrefix(a.togetherLink(false), "https://")).FontSize(12).TextColor(ink.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
 			if settingAction(c.Key("copy"), ink, a.pal.accent, "复制", nil, false, false).Clicked() {
 				a.togetherCopyLink()
 			}
@@ -281,7 +281,7 @@ func (a *app) togetherAvatars(c *ui.Context, size float32, color ui.Color, ring 
 	b.AnimatePose(pose, ui.Snappy)
 	me := ""
 	if a.profile != nil {
-		me = a.profile.AvatarURL
+		me = a.profile.ImageURL
 	}
 	b.Children(func() {
 		a.avatar(c, me, size, color.Alpha(0.2))
@@ -294,7 +294,7 @@ func (a *app) togetherAvatars(c *ui.Context, size float32, color ui.Color, ring 
 		if t.unstable {
 			seat.Opacity(0.45)
 		}
-		seat.Children(func() { a.avatar(c, other.Avatar, size, color.Alpha(0.2)) })
+		seat.Children(func() { a.avatar(c, other.ImageURL, size, color.Alpha(0.2)) })
 	})
 	if b.Clicked() {
 		a.growFrom("together", b, 999)

@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // npLaidOut opens Now Playing in a view w wide and h high, a song with
@@ -19,7 +19,7 @@ func npLaidOut(t *testing.T, w, h int) (a *app, cover, line ui.Rect) {
 	t.Helper()
 	a = newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "Copines", Duration: 200000, Artists: []netease.Artist{{Name: "Aya Nakamura"}}, Album: netease.Album{Name: "NAKAMURA"}}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "Copines", Duration: 200000, Artists: []music.Artist{{Name: "Aya Nakamura"}}, Album: music.Album{Name: "NAKAMURA"}})})
 	var lines []lyrics.Line
 	for i := 0; i < 20; i++ {
 		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: fmt.Sprintf("第 %d 句歌词", i)})
@@ -140,7 +140,7 @@ func TestNowPlayingGlowIsTheWholeLine(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.NpLight = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "星星点灯", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "星星点灯", Duration: 200000})})
 	var lines []lyrics.Line
 	for i := 0; i < 10; i++ {
 		at := time.Duration(i) * 4 * time.Second

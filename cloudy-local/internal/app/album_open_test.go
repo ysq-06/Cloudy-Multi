@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Sorted by album and shown as a grid, an album opens as a page of its
@@ -16,14 +16,13 @@ import (
 func TestAlbumOpensAndComesBack(t *testing.T) {
 	a := editTestApp()
 	a.settings.AlbumGrid = true
-	var tracks []netease.Track
+	var tracks []music.Track
 	for i := range 60 {
 		for k := range 2 {
-			tracks = append(tracks, netease.Track{ID: int64(1000 + 2*i + k), Name: fmt.Sprintf("歌%d-%d", i, k),
-				Album: netease.Album{Name: fmt.Sprintf("专辑%02d", i)}, Artists: []netease.Artist{{Name: "歌手"}}, Duration: 180000})
+			tracks = append(tracks, fixtureTrack(int64(1000+2*i+k), music.Track{Name: fmt.Sprintf("歌%d-%d", i, k), Album: music.Album{Name: fmt.Sprintf("专辑%02d", i)}, Artists: []music.Artist{{Name: "歌手"}}, Duration: 180000}))
 		}
 	}
-	a.playlists[10].Tracks = tracks
+	a.playlists[neteaseRef(10)].Tracks = tracks
 	tt := ui.NewTester(a.view, 1200, 800)
 	settle := func() {
 		for range 6 {
@@ -86,10 +85,10 @@ var timeZero time.Time
 func TestAlbumSortAgain(t *testing.T) {
 	a := newTestApp()
 	a.route = route{page: pageDownloads}
-	song := func(name, album string) netease.Track {
-		return netease.Track{Name: name, Album: netease.Album{Name: album}, Artists: []netease.Artist{{Name: "r"}}}
+	song := func(name, album string) music.Track {
+		return fixtureTrack(0, music.Track{Name: name, Album: music.Album{Name: album}, Artists: []music.Artist{{Name: "r"}}})
 	}
-	tracks := []netease.Track{song("1", "X"), song("2", "Y"), song("3", "X")}
+	tracks := []music.Track{song("1", "X"), song("2", "Y"), song("3", "X")}
 	a.listShown(tracks)
 	v := &a.plView
 	for _, sort := range []int{sortAlbum, 0, sortAlbum} {

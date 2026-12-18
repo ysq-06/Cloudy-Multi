@@ -3,7 +3,7 @@ package player
 import (
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Share plays tracks as a 一起听 room has them: order is the queue's
@@ -11,7 +11,7 @@ import (
 // how it plays on, and the track at queue index start plays from from,
 // playing or paused. The track playing, when it is that one, plays on
 // where it is rather than loading again: the room changed only its list.
-func (p *Player) Share(tracks []netease.Track, order []int, mode PlayMode, start int, from time.Duration, play bool) {
+func (p *Player) Share(tracks []music.Track, order []int, mode PlayMode, start int, from time.Duration, play bool) {
 	if len(tracks) == 0 {
 		return
 	}
@@ -22,11 +22,11 @@ func (p *Player) Share(tracks []netease.Track, order []int, mode PlayMode, start
 			order[i] = i
 		}
 	}
-	keep := p.track != nil && p.track.ID == tracks[start].ID && p.radio == ""
+	keep := p.track != nil && p.track.Ref() == tracks[start].Ref() && p.radio == ""
 	if !keep {
 		p.endRadio()
 	}
-	p.queue = append([]netease.Track(nil), tracks...)
+	p.queue = append([]music.Track(nil), tracks...)
 	p.order = append([]int(nil), order...)
 	p.shuffle = mode == ModeShuffle
 	switch mode {

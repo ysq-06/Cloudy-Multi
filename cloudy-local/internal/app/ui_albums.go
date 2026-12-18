@@ -1,23 +1,45 @@
 package app
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
-// The albums the listener saved, which the sidebar lists under their
-// playlists, and which the album's page saves and unsaves. Tests replace
-// the two calls.
+// The albums the listener saved at the account's source, which the
+// sidebar lists under their playlists, and which the album's page saves
+// and unsaves. Tests replace the two calls.
 
 var (
-	subscribedAlbums = netease.SubscribedAlbums
-	subscribeAlbum   = netease.SubscribeAlbum
+	subscribedAlbums = accountSavedAlbums
+	subscribeAlbum   = func(ref music.Ref, on bool) error {
+		return sourceCall(ref, func(ctx context.Context, src music.Source) error { return src.SaveAlbum(ctx, ref.ID, on) })
+	}
 )
+
+// accountSavedAlbums are all the albums the listener saved, a page after
+// another as the source gives them.
+func accountSavedAlbums() ([]music.Album, error) {
+	var all []music.Album
+	err := sourceCall(accountRef(""), func(ctx context.Context, src music.Source) error {
+		for {
+			page, err := src.SavedAlbums(ctx, len(all))
+			if err != nil {
+				return err
+			}
+			all = append(all, page.Albums...)
+			if !page.More || len(page.Albums) == 0 {
+				return nil
+			}
+		}
+	})
+	return all, err
+}
 
 // loadMyAlbums loads the albums the listener saved.
 func (a *app) loadMyAlbums() {
@@ -57,23 +79,23 @@ func (a *app) albumSort() string {
 }
 
 // sortedAlbums returns the saved albums in the order chosen.
-func (a *app) sortedAlbums() []netease.AlbumProfile {
+func (a *app) sortedAlbums() []music.Album {
 	albums := slices.Clone(a.myAlbums)
 	switch a.albumSort() {
 	case "name":
-		slices.SortStableFunc(albums, func(x, y netease.AlbumProfile) int {
+		slices.SortStableFunc(albums, func(x, y music.Album) int {
 			return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
 		})
 	case "artist":
-		slices.SortStableFunc(albums, func(x, y netease.AlbumProfile) int {
-			return strings.Compare(strings.ToLower(x.ArtistNames()), strings.ToLower(y.ArtistNames()))
+		slices.SortStableFunc(albums, func(x, y music.Album) int {
+			return strings.Compare(strings.ToLower(albumArtists(&x)), strings.ToLower(albumArtists(&y)))
 		})
 	default:
-		slices.SortStableFunc(albums, func(x, y netease.AlbumProfile) int {
+		slices.SortStableFunc(albums, func(x, y music.Album) int {
 			switch {
-			case x.SubTime == y.SubTime:
+			case x.SavedAt == y.SavedAt:
 				return 0
-			case x.SubTime > y.SubTime:
+			case x.SavedAt > y.SavedAt:
 				return -1
 			}
 			return 1
@@ -82,28 +104,35 @@ func (a *app) sortedAlbums() []netease.AlbumProfile {
 	return albums
 }
 
-// albumSaved reports whether the listener saved the album id.
-func (a *app) albumSaved(id int64) bool {
-	return slices.ContainsFunc(a.myAlbums, func(al netease.AlbumProfile) bool { return al.ID == id })
+// albumArtists are the names of al's artists, as a song's are said.
+func albumArtists(al *music.Album) string {
+	return music.Track{Artists: al.Artists}.ArtistNames()
 }
 
-// toggleAlbum saves the album for the listener, or unsaves it.
-func (a *app) toggleAlbum(al netease.AlbumProfile) {
+// albumSaved reports whether the listener saved the album ref.
+func (a *app) albumSaved(ref music.Ref) bool {
+	return ref.Source == accountSource && slices.ContainsFunc(a.myAlbums, func(al music.Album) bool { return al.ID == ref.ID })
+}
+
+// toggleAlbum saves the album of the account's source for the listener,
+// or unsaves it.
+func (a *app) toggleAlbum(al music.Album) {
 	if a.profile == nil {
 		a.showMain()
 		a.openLogin()
 		return
 	}
-	saved := a.albumSaved(al.ID)
+	ref := accountRef(al.ID)
+	saved := a.albumSaved(ref)
 	gen := a.accountGen
 	go func() {
-		err := subscribeAlbum(al.ID, !saved)
+		err := subscribeAlbum(ref, !saved)
 		a.post(func() { a.albumToggled(gen, al, saved, err) })
 	}()
 }
 
 // albumToggled applies what NetEase said of saving al, or of unsaving it.
-func (a *app) albumToggled(gen int, al netease.AlbumProfile, saved bool, err error) {
+func (a *app) albumToggled(gen int, al music.Album, saved bool, err error) {
 	if gen != a.accountGen {
 		return
 	}
@@ -117,20 +146,22 @@ func (a *app) albumToggled(gen int, al netease.AlbumProfile, saved bool, err err
 
 // setAlbumSaved adds the album to those saved, at their head, or takes it
 // out of them.
-func (a *app) setAlbumSaved(al netease.AlbumProfile, saved bool) {
+func (a *app) setAlbumSaved(al music.Album, saved bool) {
+	ref := accountRef(al.ID)
 	if saved {
-		if a.albumSaved(al.ID) {
+		if a.albumSaved(ref) {
 			return
 		}
-		al.SubTime = time.Now().UnixMilli()
+		al.Tracks = nil
+		al.Saved, al.SavedAt = true, time.Now().UnixMilli()
 		a.myAlbums = slices.Insert(a.myAlbums, 0, al)
 	} else {
-		if !a.albumSaved(al.ID) {
+		if !a.albumSaved(ref) {
 			return
 		}
-		a.myAlbums = slices.DeleteFunc(a.myAlbums, func(x netease.AlbumProfile) bool { return x.ID == al.ID })
+		a.myAlbums = slices.DeleteFunc(a.myAlbums, func(x music.Album) bool { return x.ID == al.ID })
 	}
-	if d := a.albums[al.ID]; d != nil {
+	if d := a.albums[ref]; d != nil {
 		d.savedCounted(saved)
 	}
 	a.redraw()
@@ -206,7 +237,7 @@ func (a *app) albumSortMenu() [][]menuAction {
 }
 
 // albumRows lists saved albums in the sidebar.
-func (a *app) albumRows(c *ui.Context, albums []netease.AlbumProfile) {
+func (a *app) albumRows(c *ui.Context, albums []music.Album) {
 	p := a.pal
 	if len(albums) == 0 {
 		label := "还没有收藏专辑"
@@ -218,7 +249,7 @@ func (a *app) albumRows(c *ui.Context, albums []netease.AlbumProfile) {
 	}
 	for i := range albums {
 		al := &albums[i]
-		selected := a.route.page == pageAlbum && a.route.id == al.ID && !a.nowPlaying
+		selected := a.route.page == pageAlbum && a.route.ref == accountRef(al.ID) && !a.nowPlaying
 		d := a.side()
 		b := ui.ButtonBase(c.Key(al.ID)).Height(d.row).Radius(8).FocusRing(false).Label(al.Name)
 		bg := ui.Transparent
@@ -227,7 +258,7 @@ func (a *app) albumRows(c *ui.Context, albums []netease.AlbumProfile) {
 		}
 		b.Background(b.AnimateColor("bg", bg, motionHover))
 		a.navRowContent(c, b, selected, 8, func() {
-			a.cover(c, al.PicURL, 96, d.cover, d.coverRadius)
+			a.cover(c, al.ImageURL, 96, d.cover, d.coverRadius)
 			label := ui.Text(c, al.Name).FontSize(d.text).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
 			if selected {
 				label.FontWeight(600)
@@ -239,7 +270,7 @@ func (a *app) albumRows(c *ui.Context, albums []netease.AlbumProfile) {
 			}}
 		}, nil)
 		if b.Clicked() {
-			a.open(route{page: pageAlbum, id: al.ID})
+			a.open(route{page: pageAlbum, ref: accountRef(al.ID)})
 		}
 	}
 }

@@ -9,8 +9,6 @@ import (
 	"os"
 	"runtime"
 	"testing"
-
-	"netease-music-mygo/internal/netease"
 )
 
 // Uncached songs used to retain their entire download in memory.
@@ -19,7 +17,7 @@ func TestUncachedDownloadUsesTemporaryFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
 	defer srv.Close()
 	for _, cache := range []*Cache{nil, NewCache(t.TempDir(), 0), NewCache(t.TempDir(), 1)} {
-		d := cache.download(7, &netease.Stream{URL: srv.URL, Size: int64(len(body)), Level: "exhigh", Type: "mp3"})
+		d := cache.download("7", &Stream{URL: srv.URL, Size: int64(len(body)), Level: "exhigh", Type: "mp3"})
 		defer d.Close()
 		d.mu.Lock()
 		path, file := d.part, d.file

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"runtime"
 	"strings"
@@ -9,16 +11,15 @@ import (
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // loginState is a QR code login under way.
 type loginState struct {
 	open     bool
 	gen      int // counts logins, to stop the polls of closed ones
-	key      string
 	code     *qr.Code
-	status   int // a QR state, or 0 while the code loads
+	scanned  bool // someone scanned the code, and confirms on their phone
 	scanner  string
 	avatar   string
 	err      string
@@ -36,13 +37,16 @@ type loginState struct {
 // home page for whoever is listening.
 func (a *app) boot() {
 	a.homeLoading = true
+	gen := a.accountGen
 	go func() {
-		var prof *netease.Profile
-		if netease.RestoreSession() {
+		var prof *music.Account
+		if _, err := sources.Of(accountRef("")); err == nil {
 			prof = accountAtBoot()
 		}
 		a.post(func() {
-			a.signedIn(prof)
+			if gen == a.accountGen {
+				a.signedIn(prof)
+			}
 		})
 	}()
 }
@@ -66,9 +70,10 @@ func (a *app) loginEnds() <-chan struct{} {
 }
 
 // signedIn shows what is personal to prof, or to nobody.
-func (a *app) signedIn(prof *netease.Profile) {
+func (a *app) signedIn(prof *music.Account) {
 	a.nextLogin()
-	a.privKnown = nil
+	a.privKnown, a.privAsked = nil, nil
+	a.recent.invalidate()
 	a.resetPrivateMessages()
 	for _, e := range a.likeEdits {
 		if e.timer != nil {
@@ -79,6 +84,7 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.trackLayout = trackRowLayout{}
 	a.cancelRadioStart()
 	a.profile = prof
+	accountUID.Store(a.uid())
 	a.togetherSignedIn(prof)
 	a.mineSidebar = mineSidebar{}
 	a.loadMemberships(prof)
@@ -100,10 +106,10 @@ func (a *app) signedIn(prof *netease.Profile) {
 	a.likedPrograms, a.askedPrograms = nil, nil
 	// What the listener may play, and follows, changed: load the pages
 	// again.
-	a.playlists = map[int64]*netease.Playlist{}
-	a.loadingPl = map[int64]bool{}
-	a.plErr = map[int64]string{}
-	a.artists, a.albums, a.users, a.podcasts = map[int64]*artistData{}, map[int64]*albumData{}, map[int64]*userData{}, map[int64]*podcastData{}
+	a.playlists = map[music.Ref]*music.Playlist{}
+	a.loadingPl = map[music.Ref]bool{}
+	a.plErr = map[music.Ref]string{}
+	a.artists, a.albums, a.users, a.podcasts = map[music.Ref]*artistData{}, map[music.Ref]*albumData{}, map[music.Ref]*userData{}, map[music.Ref]*podcastData{}
 	a.podcastTab = &podcastTab{}
 	a.searches = map[route]*searchData{}
 	a.load(a.route)
@@ -116,76 +122,82 @@ func (a *app) signedIn(prof *netease.Profile) {
 }
 
 func (a *app) openLogin() {
+	if !installedSource(accountSource) {
+		a.open(route{page: pageHome})
+		return
+	}
 	a.closePrivateMessages()
 	a.login = loginState{open: true, gen: a.login.gen + 1}
 	gen := a.login.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	go a.watchLogin(ctx, cancel, gen)
 	go func() {
-		key, err := netease.QRKey()
-		var code *qr.Code
+		defer cancel()
+		src, err := sources.Of(accountRef(""))
+		var prof *music.Account
 		if err == nil {
-			code, err = qr.Encode(netease.LoginURL(key), qr.M)
+			prof, err = src.SignIn(ctx, func(p music.SignInPrompt) {
+				var code *qr.Code
+				if p.QR != "" {
+					code, _ = qr.Encode(p.QR, qr.M)
+				}
+				a.post(func() {
+					l := &a.login
+					if gen != l.gen || !l.open {
+						return
+					}
+					switch {
+					case code != nil:
+						l.code = code
+					case p.QR == "":
+						l.scanned = true
+						if p.Name != "" {
+							l.scanner, l.avatar = p.Name, p.Avatar
+						}
+					}
+				})
+			})
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		a.post(func() {
-			if gen != a.login.gen {
+			l := &a.login
+			if gen != l.gen || !l.open {
 				return
 			}
-			if err != nil {
-				a.login.err = "无法获取二维码，请检查网络"
-				return
+			switch {
+			case err == nil:
+				l.finished = true
+				a.signedIn(prof)
+				if prof != nil {
+					a.pickUp(neteaseNum(prof.ID))
+				}
+				a.closeLoginSoon(gen)
+			case l.code == nil:
+				l.err = "无法获取二维码，请检查网络"
+			default:
+				l.err = cmp.Or(refusal(err), "登录失败，请稍后再试")
 			}
-			a.login.key, a.login.code, a.login.status = key, code, netease.QRWaiting
-			a.pollLogin(gen, key)
 		})
 	}()
 }
 
-// pollLogin asks every two seconds whether the code was scanned, until the
-// login ends or the dialog closes.
-func (a *app) pollLogin(gen int, key string) {
-	go func() {
-		for {
-			time.Sleep(2 * time.Second)
-			code, msg, name, avatar, err := netease.QRCheck(key)
-			var prof *netease.Profile
-			if code == netease.QRConfirmed {
-				netease.SaveSession()
-				prof, _ = netease.Account()
-			}
-			done := make(chan bool, 1)
-			a.post(func() {
-				l := &a.login
-				if gen != l.gen || !l.open {
-					done <- true
-					return
-				}
-				switch {
-				case err != nil:
-					// Try again: the network may come back.
-				case code == netease.QRConfirmed:
-					l.status, l.finished = code, true
-					a.signedIn(prof)
-					if prof != nil {
-						a.pickUp(prof.UserID)
-					}
-					a.closeLoginSoon(gen)
-				case code == netease.QRExpired || code == netease.QRWaiting || code == netease.QRScanned:
-					l.status = code
-					if name != "" {
-						l.scanner, l.avatar = name, avatar
-					}
-				default:
-					l.err = msg
-					if l.err == "" {
-						l.err = "登录失败，请稍后再试"
-					}
-				}
-				done <- l.status == netease.QRExpired || l.finished || l.err != ""
-			})
-			if <-done {
-				return
-			}
+// watchLogin stops the login gen once its dialog closes, or another takes
+// its place, looking every two seconds as the code is polled.
+func (a *app) watchLogin(ctx context.Context, cancel func(), gen int) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
 		}
-	}()
+		a.post(func() {
+			if gen != a.login.gen || !a.login.open {
+				cancel()
+			}
+		})
+	}
 }
 
 // closeLoginSoon closes the dialog a moment after it showed the welcome.
@@ -203,7 +215,9 @@ func (a *app) closeLoginSoon(gen int) {
 func (a *app) signOut() {
 	a.login.gen++
 	// First, so that what signedIn(nil) loads is nobody's.
-	netease.Logout()
+	if src, err := sources.Of(accountRef("")); err == nil {
+		src.SignOut(context.Background())
+	}
 	a.signedIn(nil)
 }
 
@@ -222,9 +236,9 @@ func (a *app) signOutDialog(c *ui.Context) {
 		panel.Width(400).TextColor(ink.text)
 		name := ""
 		if a.profile != nil {
-			name = "“" + a.profile.Nickname + "”"
+			name = "“" + a.profile.Name + "”"
 		}
-		dialogHeader(c, ink, "退出登录", "确定退出网易云账号"+name+"吗？之后需要重新扫码或登录才能使用账号功能。", func() { a.signingOut = false })
+		dialogHeader(c, ink, "退出登录", "确定退出"+accountSourceName()+"账号"+name+"吗？之后需要重新扫码或登录才能使用账号功能。", func() { a.signingOut = false })
 		dialogFooter(c, func() {
 			if settingButton(c.Key("cancel"), ink, "取消", nil, false, false).AutoFocus().Clicked() {
 				a.signingOut = false
@@ -248,16 +262,14 @@ func (a *app) loginDialog(c *ui.Context) {
 			a.cookieLogin(c, panel)
 			return
 		}
-		title, sub := "扫码登录", "打开网易云音乐 App，扫一扫登录"
+		title, sub := "扫码登录", "打开"+accountSourceName()+" App，扫一扫登录"
 		switch {
 		case l.finished:
 			title, sub = "登录成功", "欢迎回来，"+a.profileName()
 		case l.err != "":
 			sub = l.err
-		case l.status == netease.QRScanned:
+		case l.scanned:
 			title, sub = "扫描成功", "请在手机上确认登录"
-		case l.status == netease.QRExpired:
-			sub = "二维码已失效"
 		}
 		ui.Text(c, title).FontSize(20).FontWeight(700)
 		ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).Margin(0, 0, 14, 0)
@@ -266,7 +278,7 @@ func (a *app) loginDialog(c *ui.Context) {
 			if l.code != nil {
 				code := l.code
 				opacity := float32(1)
-				if l.status == netease.QRScanned || l.status == netease.QRExpired || l.finished || l.err != "" {
+				if l.scanned || l.finished || l.err != "" {
 					opacity = 0.12
 				}
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Opacity(opacity).
@@ -278,8 +290,8 @@ func (a *app) loginDialog(c *ui.Context) {
 			}
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
 				switch {
-				case l.finished || l.status == netease.QRScanned:
-					if bmp := bitmap(a.art.get(netease.Sized(l.avatar, 160), false)); bmp != nil {
+				case l.finished || l.scanned:
+					if bmp := bitmap(a.art.get(sizedImage(l.avatar, 160), false)); bmp != nil {
 						pic := ui.Box(c).Size(72, 72).Radius(36).Shadow(0, 6, 16, -4, ui.RGBA(0, 0, 0, 0.3))
 						in := artIn(pic, bmp)
 						pic.Children(func() { artImage(c, bmp, 36, in) })
@@ -287,7 +299,7 @@ func (a *app) loginDialog(c *ui.Context) {
 					if l.scanner != "" {
 						ui.Text(c, l.scanner).FontSize(14).FontWeight(600).TextColor(ui.Hex("#1d1d1f"))
 					}
-				case l.status == netease.QRExpired || l.err != "":
+				case l.err != "":
 					if pillButton(c.Key("refresh"), iconRefresh, "刷新二维码", p.accent, p.onAccent).Clicked() {
 						a.openLogin()
 					}
@@ -344,7 +356,7 @@ func (a *app) importCookie() {
 	l.cookieBusy, l.cookieErr = true, ""
 	gen, text := l.gen, l.cookieText
 	go func() {
-		prof, err := netease.ImportCookie(text)
+		prof, err := cookieSignIn(text)
 		a.post(func() {
 			l := &a.login
 			if gen != l.gen {
@@ -352,17 +364,17 @@ func (a *app) importCookie() {
 			}
 			l.cookieBusy = false
 			switch {
-			case errors.Is(err, netease.ErrBadCookie):
-				l.cookieErr = "Cookie 无效或已过期，请重新复制 MUSIC_U"
+			case errors.Is(err, music.ErrSignIn):
+				l.cookieErr = cmp.Or(refusal(err), "Cookie 无效或已过期，请重新复制 MUSIC_U")
 			case prof == nil:
 				l.cookieErr = "无法验证 Cookie，请检查网络"
 			default:
 				// Signed in, even if the keychain would not keep the session:
 				// then it lasts until the app quits.
 				l.cookieText, l.finished = "", true
-				l.scanner, l.avatar = prof.Nickname, prof.AvatarURL
+				l.scanner, l.avatar = prof.Name, prof.ImageURL
 				a.signedIn(prof)
-				a.pickUp(prof.UserID)
+				a.pickUp(neteaseNum(prof.ID))
 				a.closeLoginSoon(gen)
 			}
 		})
@@ -401,17 +413,29 @@ func drawQR(p *ui.Painter, r ui.Rect, code *qr.Code, pad float32) {
 	}
 }
 
+// uid is NetEase's number of the listener signed in, as Cloudy's own
+// files and NetEase's numeric calls key them; 0 signed out.
+func (a *app) uid() int64 {
+	if a.profile == nil {
+		return 0
+	}
+	return neteaseNum(a.profile.ID)
+}
+
 func (a *app) profileName() string {
 	if a.profile == nil {
 		return ""
 	}
-	return a.profile.Nickname
+	return a.profile.Name
 }
 
 // accountRow sits at the foot of the sidebar: who is signed in, with a
 // dropdown to open their page or the settings or sign out, or a way to
 // sign in.
 func (a *app) accountRow(c *ui.Context) {
+	if !installedSource(accountSource) {
+		return
+	}
 	p := a.pal
 	b := ui.ButtonBase(c.Key("account")).Height(40).PaddingX(8).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
 	if a.profile == nil {
@@ -423,7 +447,7 @@ func (a *app) accountRow(c *ui.Context) {
 			ui.Box(c).Size(26, 26).Radius(13).Background(p.press).Center().Children(func() {
 				ui.Icon(c, iconUser).Size(14, 14).TextColor(p.muted)
 			})
-			ui.Text(c, "登录网易云音乐").FontSize(13).FontWeight(500).TextColor(p.muted)
+			ui.Text(c, "登录"+accountSourceName()).FontSize(13).FontWeight(500).TextColor(p.muted)
 		})
 		if b.Clicked() {
 			a.openLogin()
@@ -437,7 +461,7 @@ func (a *app) accountRow(c *ui.Context) {
 	if b.Hovered() && k <= accountGone {
 		b.Background(p.hover)
 	}
-	b.Label(prof.Nickname).Expanded(a.accountOpen).Children(func() { a.accountRowContent(c, prof) })
+	b.Label(prof.Name).Expanded(a.accountOpen).Children(func() { a.accountRowContent(c, prof) })
 	if b.Clicked() {
 		a.accountOpen = !a.accountOpen
 	}
@@ -446,10 +470,10 @@ func (a *app) accountRow(c *ui.Context) {
 
 // accountRowContent is what the account row shows: the listener's avatar
 // and name, and that it opens a menu.
-func (a *app) accountRowContent(c *ui.Context, prof *netease.Profile) {
+func (a *app) accountRowContent(c *ui.Context, prof *music.Account) {
 	p := a.pal
-	a.avatar(c, prof.AvatarURL, 26, p.press)
-	ui.Text(c, prof.Nickname).FontSize(13).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
+	a.avatar(c, prof.ImageURL, 26, p.press)
+	ui.Text(c, prof.Name).FontSize(13).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
 	if len(a.vip) > 0 {
 		memberTag(c, a.vip[0], true)
 	}
@@ -468,11 +492,13 @@ func (a *app) accountItems(c *ui.Context, open bool) {
 	}
 	if a.menuItem(c, iconUser, "我的主页", "").AutoFocus().Clicked() && open {
 		a.accountOpen = false
-		a.open(route{page: pageUser, id: a.profile.UserID})
+		a.open(route{page: pageUser, ref: a.ownRef()})
 	}
-	if row := a.menuItem(c, iconComment, "私信", ""); row.Clicked() && open {
-		a.growFrom("private-messages", row, 14)
-		a.openPrivateMessages(nil)
+	if accountExtensions().Messages != nil {
+		if row := a.menuItem(c, iconComment, "私信", ""); row.Clicked() && open {
+			a.growFrom("private-messages", row, 14)
+			a.openPrivateMessages(nil)
+		}
 	}
 	if row := a.menuItem(c, iconSettings, "设置…", shortcut); row.Clicked() && open {
 		a.growFrom("settings", row, 14)
@@ -509,10 +535,10 @@ func (a *app) menuItem(c *ui.Context, icon *ui.SVG, label, shortcut string) ui.E
 // myPlaylists lists the listener's playlists under a header that opens
 // and closes them: those they made, if mine, with a button to make one
 // and a menu to rename them, or else with a menu to unsave them.
-func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist, mine bool, collapsed *bool) {
+func (a *app) myPlaylists(c *ui.Context, title string, lists []music.Playlist, mine bool, collapsed *bool) {
 	if len(lists) == 0 {
 		if mine {
-			a.mineSidebar.drag = 0
+			a.mineSidebar.drag = ""
 		}
 		return
 	}
@@ -538,15 +564,11 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist,
 		})
 		if mine && iconButton(c.Key("new"), iconPlus, 13, p.faint, "新建歌单").Size(26, 26).Radius(8).Clicked() {
 			a.newPlaylist(nil)
-		} else if title == "QQ 歌单" && iconButton(c.Key("new-qq"), iconPlus, 13, p.faint, "新建 QQ 歌单").Size(26, 26).Radius(8).Clicked() {
-			a.newQQPlaylist(nil)
-		} else if title == "聚合歌单" && iconButton(c.Key("new-local"), iconPlus, 13, p.faint, "新建聚合歌单").Size(26, 26).Radius(8).Clicked() {
-			a.newLocalPlaylist(nil)
 		}
 	})
 	if *collapsed {
 		if mine {
-			a.mineSidebar.drag = 0
+			a.mineSidebar.drag = ""
 		}
 	} else {
 		rows := ui.Column(c.Key(title + "-rows")).Gap(sidePlaylistGap)
@@ -561,24 +583,20 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []netease.Playlist,
 			shown := a.sideShown(len(lists))
 			a.playlistRows(c, lists[:shown], false)
 			if shown < len(lists) {
-				moreKind := mineSaved
-				if title == "QQ 歌单" {
-					moreKind = mineQQ
-				}
-				a.sideMore(c, len(lists), moreKind)
+				a.sideMore(c, len(lists), mineSaved)
 			}
 		})
 	}
 }
 
 // playlistRows lists playlists in the sidebar.
-func (a *app) playlistRows(c *ui.Context, lists []netease.Playlist, mine bool) {
+func (a *app) playlistRows(c *ui.Context, lists []music.Playlist, mine bool) {
 	for i := range lists {
 		a.playlistRow(c, &lists[i], mine, false)
 	}
 }
 
-func (a *app) playlistRow(c *ui.Context, pl *netease.Playlist, mine, sortable bool) {
+func (a *app) playlistRow(c *ui.Context, pl *music.Playlist, mine, sortable bool) {
 	if !sortable {
 		a.playlistButton(c, pl, mine, false)
 		return
@@ -590,9 +608,10 @@ func (a *app) playlistRow(c *ui.Context, pl *netease.Playlist, mine, sortable bo
 
 // playlistButton is a playlist's row in the sidebar, room kept at its end
 // for the grip of one that can be dragged (sortable).
-func (a *app) playlistButton(c *ui.Context, pl *netease.Playlist, mine, sortable bool) ui.Element {
+func (a *app) playlistButton(c *ui.Context, pl *music.Playlist, mine, sortable bool) ui.Element {
 	p := a.pal
-	selected := a.route.page == pagePlaylist && a.route.id == pl.ID && !a.nowPlaying
+	ref := listRef(pl)
+	selected := a.route.page == pagePlaylist && a.route.ref == ref && !a.nowPlaying
 	d := a.side()
 	b := ui.ButtonBase(c.Key(pl.ID)).Height(d.row).Radius(8).FocusRing(false).Label(pl.Name)
 	bg := ui.Transparent
@@ -601,7 +620,7 @@ func (a *app) playlistButton(c *ui.Context, pl *netease.Playlist, mine, sortable
 	}
 	b.Background(b.AnimateColor("bg", bg, motionHover))
 	a.navRowContent(c, b, selected, 8, func() {
-		a.cover(c, pl.Cover(), 96, d.cover, d.coverRadius)
+		a.cover(c, a.playlistCover(ref, pl), 96, d.cover, d.coverRadius)
 		label := ui.Text(c, pl.Name).FontSize(d.text).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
 		if selected {
 			label.FontWeight(600)
@@ -611,15 +630,15 @@ func (a *app) playlistButton(c *ui.Context, pl *netease.Playlist, mine, sortable
 		}
 	})
 	switch {
-	case (mine || multiBridge.IsQQEditablePlaylist(pl.ID) || multiBridge.IsLocalPlaylist(pl.ID)) && pl.SpecialType != 5:
-		a.contextMenu(b, false, func() [][]menuAction { return a.playlistMenu(pl) }, a.playlistDetailsHead(pl))
-	case !mine && !multiBridge.IsQQPlaylist(pl.ID):
+	case mine && !pl.Fixed:
+		a.contextMenu(b, false, func() [][]menuAction { return a.playlistMenu(pl) }, a.playlistDetailsHead(ref, pl))
+	case !mine:
 		a.contextMenu(b, false, func() [][]menuAction {
-			return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleSaved(*pl) }}, a.shareAction(pl)}}
-		}, a.playlistDetailsHead(pl))
+			return [][]menuAction{{{label: "取消收藏", icon: iconX, do: func() { a.toggleSaved(ref, *pl) }}, a.shareAction(pl)}}
+		}, a.playlistDetailsHead(ref, pl))
 	}
 	if b.Clicked() {
-		a.open(route{page: pagePlaylist, id: pl.ID})
+		a.open(route{page: pagePlaylist, ref: ref})
 	}
 	return b
 }
@@ -633,16 +652,15 @@ var bootRetries = struct {
 	tries int
 }{3 * time.Second, 40}
 
-// accountAtBoot returns who the session restored belongs to, asking again
-// while the network is not up yet, or nil once NetEase says the session
-// has expired (forgetting it then) or still cannot be reached after
-// bootRetries. Only an answer from NetEase signs the listener out.
-func accountAtBoot() *netease.Profile {
+// accountAtBoot returns who the source's session belongs to, asking again
+// while the network is not up yet, or nil once the source says nobody is
+// signed in or still cannot be reached after bootRetries. Only an answer
+// from the source signs the listener out.
+func accountAtBoot() *music.Account {
 	for try := 0; ; try++ {
 		p, err := accountOf()
 		switch {
-		case err == nil && p == nil:
-			netease.ClearSession() // expired
+		case err == nil && p == nil, errors.Is(err, music.ErrSignIn):
 			return nil
 		case err == nil:
 			return p
@@ -653,5 +671,24 @@ func accountAtBoot() *netease.Profile {
 	}
 }
 
-// accountOf is netease.Account; tests replace it.
-var accountOf = netease.Account
+// accountOf asks the account's source who is signed in; tests replace it.
+var accountOf = func() (*music.Account, error) {
+	src, err := sources.Of(accountRef(""))
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return src.Account(ctx)
+}
+
+// cookieSignIn signs in with a cookie at the account's source.
+func cookieSignIn(text string) (*music.Account, error) {
+	m := accountExtensions().Membership
+	if m == nil {
+		return nil, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return m.ImportCookie(ctx, text)
+}

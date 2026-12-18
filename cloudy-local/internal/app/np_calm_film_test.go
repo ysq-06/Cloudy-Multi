@@ -15,7 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // calmFrames runs Now Playing w×h through calming and waking, a frame each
@@ -24,7 +24,7 @@ func calmFrames(t *testing.T, w, h int, film string) (covers, titles []ui.Rect) 
 	t.Helper()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "客客气气 COURTESY", Duration: 200000, Artists: []netease.Artist{{Name: "鹤 The Crane"}}}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "客客气气 COURTESY", Duration: 200000, Artists: []music.Artist{{Name: "鹤 The Crane"}}})})
 	var lines []lyrics.Line
 	for i := 0; i < 20; i++ {
 		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: fmt.Sprintf("第 %d 句歌词在这里", i)})
@@ -169,7 +169,7 @@ func TestNowPlayingLyricsHoldWhileResized(t *testing.T) {
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "客客气气 COURTESY", Duration: 200000, Artists: []netease.Artist{{Name: "鹤 The Crane"}}}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "客客气气 COURTESY", Duration: 200000, Artists: []music.Artist{{Name: "鹤 The Crane"}}})})
 	var lines []lyrics.Line
 	for i := 0; i < 20; i++ {
 		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: fmt.Sprintf("第 %d 句歌词在这里", i)})
@@ -205,7 +205,7 @@ func TestNowPlayingLyricsHoldWhileResized(t *testing.T) {
 func TestNowPlayingCalmHidesPointerEverywhere(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "一", Duration: 200000})})
 	var lines []lyrics.Line
 	for i := 0; i < 12; i++ {
 		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: fmt.Sprintf("第 %d 句", i)})

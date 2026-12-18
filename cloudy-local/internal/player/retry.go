@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // retryLoad keeps the listener's selection loading until a temporary outage
@@ -43,28 +43,24 @@ const songRetries = 3
 // player goes on to the next, rather than an outage stopping it.
 func unplayable(err error) bool {
 	var format *UnsupportedError
-	if errors.Is(err, netease.ErrUnavailable) || errors.As(err, &format) {
-		return true
-	}
-	var api *netease.StreamError
-	return errors.As(err, &api) && api.Song
+	return errors.Is(err, music.ErrUnavailable) || errors.Is(err, music.ErrNoStream) || errors.As(err, &format)
 }
 
 func retryWait(err error, retries int) (time.Duration, bool) {
 	var format *UnsupportedError
-	if errors.Is(err, context.Canceled) || errors.Is(err, netease.ErrUnavailable) || errors.As(err, &format) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, music.ErrUnavailable) || errors.Is(err, music.ErrNoSource) || errors.As(err, &format) {
 		return 0, false
 	}
 	var network net.Error
 	temporary := errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF)
-	var api *netease.StreamError
-	if errors.As(err, &api) {
+	var source *sourceError
+	if errors.As(err, &source) || errors.Is(err, music.ErrNoStream) {
 		// A response code or a missing address alone cannot establish a
 		// permanent failure: the next request can return a playable URL.
 		temporary = true
 		// But a song answered for again and again without an address is
 		// one the account cannot play: give up and move on.
-		if api.Song && retries >= songRetries {
+		if errors.Is(err, music.ErrNoStream) && retries >= songRetries {
 			return 0, false
 		}
 	}

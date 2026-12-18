@@ -8,14 +8,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // deskTestApp is an app playing a song whose first line is text, translated.
 func deskTestApp(text string) *app {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "x", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "x", Duration: 200000})})
 	a.pl.SetLyrics([]lyrics.Line{{Text: text, Translation: "The brightest star in the night sky"}, {At: 100 * time.Second, Text: "b"}})
 	return a
 }

@@ -6,10 +6,9 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
-	"image/png"
+	_ "image/png"
 	"math"
 	"slices"
-	"sync"
 	"time"
 	"weak"
 
@@ -18,9 +17,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
-	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/scene"
-	"netease-music-mygo/internal/source/multi"
 )
 
 // artwork is a cover, decoded and ready to draw, with what the player
@@ -227,9 +224,6 @@ func loadArt(url string, backdrop, sticker, animate bool) (*artwork, error) {
 // loadArtVia is loadArt, reading the bytes from disk if it keeps them,
 // and keeping those it fetches.
 func loadArtVia(disk *artDisk, url string, backdrop, sticker, animate bool) (*artwork, error) {
-	if url == multi.DefaultAggregatedCoverURL {
-		return artOf(defaultAggregatedCoverPNG(), url, backdrop, false, false)
-	}
 	var limit int64
 	if sticker {
 		limit = stickerInputLimit
@@ -237,7 +231,7 @@ func loadArtVia(disk *artDisk, url string, backdrop, sticker, animate bool) (*ar
 	b, kept := disk.read(url)
 	if !kept {
 		var err error
-		if b, err = netease.FetchLimited(url, limit); err != nil {
+		if b, err = fetchPictureLimited(url, limit); err != nil {
 			return nil, err
 		}
 	}
@@ -256,7 +250,7 @@ func artOf(b []byte, url string, backdrop, sticker, animate bool) (*artwork, err
 	if sticker && isWebPSticker(b) {
 		return decodeWebPStickerFrames(b, 1)
 	}
-	if _, n := netease.LocalSize(url); n > 0 {
+	if _, n := pictureSize(url); n > 0 {
 		b = thumbnail(b, n)
 	}
 	bmp, img, err := decodeArt(b)
@@ -319,7 +313,7 @@ func decodeArt(b []byte) (*ui.Bitmap, image.Image, error) {
 }
 
 func fetchImage(url string) (image.Image, error) {
-	b, err := netease.Fetch(url)
+	b, err := fetchPicture(url)
 	if err != nil {
 		return nil, err
 	}
@@ -557,82 +551,3 @@ func boxBlur(px, tmp [][3]float64, n, r int) {
 		}
 	}
 }
-
-// defaultAggregatedCoverPNG generates the built-in initial artwork for empty
-// aggregated playlists once and encodes it as PNG bytes.
-var defaultAggregatedCoverPNG = sync.OnceValue(func() []byte {
-	const size = 256
-	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	blendRGBA := func(dst *image.RGBA, x, y int, r, g, b, a float64) {
-		if x < 0 || y < 0 || x >= size || y >= size || a <= 0 {
-			return
-		}
-		if a > 1 {
-			a = 1
-		}
-		i := y*dst.Stride + x*4
-		inv := 1 - a
-		dst.Pix[i+0] = uint8(math.Round(float64(dst.Pix[i+0])*inv + r*a))
-		dst.Pix[i+1] = uint8(math.Round(float64(dst.Pix[i+1])*inv + g*a))
-		dst.Pix[i+2] = uint8(math.Round(float64(dst.Pix[i+2])*inv + b*a))
-		dst.Pix[i+3] = 255
-	}
-	fillCircle := func(cx, cy, rad, r, g, b, alpha float64) {
-		for y := max(0, int(math.Floor(cy-rad-2))); y <= min(size-1, int(math.Ceil(cy+rad+2))); y++ {
-			for x := max(0, int(math.Floor(cx-rad-2))); x <= min(size-1, int(math.Ceil(cx+rad+2))); x++ {
-				d := math.Hypot(float64(x)-cx, float64(y)-cy)
-				cov := math.Max(0, math.Min(1, rad+0.75-d))
-				if cov > 0 {
-					blendRGBA(img, x, y, r, g, b, alpha*cov)
-				}
-			}
-		}
-	}
-	fillRoundRect := func(x0, y0, x1, y1, rad, r, g, b, alpha float64) {
-		cx, cy := (x0+x1)/2, (y0+y1)/2
-		hx, hy := (x1-x0)/2-rad, (y1-y0)/2-rad
-		for y := max(0, int(math.Floor(y0-2))); y <= min(size-1, int(math.Ceil(y1+2))); y++ {
-			for x := max(0, int(math.Floor(x0-2))); x <= min(size-1, int(math.Ceil(x1+2))); x++ {
-				dx := math.Max(0, math.Abs(float64(x)-cx)-hx)
-				dy := math.Max(0, math.Abs(float64(y)-cy)-hy)
-				d := math.Hypot(dx, dy) - rad
-				cov := math.Max(0, math.Min(1, 0.75-d))
-				if cov > 0 {
-					blendRGBA(img, x, y, r, g, b, alpha*cov)
-				}
-			}
-		}
-	}
-
-	// Rich diagonal gradient with soft ambient highlights.
-	for y := range size {
-		v := float64(y) / float64(size-1)
-		for x := range size {
-			u := float64(x) / float64(size-1)
-			t := u*0.62 + v*0.38
-			r := 44*(1-t) + 30*t + 56*v*(1-u)
-			g := 54*(1-t) + 114*t + 18*u*(1-v)
-			b := 118*(1-t) + 132*t + 42*v*u
-			g1 := math.Exp(-((u-0.25)*(u-0.25) + (v-0.22)*(v-0.22)) * 4.5)
-			g2 := math.Exp(-((u-0.82)*(u-0.82) + (v-0.78)*(v-0.78)) * 5.0)
-			r = math.Min(255, r+58*g1+36*g2)
-			g = math.Min(255, g+46*g1+14*g2)
-			b = math.Min(255, b+74*g1+52*g2)
-			i := y*img.Stride + x*4
-			img.Pix[i+0], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = uint8(r), uint8(g), uint8(b), 255
-		}
-	}
-
-	// Layered playlist stack + centered eighth-note emblem.
-	fillRoundRect(68, 56, 188, 70, 7, 255, 255, 255, 0.20)
-	fillRoundRect(58, 74, 198, 198, 22, 255, 255, 255, 0.16)
-	fillCircle(110, 158, 15, 255, 255, 255, 0.92)
-	fillCircle(152, 148, 15, 255, 255, 255, 0.92)
-	fillRoundRect(117, 102, 125, 158, 3, 255, 255, 255, 0.92)
-	fillRoundRect(159, 94, 167, 148, 3, 255, 255, 255, 0.92)
-	fillRoundRect(117, 94, 167, 108, 4, 255, 255, 255, 0.92)
-
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	return buf.Bytes()
-})

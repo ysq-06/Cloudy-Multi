@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A song dragged to another place in the listener's own playlist lifts off
@@ -25,14 +25,14 @@ const (
 
 // songDrag is the song being dragged, or settling where it was let go.
 type songDrag struct {
-	on   bool
-	pid  int64
-	id   int64   // the song grabbed
-	ids  []int64 // all that move, in their order
-	from int     // where it was listed
-	slot int     // where it would be
-	n    int     // counts drags, to start each card's motion anew
-	y    float32 // the top of its card, in the window
+	on       bool
+	playlist music.Ref
+	id       music.TrackKey   // the song grabbed
+	ids      []music.TrackKey // all that move, in their order
+	from     int              // where it was listed
+	slot     int              // where it would be
+	n        int              // counts drags, to start each card's motion anew
+	y        float32          // the top of its card, in the window
 
 	base        float32 // where the first song's row is, in the window, as it scrolls
 	left, width float32 // where the rows are
@@ -47,9 +47,9 @@ func (d *songDrag) moving() bool { return d.on && !d.settling }
 
 // follow takes the drag of the list's rows as of its last frame: one that
 // began, goes on, or was given up.
-func (a *app) followSongDrag(pl *netease.Playlist, lowest float32) {
+func (a *app) followSongDrag(pl *music.Playlist, tracks []music.Track, lowest float32) {
 	d := &a.songDrag
-	if d.on && (pl == nil || pl.ID != d.pid) {
+	if d.on && (pl == nil || a.route.ref != d.playlist) {
 		d.on = false
 	}
 	if pl == nil {
@@ -64,15 +64,15 @@ func (a *app) followSongDrag(pl *netease.Playlist, lowest float32) {
 	}
 	if !d.moving() {
 		i := rd.Row - 1
-		if i < 0 || i >= len(pl.Tracks) {
+		if i < 0 || i >= len(tracks) {
 			return
 		}
-		*d = songDrag{on: true, pid: pl.ID, id: pl.Tracks[i].ID, from: i, slot: i, n: d.n + 1, base: d.base, left: d.left, width: d.width}
-		d.ids = []int64{d.id}
-		if a.batchActive(pl.ID) && a.batch.selected[d.id] {
+		*d = songDrag{on: true, playlist: a.route.ref, id: tracks[i].Key(), from: i, slot: i, n: d.n + 1, base: d.base, left: d.left, width: d.width}
+		d.ids = []music.TrackKey{d.id}
+		if a.batchActive(a.route.ref) && a.batch.selected[d.id] {
 			d.ids = nil
-			for _, tr := range a.chosenOf(pl.Tracks) {
-				d.ids = append(d.ids, tr.ID)
+			for _, tr := range a.chosenOf(tracks) {
+				d.ids = append(d.ids, tr.Key())
 			}
 		}
 	}
@@ -82,16 +82,16 @@ func (a *app) followSongDrag(pl *netease.Playlist, lowest float32) {
 		d.y = min(d.y, lowest-songRowH)
 	}
 	d.slot = int(math.Round(float64((d.y - d.base) / songRowH)))
-	d.slot = min(max(d.slot, 0), len(pl.Tracks)-1)
+	d.slot = min(max(d.slot, 0), len(tracks)-1)
 }
 
 // settle lets the song go where it is.
 func (d *songDrag) settle() { d.settling, d.settleAt, d.jumped = true, time.Now(), false }
 
 // dropSongs moves the songs dragged to where the one grabbed would be.
-func (a *app) dropSongs(pl *netease.Playlist) {
+func (a *app) dropSongs(pl *music.Playlist, tracks []music.Track) {
 	d := &a.songDrag
-	if !d.moving() || d.pid != pl.ID {
+	if !d.moving() || d.playlist != a.route.ref || a.playlists[d.playlist] != pl {
 		return
 	}
 	d.settle()
@@ -99,18 +99,22 @@ func (a *app) dropSongs(pl *netease.Playlist) {
 		return
 	}
 	// Before the first song from there on that stays.
-	before, at := netease.AtEnd, 0
-	for _, tr := range pl.Tracks {
-		if tr.ID == d.id {
+	before, at := "", 0
+	for _, tr := range tracks {
+		if tr.Key() == d.id {
 			continue
 		}
-		if at >= d.slot && !slices.Contains(d.ids, tr.ID) {
+		if at >= d.slot && !slices.Contains(d.ids, tr.Key()) {
 			before = tr.ID
 			break
 		}
 		at++
 	}
-	a.moveSongs(pl.ID, d.ids, before)
+	ids := make([]string, len(d.ids))
+	for i, k := range d.ids {
+		ids[i] = k.Ref.ID
+	}
+	a.moveSongs(d.playlist, ids, before)
 }
 
 // part is how many rows up or down the song listed at i moves to make room
@@ -127,7 +131,7 @@ func (d *songDrag) part(i int) int {
 }
 
 // goesAlong reports whether the song id moves with the one grabbed.
-func (d *songDrag) goesAlong(id int64) bool {
+func (d *songDrag) goesAlong(id music.TrackKey) bool {
 	return d.moving() && id != d.id && slices.Contains(d.ids, id)
 }
 
@@ -145,19 +149,19 @@ func (d *songDrag) noteRow(row ui.Element, i int) {
 // songCard shows the song dragged over the list, with cells, the columns of
 // its row, the place in the list it is at, and how far it is lifted. The room
 // between top and bottom is where the list shows.
-func (a *app) songCard(c *ui.Context, pl *netease.Playlist, top, bottom float32, cells func(c *ui.Context, card ui.Element, tr *netease.Track, at int, lift float32)) {
+func (a *app) songCard(c *ui.Context, pl *music.Playlist, tracks []music.Track, top, bottom float32, cells func(c *ui.Context, card ui.Element, tr *music.Track, at int, lift float32)) {
 	d := &a.songDrag
 	if !d.on || pl == nil {
 		return
 	}
-	at := slices.IndexFunc(pl.Tracks, func(tr netease.Track) bool { return tr.ID == d.id })
+	at := slices.IndexFunc(tracks, func(tr music.Track) bool { return tr.Key() == d.id })
 	if at < 0 || d.settling && a.motion != motionFull {
 		d.on = false
 		a.redraw()
 		return
 	}
 	p := a.pal
-	tr := &pl.Tracks[at]
+	tr := &tracks[at]
 	over := ui.Box(c.Key("song-drag")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Inert()
 	o := over.LayoutBounds()
 	if o.H <= 0 {
@@ -212,7 +216,7 @@ func (a *app) songCard(c *ui.Context, pl *netease.Playlist, top, bottom float32,
 			pane.Children(func() {
 				// Its words are read over the rows it passes.
 				wash := p.bg.Alpha(0.55)
-				if tint, ok := a.rowTint(tr.Album.PicURL); ok {
+				if tint, ok := a.rowTint(tr.Album.ImageURL); ok {
 					wash = tint.Alpha(0.16).Over(p.bg).Alpha(0.62)
 				}
 				ui.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Radius(14).Background(wash)

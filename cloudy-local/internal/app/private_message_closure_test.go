@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Waiting areas stay empty rather than drawing the former skeleton, regardless of cached or slow data.
@@ -15,9 +16,9 @@ func TestPrivateClosureWaiting(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			a, _ := privateTestApp(t)
 			a.settings.GlassPanels, a.settings.GlobalGlass = false, false
-			chat := a.dm.chats[90002]
+			chat := a.dm.chats["90002"]
 			if kind == "cached" {
-				chat.messages = []netease.PrivateMessage{{ID: 1, Raw: `{"msg":"已有真实消息"}`, From: chat.user}}
+				chat.messages = []music.PrivateMessage{{ID: "1", To: music.User{System: true}, Key: "1", Text: "已有真实消息", EchoText: "已有真实消息", From: chat.user}}
 			}
 			if kind == "slow" {
 				a.dm.contacts = nil
@@ -25,7 +26,7 @@ func TestPrivateClosureWaiting(t *testing.T) {
 			}
 			tt := ui.NewTester(a.view, 1180, 780)
 			tt.SetDark(true)
-			var user *netease.MessageUser
+			var user *music.User
 			if kind != "no-selection" {
 				user = &chat.user
 			}
@@ -59,7 +60,7 @@ func TestPrivateClosureWaiting(t *testing.T) {
 				if !chat.history.AtEnd() || !a.dm.messagesIn.pending {
 					t.Fatal("waiting changed history or consumed its entrance")
 				}
-				a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{{ID: 1, From: chat.user, Raw: `{"msg":"刚到达的真实消息"}`}}}, nil)
+				a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, 0, music.HistoryPage{Items: []music.PrivateMessage{{ID: "1", To: music.User{System: true}, Key: "1", From: chat.user, Text: "刚到达的真实消息", EchoText: "刚到达的真实消息"}}}, nil)
 				tt.Frame()
 				tt.Advance(35 * time.Millisecond)
 				if a.dm.messagesIn.pending || len(chat.messages) != 1 {
@@ -98,11 +99,11 @@ func checkPrivateContactEntrance(t *testing.T, tt *ui.Tester, a *app, viewport *
 	tt.Advance(time.Second) // Match the batch against untransformed on-screen bounds.
 	count := 0
 	for _, contact := range a.dm.contacts {
-		bounds, found := tt.Find("会话：" + contact.User.Nickname)
+		bounds, found := tt.Find("会话：" + contact.User.Name)
 		visible := found && bounds.H > 0 && bounds.Y < viewport.Y+viewport.H && bounds.Y+bounds.H > viewport.Y
-		order, included := batch[privateMessageIdentity{id: contact.User.UserID}]
+		order, included := batch[privateMessageIdentity{id: contact.User.ID}]
 		if included != visible || included && order != count {
-			t.Fatalf("contact %s: visible %t, in entrance %t at %d, next visible index %d", contact.User.Nickname, visible, included, order, count)
+			t.Fatalf("contact %s: visible %t, in entrance %t at %d, next visible index %d", contact.User.Name, visible, included, order, count)
 		}
 		if visible {
 			count++
@@ -121,7 +122,7 @@ func TestPrivateContactEntranceFirstScreen(t *testing.T) {
 			a, _ := privateTestApp(t)
 			a.dm.contacts = nil
 			for i := range 40 {
-				a.dm.contacts = append(a.dm.contacts, netease.PrivateConversation{User: netease.MessageUser{UserID: int64(90002 + i), Nickname: fmt.Sprintf("首屏联系人%02d", i+1)}, Summary: "合成会话"})
+				a.dm.contacts = append(a.dm.contacts, music.Conversation{User: music.User{ID: sid(int64(90002 + i)), Name: fmt.Sprintf("首屏联系人%02d", i+1)}, Summary: "合成会话"})
 			}
 			var viewport ui.Rect
 			tt := ui.NewTester(func(c *ui.Context) { a.view(c); viewport = a.dm.listScroll.Bounds(c) }, 1180, height)

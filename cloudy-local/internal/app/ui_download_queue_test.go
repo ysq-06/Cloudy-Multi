@@ -9,17 +9,17 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func queueTestApp() *app {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.dl.queue.running = &netease.Track{ID: 1, Name: "正在下载", Artists: []netease.Artist{{Name: "歌手甲"}}, Duration: 200000}
+	a.dl.queue.running = new(fixtureTrack(1, music.Track{Name: "正在下载", Artists: []music.Artist{{Name: "歌手甲"}}, Duration: 200000}))
 	a.dl.queue.done, a.dl.queue.size = 50, 100
-	a.dl.queue.waiting = []netease.Track{
-		{ID: 2, Name: "等待一", Artists: []netease.Artist{{Name: "歌手乙"}}, Duration: 210000},
-		{ID: 3, Name: "等待二", Artists: []netease.Artist{{Name: "歌手丙"}}, Duration: 220000},
+	a.dl.queue.waiting = []music.Track{
+		fixtureTrack(2, music.Track{Name: "等待一", Artists: []music.Artist{{Name: "歌手乙"}}, Duration: 210000}),
+		fixtureTrack(3, music.Track{Name: "等待二", Artists: []music.Artist{{Name: "歌手丙"}}, Duration: 220000}),
 	}
 	a.openDownloadQueue()
 	return a

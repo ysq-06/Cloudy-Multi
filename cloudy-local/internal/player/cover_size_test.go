@@ -3,14 +3,14 @@ package player
 import (
 	"testing"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The system's media controls get the cover at the size chosen in 系统媒体
 // 封面清晰度: 600 standard, 1080, or as NetEase keeps it (no param).
 func TestCoverURLFollowsCoverSize(t *testing.T) {
 	defer CoverSize.Store(CoverSize.Load())
-	tr := netease.Track{Album: netease.Album{PicURL: "http://p1.music.126.net/x/1.jpg"}}
+	tr := music.Track{Album: music.Album{ImageURL: "http://p1.music.126.net/x/1.jpg"}}
 	for _, c := range []struct {
 		n    int32
 		want string

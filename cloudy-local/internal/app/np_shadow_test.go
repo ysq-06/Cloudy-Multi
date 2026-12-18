@@ -13,7 +13,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // shadowCover runs the real cover and flight on a plain backdrop, so the
@@ -25,10 +26,10 @@ func shadowCover(playing bool) (*app, *ui.Tester, *float32) {
 	a.motion = motionFull
 	url := "https://fixture.invalid/shadow-cover"
 	markArt(a, url, 120)
-	art := a.art.peek(netease.Sized(url, 120))
-	a.art.add(netease.Sized(url, 600)+"#backdrop", art)
-	tr := netease.Track{ID: 1, Name: "Shadow", Duration: 180000, Album: netease.Album{PicURL: url}}
-	a.pl.Cue([]netease.Track{tr})
+	art := a.art.peek(picture.Sized(url, 120))
+	a.art.add(picture.Sized(url, 600)+"#backdrop", art)
+	tr := fixtureTrack(1, music.Track{Name: "Shadow", Duration: 180000, Album: music.Album{ImageURL: url}})
+	a.pl.Cue([]music.Track{tr})
 	if playing {
 		a.pl.Hold(30 * time.Second)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -132,7 +133,7 @@ func (a *app) presetDesc() string {
 		if a.auto.note != "" {
 			return a.auto.note + " · 每首歌自动挑选，切歌时平滑过渡"
 		}
-		return "按网易云的曲风，每首歌自动挑选最合适的预设"
+		return "按音源的曲风，每首歌自动挑选最合适的预设"
 	case moodPreset:
 		if a.auto.note != "" {
 			return a.auto.note
@@ -600,7 +601,7 @@ func (a *app) effectsSpace(c *ui.Context, ink paneInk) {
 func (a *app) useAuto(id string) {
 	a.settings.Effects.On = true
 	a.settings.EffectsPreset = id
-	a.auto.song, a.auto.fx, a.auto.note = 0, nil, ""
+	a.auto.song, a.auto.fx, a.auto.note = music.TrackKey{}, nil, ""
 	a.autoFollow()
 	a.effectsChanged()
 }

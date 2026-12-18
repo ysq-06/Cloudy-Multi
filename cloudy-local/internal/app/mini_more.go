@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The mini window's panel: a window of its own beside it, as the desktop
@@ -252,7 +252,7 @@ func (a *app) miniQueue(c *ui.Context, lamp ui.Color) {
 				}
 				m.at = cur
 			}
-			m.list.Key = func(row int) any { return queue[order[row]].ID }
+			m.list.Key = func(row int) any { return queue[order[row]].Key() }
 			ui.List(c.Key("list"), &m.list, len(order), func(r int) {
 				i := order[r]
 				a.miniQueueRow(c, &queue[i], i, r == cur, lamp)
@@ -262,8 +262,8 @@ func (a *app) miniQueue(c *ui.Context, lamp ui.Color) {
 }
 
 // miniQueueRow is a song of the panel's queue, the i-th of the queue.
-func (a *app) miniQueueRow(c *ui.Context, tr *netease.Track, i int, playing bool, lamp ui.Color) {
-	row := ui.ButtonBase(c.Key(tr.ID)).Height(miniMoreRowH).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+func (a *app) miniQueueRow(c *ui.Context, tr *music.Track, i int, playing bool, lamp ui.Color) {
+	row := ui.ButtonBase(c.Key(tr.Key())).Height(miniMoreRowH).PaddingX(8).Gap(10).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 	bg := white.Alpha(0)
 	switch {
 	case playing:
@@ -273,11 +273,11 @@ func (a *app) miniQueueRow(c *ui.Context, tr *netease.Track, i int, playing bool
 	}
 	row.Background(row.AnimateColor("bg", bg, motionHover))
 	a.pressPose(row, 0.99)
-	if !tr.Playable() && a.dimUnplayable() {
+	if tr.Unavailable {
 		row.Opacity(0.4)
 	}
 	row.Children(func() {
-		a.cover(c, tr.Album.PicURL, 96, 32, 8).Shrink(0)
+		a.cover(c, tr.Album.ImageURL, 96, 32, 8).Shrink(0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).PassThrough().Children(func() {
 			name := white.Alpha(0.86)
 			if playing {
@@ -291,10 +291,10 @@ func (a *app) miniQueueRow(c *ui.Context, tr *netease.Track, i int, playing bool
 		}
 	})
 	if row.Clicked() && !playing {
-		if tr.Playable() {
+		if !tr.Unavailable {
 			a.pl.Jump(i)
 		} else {
-			a.playGrey([]netease.Track{*tr}, 0, func() { a.pl.Jump(i) })
+			a.playGrey([]music.Track{*tr}, 0, func(music.Track) { a.pl.Jump(i) })
 		}
 	}
 }

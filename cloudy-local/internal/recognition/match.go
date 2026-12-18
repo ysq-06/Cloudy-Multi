@@ -2,19 +2,15 @@ package recognition
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"math"
 	"time"
 
-	ncm "github.com/XiaoMengXinX/NeteaseCloudMusic-Audio-Recognize-Reverse"
-
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Result is a catalog track and where the captured clip starts in it, if known.
 type Result struct {
-	Track   netease.Track
+	Track   music.Track
 	Start   *time.Duration
 	HeardAt time.Time // when the clip began to sound, if it was heard just now
 }
@@ -34,67 +30,36 @@ func (r Result) Position(now time.Time) (time.Duration, bool) {
 	return at, true
 }
 
-// Match computes the fingerprint locally and sends it to NetEase.
-func Match(ctx context.Context, pcm []float32, rate int) ([]Result, error) {
-	client := ncm.Client{} // all of it, at most 16 s
-	response, err := client.RecognizePCM(ctx, pcm, rate, 0)
-	if err != nil {
-		return nil, err
-	}
-	return matches(response)
-}
+// Matcher names what a clip may be of: the source's Recognize.
+type Matcher func(ctx context.Context, pcm []float32, rate int) ([]music.Recognized, error)
 
-func matches(response *ncm.Response) ([]Result, error) {
-	if response.Code != 200 {
-		return nil, fmt.Errorf("NetEase audio match: code %d", response.Code)
-	}
-	var data struct {
-		Result []struct {
-			StartTime *int64 `json:"startTime"`
-			Song      struct {
-				ID        int64              `json:"id"`
-				Name      string             `json:"name"`
-				Artists   []netease.Artist   `json:"artists"`
-				Album     netease.Album      `json:"album"`
-				Duration  int64              `json:"duration"`
-				Fee       int                `json:"fee"`
-				Privilege *netease.Privilege `json:"privilege"`
-			} `json:"song"`
-		} `json:"result"`
-	}
-	if len(response.Data) == 0 {
-		return nil, nil
-	}
-	if err := json.Unmarshal(response.Data, &data); err != nil {
-		return nil, err
-	}
-	var results []Result
-	seen := make(map[int64]bool)
-	for _, result := range data.Result {
-		song := result.Song
-		if song.ID <= 0 || song.Name == "" || seen[song.ID] {
+// results are what a source answered, at most three songs, each once, each
+// with where it was heard if that lies in it, and none of those if the
+// candidates disagree.
+func results(found []music.Recognized) []Result {
+	var out []Result
+	seen := make(map[music.Ref]bool)
+	for _, f := range found {
+		t := f.Track
+		if t.ID == "" || t.Name == "" || seen[t.Ref()] {
 			continue
 		}
-		seen[song.ID] = true
-		track := netease.Track{
-			ID: song.ID, Name: song.Name, Artists: song.Artists, Album: song.Album,
-			Duration: song.Duration, Fee: song.Fee, Privilege: song.Privilege,
-		}
-		match := Result{Track: track}
-		if result.StartTime != nil {
-			ms := max(0, *result.StartTime)
-			if (track.Duration <= 0 || ms < track.Duration) && ms <= int64(math.MaxInt64/time.Millisecond) {
+		seen[t.Ref()] = true
+		r := Result{Track: t}
+		if f.Start != nil {
+			ms := max(0, *f.Start)
+			if (t.Duration <= 0 || ms < t.Duration) && ms <= int64(math.MaxInt64/time.Millisecond) {
 				start := time.Duration(ms) * time.Millisecond
-				match.Start = &start
+				r.Start = &start
 			}
 		}
-		results = append(results, match)
-		if len(results) == 3 {
+		out = append(out, r)
+		if len(out) == 3 {
 			break
 		}
 	}
-	settleStarts(results)
-	return results, nil
+	settleStarts(out)
+	return out
 }
 
 // startsApart is how far the candidates' positions may lie apart and still
@@ -102,7 +67,7 @@ func matches(response *ncm.Response) ([]Result, error) {
 const startsApart = 2 * time.Second
 
 // settleStarts forgets the positions of candidates that disagree: NetEase
-// now and then gives one candidate's to another (measured 2026-11-28), and
+// now and then gave one candidate's to another (measured 2026-11-28), and
 // a wrong one is worse than playing from the start.
 func settleStarts(results []Result) {
 	var lo, hi time.Duration

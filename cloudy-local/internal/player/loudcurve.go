@@ -7,6 +7,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"netease-music-mygo/internal/store"
 )
 
 // Curves keeps the short-term loudness measured along tracks.
@@ -28,7 +30,7 @@ func OpenCurves(path string) *Curves {
 	if path == "" {
 		return c
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(store.Path(path))
 	if err != nil {
 		return c
 	}
@@ -37,6 +39,7 @@ func OpenCurves(path string) *Curves {
 		return c
 	}
 	for key, v := range kept {
+		key = memoryLoudKey(key)
 		if key != "" && len(v) > 0 {
 			c.known[key] = v
 			if len(c.known) == curveLimit {
@@ -96,8 +99,5 @@ func (c *Curves) save() {
 	kept := maps.Clone(c.known)
 	c.due = false
 	c.mu.Unlock()
-	b, err := json.Marshal(kept)
-	if err == nil {
-		writeLoudnessFile(c.path, b)
-	}
+	saveMeasurements(c.path, kept)
 }

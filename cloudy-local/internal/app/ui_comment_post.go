@@ -1,24 +1,36 @@
 package app
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The listener comments on the song playing from Now Playing, or on an
 // album, a playlist or a podcast from its page, as on
 // NetEase's own apps, where the comment shows too; and deletes their own.
 
-// These post a comment and delete one with NetEase; tests replace them.
+// These post a comment and delete one with the Threads of the thread's
+// source; tests replace them.
 var (
-	addComment    = netease.AddComment
-	deleteComment = netease.DeleteComment
+	addComment = func(source, thread, text string) (cm *music.Comment, err error) {
+		err = sourceThreads(source, func(ctx context.Context, th music.Threads) (err error) {
+			cm, err = th.Post(ctx, thread, text)
+			if err == nil && cm == nil {
+				cm = &music.Comment{}
+			}
+			return err
+		})
+		return cm, err
+	}
+	deleteComment = func(source, thread, id string) error {
+		return sourceThreads(source, func(ctx context.Context, th music.Threads) error { return th.Delete(ctx, thread, id) })
+	}
 )
 
 // commentLimit is how long a comment NetEase takes, in characters.
@@ -31,19 +43,21 @@ type commentDraft struct {
 	sending bool
 	// armed is the comment of the listener's a first click on 删除 asked
 	// about, until when a second deletes it.
-	armed     int64
+	armed     string
 	armedTill time.Time
 }
 
-// commentable reports whether tr can open a comments drawer. A QQ song
-// opens it to the explicit unavailable state, not a NetEase thread.
-func commentable(tr *netease.Track) bool {
-	return tr.ID > 0 || multiBridge.IsQQTrack(tr.ID)
+// Keep a missing song's drawer reachable so it can explain how to add its source.
+func commentable(tr *music.Track) bool {
+	return tr.Thread != "" && tr.Source != "" && (!installedSource(tr.Source) || sourceExtensions(tr.Ref()).Threads != nil)
 }
 
 // commentComposer is the field to write a comment in, over the comments,
 // with its button to send it. Signed out, it asks the listener to sign in.
 func (a *app) commentComposer(c *ui.Context, cs *commentState) {
+	if cs.source != accountSource {
+		return
+	}
 	ink := a.cmInk()
 	d := &cs.draft
 	n := utf8.RuneCountInString(d.text)
@@ -53,7 +67,7 @@ func (a *app) commentComposer(c *ui.Context, cs *commentState) {
 		if a.profile == nil {
 			b := ui.ButtonBase(c.Key("compose-login")).Grow(1).Height(32).AlignItems(ui.Center).FocusRing(false).Label("登录后发表评论")
 			b.Children(func() {
-				ui.Text(c, "登录后发表评论，评论会同步到网易云音乐").FontSize(13).TextColor(ink.Alpha(0.5))
+				ui.Text(c, "登录后发表评论，评论会同步到"+sourceName(cs.source)).FontSize(13).TextColor(ink.Alpha(0.5))
 			})
 			if b.Clicked() {
 				a.openLogin()
@@ -61,7 +75,7 @@ func (a *app) commentComposer(c *ui.Context, cs *commentState) {
 			return
 		}
 		in := ui.TextInputBase(c.Key("compose-input"), &d.text).Bind(&d.box).Grow(1).MinWidth(0).
-			Placeholder("说点什么，评论会同步到网易云音乐").FontSize(13.5).TextColor(ink).Label("发表评论")
+			Placeholder("说点什么，评论会同步到" + sourceName(cs.source)).FontSize(13.5).TextColor(ink).Label("发表评论")
 		if n > 0 {
 			fg := ink.Alpha(0.4)
 			if over {
@@ -96,14 +110,11 @@ func (a *app) commentComposer(c *ui.Context, cs *commentState) {
 // sendComment posts the draft, and puts it first among the latest once
 // NetEase took it.
 func (a *app) sendComment(cs *commentState) {
-	if cs.qq {
-		return
-	}
 	d := &cs.draft
-	thread, text := cs.thread, d.text
+	source, thread, text := cs.source, cs.thread, d.text
 	d.sending = true
 	go func() {
-		cm, err := addComment(thread, text)
+		cm, err := addComment(source, thread, text)
 		a.post(func() {
 			if cs.thread == thread {
 				d.sending = false
@@ -115,23 +126,23 @@ func (a *app) sendComment(cs *commentState) {
 			if cs.thread == thread {
 				d.text = ""
 			}
-			a.say("comment", "评论已发送，已同步到网易云音乐")
+			a.say("comment", "评论已发送，已同步到"+sourceName(cs.source))
 			if cs.thread != thread {
 				return
 			}
-			if cm.ID == 0 || cm.Content == "" {
-				// NetEase took it but said nothing of it: load them again.
-				*cs = commentState{track: cs.track, thread: thread}
+			if cm.ID == "" || cm.Text == "" {
+				// The source took it but said nothing of it: load them again.
+				*cs = commentState{track: cs.track, source: source, thread: thread}
 				a.loadComments(cs)
 				return
 			}
-			if cm.User.ID == 0 && a.profile != nil {
-				cm.User.ID, cm.User.Nickname, cm.User.AvatarURL = a.profile.UserID, a.profile.Nickname, a.profile.AvatarURL
+			if cm.AuthorID == "" && a.profile != nil {
+				cm.AuthorID, cm.Author, cm.AvatarURL = a.profile.ID, a.profile.Name, a.profile.ImageURL
 			}
 			if cm.Time == 0 {
 				cm.Time = time.Now().UnixMilli()
 			}
-			cs.latest = append([]netease.Comment{*cm}, cs.latest...)
+			cs.latest = append([]music.Comment{*cm}, cs.latest...)
 			cs.total++
 			// It shows first of the latest, which come to it.
 			cs.showNewest(true)
@@ -140,20 +151,19 @@ func (a *app) sendComment(cs *commentState) {
 	}()
 }
 
-// commentFailure says why a comment did not go, as far as NetEase said.
+// commentFailure says why a comment did not go, as far as its source said.
 func commentFailure(err error) string {
-	var ce *netease.CommentError
-	if errors.As(err, &ce) && ce.Message != "" {
-		return "评论未发送：" + ce.Message
+	if r := refusal(err); r != "" {
+		return "评论未发送：" + r
 	}
 	return "评论发送失败，请稍后再试"
 }
 
 // commentDelete is the button on a comment of the listener's own that
 // deletes it: a first click asks, a second within a few seconds deletes.
-func (a *app) commentDelete(c *ui.Context, cs *commentState, cm *netease.Comment) {
+func (a *app) commentDelete(c *ui.Context, cs *commentState, cm *music.Comment) {
 	ink := a.cmInk()
-	if a.profile == nil || cm.User.ID != a.profile.UserID || cm.ID == 0 {
+	if a.profile == nil || cs.source != accountSource || cm.AuthorID != a.profile.ID || cm.ID == "" {
 		return
 	}
 	d := &cs.draft
@@ -173,7 +183,7 @@ func (a *app) commentDelete(c *ui.Context, cs *commentState, cm *netease.Comment
 	b.Children(func() { ui.Text(c, label).FontSize(12).TextColor(fg) })
 	if b.Clicked() {
 		if armed {
-			d.armed = 0
+			d.armed = ""
 			a.removeComment(cs, cm.ID)
 		} else {
 			d.armed, d.armedTill = cm.ID, now.Add(4*time.Second)
@@ -182,13 +192,10 @@ func (a *app) commentDelete(c *ui.Context, cs *commentState, cm *netease.Comment
 }
 
 // removeComment deletes the listener's comment id, from the list at once,
-// back if NetEase refuses.
-func (a *app) removeComment(cs *commentState, id int64) {
-	if cs.qq {
-		return
-	}
-	thread := cs.thread
-	var kept *netease.Comment
+// back if its source refuses.
+func (a *app) removeComment(cs *commentState, id string) {
+	source, thread := cs.source, cs.thread
+	var kept *music.Comment
 	for i := range cs.latest {
 		if cs.latest[i].ID == id {
 			cm := cs.latest[i]
@@ -207,7 +214,7 @@ func (a *app) removeComment(cs *commentState, id int64) {
 		}
 	}
 	go func() {
-		err := deleteComment(thread, id)
+		err := deleteComment(source, thread, id)
 		a.post(func() {
 			if err == nil {
 				a.say("comment", "评论已删除")
@@ -215,7 +222,7 @@ func (a *app) removeComment(cs *commentState, id int64) {
 			}
 			a.say("comment", "删除失败，请稍后再试")
 			if kept != nil && cs.thread == thread {
-				cs.latest = append([]netease.Comment{*kept}, cs.latest...)
+				cs.latest = append([]music.Comment{*kept}, cs.latest...)
 				cs.total++
 			}
 		})
@@ -225,12 +232,12 @@ func (a *app) removeComment(cs *commentState, id int64) {
 // commentCountButton is a speech bubble with how many comments the song
 // has, by its heart in Now Playing: a click brings the comments out in
 // their drawer, at the right, and another puts them away.
-func (a *app) commentCountButton(c *ui.Context, tr *netease.Track, size float32, color ui.Color) ui.Element {
+func (a *app) commentCountButton(c *ui.Context, tr *music.Track, size float32, color ui.Color) ui.Element {
 	if !commentable(tr) {
 		return ui.Box(c)
 	}
 	n := 0
-	if cs := a.commentsFor(tr); cs.loaded {
+	if cs := a.commentsFor(tr); cs.loaded && installedSource(tr.Source) {
 		n = cs.total
 	}
 	wrap := ui.Box(c).Width(countSlot(size, true)).Height(size + 16).AlignItems(ui.Start)
@@ -275,13 +282,14 @@ func commentBadge(n int) string {
 // button does, and again puts them away; on Now Playing, they come out in
 // its own drawer.
 // Without counted, the count is only in its tooltip.
-func (a *app) barCommentButton(c *ui.Context, tr *netease.Track, size float32, color ui.Color, counted bool) ui.Element {
+func (a *app) barCommentButton(c *ui.Context, tr *music.Track, size float32, color ui.Color, counted bool) ui.Element {
 	if !commentable(tr) {
 		return ui.Box(c)
 	}
 	cs := a.commentsFor(tr)
+	loaded := cs.loaded && installedSource(tr.Source)
 	n := 0
-	if cs.loaded {
+	if loaded {
 		n = cs.total
 	}
 	shown := n
@@ -290,13 +298,11 @@ func (a *app) barCommentButton(c *ui.Context, tr *netease.Track, size float32, c
 	}
 	wrap := ui.Box(c).Width(countSlot(size, counted)).Height(size + 16).AlignItems(ui.Start).Label("播放栏评论")
 	wrap.Children(func() {
-		if !a.nowPlaying && a.songCommentsOut(tr.ID) {
+		if !a.nowPlaying && a.songCommentsOut(tr.Key()) {
 			color = a.pal.text
 		}
 		button := commentIcon(c, size, color, shown > 0)
-		if cs.qq && !qqCommentsEnabled() {
-			button.Tooltip(qqCommentsUnavailable)
-		} else if cs.loaded && n >= 0 {
+		if loaded {
 			button.Tooltip(fmt.Sprintf("%d 条评论", n))
 		}
 		if button.Clicked() {

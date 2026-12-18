@@ -4,13 +4,18 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 // recentState is the songs played in Cloudy on this computer, as the
 // 最近播放 page lists them: kept in history.json, as history.go does.
 type recentState struct {
-	played []playedSong
-	loaded bool // whether history.json was read
+	played   []playedSong
+	loaded   bool // whether history.json was read
+	shown    []music.Track
+	shownCur music.TrackKey
+	tracks   []music.Track
 	// sure is the 清空 button asked again, its next click clearing.
 	sure bool
 }

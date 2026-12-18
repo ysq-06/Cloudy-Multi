@@ -7,7 +7,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -133,21 +132,4 @@ func Density(lines []lyrics.Line) float64 {
 		units += float64(len(lyricCJK.FindAllStringIndex(line.Text, -1))) + 1.4*float64(len(lyricWords.FindAllStringIndex(line.Text, -1)))
 	}
 	return clamp(units/span/4.5, 0, 1)
-}
-
-// Wiki reads the style, mood and tempo facts, with zero for an unknown BPM.
-func Wiki(facts map[string][]string) (styles, moods []string, bpm float64) {
-	styles, moods = facts["曲风"], facts["推荐标签"]
-	if values := facts["BPM"]; len(values) > 0 {
-		if v, err := strconv.ParseFloat(strings.TrimSpace(values[0]), 64); err == nil && v >= 40 && v <= 240 {
-			bpm = v
-		}
-	}
-	return styles, moods, bpm
-}
-
-// Instrumental reports whether the wiki lists the song as 纯音乐.
-func Instrumental(facts map[string][]string) bool {
-	languages := facts["语种"]
-	return len(languages) > 0 && languages[0] == "纯音乐"
 }

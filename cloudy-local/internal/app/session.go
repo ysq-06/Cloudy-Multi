@@ -8,8 +8,10 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"netease-music-mygo/internal/legacymusic"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/store"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // Where playback was left is kept in session.json in the user data
@@ -25,14 +27,15 @@ var sessionPath = func() (string, error) {
 }
 
 // playbackSession keeps the queue and its playlist source in the same file.
+// This is the rollback copy.
 type playbackSession struct {
 	player.Session
-	Playlist    *resumeSource         `json:"playlist,omitempty"`
-	MultiTracks map[int64]music.Track `json:"multiTracks,omitempty"`
+	Queue    []legacy.Saved `json:"queue"`
+	Playlist *resumeSource  `json:"playlist,omitempty"`
 }
 
 // saveSession keeps where playback is, if it moved on since last kept,
-// and drops the kept file once the queue is emptied.
+// and clears both copies once the queue is emptied.
 func (a *app) saveSession() {
 	a.followResume()
 	a.saveResume()
@@ -43,32 +46,71 @@ func (a *app) saveSession() {
 			if err != nil {
 				return
 			}
-			if err := os.Remove(path); err == nil || os.IsNotExist(err) {
+			if store.Path(path) != path {
+				if store.Save(path, store.Session{}, playbackSession{}) == nil {
+					a.savedSession = ""
+				}
+			} else if err := os.Remove(path); err == nil || os.IsNotExist(err) {
 				a.savedSession = ""
 			}
 		}
-		return
-	}
-	snapshot := playbackSession{Session: s}
-	if len(s.Queue) > 0 {
-		ids := make([]int64, 0, len(s.Queue))
-		for _, tr := range s.Queue {
-			ids = append(ids, tr.ID)
-		}
-		snapshot.MultiTracks = multiBridge.ExportTrackMeta(ids)
-	}
-	if r := &a.resume; s.Radio == "" && r.from > 0 && r.gen == a.pl.RadioGeneration() {
-		snapshot.Playlist = &resumeSource{ID: r.from, Songs: r.songs}
-	}
-	b, err := json.Marshal(snapshot)
-	if err != nil || string(b) == a.savedSession {
 		return
 	}
 	path, err := sessionPath()
 	if err != nil {
 		return
 	}
-	if writeFileAtomic(path, b, 0o600) == nil {
+	v2 := store.Path(path) != path
+	current := store.Session{Order: s.Order, At: s.At, Shuffle: s.Shuffle, Repeat: int(s.Repeat), Position: s.Position}
+	old := playbackSession{Session: s}
+	old.Order = nil
+	index := make([]int, len(s.Queue))
+	for i, t := range s.Queue {
+		current.Queue = append(current.Queue, store.StoredTrack{Track: t})
+		if !legacy.Storable(t) {
+			if !v2 {
+				return
+			}
+			index[i] = -1
+			continue
+		}
+		index[i] = len(old.Queue)
+		old.Queue = append(old.Queue, legacy.Saved{Track: t})
+	}
+	// Order indexes Queue, and At indexes Order. If the current song
+	// drops out, start the next one from the beginning.
+	old.At = 0
+	for at, i := range s.Order {
+		if index[i] >= 0 {
+			if at < s.At {
+				old.At++
+			}
+			old.Order = append(old.Order, index[i])
+		}
+	}
+	if index[s.Order[s.At]] < 0 {
+		old.Position = 0
+		if old.At == len(old.Order) {
+			old.At = 0
+		}
+	}
+	if s.Radio != "" {
+		current.Radio = &music.Ref{Source: music.NetEase, ID: s.Radio}
+	} else if r := &a.resume; !r.from.IsZero() && r.gen == a.pl.RadioGeneration() {
+		current.Playlist = &store.PlaylistSource{ID: r.from, Songs: r.songs}
+		if r.from.Source == music.NetEase {
+			old.Playlist = &resumeSource{ID: neteaseNum(r.from.ID), Songs: r.songs}
+		}
+	}
+	var data any = old
+	if v2 {
+		data = current
+	}
+	b, err := json.Marshal(data)
+	if err != nil || string(b) == a.savedSession {
+		return
+	}
+	if store.Save(path, json.RawMessage(b), old) == nil {
 		a.savedSession = string(b)
 	}
 }
@@ -114,25 +156,47 @@ func (a *app) restoreSession() {
 	if err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(store.Path(path))
 	if err != nil {
 		return
 	}
-	var s playbackSession
-	if json.Unmarshal(b, &s) != nil {
-		return
+	var s player.Session
+	var playlist *store.PlaylistSource
+	if store.Path(path) != path {
+		var v store.Session
+		if json.Unmarshal(b, &v) != nil {
+			return
+		}
+		s = player.Session{Order: v.Order, At: v.At, Shuffle: v.Shuffle, Repeat: player.RepeatMode(v.Repeat), Position: v.Position}
+		if v.Radio != nil {
+			s.Radio = v.Radio.ID
+		}
+		for _, t := range v.Queue {
+			s.Queue = append(s.Queue, t.Track)
+		}
+		playlist = v.Playlist
+	} else {
+		var old playbackSession
+		if json.Unmarshal(b, &old) != nil {
+			return
+		}
+		s = old.Session
+		for _, t := range old.Queue {
+			s.Queue = append(s.Queue, t.Track)
+		}
+		if p := old.Playlist; p != nil && p.ID > 0 {
+			playlist = &store.PlaylistSource{ID: neteaseRef(p.ID), Songs: p.Songs}
+		}
 	}
 	a.savedSession = string(b)
-	multiBridge.RestoreTrackMeta(s.MultiTracks)
-	multiBridge.RememberTracks(s.Queue...)
-	if !a.pl.Restore(s.Session) {
+	if !a.pl.Restore(s) {
 		return
 	}
 	a.loadResume()
 	r := &a.resume
-	r.from, r.songs, r.gen = 0, nil, a.pl.RadioGeneration()
-	if p := s.Playlist; s.Radio == "" && p != nil && p.ID > 0 && len(p.Songs) > 0 {
-		r.from, r.songs = p.ID, p.Songs
+	r.from, r.songs, r.gen = music.Ref{}, nil, a.pl.RadioGeneration()
+	if s.Radio == "" && playlist != nil && len(playlist.Songs) > 0 {
+		r.from, r.songs = playlist.ID, playlist.Songs
 	}
 	// Kept from the last run, the songs say what the listener could play
 	// then: a membership renewed since lets them play more.

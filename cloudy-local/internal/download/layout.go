@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Layout is how downloads are put in the download folder: Folder, the
@@ -42,7 +42,7 @@ const maxRel = 160
 // folders and file name, joined by the system's separator. A template that
 // says nothing of the song, or leaves a path too long, falls back to the
 // folder itself and DefaultName.
-func (l Layout) RelPath(tr netease.Track, ext string) string {
+func (l Layout) RelPath(tr music.Track, ext string) string {
 	ext = strings.TrimPrefix(strings.ToLower(ext), ".")
 	name := strings.TrimSpace(l.Name)
 	if name == "" {
@@ -71,7 +71,7 @@ func (l Layout) RelPath(tr netease.Track, ext string) string {
 
 // fill is a template filled with tr's details, made a name a file system
 // takes: "" if nothing of the song is in it.
-func fill(tmpl string, tr netease.Track, folder bool) string {
+func fill(tmpl string, tr music.Track, folder bool) string {
 	artist := strings.TrimSpace(tr.ArtistNames())
 	if folder && len(tr.Artists) > 0 {
 		artist = strings.TrimSpace(tr.Artists[0].Name)
@@ -87,15 +87,15 @@ func fill(tmpl string, tr netease.Track, folder bool) string {
 	if album == "" {
 		album = "未知专辑"
 	}
-	num := func(n netease.Num) string {
+	num := func(n int) string {
 		if n <= 0 {
 			return ""
 		}
-		return fmt.Sprintf("%02d", int(n))
+		return fmt.Sprintf("%02d", n)
 	}
 	r := strings.NewReplacer(
 		"{title}", clean(title), "{artist}", clean(artist), "{album}", clean(album),
-		"{track}", num(tr.No), "{disc}", num(tr.Cd),
+		"{track}", num(tr.No), "{disc}", num(tr.Disc),
 	)
 	out := r.Replace(tmpl)
 	if out == tmpl && !strings.Contains(tmpl, "{") {
@@ -126,6 +126,6 @@ func tidy(s string) string {
 }
 
 // FetchAs is Fetch, the song put in dir as l lays it out.
-func FetchAs(ctx context.Context, tr netease.Track, level, dir string, l Layout, progress Progress) (Item, error) {
-	return fetch(ctx, tr, level, dir, l, progress)
+func FetchAs(ctx context.Context, src music.Download, tr music.Track, level, dir string, l Layout, progress Progress) (File, error) {
+	return fetch(ctx, src, tr, level, dir, l, progress)
 }

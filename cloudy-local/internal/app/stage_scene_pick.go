@@ -1,10 +1,12 @@
 package app
 
 import (
+	"hash/fnv"
 	"math"
+	"strconv"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/scene"
 )
 
@@ -18,13 +20,13 @@ type scenePick struct {
 	sec    int // the section shown last
 	last   int // the group shown last, the listener's own if chosen
 	from   int // the group the section before was shown in
-	track  int64
-	asked  int64 // the song whose loudness curve was asked for
+	track  music.TrackKey
+	asked  music.TrackKey // the song whose loudness curve was asked for
 }
 
 // scenePickKey is what the choice was made of.
 type scenePickKey struct {
-	track       int64
+	track       music.TrackKey
 	wiki, curve bool
 	art         *artwork
 	head        *lyrics.Line
@@ -36,13 +38,13 @@ type scenePickKey struct {
 // else what its features suit. What the features suit can change as they
 // come in (its wiki, its loudness, its cover); the change shows at the
 // next section, not in the middle of one.
-func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, plan *scenePlan, t float64) (group, from int) {
+func (a *app) sceneGroup(tr *music.Track, lines []lyrics.Line, art *artwork, plan *scenePlan, t float64) (group, from int) {
 	if tr == nil {
 		return 0, 0
 	}
 	pk := &a.scene.pick
-	if pk.asked != tr.ID {
-		pk.asked = tr.ID
+	if pk.asked != tr.Key() {
+		pk.asked = tr.Key()
 		a.pl.EnsureCurve()
 	}
 	var ws *wikiState
@@ -53,19 +55,16 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 	if art != nil && (art.failed || art.bmp == nil) {
 		art = nil
 	}
-	key := scenePickKey{track: tr.ID, wiki: ws != nil && ws.wiki != nil, curve: measured, art: art, lines: len(lines)}
+	key := scenePickKey{track: tr.Key(), wiki: ws != nil && ws.wiki != nil, curve: measured, art: art, lines: len(lines)}
 	if len(lines) > 0 {
 		key.head = &lines[0]
 	}
 	if key != pk.key {
-		f := scene.Features{Energy: math.NaN(), Seed: tr.ID, Density: scene.Density(lines), Instrumental: len(lines) == 0}
+		f := scene.Features{Energy: math.NaN(), Seed: trackSeed(tr), Density: scene.Density(lines), Instrumental: len(lines) == 0}
 		if key.wiki {
-			facts := map[string][]string{}
-			for _, fact := range ws.wiki.Facts {
-				facts[fact.Label] = fact.Values
-			}
-			f.Styles, f.Moods, f.BPM = scene.Wiki(facts)
-			f.Instrumental = f.Instrumental || scene.Instrumental(facts)
+			w := ws.wiki.Features
+			f.Styles, f.Moods, f.BPM = w.Genres, w.Moods, w.BPM
+			f.Instrumental = f.Instrumental || w.Instrumental
 		}
 		if e, ok := scene.Energy(curve); measured && ok {
 			f.Energy = e
@@ -74,7 +73,7 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 			f.Cover, f.HasCover = art.scene, true
 		}
 		pk.chosen = sceneOffered(int(scene.Choose(f).Group))
-		if pk.key.track != tr.ID {
+		if pk.key.track != tr.Key() {
 			pk.shown, pk.last, pk.sec = pk.chosen, pk.chosen, -1
 		}
 		pk.key = key
@@ -101,12 +100,12 @@ func (a *app) sceneGroup(tr *netease.Track, lines []lyrics.Line, art *artwork, p
 
 // sceneOwnGroup is the group the listener chose for song tr, or for its
 // first artist.
-func (a *app) sceneOwnGroup(tr *netease.Track) (int, bool) {
-	if g, ok := a.settings.SceneSong[tr.ID]; ok && g >= 0 && g < len(sceneGroups) && sceneOpen[g] {
+func (a *app) sceneOwnGroup(tr *music.Track) (int, bool) {
+	if g, ok := a.settings.SceneSong[tr.Ref()]; ok && g >= 0 && g < len(sceneGroups) && sceneOpen[g] {
 		return g, true
 	}
 	if len(tr.Artists) > 0 {
-		if g, ok := a.settings.SceneArtist[tr.Artists[0].ID]; ok && g >= 0 && g < len(sceneGroups) && sceneOpen[g] {
+		if g, ok := a.settings.SceneArtist[artistRef(tr)]; ok && g >= 0 && g < len(sceneGroups) && sceneOpen[g] {
 			return g, true
 		}
 	}
@@ -123,39 +122,39 @@ func (a *app) sceneMenu() []menuAction {
 			open++
 		}
 	}
-	if tr == nil || open < 2 {
+	// The choices are kept by NetEase's numbers, and a file's.
+	if tr == nil || !a.settings.keeps(tr.Ref()) || open < 2 {
 		return nil
 	}
 	s := &a.settings
 	auto := sceneGroupNames[a.scene.pick.chosen]
-	set := func(m *map[int64]int, id int64, g int) func() {
+	set := func(m *savedMap[int], id music.Ref, g int) func() {
 		return func() {
 			if g < 0 {
 				delete(*m, id)
 			} else {
 				if *m == nil {
-					*m = map[int64]int{}
+					*m = savedMap[int]{}
 				}
 				(*m)[id] = g
 			}
 			s.save()
 		}
 	}
-	own, ok := s.SceneSong[tr.ID]
-	song := []menuAction{{label: "自动（" + auto + "）", checked: !ok, do: set(&s.SceneSong, tr.ID, -1)}}
+	own, ok := s.SceneSong[tr.Ref()]
+	song := []menuAction{{label: "自动（" + auto + "）", checked: !ok, do: set(&s.SceneSong, tr.Ref(), -1)}}
 	note := "自动"
 	for g, name := range sceneGroupNames {
 		if !sceneOpen[g] {
 			continue
 		}
-		song = append(song, menuAction{label: name, checked: ok && own == g, do: set(&s.SceneSong, tr.ID, g)})
+		song = append(song, menuAction{label: name, checked: ok && own == g, do: set(&s.SceneSong, tr.Ref(), g)})
 		if ok && own == g {
 			note = name
 		}
 	}
 	out := []menuAction{{label: "这首用", note: note, sub: [][]menuAction{song}}}
-	if len(tr.Artists) > 0 && tr.Artists[0].ID > 0 {
-		id := tr.Artists[0].ID
+	if id := artistRef(tr); a.settings.keeps(id) && id.Source != music.Local {
 		own, ok := s.SceneArtist[id]
 		artist := []menuAction{{label: "不指定", checked: !ok, do: set(&s.SceneArtist, id, -1)}}
 		note := "不指定"
@@ -171,4 +170,26 @@ func (a *app) sceneMenu() []menuAction {
 		out = append(out, menuAction{label: tr.Artists[0].Name + "的歌都用", note: note, sub: [][]menuAction{artist}})
 	}
 	return out
+}
+
+// artistRef is tr's first artist, in tr's source.
+func artistRef(tr *music.Track) music.Ref {
+	if len(tr.Artists) == 0 || tr.Artists[0].ID == "" {
+		return music.Ref{}
+	}
+	return music.Ref{Source: tr.Source, ID: tr.Artists[0].ID}
+}
+
+// trackSeed is a number of tr's own, for what is picked at random for it:
+// NetEase's ID, or a file's, as it was; for another source's, a hash of
+// its reference.
+func trackSeed(tr *music.Track) int64 {
+	if keepsSetting(tr.Ref()) {
+		if id, err := strconv.ParseInt(tr.ID, 10, 64); err == nil {
+			return id
+		}
+	}
+	h := fnv.New64a()
+	h.Write([]byte(tr.Key().Key()))
+	return int64(h.Sum64() >> 1)
 }

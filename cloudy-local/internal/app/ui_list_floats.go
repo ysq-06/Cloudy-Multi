@@ -46,7 +46,7 @@ func (a *app) listFloats(c *ui.Context, bottom float32, grid bool) {
 	locate := -1
 	if cur := a.pl.Current(); cur != nil && !grid {
 		for i, tr := range a.shownTracks {
-			if tr.ID == cur.ID && i < len(a.trackRow) {
+			if tr.Ref() == cur.Ref() && i < len(a.trackRow) {
 				if row := a.trackRow[i]; row < first || row > last {
 					locate = row
 				}

@@ -1,17 +1,16 @@
 package app
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // What the listener played in Cloudy on this computer is kept in
@@ -21,8 +20,8 @@ import (
 
 // playedSong is a song played, and when it was last.
 type playedSong struct {
-	Track netease.Track `json:"track"`
-	At    int64         `json:"at"` // Unix milliseconds
+	Track legacy.Saved `json:"track"`
+	At    int64        `json:"at"` // Unix milliseconds
 }
 
 // historyLimit is how many songs are kept, and historyAfter how long one
@@ -41,26 +40,18 @@ var historyPath = func() (string, error) {
 	return filepath.Join(dir, "history.json"), nil
 }
 
-// historyKey tells songs apart: by NetEase's id, an episode by its
-// program's, and a song only on this computer by its file.
-func historyKey(t *netease.Track) string {
-	if t.ID == 0 && t.ProgramID == 0 {
-		return "file:" + t.LocalPath
-	}
-	return strconv.FormatInt(t.ID, 10) + "/" + strconv.FormatInt(t.ProgramID, 10)
-}
-
 // addPlayed puts t at the head of played, taking it out from further down,
-// and keeps the list to historyLimit.
-func addPlayed(played []playedSong, t netease.Track, at time.Time) []playedSong {
-	key := historyKey(&t)
+// and keeps the list to historyLimit. Songs tell apart by their source and
+// ID, an episode by its own, and a file of the listener's by its path's.
+func addPlayed(played []playedSong, t music.Track, at time.Time) []playedSong {
+	key := t.Key()
 	out := make([]playedSong, 0, min(len(played)+1, historyLimit))
-	out = append(out, playedSong{Track: t, At: at.UnixMilli()})
+	out = append(out, playedSong{Track: legacy.Saved{Track: t}, At: at.UnixMilli()})
 	for _, p := range played {
 		if len(out) == historyLimit {
 			break
 		}
-		if historyKey(&p.Track) != key {
+		if p.Track.Key() != key {
 			out = append(out, p)
 		}
 	}
@@ -78,24 +69,18 @@ func (a *app) loadHistory() {
 	if err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var played []playedSong
-	if json.Unmarshal(b, &played) == nil {
-		r.played = played
-	}
+	r.played = readPlayed(path)
 }
 
 // remember adds a song the listener moved on from, or heard to its end, to
 // the songs played, if they heard enough of it.
-func (a *app) remember(t netease.Track, played time.Duration, ended bool) {
-	if !ended && played < historyAfter {
+func (a *app) remember(t music.Track, played time.Duration, ended bool) {
+	if !ended && played < historyAfter || !legacy.Storable(t) && !canSaveTrack(historyPath) {
 		return
 	}
 	a.loadHistory()
 	a.recent.played = addPlayed(a.recent.played, t, time.Now())
+	a.recent.invalidate()
 	a.saveHistory()
 	a.redraw()
 }
@@ -103,6 +88,7 @@ func (a *app) remember(t netease.Track, played time.Duration, ended bool) {
 // clearHistory forgets the songs played.
 func (a *app) clearHistory() {
 	a.recent.played, a.recent.loaded = nil, true
+	a.recent.invalidate()
 	a.saveHistory()
 }
 
@@ -111,50 +97,100 @@ func (a *app) clearHistory() {
 var (
 	historyWrites struct {
 		sync.Mutex
-		last int64
+		last    int64
+		pending sync.WaitGroup
 	}
 	historyGen atomic.Int64
 )
 
 // saveHistory writes the songs played, off the main thread.
 func (a *app) saveHistory() {
-	b, err := json.Marshal(a.recent.played)
-	if err != nil {
-		return
-	}
+	current, old := playedRecords(a.recent.played)
 	path, err := historyPath()
 	if err != nil {
 		return
 	}
 	gen := historyGen.Add(1)
-	go func() {
+	historyWrites.pending.Go(func() {
 		w := &historyWrites
 		w.Lock()
 		defer w.Unlock()
 		if gen <= w.last {
 			return
 		}
-		if writeFileAtomic(path, b, 0o600) == nil {
+		if store.Save(path, current, old) == nil {
 			w.last = gen
 		}
-	}()
+	})
+}
+
+func (r *recentState) invalidate() {
+	r.tracks, r.shown = nil, nil
 }
 
 // recentSongs are the songs the 最近播放 page lists: the one playing,
 // though it has not counted yet, then those played.
-func (a *app) recentSongs() []netease.Track {
+// They are made again only as the songs played or the one playing change.
+func (a *app) recentSongs() []music.Track {
 	a.loadHistory()
-	played := a.recent.played
-	out := make([]netease.Track, 0, len(played)+1)
-	cur := a.pl.Current()
-	if cur != nil {
-		out = append(out, *cur)
-	}
-	for i := range played {
-		if cur != nil && historyKey(&played[i].Track) == historyKey(cur) {
-			continue
+	r := &a.recent
+	if r.tracks == nil {
+		r.tracks = make([]music.Track, len(r.played))
+		for i, p := range r.played {
+			r.tracks[i] = p.Track.Track
 		}
-		out = append(out, played[i].Track)
+		r.tracks = withPrivileges(r.tracks, a.privKnown)
 	}
+	cur := a.pl.Current()
+	if cur == nil {
+		return r.tracks
+	}
+	key := cur.Key()
+	if r.shown != nil && r.shownCur == key {
+		r.shown[0] = *cur
+		return r.shown
+	}
+	out := make([]music.Track, 1, len(r.tracks)+1)
+	out[0] = *cur
+	for _, t := range r.tracks {
+		if t.Key() != key {
+			out = append(out, t)
+		}
+	}
+	r.shown, r.shownCur = out, key
 	return out
+}
+
+func canSaveTrack(path func() (string, error)) bool {
+	p, err := path()
+	return err == nil && store.Path(p) != p
+}
+
+func readPlayed(path string) []playedSong {
+	var songs []playedSong
+	if store.Path(path) == path {
+		if store.ReadJSON(path, &songs) != nil {
+			return nil
+		}
+		return songs
+	}
+	var records []store.HistoryEntry
+	if store.ReadJSON(store.Path(path), &records) == nil {
+		for _, e := range records {
+			songs = append(songs, playedSong{legacy.Saved(e.Track), e.At})
+		}
+	}
+	return songs
+}
+
+func playedRecords(songs []playedSong) ([]store.HistoryEntry, []playedSong) {
+	var current []store.HistoryEntry
+	var old []playedSong
+	for _, e := range songs {
+		current = append(current, store.HistoryEntry{Track: store.StoredTrack(e.Track), At: e.At})
+		if legacy.Storable(e.Track.Track) {
+			old = append(old, e)
+		}
+	}
+	return current, old
 }

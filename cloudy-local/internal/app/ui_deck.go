@@ -30,7 +30,6 @@ const (
 	deckFM
 	deckRadar
 	deckWeek
-	deckQQDaily
 )
 
 // deckState is which page of the calendar is in front, the page flipping
@@ -133,9 +132,7 @@ func (a *app) deckPages() []deckPage {
 		d.chosen = true
 		d.front = pages[0]
 		switch {
-		case slices.Contains(pages, deckQQDaily) && a.queueIs(a.qqDaily):
-			d.front = deckQQDaily
-		case slices.Contains(pages, deckStyle) && a.queueIs(a.style.songs.Songs):
+		case slices.Contains(pages, deckStyle) && a.queueIs(a.style.songs.Tracks):
 			d.front = deckStyle
 		case slices.Contains(pages, deckFM) && a.fmPlaying() != nil:
 			d.front = deckFM
@@ -289,8 +286,6 @@ func (a *app) homeDeck(c *ui.Context, now time.Time) {
 		switch pg {
 		case deckDaily:
 			a.dailyCard(c, now, back)
-		case deckQQDaily:
-			a.qqDailyCard(c, now, back)
 		case deckStyle:
 			a.styleCard(c, back)
 		case deckFM:

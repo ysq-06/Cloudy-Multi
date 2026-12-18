@@ -2,14 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // sidebarWidth is the sidebar's width until the listener drags its edge.
@@ -152,25 +152,21 @@ func (a *app) view(c *ui.Context) {
 	a.songRecognitionDialog(c)
 	a.loginDialog(c)
 	a.playlistNameDialog(c)
-	a.playlistLinkImportDialog(c)
 	a.stylePickerDialog(c)
 	a.deletePlaylistDialog(c)
 	a.downloadDeleteDialog(c)
 	a.downloadConfirmDialog(c)
 	a.cloudDeleteDialog(c)
 	a.settingsPanel(c)
-	a.qqQRDialog(c)
-	a.pluginQRDialog(c)
 	a.privateMessagesPanel(c)
 	a.globalGlassDialog(c)
+	a.pluginDialogs(c)
 	a.automixDownloadDialog(c)
 	a.signOutDialog(c)
 	a.introDialog(c)
 	a.accentDialog(c)
 	a.updateDialog(c)
-	a.channelDialog(c)
 	a.whatsNewDialog(c)
-	a.groupNoticeDialog(c)
 	a.supportCodeDialog(c)
 	a.supportWallDialog(c)
 	a.shortcutRecording(c)
@@ -221,7 +217,7 @@ func (a *app) glassPageBackdrop(page ui.Element) {
 	g := &a.pageGlass
 	url := ""
 	if tr := a.pl.Current(); tr != nil {
-		url = tr.Album.PicURL
+		url = tr.Album.ImageURL
 	}
 	// The cover of the next song shows once it is ready, faded over the
 	// one before, which stays till then: a cover on its way has neither
@@ -230,7 +226,7 @@ func (a *app) glassPageBackdrop(page ui.Element) {
 	case url == "":
 		g.to(nil)
 	default:
-		if cover := a.art.get(netease.Sized(url, 600), true); cover != nil && cover.failed {
+		if cover := a.art.get(sizedImage(url, 600), true); cover != nil && cover.failed {
 			g.to(nil)
 		} else if cover != nil && cover.backdrop != nil {
 			g.to(cover)
@@ -396,7 +392,7 @@ func (a *app) show(r route) {
 		case a.batch.downloads:
 			keep = r.page == pageDownloads
 		default:
-			keep = r.page == pagePlaylist && r.id == a.batch.playlist
+			keep = r.page == pagePlaylist && r.ref == a.batch.playlist
 		}
 		if !keep {
 			a.batch = batchSelection{}
@@ -424,26 +420,31 @@ func (a *app) show(r route) {
 
 // load loads what the page of r shows, unless it has.
 func (a *app) load(r route) {
+	// Ref-based pages accept opaque IDs from their source.
+	byRef := r.page == pageAlbum || r.page == pageArtist || r.page == pagePlaylist || r.page == pagePodcast || r.page == pageSearch
+	if !byRef && !r.ref.IsZero() && r.neteaseID() == 0 {
+		return
+	}
 	switch r.page {
 	case pageHome:
 		a.freshenHome()
 	case pagePlaylist:
 		a.refreshLibrary(time.Now())
-		a.loadPlaylist(r.id, false)
+		a.loadPlaylist(r.ref, false)
 	case pageSearch:
 		a.loadSearch(r, false)
 	case pageArtist:
-		a.loadArtist(r.id)
+		a.loadArtist(r.ref)
 	case pageAlbum:
-		a.loadAlbum(r.id)
-		a.loadAlbumCounts(r.id)
+		a.loadAlbum(r.ref)
+		a.loadAlbumCounts(r.ref)
 	case pageUser:
-		if a.profile != nil && r.id == a.profile.UserID {
+		if a.ownPage(r.ref) {
 			a.refreshLibrary(time.Now())
 		}
-		a.loadUser(r.id)
+		a.loadUser(r.ref)
 	case pagePodcast:
-		a.loadPodcast(r.id)
+		a.loadPodcast(r.ref)
 	case pagePodcasts:
 		a.loadPodcastTab()
 	case pageDownloads:
@@ -521,7 +522,7 @@ func (a *app) sidebar(c *ui.Context, foreground float32) {
 	// the title bar it reaches up into would.
 	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(4).DragWindow().Opacity(foreground).Children(func() {
 		if foreground == 0 {
-			a.mineSidebar.drag = 0
+			a.mineSidebar.drag = ""
 			// Keep the sidebar's box and window drag region, but not its
 			// fully transparent controls. Scroll and collapsed groups live
 			// in app state, as when Now Playing covers the entire page.
@@ -585,7 +586,7 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route) {
 	a.contextMenu(b, false, func() [][]menuAction { return a.sideMenu(label) }, nil)
 }
 
-func (a *app) sidebarNowPlaying(c *ui.Context, tr *netease.Track) {
+func (a *app) sidebarNowPlaying(c *ui.Context, tr *music.Track) {
 	p := a.pal
 	card := ui.ButtonBase(c.Key("np-card")).Gap(10).Padding(8).Radius(14).AlignItems(ui.Center).FocusRing(false).Label("正在播放")
 	bg := p.hover
@@ -594,7 +595,7 @@ func (a *app) sidebarNowPlaying(c *ui.Context, tr *netease.Track) {
 	}
 	card.Background(card.AnimateColor("bg", bg, motionHover))
 	card.Children(func() {
-		a.cover(c, tr.Album.PicURL, 96, 40, 8).Shadow(0, 2, 6, 0, p.cardShade)
+		a.cover(c, tr.Album.ImageURL, 96, 40, 8).Shadow(0, 2, 6, 0, p.cardShade)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, tr.Name).FontSize(12.5).FontWeight(600).SingleLine()
 			a.artistLinks(c, tr, p.muted, p.text).FontSize(11.5).SingleLine()
@@ -723,13 +724,6 @@ func (a *app) pageTop(c *ui.Context, foreground float32) {
 	// The settings, left of the window's own buttons, where apps keep them;
 	// the mini window beside them, at any width (PR #11, kept in 1.3.2).
 	ui.Row(c.Key("top-settings")).Absolute().Top(0).Right(c.TitleBar().Right + 10).Height(topBar(c)).Gap(4).AlignItems(ui.Center).Opacity(foreground).Children(func() {
-		fullIcon, fullLabel := iconFullScreen, "全屏 (F11)"
-		if a.win != nil && a.win.IsFullScreen() {
-			fullIcon, fullLabel = iconLeaveFull, "退出全屏 (Esc)"
-		}
-		if iconButton(c.Key("full-screen"), fullIcon, 17, a.pal.muted, fullLabel).Clicked() {
-			a.setNpFull(a.win == nil || !a.win.IsFullScreen())
-		}
 		if iconButton(c.Key("mini"), iconMiniWin, 17, a.pal.muted, "迷你窗口").Clicked() {
 			a.showMini()
 		}
@@ -786,13 +780,19 @@ func (a *app) content(c *ui.Context, foreground float32) {
 		a.pageAura(page, url)
 	}
 	page.Children(func() {
+		if msg := a.missingPage(a.route); msg != "" {
+			top, bottom := a.insets(c)
+			ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Center().Gap(12).Children(func() {
+				ui.Text(c, msg).TextColor(a.pal.muted).FontSize(13)
+				a.addSourceButton(c)
+			})
+			return
+		}
 		switch a.route.page {
 		case pageHome:
 			a.homePage(c)
 		case pageDaily:
 			a.dailyPage(c)
-		case pageQQDaily:
-			a.qqDailyPage(c)
 		case pageCharts:
 			a.chartsPage(c)
 		case pagePlaylist:
@@ -862,61 +862,50 @@ func (a *app) loadHome() {
 	}()
 }
 
-// homeReply is what the home page shows, as NetEase answered, and err if
-// none of it came.
+// homeReply is what the home page shows, as the account's source answered,
+// and err if none of it came.
 type homeReply struct {
-	featured, charts, rec, qqRec []netease.Playlist
-	daily, qqDaily               []netease.Track
-	guestNotice                  string
-	err                          error
+	featured, charts, rec []music.Playlist
+	daily                 []music.Track
+	err                   error
 }
 
-var (
-	fetchQQDailySongs = func(ctx context.Context) ([]netease.Track, error) {
-		return multiBridge.QQDailySongs(ctx)
-	}
-	fetchQQRecPlaylists = func(ctx context.Context, limit int) ([]netease.Playlist, error) {
-		return multiBridge.QQRecommendedPlaylists(ctx, limit)
-	}
-)
-
-// fetchHome asks NetEase and QQ for the home page; tests replace it.
+// fetchHome asks the account's source for the home page; tests replace it.
 var fetchHome = func(signedIn bool) homeReply {
 	var r homeReply
-	var err1, err2 error
-	var wg sync.WaitGroup
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		r.featured, err1 = netease.FeaturedPlaylists(30)
-	}()
-	go func() {
-		defer wg.Done()
-		r.charts, err2 = chartsOf()
-	}()
-	go func() {
-		defer wg.Done()
-		r.daily, _ = netease.DailySongs()
-		if signedIn {
-			r.rec, _ = netease.RecommendedPlaylists()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	if id := publicSource("charts"); id != "" && id != accountSource {
+		ctx, cancel := sourceContext()
 		defer cancel()
-		r.qqDaily, _ = fetchQQDailySongs(ctx)
-		r.qqRec, _ = fetchQQRecPlaylists(ctx, 20)
-	}()
-	wg.Wait()
-	if len(r.featured) == 0 && len(r.charts) == 0 && len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
-		if err1 != nil {
-			r.err = err1
-		} else {
-			r.err = err2
+		d := sourceExtensions(music.Ref{Source: id}).Discover
+		if d == nil {
+			r.err = music.ErrNoSource
+			return r
 		}
-	} else if !signedIn && (err1 != nil || len(r.featured) == 0) {
-		r.guestNotice = "未登录网易云：已展示可用榜单与本地聚合收藏，登录后可加载完整推荐与个人歌单"
+		r.charts, r.err = d.Charts(ctx)
+		return r
+	}
+	if _, err := sources.Of(accountRef("")); err != nil {
+		r.err = err
+		return r
+	}
+	d := accountExtensions().Discover
+	if d == nil {
+		r.err = music.ErrUnsupported
+		return r
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var err1, err2 error
+	r.featured, err1 = d.Featured(ctx, 30)
+	r.charts, err2 = d.Charts(ctx)
+	// Daily songs come signed out too, as in 1.x.
+	r.daily, _ = d.Daily(ctx)
+	music.FromSource(accountSource, r.daily)
+	if signedIn {
+		r.rec, _ = d.Recommended(ctx)
+	}
+	if err1 != nil && err2 != nil {
+		r.err = err1
 	}
 	return r
 }
@@ -931,18 +920,15 @@ func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
 	if r.err != nil {
 		// Loading the new day's again, what shows stays, to try
 		// once more.
-		if len(a.featured) == 0 && len(a.charts) == 0 && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0 {
-			if a.profile == nil {
-				a.homeErr = "未登录状态下无法拉取网易云首页，请登录后重试或直接使用搜索与本地聚合收藏"
-			} else {
-				a.homeErr = "无法连接网易云音乐，请检查网络"
+		if len(a.featured) == 0 && len(a.charts) == 0 {
+			a.homeErr = "无法连接" + accountSourceName() + "，请检查网络"
+			if errors.Is(r.err, music.ErrNoSource) {
+				a.homeErr = "还没有音源，请在首页添加音源"
 			}
 		}
 		return
 	}
 	a.featured, a.charts, a.daily, a.recPlaylists = r.featured, r.charts, r.daily, r.rec
-	a.qqDaily, a.qqRecPlaylists = r.qqDaily, r.qqRec
-	a.homeNotice = r.guestNotice
 	a.homeAt = at
 }
 
@@ -968,53 +954,57 @@ func dailyRenewed(loaded, now time.Time) bool {
 	return loaded.Before(six)
 }
 
-func (a *app) loadPlaylist(id int64, thenPlay bool) {
+// loadPlaylist loads playlist ref, and plays it once it has if thenPlay.
+func (a *app) loadPlaylist(ref music.Ref, thenPlay bool) {
 	if thenPlay {
-		a.playlistPlay = &playlistPlay{id, a.requestPlay()}
-		if a.playlists[id] != nil {
-			a.playWanted(id)
+		a.playlistPlay = &playlistPlay{ref, a.requestPlay()}
+		if a.playlists[ref] != nil {
+			a.playWanted(ref)
 			return
 		}
 	}
-	a.askPlaylist(id)
+	a.askPlaylist(ref)
 }
 
-// askPlaylist asks for playlist id, unless it is on its way or came a moment
-// ago.
-func (a *app) askPlaylist(id int64) {
-	if a.isLikedPlaylist(id) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !a.wantsPlaylist(id) {
+// askPlaylist asks for playlist ref, unless it is on its way or came a
+// moment ago.
+func (a *app) askPlaylist(ref music.Ref) {
+	if ref.IsZero() {
 		return
 	}
-	if a.playlists[id] != nil && time.Since(a.playlistAt[id]) < personalRefreshGap {
+	if a.isLikedPlaylist(ref) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !a.wantsPlaylist(ref) {
 		return
 	}
-	if a.loadingPl[id] {
+	if a.playlists[ref] != nil && time.Since(a.playlistAt[ref]) < personalRefreshGap {
 		return
 	}
-	a.loadingPl[id] = true
-	delete(a.plErr, id)
+	if a.loadingPl[ref] {
+		return
+	}
+	a.loadingPl[ref] = true
+	delete(a.plErr, ref)
 	gen := a.accountGen
 	revision, order := a.likeRevision, a.orderRevision
 	go func() {
-		pl, err := fetchPlaylist(id)
+		pl, err := fetchPlaylist(ref)
 		a.post(func() {
-			if gen == a.accountGen && a.playlists[id] != nil && (order != a.orderRevision || a.orderEdits[id] != nil) {
+			if gen == a.accountGen && a.playlists[ref] != nil && (order != a.orderRevision || a.orderEdits[ref] != nil) {
 				// Songs moved meanwhile: what came may be from before.
-				delete(a.loadingPl, id)
-				a.playWanted(id)
+				delete(a.loadingPl, ref)
+				a.playWanted(ref)
 				return
 			}
-			if gen == a.accountGen && revision != a.likeRevision && a.isLikedPlaylist(id) {
-				delete(a.loadingPl, id)
+			if gen == a.accountGen && revision != a.likeRevision && a.isLikedPlaylist(ref) {
+				delete(a.loadingPl, ref)
 				// Keep a local edit on screen; an initial load can ask again.
-				if a.playlists[id] == nil {
-					a.askPlaylist(id)
+				if a.playlists[ref] == nil {
+					a.askPlaylist(ref)
 				} else {
-					a.playWanted(id)
+					a.playWanted(ref)
 				}
 				return
 			}
-			a.playlistAnswered(gen, id, pl, err)
+			a.playlistAnswered(gen, ref, pl, err)
 		})
 	}()
 }
@@ -1026,9 +1016,9 @@ func (a *app) say(what, msg string) {
 	a.toast, a.toastAs = msg, "state:"+what
 }
 
-func firstPlayable(tracks []netease.Track) int {
+func firstPlayable(tracks []music.Track) int {
 	for i := range tracks {
-		if tracks[i].Playable() {
+		if !tracks[i].Unavailable {
 			return i
 		}
 	}
@@ -1036,22 +1026,27 @@ func firstPlayable(tracks []netease.Track) int {
 }
 
 // playlistAnswered applies a reply only to the login that requested it.
-func (a *app) playlistAnswered(gen int, id int64, pl *netease.Playlist, err error) {
+func (a *app) playlistAnswered(gen int, ref music.Ref, pl *music.Playlist, err error) {
 	if gen != a.accountGen {
 		return
 	}
-	delete(a.loadingPl, id)
+	delete(a.loadingPl, ref)
 	if err != nil {
-		if a.wantsPlaylist(id) {
+		if a.wantsPlaylist(ref) {
 			a.playlistPlay = nil
 		}
-		a.plErr[id] = "歌单加载失败"
+		a.plErr[ref] = "歌单加载失败"
+		if errors.Is(err, music.ErrNoSource) {
+			a.plErr[ref] = "音源未安装"
+		}
 		return
 	}
-	a.playlists[id] = pl
+	// What the listener may play of its songs, as asked since.
+	pl.Tracks = withPrivileges(pl.Tracks, a.privKnown)
+	a.playlists[ref] = pl
 	if a.playlistAt == nil {
-		a.playlistAt = map[int64]time.Time{}
+		a.playlistAt = map[music.Ref]time.Time{}
 	}
-	a.playlistAt[id] = time.Now()
-	a.playWanted(id)
+	a.playlistAt[ref] = time.Now()
+	a.playWanted(ref)
 }

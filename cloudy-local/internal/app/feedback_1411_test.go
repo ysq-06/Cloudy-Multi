@@ -4,7 +4,8 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/player"
 )
 
 // The badge under the progress names what plays as the file is, not only
@@ -26,7 +27,7 @@ func TestQualityTier(t *testing.T) {
 		{"jymaster", 44100, 16, "超清母带"},
 		{"hires", 2822400, 1, "Hi-Res"}, // DSD
 	} {
-		got, ink := qualityTier(&netease.Stream{Level: tc.level}, tc.rate, tc.bits)
+		got, ink := qualityTier(&player.Stream{Level: tc.level}, tc.rate, tc.bits)
 		if got != tc.want {
 			t.Errorf("%s %d Hz %d bit: %q, want %q", tc.level, tc.rate, tc.bits, got, tc.want)
 		}
@@ -37,9 +38,9 @@ func TestQualityTier(t *testing.T) {
 	if got, _ := qualityTier(nil, 44100, 16); got != "" {
 		t.Errorf("no stream: %q", got)
 	}
-	_, li := qualityTier(&netease.Stream{Level: "lossless"}, 44100, 16)
-	_, hi := qualityTier(&netease.Stream{Level: "hires"}, 0, 0)
-	_, mi := qualityTier(&netease.Stream{Level: "jymaster"}, 0, 0)
+	_, li := qualityTier(&player.Stream{Level: "lossless"}, 44100, 16)
+	_, hi := qualityTier(&player.Stream{Level: "hires"}, 0, 0)
+	_, mi := qualityTier(&player.Stream{Level: "jymaster"}, 0, 0)
 	if li == hi || hi == mi || li == mi {
 		t.Error("无损, Hi-Res and 超清母带 share a color")
 	}
@@ -77,8 +78,8 @@ func TestAnalysisFitsSmallestWindow(t *testing.T) {
 // (#100).
 func TestBackKeepsPlaylistSearch(t *testing.T) {
 	a := newTestApp()
-	pl := route{page: pagePlaylist, id: 1}
-	ar := route{page: pageArtist, id: 42}
+	pl := route{page: pagePlaylist, ref: neteaseRef(1)}
+	ar := route{page: pageArtist, ref: neteaseRef(42)}
 	a.route = pl
 	a.plView = plView{route: pl, query: "周杰伦", sort: 2}
 	a.pageScroll.Y = 120
@@ -111,13 +112,13 @@ func TestBackKeepsPlaylistSearch(t *testing.T) {
 // song, or, asked, one of the same title, artist and length (#84).
 func TestLocalFileFor(t *testing.T) {
 	a := newTestApp()
-	song := netease.Track{ID: 7, Name: "晴天", Artists: []netease.Artist{{Name: "周杰伦"}}, Duration: 269000}
-	other := netease.Track{ID: 8, Name: "稻香", Artists: []netease.Artist{{Name: "周杰伦"}}, Duration: 223000}
+	song := fixtureTrack(7, music.Track{Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269000})
+	other := fixtureTrack(8, music.Track{Name: "稻香", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 223000})
 	file := func(name, artist string, ms int64, path string) download.Item {
-		return download.Item{Track: netease.Track{ID: downloadFileID(path), Name: name, Artists: []netease.Artist{{Name: artist}}, Duration: ms}, Path: path}
+		return download.Item{Track: fixtureTrack(downloadFileID(path), music.Track{Name: name, Artists: []music.Artist{{Name: artist}}, Duration: ms}), Path: path}
 	}
 	a.lib.items = []download.Item{
-		{Track: netease.Track{ID: 8, Name: "稻香"}, Path: `D:\Music\稻香.flac`},
+		{Track: namedSong(8, "稻香"), Path: `D:\Music\稻香.flac`},
 		file("晴天", "周杰伦", 270500, `D:\Music\晴天.flac`),
 		file("晴天", "周杰伦", 300000, `D:\Music\晴天 (Live).flac`),
 	}
@@ -142,24 +143,5 @@ func TestLocalFileFor(t *testing.T) {
 	song.Duration = 200000
 	if got := a.localFileFor(song); got != "" {
 		t.Errorf("another length: %q", got)
-	}
-}
-
-// NetEase marks a song, and an album, explicit in a bit of mark; an album
-// without its own mark is explicit as a song of it is (#87).
-func TestExplicitMark(t *testing.T) {
-	if !(&netease.Track{Mark: 17181188096}).Explicit() || (&netease.Track{Mark: 17180139520}).Explicit() {
-		t.Error("song mark")
-	}
-	al := netease.AlbumProfile{Album: netease.Album{Mark: 8192}}
-	if al.Explicit() {
-		t.Error("clean album explicit")
-	}
-	al.Songs = []netease.Track{{Mark: 0}, {Mark: 1 << 20}}
-	if !al.Explicit() {
-		t.Error("album of an explicit song not explicit")
-	}
-	if !(&netease.AlbumProfile{Album: netease.Album{Mark: 1056768}}).Explicit() {
-		t.Error("album mark")
 	}
 }

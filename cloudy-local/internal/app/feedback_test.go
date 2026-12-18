@@ -14,7 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A message goes as a form, its images as the files of it, with what names
@@ -116,11 +116,11 @@ func TestFeedbackLimits(t *testing.T) {
 // sorted without touching the playlist, and its search ends with its page.
 func TestPlaylistSearchAndSort(t *testing.T) {
 	a := newTestApp()
-	a.route = route{page: pagePlaylist, id: 1}
-	song := func(id int64, name, singer string, ms int64) netease.Track {
-		return netease.Track{ID: id, Name: name, Duration: ms, Artists: []netease.Artist{{Name: singer}}}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(1)}
+	song := func(id int64, name, singer string, ms int64) music.Track {
+		return fixtureTrack(id, music.Track{Name: name, Duration: ms, Artists: []music.Artist{{Name: singer}}})
 	}
-	pl := &netease.Playlist{ID: 1, Tracks: []netease.Track{song(1, "晴天", "周杰伦", 200000), song(2, "Anchor", "Novo Amor", 300000), song(3, "稻香", "周杰伦", 100000)}}
+	pl := new(fixtureList(music.Playlist{ID: "1", Tracks: []music.Track{song(1, "晴天", "周杰伦", 200000), song(2, "Anchor", "Novo Amor", 300000), song(3, "稻香", "周杰伦", 100000)}}))
 
 	if got := a.listShown(pl.Tracks); len(got) != 3 {
 		t.Fatalf("%d songs", len(got))
@@ -130,17 +130,17 @@ func TestPlaylistSearchAndSort(t *testing.T) {
 		t.Errorf("found %d by their singer", len(got))
 	}
 	a.plView.query = "anchor"
-	if got := a.listShown(pl.Tracks); len(got) != 1 || got[0].ID != 2 {
+	if got := a.listShown(pl.Tracks); len(got) != 1 || got[0].ID != "2" {
 		t.Errorf("found %v, in another case", got)
 	}
 	a.plView.query, a.plView.sort = "", 3
-	if got := a.listShown(pl.Tracks); got[0].ID != 2 || got[2].ID != 3 {
+	if got := a.listShown(pl.Tracks); got[0].ID != "2" || got[2].ID != "3" {
 		t.Errorf("by length: %v", got)
 	}
-	if pl.Tracks[0].ID != 1 {
+	if pl.Tracks[0].ID != "1" {
 		t.Error("sorting moved the playlist's own songs")
 	}
-	a.route = route{page: pagePlaylist, id: 2}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(2)}
 	if a.listShown(pl.Tracks); a.plView.sort != 0 {
 		t.Error("the next playlist opened sorted as the last one")
 	}
@@ -174,13 +174,13 @@ func TestRoamStyles(t *testing.T) {
 
 // A style deals its songs a few at a time, none twice, and none that can't play.
 func TestRoamerDealsEachSongOnce(t *testing.T) {
-	var songs []netease.Track
+	var songs []music.Track
 	for id := range int64(20) {
-		songs = append(songs, netease.Track{ID: id + 1, Privilege: &netease.Privilege{Pl: 320000}})
+		songs = append(songs, withRights(fixtureSong(id+1), 0, &fixturePrivilege{Pl: 320000}))
 	}
 	songs = append(songs, songs[0])
-	r := &roamer{pools: map[string][]netease.Playlist{}, dealing: map[string][]netease.Track{"摇滚": songs}, played: map[int64]bool{}}
-	dealt := map[int64]bool{}
+	r := &roamer{pools: map[string][]music.Playlist{}, dealing: map[string][]music.Track{"摇滚": songs}, played: map[music.Ref]bool{}}
+	dealt := map[string]bool{}
 	for dealt2 := 0; dealt2 < 2; dealt2++ {
 		got, err := r.next("摇滚")
 		if err != nil {
@@ -191,7 +191,7 @@ func TestRoamerDealsEachSongOnce(t *testing.T) {
 		}
 		for _, tr := range got {
 			if dealt[tr.ID] {
-				t.Errorf("song %d twice", tr.ID)
+				t.Errorf("song %s twice", tr.ID)
 			}
 			dealt[tr.ID] = true
 		}
@@ -202,7 +202,7 @@ func TestRoamerDealsEachSongOnce(t *testing.T) {
 func TestLikeKey(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一首歌", Duration: 180000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "一首歌", Duration: 180000})})
 	tt := ui.NewTester(a.view, 1100, 760)
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyV)

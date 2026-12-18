@@ -2,11 +2,10 @@ package app
 
 import (
 	"fmt"
-	"strconv"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The windows over the download queue and the upload list are one window,
@@ -137,8 +136,8 @@ func (a *app) openDownloadQueue() {
 }
 
 func (a *app) downloadQueueEntries() []queueEntry {
-	return queueEntries(&a.dl.queue, func(tr netease.Track) queueEntry {
-		return queueEntry{title: tr.Name, sub: tr.ArtistNames(), cover: tr.Album.PicURL}
+	return queueEntries(&a.dl.queue, func(tr music.Track) queueEntry {
+		return queueEntry{title: tr.Name, sub: tr.ArtistNames(), cover: tr.Album.ImageURL}
 	})
 }
 
@@ -166,10 +165,9 @@ func (a *app) clearDownloadQueue() {
 	a.redraw()
 }
 
-// removeDownload takes one song out of the queue, cancels it while it is
-// the one downloading, or forgets it once it failed.
-func (a *app) removeDownload(id int64) {
-	key := strconv.FormatInt(id, 10)
+// removeDownload takes one song, by its songKey, out of the queue,
+// cancels it while it is the one downloading, or forgets it once it failed.
+func (a *app) removeDownload(key string) {
 	delete(a.dl.view.selected, key)
 	tr, how := a.dl.queue.remove(key)
 	switch how {
@@ -183,19 +181,14 @@ func (a *app) removeDownload(id int64) {
 	a.redraw()
 }
 
-func songID(key string) int64 {
-	id, _ := strconv.ParseInt(key, 10, 64)
-	return id
-}
-
 // downloadQueueDialog is the queue's own window.
 func (a *app) downloadQueueDialog(c *ui.Context) {
 	a.queueDialog(c, &a.dl.view, a.downloadQueueEntries(), len(a.dl.queue.waiting), len(a.dl.queue.failed), queueSpec{
 		id: "download-queue", keys: "dq", title: "下载队列", verb: "下载", noun: "队列",
 		icon: iconDownload, cancelChosen: "取消所选下载",
-		retry:    func(key string) { a.retryDownloads(songID(key)) },
+		retry:    func(key string) { a.retryDownloads(key) },
 		retryAll: func() { a.retryDownloads() },
-		remove:   func(key string) { a.removeDownload(songID(key)) },
+		remove:   a.removeDownload,
 		cancel:   a.cancelSelectedDownloads,
 		clear:    a.clearDownloadQueue,
 	})
@@ -264,10 +257,14 @@ func (a *app) removeUpload(key string) {
 
 // uploadQueueDialog is the upload list's own window.
 func (a *app) uploadQueueDialog(c *ui.Context) {
+	var add func()
+	if a.profile != nil && accountExtensions().Cloud != nil {
+		add = a.pickUploads
+	}
 	a.queueDialog(c, &a.up.view, a.uploadQueueEntries(), len(a.up.queue.waiting), len(a.up.queue.failed), queueSpec{
 		id: "upload-queue", keys: "uq", title: "上传列表", verb: "上传", noun: "列表",
 		icon: iconUpload, cancelChosen: "取消所选", preparing: true,
-		add:      a.pickUploads,
+		add:      add,
 		retry:    func(key string) { a.retryUploads(key) },
 		retryAll: func() { a.retryUploads() },
 		remove:   a.removeUpload,

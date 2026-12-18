@@ -12,16 +12,28 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/local"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // fetchDownload saves a song; tests replace it.
-var fetchDownload = download.FetchAs
+var fetchDownload = func(ctx context.Context, tr music.Track, level, dir string, l download.Layout, progress download.Progress) (download.Item, error) {
+	src := sourceExtensions(tr.Ref()).Download
+	if src == nil {
+		return download.Item{}, music.ErrUnsupported
+	}
+	f, err := download.FetchAs(ctx, src, tr, level, dir, l, progress)
+	if err != nil {
+		return download.Item{}, err
+	}
+	return download.Item{Track: tr, Path: f.Path, Level: f.Level, Size: f.Size, At: time.Now()}, nil
+}
 
 // downloadLayout is how downloads go in the download folder, as the
 // settings say (#83).
@@ -65,7 +77,7 @@ var chooseDownloadFolder = func(parent *mygo.Window, start string) (string, erro
 // songKey names a download by its song.
 type songKey struct{}
 
-func (songKey) key(tr netease.Track) string { return strconv.FormatInt(tr.ID, 10) }
+func (songKey) key(tr music.Track) string { return tr.Ref().Key() }
 
 // defaultDownloadFolder is where songs go until the listener names another
 // folder: Cloudy Downloads among their music.
@@ -289,13 +301,13 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 				it = download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Numbered: true, Keyed: true, Grouped: true}
 				it.Size, it.At = was.Size, was.At
 				// Downloaded by Cloudy, it says which song it is.
-				it.Tagged = s.NeteaseID > 0
+				it.Tagged = it.Track.Source != music.Local
 			default:
 				it.Path = path
 				it.Track = downloadDetails(it.Track, *s)
-				if it.Track.ID <= 0 && s.NeteaseID > 0 {
+				if it.Track.Source == music.Local {
 					// NetEase's own app says which song it is.
-					it.Track.ID = s.NeteaseID
+					it.Track = legacy.Tagged(it.Track, s.Ref)
 				}
 				it.Numbered, it.Keyed, it.Grouped = true, true, true
 			}
@@ -332,12 +344,12 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 
 // downloadComplete reports whether an index entry has all downloadDetails
 // would fill from the file.
-func downloadComplete(tr netease.Track) bool {
+func downloadComplete(tr music.Track) bool {
 	return tr.Name != "" && len(tr.Artists) > 0 && tr.Album.Name != "" && tr.Duration > 0
 }
 
 // downloadDetails fills what an index entry left empty from the file's tags.
-func downloadDetails(tr netease.Track, s local.Song) netease.Track {
+func downloadDetails(tr music.Track, s local.Song) music.Track {
 	if tr.Name == "" {
 		tr.Name = s.Title
 	}
@@ -346,7 +358,7 @@ func downloadDetails(tr netease.Track, s local.Song) netease.Track {
 		if artist == "" {
 			artist = "未知歌手"
 		}
-		tr.Artists = []netease.Artist{{Name: artist}}
+		tr.Artists = []music.Artist{{Name: artist}}
 	}
 	if tr.Album.Name == "" {
 		tr.Album.Name = s.Album
@@ -363,12 +375,12 @@ func downloadDetails(tr netease.Track, s local.Song) netease.Track {
 
 // numberTrack gives tr the track and disc numbers of its file's tags,
 // where it has none of its own.
-func numberTrack(tr *netease.Track, s local.Song) {
+func numberTrack(tr *music.Track, s local.Song) {
 	if tr.No == 0 {
-		tr.No = netease.Num(s.Track)
+		tr.No = s.Track
 	}
-	if tr.Cd == 0 {
-		tr.Cd = netease.Num(s.Disc)
+	if tr.Disc == 0 {
+		tr.Disc = s.Disc
 	}
 }
 
@@ -421,19 +433,22 @@ func (a *app) saveDownloads() error {
 
 // downloadTracks are the downloaded songs as the player queues them: each
 // one plays from its file, whatever NetEase would say of the song now.
-func (a *app) downloadTracks() []netease.Track {
+func (a *app) downloadTracks() []music.Track {
 	// Made again only when the downloads changed: a fresh slice each frame
 	// also kept the search and the sort of the page from being cached.
 	if a.dl.tracks != nil && a.dl.tracksRev == a.dl.rev && len(a.dl.tracks) == len(a.dl.items) {
 		return a.dl.tracks
 	}
-	tracks := make([]netease.Track, 0, len(a.dl.items))
-	for _, it := range a.dl.items {
-		tr := it.Track
-		tr.LocalPath, tr.Privilege, tr.Fee, tr.ProgramID, tr.Reason = it.Path, nil, 0, 0, ""
-		tracks = append(tracks, tr)
+	a.dl.tracks, a.dl.tracksRev = fileTracks(a.dl.items), a.dl.rev
+	return a.dl.tracks
+}
+
+// Files play from disk even if the online copy requires a subscription.
+func fileTracks(items []download.Item) []music.Track {
+	tracks := make([]music.Track, len(items))
+	for i, it := range items {
+		tracks[i] = legacy.FromFile(it.Track, it.Path)
 	}
-	a.dl.tracks, a.dl.tracksRev = tracks, a.dl.rev
 	return tracks
 }
 
@@ -458,13 +473,7 @@ func (a *app) downloadBytes() int64 {
 func (a *app) noteDownloads() {
 	a.dl.rev++
 	a.applyOwnCovers(a.dl.items)
-	files := make(map[int64]string, len(a.dl.items))
-	for _, it := range a.dl.items {
-		if id := it.Track.ID; id > 0 && files[id] == "" {
-			files[id] = it.Path
-		}
-	}
-	a.dl.files.Store(files)
+	a.dl.files.Store(downloadFiles(a.dl.items))
 	a.noteLocalFiles()
 }
 
@@ -478,29 +487,35 @@ func (a *app) noteDownloadsAtStart() {
 		if err != nil {
 			return
 		}
-		files := make(map[int64]string, len(items))
-		for _, it := range items {
-			if id := it.Track.ID; id > 0 && files[id] == "" {
-				files[id] = it.Path
-			}
-		}
-		a.dl.files.CompareAndSwap(nil, files)
+		a.dl.files.CompareAndSwap(nil, downloadFiles(items))
 	}()
 }
 
-// downloadedFile is where the song with id was downloaded to, or "". It is
+// downloadFiles is the file of each song of a source in items, by the
+// song, the first of each.
+func downloadFiles(items []download.Item) map[music.Ref]string {
+	files := make(map[music.Ref]string, len(items))
+	for _, it := range items {
+		if ref := it.Track.Ref(); it.Track.Source != music.Local && files[ref] == "" {
+			files[ref] = it.Path
+		}
+	}
+	return files
+}
+
+// downloadedFile is where the song ref was downloaded to, or "". It is
 // safe on any goroutine.
-func (a *app) downloadedFile(id int64) string {
-	if files, ok := a.dl.files.Load().(map[int64]string); ok {
-		return files[id]
+func (a *app) downloadedFile(ref music.Ref) string {
+	if files, ok := a.dl.files.Load().(map[music.Ref]string); ok {
+		return files[ref]
 	}
 	return ""
 }
 
 // downloaded reports whether the song is already saved.
-func (a *app) downloaded(id int64) bool {
+func (a *app) downloaded(ref music.Ref) bool {
 	for _, it := range a.dl.items {
-		if it.Track.ID == id {
+		if it.Track.Ref() == ref {
 			if _, err := os.Stat(it.Path); err == nil {
 				return true
 			}
@@ -510,23 +525,23 @@ func (a *app) downloaded(id int64) bool {
 }
 
 // startDownload adds a song to what is downloaded, or says why it cannot.
-func (a *app) startDownload(tr netease.Track) {
-	if tr.LocalPath != "" || tr.ProgramID != 0 {
+func (a *app) startDownload(tr music.Track) {
+	if tr.LocalPath != "" || tr.IsEpisode() || tr.Source == music.Local {
 		return
 	}
-	if !tr.Playable() {
+	if tr.Unavailable {
 		a.toast = "这首歌暂时没有下载权限"
 		a.redraw()
 		return
 	}
 	a.loadDownloads(false)
-	if a.downloaded(tr.ID) {
+	if a.downloaded(tr.Ref()) {
 		a.toast = "这首歌已经下载过了"
 		a.redraw()
 		return
 	}
 	q := &a.dl.queue
-	if cur, ok := q.current(); ok && cur.ID == tr.ID {
+	if cur, ok := q.current(); ok && cur.Ref() == tr.Ref() {
 		a.toast = "这首歌正在下载"
 		a.redraw()
 		return
@@ -595,7 +610,7 @@ func (a *app) finishDownload(item download.Item, err error) {
 			if downloadPathKey(it.Path) == downloadPathKey(item.Path) {
 				continue
 			}
-			if item.Track.ID > 0 && it.Track.ID == item.Track.ID {
+			if item.Track.Source != music.Local && it.Track.Ref() == item.Track.Ref() {
 				if _, err := os.Stat(it.Path); err != nil {
 					continue
 				}
@@ -613,10 +628,10 @@ func (a *app) finishDownload(item download.Item, err error) {
 		}
 	case errors.Is(err, context.Canceled):
 		a.toast = "已取消下载"
-	case errors.Is(err, netease.ErrNoCopyright):
+	case errors.Is(err, music.ErrNoCopyright):
 		a.toast = "这首歌暂无版权，不能下载"
 		a.dl.queue.fail(tr, "暂无版权")
-	case errors.Is(err, netease.ErrUnavailable):
+	case errors.Is(err, music.ErrUnavailable):
 		a.toast = "这首歌暂时不能下载"
 		a.dl.queue.fail(tr, "没有下载权限")
 	default:
@@ -671,16 +686,13 @@ func folderRoot(dir string) bool {
 }
 
 // downloadFileTrack is the song a file is, its cover kept in artDir.
-func downloadFileTrack(s local.Song, artDir string) netease.Track {
-	tr := netease.Track{
-		ID:        downloadFileID(s.Path),
+func downloadFileTrack(s local.Song, artDir string) music.Track {
+	tr := music.Track{
+		ID:        strconv.FormatInt(downloadFileID(s.Path), 10),
+		Source:    music.Local,
 		Name:      s.Title,
 		Duration:  s.Duration.Milliseconds(),
 		LocalPath: s.Path,
-	}
-	if s.NeteaseID > 0 {
-		// Downloaded by Cloudy: the NetEase song, with its lyrics and menu.
-		tr.ID = s.NeteaseID
 	}
 	if tr.Name == "" {
 		tr.Name = strings.TrimSuffix(filepath.Base(s.Path), filepath.Ext(s.Path))
@@ -689,26 +701,25 @@ func downloadFileTrack(s local.Song, artDir string) netease.Track {
 	if artist == "" {
 		artist = "未知歌手"
 	}
-	tr.Artists = []netease.Artist{{Name: artist}}
+	tr.Artists = []music.Artist{{Name: artist}}
 	tr.Album.Name = strings.TrimSpace(s.Album)
 	if tr.Album.Name == "" {
 		tr.Album.Name = "未知专辑"
 	}
 	tr.Album.TagArtist = s.AlbumArtist
 	if cover := downloadCover(s, artDir); cover != "" {
-		tr.Album.PicURL = cover
+		tr.Album.ImageURL = cover
 	}
 	numberTrack(&tr, s)
-	return tr
+	// Downloaded by Cloudy: the NetEase song, with its lyrics and menu. One
+	// of another source is a file of the listener's until the app has
+	// sources.
+	return legacy.Tagged(tr, s.Ref)
 }
 
 // downloadFileID names a file apart from NetEase's songs: a hash of its
 // path, below zero, the same each time the folder is read.
-func downloadFileID(path string) int64 {
-	h := fnv.New64a()
-	h.Write([]byte(strings.ToLower(filepath.Clean(path))))
-	return -int64(h.Sum64()&0x3fffffffffffffff) - 1
-}
+func downloadFileID(path string) int64 { return local.FileID(path) }
 
 // downloadCover keeps s's embedded cover in dir, or the cache's folder for
 // them when dir is empty, and returns its path.
@@ -749,7 +760,7 @@ func downloadCover(s local.Song, dir string) string {
 // downloadedSongActions lists what can be done with a song whose file is
 // here: its title or path copied, and its file shown in the file manager.
 // songActions puts 下一首播放 before them.
-func (a *app) downloadedSongActions(tr *netease.Track) [][]menuAction {
+func (a *app) downloadedSongActions(tr *music.Track) [][]menuAction {
 	song := *tr
 	groups := [][]menuAction{
 		{

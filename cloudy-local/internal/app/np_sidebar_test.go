@@ -2,12 +2,13 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A sidebar omitted while transparent must restore scrolling and group
@@ -15,9 +16,10 @@ import (
 func TestNowPlayingRestoresTransparentSidebar(t *testing.T) {
 	a := transitionPlaylist()
 	a.settings.SidebarAll = true
+	a.profile = &music.Account{ID: "1"} // the playlists are the account's
 	a.query, a.savedCollapsed = "saved query", true
 	for i := range 40 {
-		a.mine = append(a.mine, netease.Playlist{ID: int64(i + 20), Name: fmt.Sprintf("Playlist %02d", i)})
+		a.mine = append(a.mine, music.Playlist{ID: strconv.Itoa(i + 20), Name: fmt.Sprintf("Playlist %02d", i)})
 	}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()

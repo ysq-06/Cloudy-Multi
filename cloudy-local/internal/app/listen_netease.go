@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
 )
 
 // How long a week was listened to, and each of its days, are NetEase's
@@ -17,8 +18,17 @@ import (
 // setting off, offline, a file of this computer, an older Cloudy) keeps to
 // the ledger, which has them all.
 
-// weekMinutes asks NetEase for a week's figures; tests replace it.
-var weekMinutes = netease.WeekMinutes
+// weekMinutes asks the account's source for a week's figures; tests
+// replace it.
+var weekMinutes = func(start time.Time, current bool) ([7]int, bool, error) {
+	l := accountExtensions().Listening
+	if l == nil {
+		return [7]int{}, false, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return l.WeekMinutes(ctx, start, current)
+}
 
 // netWeek is NetEase's figures of a week.
 type netWeek struct {
@@ -121,7 +131,7 @@ func netWeeksFile(uid int64) (string, error) {
 func readNetWeeks(uid int64) map[int64]netWeek {
 	weeks := map[int64]netWeek{}
 	if path, err := netWeeksFile(uid); err == nil {
-		if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &weeks) != nil {
+		if b, err := os.ReadFile(store.Path(path)); err == nil && json.Unmarshal(b, &weeks) != nil {
 			weeks = map[int64]netWeek{}
 		}
 	}
@@ -133,10 +143,7 @@ func writeNetWeeks(uid int64, weeks map[int64]netWeek) {
 	if err != nil {
 		return
 	}
-	b, err := json.Marshal(weeks)
-	if err == nil {
-		err = writeFileAtomic(path, b, 0o600)
-	}
+	err = store.Save(path, weeks, weeks)
 	if err != nil {
 		log.Printf("listening: %v", err)
 	}
@@ -144,10 +151,10 @@ func writeNetWeeks(uid int64, weeks map[int64]netWeek) {
 
 // untold takes back that NetEase was told of Cloudy's latest play of the
 // song, when telling it failed.
-func (a *app) untold(song int64) {
+func (a *app) untold(song music.Ref) {
 	l := a.ledger()
 	for i := len(l.plays) - 1; i >= 0; i-- {
-		if p := &l.plays[i]; p.Dev == "" && p.Track.ID == song {
+		if p := &l.plays[i]; p.Dev == "" && p.Track.Ref() == song {
 			if p.Told {
 				p.Told = false
 				l.gen++

@@ -83,13 +83,13 @@ func TestTrackReachesOutputAsDecoded(t *testing.T) {
 // A volume shown as 100% plays at a gain of 1 exactly.
 func TestFullVolumeIsUnity(t *testing.T) {
 	for _, v := range []float64{FullVolume, 0.999, 0.9999999999999999, 1} {
-		p := &Player{}
+		p := &Player{Media: testMedia{}}
 		p.SetVolume(v)
 		if g := p.fade.gain; g != 1 {
 			t.Errorf("volume %v: gain %v, want 1", v, g)
 		}
 	}
-	p := &Player{}
+	p := &Player{Media: testMedia{}}
 	p.SetVolume(0.99)
 	if g := p.fade.gain; g == 1 {
 		t.Error("volume 0.99 at full gain")

@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/json"
 	"image"
 	"image/color"
 	"image/gif"
@@ -13,7 +12,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // The sticker decoder retains timed GIF and WebP frames, while static artwork stays on its first frame.
@@ -83,7 +83,7 @@ func TestPrivateStickerArtworkOnLoad(t *testing.T) {
 			posted := make(chan func(), 1)
 			a.art = newArtCache(func(fn func()) { posted <- fn })
 			a.pal.hover = ui.RGB(200, 200, 200)
-			sticker := netease.PrivateSticker{ID: "42", Name: "样本", URL: path}
+			sticker := music.Sticker{ID: "42", Name: "样本", URL: path}
 			show := true
 			tt := ui.NewTester(func(c *ui.Context) {
 				if show {
@@ -152,7 +152,7 @@ func TestPrivateStickerPlayback(t *testing.T) {
 	a, _ := privateTestApp(t)
 	user := a.dm.contacts[0].User
 	a.openPrivateMessages(&user)
-	sticker := netease.PrivateSticker{ID: "42", Group: "10", Name: "动态样本", URL: "https://p1.music.126.net/fixture.webp"}
+	sticker := music.Sticker{ID: "42", Group: "10", Name: "动态样本", URL: "https://p1.music.126.net/fixture.webp"}
 	art.used = time.Now()
 	a.art.add(sticker.URL+"#sticker", art)
 	thumbnail, _, err := decodeArt(data)
@@ -160,12 +160,11 @@ func TestPrivateStickerPlayback(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.art.add(sticker.URL, &artwork{bmp: thumbnail, used: art.used})
-	a.dm.stickers.groups = []netease.PrivateStickerGroup{{ID: sticker.Group, Name: "测试表情"}}
-	a.dm.stickers.group = sticker.Group.String()
-	a.dm.stickers.page.Items = []netease.PrivateSticker{sticker}
-	raw, _ := json.Marshal(map[string]any{"msgType": 1, "body": sticker})
-	chat := a.dm.chats[user.UserID]
-	chat.messages = []netease.PrivateMessage{{ID: 42, From: netease.MessageUser{UserID: a.profile.UserID}, Raw: string(raw)}}
+	a.dm.stickers.groups = []music.StickerGroup{{ID: sticker.Group, Name: "测试表情"}}
+	a.dm.stickers.group = sticker.Group
+	a.dm.stickers.page.Items = []music.Sticker{sticker}
+	chat := a.dm.chats[user.ID]
+	chat.messages = []music.PrivateMessage{{ID: "42", To: music.User{System: true}, Key: "42", From: music.User{ID: sid(a.uid())}, Text: "[表情]", Sticker: &sticker}}
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 	privateShowContents(tt)
@@ -174,7 +173,7 @@ func TestPrivateStickerPlayback(t *testing.T) {
 	if !ok || history.W != 112 || art.sticker.started.IsZero() {
 		t.Fatal("history animation is missing")
 	}
-	if err := tt.Click("网易云表情"); err != nil {
+	if err := tt.Click("音源表情"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(motionPane.Duration)

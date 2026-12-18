@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Tests keep no ledger on disk, never the developer's: one that wants it
@@ -27,8 +27,8 @@ func withPlays(a *app, plays ...listenEntry) {
 }
 
 // playAt is a play of t at, heard secs, on dev ("" for Cloudy).
-func playAt(t netease.Track, at time.Time, secs int, dev string) listenEntry {
-	return listenEntry{Track: t, At: at.UnixMilli(), Secs: secs, Dev: dev}
+func playAt(t music.Track, at time.Time, secs int, dev string) listenEntry {
+	return listenEntry{Track: saved(t), At: at.UnixMilli(), Secs: secs, Dev: dev}
 }
 
 // The weeks are those of NetEase's 听歌足迹: Sunday to Saturday, turning at
@@ -59,21 +59,21 @@ func TestListenWeekIsBeijings(t *testing.T) {
 // What NetEase's recent plays add: the other devices' plays, once each;
 // not Cloudy's own, which it told NetEase of as it ended them.
 func TestListenFillsInOtherDevices(t *testing.T) {
-	song := netease.Track{ID: 7, Name: "Slow Motion", Duration: 205000}
-	other := netease.Track{ID: 8, Name: "風になる", Duration: 249000}
+	song := fixtureTrack(7, music.Track{Name: "Slow Motion", Duration: 205000})
+	other := fixtureTrack(8, music.Track{Name: "風になる", Duration: 249000})
 	start := time.Date(2026, 11, 24, 12, 0, 0, 0, beijing)
 	ours := playAt(song, start, 205, "")
-	recent := []netease.Play{
+	recent := []music.Play{
 		// Cloudy's own, told as it ended.
-		{Track: song, At: start.Add(205 * time.Second), Device: "osx"},
+		{Track: song, At: start.Add(205 * time.Second).UnixMilli(), Device: "osx"},
 		// The same song on the phone the next day.
-		{Track: song, At: start.Add(24 * time.Hour), Device: "android"},
-		{Track: other, At: start.Add(-time.Hour), Device: "pc"},
+		{Track: song, At: start.Add(24 * time.Hour).UnixMilli(), Device: "android"},
+		{Track: other, At: start.Add(-time.Hour).UnixMilli(), Device: "pc"},
 		// An episode is not a song.
-		{Track: netease.Track{ID: 9, ProgramID: 3}, At: start, Device: "iphone"},
+		{Track: fixtureTrack(9, music.Track{EpisodeID: "3"}), At: start.UnixMilli(), Device: "iphone"},
 	}
 	added := newPlays([]listenEntry{ours}, recent)
-	if len(added) != 2 || added[0].Dev != "android" || added[0].Secs != 205 || added[1].Track.ID != 8 {
+	if len(added) != 2 || added[0].Dev != "android" || added[0].Secs != 205 || added[1].Track.ID != "8" {
 		t.Fatalf("added %+v", added)
 	}
 	// Asked again, nothing is new.
@@ -86,10 +86,10 @@ func TestListenFillsInOtherDevices(t *testing.T) {
 // singers, where it was played, and the song played most in a day.
 func TestListenWeekReport(t *testing.T) {
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 1}
-	ar := func(name string) []netease.Artist { return []netease.Artist{{ID: int64(len(name)), Name: name}} }
-	x := netease.Track{ID: 1, Name: "Crucified", Artists: ar("Army of Lovers"), Album: netease.Album{ID: 11, Name: "Big Battle of Egos"}, Duration: 213000}
-	y := netease.Track{ID: 2, Name: "Cruel Summer", Artists: ar("Taylor Swift"), Album: netease.Album{ID: 12, Name: "Lover"}, Duration: 178000}
+	a.profile = &music.Account{ID: "1"}
+	ar := func(name string) []music.Artist { return []music.Artist{{ID: fixtureID(int64(len(name))), Name: name}} }
+	x := fixtureTrack(1, music.Track{Name: "Crucified", Artists: ar("Army of Lovers"), Album: music.Album{ID: "11", Name: "Big Battle of Egos", Thread: "R_AL_3_" + "11"}, Duration: 213000})
+	y := fixtureTrack(2, music.Track{Name: "Cruel Summer", Artists: ar("Taylor Swift"), Album: music.Album{ID: "12", Name: "Lover", Thread: "R_AL_3_" + "12"}, Duration: 178000})
 	mon := time.Date(2026, 11, 22, 0, 0, 0, 0, beijing) // a Sunday
 	withPlays(a,
 		playAt(x, mon.Add(9*time.Hour), 213, ""),
@@ -103,7 +103,7 @@ func TestListenWeekReport(t *testing.T) {
 	// The Saturday before comes first.
 	a.listen.plays[1].Src, a.listen.plays[2].Src = "daily", "playlist"
 	r := a.report(mon)
-	if r.count != 4 || r.secs != 213+213+100+178 || len(r.songs) != 2 || r.songs[0].Track.ID != 1 || r.songs[0].Plays != 3 {
+	if r.count != 4 || r.secs != 213+213+100+178 || len(r.songs) != 2 || r.songs[0].Track.ID != "1" || r.songs[0].Plays != 3 {
 		t.Fatalf("report %+v", r)
 	}
 	if r.days[0] != 426 || r.days[1] != 278 || r.phone != 2 || r.computer != 2 {
@@ -112,7 +112,7 @@ func TestListenWeekReport(t *testing.T) {
 	if r.artists[0].Name != "Army of Lovers" || r.artists[0].Plays != 3 || r.albums[0].Name != "Big Battle of Egos" {
 		t.Fatalf("artists %+v albums %+v", r.artists, r.albums)
 	}
-	if r.loop.Track.ID != 1 || r.loop.Plays != 2 || !r.loopDay.Equal(mon) {
+	if r.loop.Track.ID != "1" || r.loop.Plays != 2 || !r.loopDay.Equal(mon) {
 		t.Fatalf("loop %+v on %v", r.loop, r.loopDay)
 	}
 	if len(r.sources) != 2 || r.sources[0].Plays != 1 {
@@ -144,14 +144,15 @@ func TestListenKeepsPlays(t *testing.T) {
 	listenDir = func() (string, error) { return dir, nil }
 	t.Cleanup(func() { listenDir = old })
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 42}
-	song := netease.Track{ID: 5, Name: "英雄", Duration: 202000}
+	a.profile = &music.Account{ID: "42"}
+	song := fixtureTrack(5, music.Track{Name: "英雄", Duration: 202000})
 	now := time.Date(2026, 11, 25, 20, 0, 0, 0, beijing)
 	a.listen.src = "search"
-	a.keepListened(song, 20*time.Second, false, false, now)
-	a.keepListened(song, 90*time.Second, false, false, now)
-	a.keepListened(song, 202*time.Second, true, false, now.Add(time.Hour))
-	a.keepListened(netease.Track{ID: 6, ProgramID: 9, Duration: 600000}, time.Minute, true, false, now)
+	m := song
+	a.keepListened(m, 20*time.Second, false, false, now)
+	a.keepListened(m, 90*time.Second, false, false, now)
+	a.keepListened(m, 202*time.Second, true, false, now.Add(time.Hour))
+	a.keepListened(fixtureTrack(6, music.Track{Duration: 600000, EpisodeID: "9"}), time.Minute, true, false, now)
 	l := a.ledger()
 	if len(l.plays) != 2 || l.plays[0].Secs != 90 || l.plays[1].Secs != 202 || l.plays[0].Src != "search" {
 		t.Fatalf("plays %+v", l.plays)
@@ -171,7 +172,7 @@ func TestListenKeepsPlays(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// Another account has its own.
-	a.profile = &netease.Profile{UserID: 43}
+	a.profile = &music.Account{ID: "43"}
 	if l := a.ledger(); l.uid != 43 || len(l.plays) != 0 {
 		t.Fatalf("account 43: %+v", l.plays)
 	}
@@ -188,7 +189,7 @@ func TestListenKeepsAnotherCopysPlays(t *testing.T) {
 	t.Cleanup(func() { listenDir = old })
 	mon := time.Date(2026, 11, 29, 0, 0, 0, 0, beijing) // a Sunday
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 42}
+	a.profile = &music.Account{ID: "42"}
 	first := playAt(song(1, "one"), mon.Add(time.Hour), 200, "")
 	a.keepPlay(first)
 	week := filepath.Join(dir, "42", weekFile(mon))
@@ -255,7 +256,7 @@ func TestListenRepairsMetaAndKeepsWeeks(t *testing.T) {
 				}
 				return b
 			}
-			write(history, []playedSong{{Track: song(99, "shared"), At: mon.Add(time.Hour).UnixMilli()}})
+			write(history, []playedSong{{Track: saved(song(99, "shared")), At: mon.Add(time.Hour).UnixMilli()}})
 			account := filepath.Join(dir, "42")
 			currentWeek := filepath.Join(account, weekFile(mon))
 			previousWeek := filepath.Join(account, weekFile(mon.AddDate(0, 0, -7)))
@@ -274,7 +275,7 @@ func TestListenRepairsMetaAndKeepsWeeks(t *testing.T) {
 
 			a := newTestApp()
 			a.recent.loaded = false
-			a.profile = &netease.Profile{UserID: 42}
+			a.profile = &music.Account{ID: "42"}
 			want := []listenEntry{older, first, second}
 			started := time.Now().UnixMilli()
 			l := a.ledger()
@@ -312,13 +313,13 @@ func TestListenRepairsMetaAndKeepsWeeks(t *testing.T) {
 				t.Fatalf("append changed a different week: %s, %v", got, err)
 			}
 
-			b.profile = &netease.Profile{UserID: 43}
+			b.profile = &music.Account{ID: "43"}
 			b.recent.loaded = false
 			if got := b.ledger(); len(got.plays) != 0 {
 				t.Fatalf("new account imported shared history: %v", got.plays)
 			}
 			b.loadHistory()
-			if len(b.recent.played) != 1 || b.recent.played[0].Track.ID != 99 {
+			if len(b.recent.played) != 1 || b.recent.played[0].Track.ID != "99" {
 				t.Fatalf("shared history was lost: %v", b.recent.played)
 			}
 		})

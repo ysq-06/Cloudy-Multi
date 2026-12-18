@@ -15,8 +15,8 @@ func TestTapCoverCloses(t *testing.T) {
 	if a.nowPlaying {
 		t.Fatal("still open after a tap on the cover")
 	}
-	if id := a.pl.Current().ID; id != 2 {
-		t.Fatalf("a tap changed the song: playing %d", id)
+	if id := a.pl.Current().ID; id != "2" {
+		t.Fatalf("a tap changed the song: playing %v", id)
 	}
 }
 
@@ -27,7 +27,7 @@ func TestDragCoverKeepsOpen(t *testing.T) {
 	if !a.nowPlaying {
 		t.Fatal("a drag closed the view")
 	}
-	if id := a.pl.Current().ID; id != 2 {
-		t.Fatalf("a short drag changed the song: playing %d", id)
+	if id := a.pl.Current().ID; id != "2" {
+		t.Fatalf("a short drag changed the song: playing %v", id)
 	}
 }

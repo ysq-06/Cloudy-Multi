@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // An album of a list sorted by album — the local music's, the downloads',
@@ -113,7 +113,7 @@ func (a *app) albumHeadIn(c *ui.Context, e ui.Element) {
 
 // albumHead heads the album open: back to the albums, its cover, name and
 // what it holds, and what plays it.
-func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []netease.Track) {
+func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []music.Track) {
 	p := a.pal
 	// It slides in with the rows under it (the list's head, albumSlideIn).
 	head := ui.Column(c.Key("album-open-"+g.key)).Gap(14).Padding(0, 0, 26, 0)
@@ -149,11 +149,19 @@ func (a *app) albumHead(c *ui.Context, g albumGroup, tracks []netease.Track) {
 					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
 						a.playList(tracks, true)
 					}
-					if g.id > 0 && pillButton(c.Key("netease"), iconAlbum, "网易云专辑页", p.hover.Over(p.bg), p.text).Clicked() {
-						a.open(route{page: pageAlbum, id: g.id})
+					if !g.album.IsZero() && pillButton(c.Key("netease"), iconAlbum, albumPageLabel(g.album), p.hover.Over(p.bg), p.text).Clicked() {
+						a.open(route{page: pageAlbum, ref: g.album})
 					}
 				})
 			})
 		})
 	})
+}
+
+// albumPageLabel names the button opening the album page of ref.
+func albumPageLabel(ref music.Ref) string {
+	if ref.Source != "" {
+		return sourceName(ref.Source) + "专辑页"
+	}
+	return "专辑页"
 }

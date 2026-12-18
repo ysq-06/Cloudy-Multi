@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // downloadConfirm is the dialog a batch's 下载 opens (#86), and an album's: how many of the
@@ -17,7 +17,7 @@ type downloadConfirm struct {
 	album string
 	// fresh is what 下载 queues: the chosen songs not downloaded, not
 	// waiting in the queue and allowed to download.
-	fresh []netease.Track
+	fresh []music.Track
 	// chosen counts the songs chosen; have those downloaded; pending those
 	// in the queue already; locked those NetEase lets no one download.
 	chosen, have, pending, locked int
@@ -26,13 +26,13 @@ type downloadConfirm struct {
 // confirmBatchDownload sorts the chosen songs and asks before queueing the
 // ones not downloaded. The choice stays until the listener confirms, so a
 // cancel leaves the batch as it was.
-func (a *app) confirmBatchDownload(chosen []netease.Track) {
+func (a *app) confirmBatchDownload(chosen []music.Track) {
 	a.confirmDownload(chosen, "")
 }
 
 // confirmDownload asks before queueing chosen, the songs of a batch, or
 // those of album.
-func (a *app) confirmDownload(chosen []netease.Track, album string) {
+func (a *app) confirmDownload(chosen []music.Track, album string) {
 	if len(chosen) == 0 {
 		return
 	}
@@ -40,11 +40,11 @@ func (a *app) confirmDownload(chosen []netease.Track, album string) {
 	d := downloadConfirm{open: true, chosen: len(chosen), album: album}
 	for _, tr := range chosen {
 		switch {
-		case tr.LocalPath != "" || a.downloaded(tr.ID):
+		case tr.LocalPath != "" || a.downloaded(tr.Ref()):
 			d.have++
-		case a.downloadPending(tr.ID):
+		case a.downloadPending(tr.Ref()):
 			d.pending++
-		case tr.ProgramID != 0 || !tr.Playable():
+		case tr.IsEpisode() || tr.Unavailable:
 			d.locked++
 		default:
 			d.fresh = append(d.fresh, tr)

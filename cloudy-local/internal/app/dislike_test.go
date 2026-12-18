@@ -6,41 +6,42 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Not into one of the day's songs, from its menu: it leaves the list, and
 // the song NetEase gives for it takes its place.
 func TestDailyDislike(t *testing.T) {
-	asked := make(chan int64, 1)
-	dailyDislike = func(id int64) (netease.Track, bool, error) {
+	asked := make(chan string, 1)
+	old := dailyDislike
+	dailyDislike = func(id string) (*music.Track, error) {
 		asked <- id
-		return netease.Track{ID: 9, Name: "新的一首"}, true, nil
+		return new(namedSong(9, "新的一首")), nil
 	}
-	defer func() { dailyDislike = netease.DailyDislike }()
+	defer func() { dailyDislike = old }()
 	a := editTestApp()
-	a.daily = []netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}}
+	a.daily = []music.Track{namedSong(1, "一"), namedSong(2, "二"), namedSong(3, "三")}
 	label, do := a.dislikeKind(&a.daily[1])
 	if label != "不感兴趣" || do == nil {
 		t.Fatalf("a daily song's menu has no 不感兴趣: %q", label)
 	}
 	do()
-	if id := <-asked; id != 2 {
-		t.Fatalf("told NetEase of song %d", id)
+	if id := <-asked; id != "2" {
+		t.Fatalf("told NetEase of song %s", id)
 	}
 	if len(a.daily) != 2 {
 		t.Fatalf("the song stayed: %d songs", len(a.daily))
 	}
 	// What the request posts, without a window to post it to.
-	a.dailyReplaced(1, netease.Track{ID: 9}, true, nil)
+	a.dailyReplaced(1, new(fixtureSong(9)), nil)
 	var ids []int64
 	for _, d := range a.daily {
-		ids = append(ids, d.ID)
+		ids = append(ids, trackNum(&d))
 	}
 	if len(ids) != 3 || ids[0] != 1 || ids[1] != 9 || ids[2] != 3 {
 		t.Fatalf("daily songs after: %v", ids)
 	}
-	if _, do := a.dislikeKind(&netease.Track{ID: 50}); do != nil {
+	if _, do := a.dislikeKind(new(fixtureSong(50))); do != nil {
 		t.Fatal("a song of no recommendation offers 不感兴趣")
 	}
 	a.profile = nil
@@ -53,7 +54,7 @@ func TestDailyDislike(t *testing.T) {
 // for a day's song as for any other, and opens the listener's playlists.
 func TestNowPlayingAddToPlaylist(t *testing.T) {
 	a := editTestApp()
-	a.daily = []netease.Track{{ID: 1, Name: "一张相片", Duration: 200000}}
+	a.daily = []music.Track{fixtureTrack(1, music.Track{Name: "一张相片", Duration: 200000})}
 	a.pl.Cue(a.daily)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1100, 760)

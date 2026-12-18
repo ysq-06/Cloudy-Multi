@@ -3,7 +3,7 @@ package app
 import (
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The pages of the listener's own songs (本地音乐, 下载歌曲, 我的音乐云盘)
@@ -20,7 +20,7 @@ type listHead struct {
 	warn        string // what went wrong, under meta, in the accent
 	cover       string
 	covers      []string // stacked on the right, as a playlist's are
-	tracks      []netease.Track
+	tracks      []music.Track
 	// hint takes the buttons' place while songs are being chosen.
 	hint string
 	// buttons are the page's own, after 播放 and 随机播放; words says
@@ -82,11 +82,11 @@ func (a *app) listHeader(c *ui.Context, h listHead) {
 
 // listCovers are the first three different covers of tracks, to stack
 // beside a head.
-func listCovers(tracks []netease.Track) []string {
+func listCovers(tracks []music.Track) []string {
 	urls := make([]string, 0, 3)
 	seen := map[string]bool{}
 	for i := range tracks {
-		url := tracks[i].Album.PicURL
+		url := tracks[i].Album.ImageURL
 		if url != "" && !seen[url] {
 			seen[url] = true
 			urls = append(urls, url)

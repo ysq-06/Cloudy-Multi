@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"netease-music-mygo/internal/netease"
-
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 // The listener's past daily recommendations: the days NetEase still keeps,
@@ -23,18 +23,36 @@ type historyDaily struct {
 	daysErr string
 
 	date    string // the day picked
-	songs   []netease.Track
-	cache   map[string][]netease.Track // the days answered this time
+	songs   []music.Track
+	cache   map[string][]music.Track // the days answered this time
 	err     string
 	loading bool
 	gen     int // bumped as another day is picked, to drop that day's answer
 	scroll  ui.ScrollState
 }
 
-// The API, through variables so tests answer without the network.
+// The account's source's, through variables so tests answer without it.
 var (
-	historyDates = netease.HistoryRecommendDates
-	historySongs = netease.HistoryRecommendSongs
+	historyDates = func() (*music.HistoryDays, error) {
+		d := accountExtensions().Discover
+		if d == nil {
+			return nil, music.ErrUnsupported
+		}
+		ctx, cancel := sourceContext()
+		defer cancel()
+		return d.HistoryDates(ctx)
+	}
+	historySongs = func(date string) ([]music.Track, error) {
+		d := accountExtensions().Discover
+		if d == nil {
+			return nil, music.ErrUnsupported
+		}
+		ctx, cancel := sourceContext()
+		defer cancel()
+		songs, err := d.HistoryDaily(ctx, date)
+		music.FromSource(accountSource, songs)
+		return songs, err
+	}
 )
 
 // loadHistoryDays asks for the days NetEase keeps of the listener's daily
@@ -44,11 +62,11 @@ func (a *app) loadHistoryDays() {
 		a.hist = historyDaily{}
 		return
 	}
-	if a.hist.asked && a.hist.forUser == a.profile.UserID {
+	if a.hist.asked && a.hist.forUser == a.uid() {
 		return
 	}
 	h := &a.hist
-	*h = historyDaily{forUser: a.profile.UserID, asked: true}
+	*h = historyDaily{forUser: a.uid(), asked: true}
 	gen := a.accountGen
 	go func() {
 		days, err := historyDates()
@@ -94,15 +112,15 @@ func (a *app) pickHistoryDay(date string) {
 				h.err = "历史日推加载失败"
 				return
 			}
-			h.cacheOf(date, songs)
+			h.cacheOf(date, withPrivileges(songs, a.privKnown))
 		})
 	}()
 }
 
 // cacheOf shows the songs of day, keeping them for the page.
-func (h *historyDaily) cacheOf(day string, songs []netease.Track) {
+func (h *historyDaily) cacheOf(day string, songs []music.Track) {
 	if h.cache == nil {
-		h.cache = make(map[string][]netease.Track, len(h.days))
+		h.cache = make(map[string][]music.Track, len(h.days))
 	}
 	h.cache[day] = songs
 	h.songs, h.loading = songs, false
@@ -110,10 +128,10 @@ func (h *historyDaily) cacheOf(day string, songs []netease.Track) {
 
 // playHistory plays the songs of the day that can play, saying how many it
 // left out.
-func (a *app) playHistory(songs []netease.Track, shuffled bool) {
-	playable := make([]netease.Track, 0, len(songs))
+func (a *app) playHistory(songs []music.Track, shuffled bool) {
+	playable := make([]music.Track, 0, len(songs))
 	for _, t := range songs {
-		if t.Playable() {
+		if !t.Unavailable {
 			playable = append(playable, t)
 		}
 	}

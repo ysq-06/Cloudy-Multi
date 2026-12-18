@@ -1,8 +1,6 @@
 package app
 
 import (
-	"context"
-	"log"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -10,11 +8,12 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/discord"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
-	"netease-music-mygo/internal/plugin"
-	"netease-music-mygo/internal/source/multi"
+	"netease-music-mygo/internal/sourceplugin"
+	"netease-music-mygo/internal/store"
 )
 
 type pageKind int
@@ -22,7 +21,6 @@ type pageKind int
 const (
 	pageHome pageKind = iota
 	pageDaily
-	pageQQDaily
 	pageCharts
 	pagePlaylist
 	pageSearch
@@ -44,19 +42,21 @@ const (
 
 type route struct {
 	page pageKind
-	// id is the playlist, artist, album, user or podcast the page shows.
-	id int64
+	// ref is the playlist, artist, album, user or podcast the page shows.
+	ref music.Ref
 	// query and kind are what a search page searched for.
 	query string
-	kind  netease.SearchType
+	kind  music.SearchKind
 }
 
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
+	plugins  pluginManager
+	pluginUI pluginView
 	// scrobbleStart is the song whose start NetEase was told, for its end
 	// to follow (scrobble.go); zero when none.
-	scrobbleStart netease.ScrobblePlay
+	scrobbleStart music.ScrobblePlay
 
 	savingCover bool // a cover fetch or save dialog is already in progress
 
@@ -69,11 +69,6 @@ type app struct {
 
 	// together is the 一起听 room the listener is in, if any (together.go).
 	together togetherState
-
-	// qqLogin 是设置页「QQ 音乐」那一栏的状态（qq_login.go）。
-	qqLogin     qqLoginState
-	qqPlaylists []netease.Playlist
-	qqPlGen     uint64
 
 	win   *mygo.Window
 	notch *notch
@@ -104,20 +99,20 @@ type app struct {
 	history []route
 	forward []route // the pages gone back from, the last first to go to
 
-	profile    *netease.Profile
+	profile    *music.Account
 	accountGen int // rejects results from an earlier login, including the same account
 	// loginDone is closed as another login takes the place of the one in
 	// accountGen: work sent in steps stops, not to go on as another account.
 	loginDone chan struct{}
 	// privAsked is when NetEase was last asked what may be played of a
 	// song, and queueRechecked when the queue was (playable_recheck.go).
-	privAsked map[int64]time.Time
+	privAsked map[music.Ref]time.Time
 	// privKnown is what NetEase last said may be played of songs, by ID,
 	// for lists kept without it (the listening ledger).
-	privKnown map[int64]netease.Privilege
+	privKnown map[music.Ref]playbackHint
 	// vip is the memberships of who is signed in, the highest first
 	// (vip_tags.go).
-	vip []netease.Membership
+	vip []music.MemberPlan
 	// vipKnown is whether vip is what NetEase said for this sign-in, rather
 	// than not asked yet or not answered: only then are levels locked.
 	vipKnown bool
@@ -125,12 +120,11 @@ type app struct {
 	// the settings last asked the system; nil, not asked yet.
 	openWithOn     *bool
 	queueRechecked time.Time
-	mine, saved    []netease.Playlist // the listener's playlists: made, and saved
-	savingPl       map[int64]bool     // the playlists whose saving or its end is on its way
-	recPlaylists   []netease.Playlist // the day's playlists picked for the listener
-	qqRecPlaylists []netease.Playlist // QQ Music recommended playlists for the home page
+	mine, saved    []music.Playlist   // the listener's playlists, of their account's source: made, and saved
+	savingPl       map[music.Ref]bool // the playlists whose saving or its end is on its way
+	recPlaylists   []music.Playlist   // the day's playlists picked for the listener
 	recOpen        bool               // 今日为你推荐 shows all of them
-	myAlbums       []netease.AlbumProfile
+	myAlbums       []music.Album      // saved at the account's source
 	myAlbumsErr    string
 	myAlbumsBusy   bool
 	login          loginState
@@ -138,25 +132,24 @@ type app struct {
 	accountMenuH   float32   // the account menu's full height, as last laid out
 	accountShut    time.Time // when a press outside put the account menu away
 	dm             privateMessagesState
-	naming         nameDialog              // the name of a playlist asked for
-	deleting       deleteDialog            // whether to delete a playlist, asked
-	linkImport     playlistLinkImportState // importing a NetEase/QQ playlist URL into aggregated playlists
-	signingOut     bool           // whether to sign out, asked
-	liked          map[int64]bool // the songs the listener likes
-	likeEdits      map[int64]*likeEdit
-	likeNext       time.Time            // earliest next individual song request
-	hearts         []madeHeart          // given here lately, nil until read
-	likeRevision   int                  // local edits newer than a personal-data request
-	likeBatches    int                  // bulk requests still being sent
-	orderEdits     map[int64]*orderEdit // the moves of songs in playlists on their way
+	naming         nameDialog         // the name of a playlist asked for
+	deleting       deleteDialog       // whether to delete a playlist, asked
+	signingOut     bool               // whether to sign out, asked
+	liked          map[music.Ref]bool // the songs the listener likes
+	likeEdits      map[music.Ref]*likeEdit
+	likeNext       time.Time                // earliest next individual song request
+	hearts         []store.Heart            // given here lately, nil until read
+	likeRevision   int                      // local edits newer than a personal-data request
+	likeBatches    int                      // bulk requests still being sent
+	orderEdits     map[music.Ref]*orderEdit // the moves of songs in playlists on their way
 	songDrag       songDrag
 	orderGlide     int // frames until the list glides to its songs, to be ordered
 	orderRevision  int // counts the moves of songs
 	librarySync    librarySync
-	playlistAt     map[int64]time.Time
-	redCounts      map[int64]*redCountState
+	playlistAt     map[music.Ref]time.Time
+	redCounts      map[music.Ref]*redCountState
 	leaves         map[string][]*rowLeave // rows on their way out of lists (list_leave.go)
-	queueTakeOut   []netease.Track        // songs to take out of the queue as it is built next
+	queueTakeOut   []music.Track          // songs to take out of the queue as it is built next
 	queueRowsBuilt bool                   // a queue's rows were built this frame, to take them out with
 	trackSeen      trackSeen              // what the list of songs showed last (track_leave.go)
 	tracksLeaving  bool                   // songs are leaving the list of songs
@@ -169,34 +162,30 @@ type app struct {
 
 	// The episodes the listener likes, and doesn't, as far as NetEase has
 	// answered, and those asked about: see ui_like.go.
-	likedPrograms, askedPrograms map[int64]bool
+	likedPrograms, askedPrograms map[music.Ref]bool // by the episode's Ref
 
-	daily             []netease.Track
-	qqDaily           []netease.Track
+	daily             []music.Track
 	dailySpin         spinState // the record on the daily card
-	qqDailySpin       spinState // the record on the QQ daily card
 	dailyBars         barState  // the bars on its play button
-	qqDailyBars       barState  // the bars on the QQ daily play button
 	pickBars          barState  // the bars by the song playing on it, or on the style card
-	qqHomeGen         uint64
-	featured          []netease.Playlist
+	featured          []music.Playlist
 	playlistFilter    int
 	playlistPill      ui.Rect
 	filteredPlaylists [len(playlistFilters)]*playlistBrowseData
-	charts            []netease.Playlist
+	charts            []music.Playlist
 	homeErr           string
 	homeLoading       bool
 	homeGen           int       // counts loads of the home page, to drop what an old one gives
 	homeAt            time.Time // when what the home page shows was asked for
 
-	playlists   map[int64]*netease.Playlist
-	loadingPl   map[int64]bool
-	plErr       map[int64]string
-	artists     map[int64]*artistData
+	playlists   map[music.Ref]*music.Playlist
+	loadingPl   map[music.Ref]bool
+	plErr       map[music.Ref]string
+	artists     map[music.Ref]*artistData
 	artistTab   int // what an artist's page lists: artistHot, artistLatest, artistAlbums or artistEvents
-	albums      map[int64]*albumData
-	users       map[int64]*userData
-	podcasts    map[int64]*podcastData
+	albums      map[music.Ref]*albumData
+	users       map[music.Ref]*userData
+	podcasts    map[music.Ref]*podcastData
 	podcastTab  *podcastTab // the podcasts tab's lists
 	trackList   ui.ListState
 	trackLayout trackRowLayout
@@ -218,10 +207,10 @@ type app struct {
 	navScroll  ui.ScrollState
 	scrolled   route // the page trackList and pageScroll are of
 
-	mineCollapsed, savedCollapsed, localPlCollapsed, qqPlCollapsed bool
-	mineSidebar                                     mineSidebar
-	albumsCollapsed                                 bool
-	mineView                                        mineView // the search on the listener's page, and the kinds opened on it
+	mineCollapsed, savedCollapsed bool
+	mineSidebar                   mineSidebar
+	albumsCollapsed               bool
+	mineView                      mineView // the search on the listener's page, and the kinds opened on it
 
 	query        string
 	searchBox    ui.Handle
@@ -259,7 +248,7 @@ type app struct {
 	lyricWheelAt time.Time // when it last turned, its value not kept yet
 	lyricAt      int
 	lyricDots    lyricDots // the dots through a break in the lyrics (#428)
-	lyricTrack   int64
+	lyricTrack   music.TrackKey
 	// lyricClock follows where the music is as the line sung is lit, and
 	// sweepLaid are the lines lit so laid out to be, the latest first:
 	// Now Playing's and the desktop lyrics' (lyric_sweep.go); deskClock
@@ -270,26 +259,24 @@ type app struct {
 	chisu    *chisuPage
 	chisuCam chisuCam
 	// scene is what 换景 keeps between frames.
-	scene          sceneState
-	sweepLaid      [4]*sweepLayout
-	furiganaState  furiganaDownloadState
-	furiganaCache  map[sweepKey][]furiganaRuby
-	deskClock      lyricClock
+	scene     sceneState
+	sweepLaid [4]*sweepLayout
+	deskClock lyricClock
 	// deskLit is how many characters of the line sung standing on the
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
 	deskLit float32
 	// sweepPosFixed is where the music is, for lyricNow, in tests without a player.
 	sweepPosFixed time.Duration
 	queueList     ui.ListState
-	queueAt       int             // the row of the queue pane last scrolled to, -1 while it is hidden
-	more          moreState       // what 1.2.13's additions keep (more_state.go)
-	loginKnown    *bool           // whether the app starts at login, once asked
-	sideDragging  bool            // the sidebar's edge is being dragged
-	shownTracks   []netease.Track // the songs the page lists now, for choosing among them
-	recent        recentState     // the songs played on this computer
-	cloud         cloudState      // the listener's music cloud drive
-	up            uploadState     // the songs going up to the cloud drive
-	outputList    outputList      // the audio outputs, as last listed
+	queueAt       int           // the row of the queue pane last scrolled to, -1 while it is hidden
+	more          moreState     // what 1.2.13's additions keep (more_state.go)
+	loginKnown    *bool         // whether the app starts at login, once asked
+	sideDragging  bool          // the sidebar's edge is being dragged
+	shownTracks   []music.Track // the songs the page lists now, for choosing among them
+	recent        recentState   // the songs played on this computer
+	cloud         cloudState    // the listener's music cloud drive
+	up            uploadState   // the songs going up to the cloud drive
+	outputList    outputList    // the audio outputs, as last listed
 	comments      commentState
 	tabCount      rollState // the count on the comments' tab, as it rolls
 
@@ -384,18 +371,16 @@ type app struct {
 	quitting              bool
 
 	settings     settings
-	settingsView settingsView     // the settings panel
-	shownLines   shownCache       // the lyrics shown, without credits if hidden
-	update       updateState      // the update pane, and the update it found
-	channel      channelAsk       // which channel updates come from, asked once
-	whatsNew     whatsNewState    // what the version updated to brought, said once
-	groupNotice  groupNoticeState // the QQ group, said once after an update
-	support      supportState     // the support page (支持 Cloudy), under 关于
-	cacheUsed    int64            // the bytes the song cache takes, -1 until measured
-	otherUsed    int64            // and the pictures' (art_disk.go)
-	updates      bool             // the update plugin is used (useUpdater)
-	fontList     []uiFont         // the fonts on offer here (fontChoices)
-	fontsLoaded  map[string]bool  // the fonts of files registered, by id (loadFont)
+	settingsView settingsView    // the settings panel
+	shownLines   shownCache      // the lyrics shown, without credits if hidden
+	update       updateState     // the update pane, and the update it found
+	whatsNew     whatsNewState   // what the version updated to brought, said once
+	support      supportState    // the support page (支持 Cloudy), under 关于
+	cacheUsed    int64           // the bytes the song cache takes, -1 until measured
+	otherUsed    int64           // and the pictures' (art_disk.go)
+	updates      bool            // the update plugin is used (useUpdater)
+	fontList     []uiFont        // the fonts on offer here (fontChoices)
+	fontsLoaded  map[string]bool // the fonts of files registered, by id (loadFont)
 
 	// The songs saved to disk, the ones on their way there, and where both
 	// are kept.
@@ -410,43 +395,22 @@ type app struct {
 	sessionDue   bool        // a save of the session is due
 	resume       resumeState // where playlists were left (#145)
 
-	style         styleState               // the day's songs in the styles picked
-	deck          deckState                // the home page's calendar of the daily and style cards
-	week          weekState                // what 听歌周报 shows: its tab, and the past week picked
-	listen        listenState              // 听歌账本: every play, by week (listen_log.go)
-	hist          historyDaily             // the past daily recommendations NetEase keeps
-	deckDrawer    bool                     // the settings' drawer of what the calendar holds is open
-	deckSort      deckSort                 // a page dragged to a new place in that drawer
-	deckSwap      deckSwap                 // a page on its way between its lists there
-	sideDrawer    bool                     // the settings' drawer of what the sidebar shows is open
-	sideSort      sideSort                 // an item dragged to a new place in it
-	sourceDrawer  bool                     // the settings' drawer of unified source priority order is open
-	sourceSort    sideSort                 // a source dragged to a new place in it
-	sourceFilter  string                   // active category filter in sourceOrderManager ("", "all", "netease", "qq", "other")
-	lxDraftName   string                   // manual LX entry draft name
-	lxDraftURL    string                   // manual LX entry draft URL
-	lxDraftKey    string                   // manual LX entry draft optional key
-	lxImportURL   string                   // online LX script/bundle import URL
-	proxyDraftURL string                   // custom proxy draft URL in settings
-	lxImportBusy  bool                     // online LX import in flight
-	lxHealth      map[string]lxHealthState // per-LX connectivity check state
-	currentRoute         multi.PlaybackRoute      // last resolved playback source route
-	probingTracks        map[int64]bool           // tracks with background quality probe in flight
-	probeCancel          context.CancelFunc       // cancels previous track's background quality probe
-	probeTrackID         int64                    // track currently targeted by background quality probe
-	probeImmediate       bool                     // whether current probe is already running without delay
-	probeSeq             uint64                   // generation counter so stale probes never clear active state
-	probePost            func(func())             // test override for delivering background probe redraws
-	suppressRouteToastID int64                    // skip duplicate alternate-route toast after explicit quality pick
-	homeNotice    string                   // guest/partial-load banner shown on homePage
-	homeDrawer    bool                     // the settings' drawer of the home page's sections is open
-	homeSort      sideSort                 // a section dragged to a new place in it
-	queueAdding   bool                     // the queue's drawer of playlists to add it to is open
-	radar         radarState               // NetEase's radars on the home page
+	style         styleState   // the day's songs in the styles picked
+	deck          deckState    // the home page's calendar of the daily and style cards
+	week          weekState    // what 听歌周报 shows: its tab, and the past week picked
+	listen        listenState  // 听歌账本: every play, by week (listen_log.go)
+	hist          historyDaily // the past daily recommendations NetEase keeps
+	deckDrawer    bool         // the settings' drawer of what the calendar holds is open
+	deckSort      deckSort     // a page dragged to a new place in that drawer
+	deckSwap      deckSwap     // a page on its way between its lists there
+	sideDrawer    bool         // the settings' drawer of what the sidebar shows is open
+	sideSort      sideSort     // an item dragged to a new place in it
+	homeDrawer    bool         // the settings' drawer of the home page's sections is open
+	homeSort      sideSort     // a section dragged to a new place in it
+	queueAdding   bool         // the queue's drawer of playlists to add it to is open
+	radar         radarState   // NetEase's radars on the home page
 	lyricDownload lyricDownloadState
 	progressAt    progressShown // what the taskbar button last showed of the song
-	plugins       *plugin.Manager
-	pluginUI      pluginUIState
 }
 
 // post runs fn on the main thread and redraws both windows. Without a
@@ -522,17 +486,17 @@ func (a *app) showMain() {
 
 // Run runs the app until it quits.
 func Run() error {
-	if err := prepareProfile(); err != nil {
+	if err := prepareIsolatedProfile(); err != nil {
 		return err
 	}
 	a := &app{
-		playlists:  map[int64]*netease.Playlist{},
-		loadingPl:  map[int64]bool{},
-		plErr:      map[int64]string{},
-		artists:    map[int64]*artistData{},
-		albums:     map[int64]*albumData{},
-		users:      map[int64]*userData{},
-		podcasts:   map[int64]*podcastData{},
+		playlists:  map[music.Ref]*music.Playlist{},
+		loadingPl:  map[music.Ref]bool{},
+		plErr:      map[music.Ref]string{},
+		artists:    map[music.Ref]*artistData{},
+		albums:     map[music.Ref]*albumData{},
+		users:      map[music.Ref]*userData{},
+		podcasts:   map[music.Ref]*podcastData{},
 		podcastTab: &podcastTab{},
 		searches:   map[route]*searchData{},
 		lyricAt:    -1,
@@ -552,9 +516,13 @@ func Run() error {
 		if !hasArg(args, "--hidden") {
 			a.showMain()
 		}
+		for _, arg := range args {
+			a.pluginLink(arg)
+		}
 	})
 	a.listenForOpenedFiles()
-	if shouldMigrateFormerProfile() {
+	mygo.App.OnOpenURL(a.pluginLink)
+	if !isolatedProfile {
 		moveOldData()
 		copyFormerData()
 	}
@@ -564,28 +532,23 @@ func Run() error {
 	// An isolated profile too, where only its own copy would update and
 	// only when asked (UpdateChecks is off below).
 	a.useUpdater()
+	ready := make(chan struct{})
+	diag.Start(mygo.App.Version())
+	go func() {
+		migrateRecords()
+		close(ready)
+	}()
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
-		// 搜索页上次选的源：空值按聚合处理，兼容旧的设置文件。
-		if a.settings.SearchSource == "" {
-			a.settings.SearchSource = "all"
-		}
-		multiBridge.SetSearchMode(a.settings.SearchSource)
 		if isolatedProfile {
 			a.settings.GlobalKeys = false
 			a.settings.UpdateChecks = false
 			a.settings.Volume = isolatedVolume()
 		}
 		a.sideFold()
-		netease.StartDiagLog(mygo.App.Version())
 		ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
-		a.proxyDraftURL = a.settings.ProxyURL
-		if err := a.applyProxySettings(); err != nil {
-			log.Println("proxy:", err)
-		}
 		a.applyUpdateSource()
 		a.applyUpdateChannel()
-		a.initFurigana()
 		a.applyOutput()
 		a.settings.applyAppearance()
 		a.loadFont()
@@ -597,24 +560,15 @@ func Run() error {
 			a.art.disk = newArtDisk(dir, int64(a.settings.OtherCacheMB)<<20)
 		}
 		a.pl = player.New(a.post)
+		a.pl.Media = sources
+		a.pl.ForPlayback = plugin.ForPlayback
+		a.pl.PluginCover = pluginCover
 		a.pl.PodcastSpeed = a.settings.PodcastSpeed
 		a.pl.SetEffects(a.currentEffects(), false)
-		a.pl.Quality = func() string { return a.settings.Quality }
-		// QQ 的档位和网易云不是一回事，交给桥按源分流。
-		a.syncQQQuality()
-		a.refreshQQLogin()
-		if a.qqLogin.uin != "" && !a.qqLogin.expired {
-			a.loadQQPlaylists()
-		}
-		a.syncCrossSourceFallback()
-		a.syncLXSource()
-		a.startLXHealthMonitor()
-		a.bindMultiFallback()
-		a.initPlugins()
+		a.pl.Quality = a.qualityFor
 		a.useMoreWords()
 		a.useOwnLyrics()
 		a.useMediaCover(false)
-		a.useOwnCovers()
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
 		a.pl.Crossfade = a.togetherCrossfade
 		a.pl.Smart = a.togetherSmart
@@ -628,10 +582,10 @@ func Run() error {
 		go player.DropStreamSpools()
 		a.pl.LocalFile = a.localFileFor
 		a.noteDownloadsAtStart()
-		a.pl.Listened = func(t netease.Track, played time.Duration, ended bool) {
-			told := a.listened(t, played, ended)
-			a.keepListened(t, played, ended, told, time.Now())
-			a.remember(t, played, ended)
+		a.pl.Listened = func(m music.Track, played time.Duration, ended bool) {
+			told := a.listened(m, played, ended)
+			a.keepListened(m, played, ended, told, time.Now())
+			a.remember(m, played, ended)
 			if ended {
 				a.together.natural = true
 			}
@@ -681,12 +635,9 @@ func Run() error {
 		})
 		a.setMenu()
 		if isolatedProfile {
-			// Signed out, whoever is signed in to the listener's Cloudy.
-			a.signedIn(nil)
 			quitWithParent()
-		} else {
-			a.boot()
 		}
+		a.startPlugins()
 		a.syncAutomation()
 		a.applyGlobalKeys()
 		a.watchAltTab()
@@ -778,7 +729,6 @@ func Run() error {
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.stopAutomation()
-		a.unloadPlugins()
 		a.closeSongRecognition()
 		a.closePrivateMessages()
 		// Out of full screen before the window's state is kept, or the
@@ -792,7 +742,6 @@ func Run() error {
 	// at every start (a viewer, 1.3.2).
 	mygo.App.OnQuit(func() {
 		if !a.quitting {
-			a.unloadPlugins()
 			a.closeSongRecognition()
 			a.closePrivateMessages()
 			a.quitting = true
@@ -802,6 +751,7 @@ func Run() error {
 	// Windows leaves an icon in the notification area after its app until
 	// the pointer passes over it.
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		a.plugins.close()
 		a.closeTrayPopup()
 		if a.tray != nil {
 			a.tray.Destroy()
@@ -809,5 +759,7 @@ func Run() error {
 	})
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnActivate(func(bool) { a.showMain() })
+	// Finish selecting the record paths before starting the event loop.
+	<-ready
 	return mygo.App.Run()
 }

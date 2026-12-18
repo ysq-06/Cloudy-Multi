@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The comments of Now Playing have no tab of their own: the comments
@@ -28,7 +28,7 @@ func npDrawerWidth(w float32) float32 {
 
 // commentDrawer is the drawer of tr's comments, as far out as a.npDrawer
 // says, in a view w wide.
-func (a *app) commentDrawer(c *ui.Context, tr *netease.Track, w float32) {
+func (a *app) commentDrawer(c *ui.Context, tr *music.Track, w float32) {
 	if a.npDrawer <= 0.001 {
 		return
 	}
@@ -71,13 +71,13 @@ func (a *app) drawComments(c *ui.Context, l commentDrawerLook) {
 	}
 	drawer.Children(func() {
 		text, label := "", "评论"
-		if l.count > 0 || l.cs.qq && l.cs.loaded && l.cs.total == 0 {
+		if l.count > 0 {
 			text = " " + count(l.count)
 			label += text
 		}
 		ui.Row(c.Key("comment-drawer-head")).Label(label).Gap(4).AlignItems(ui.Center).Padding(0, 6, 6, 0).Children(func() {
 			ui.Text(c, "评论").FontSize(18).FontWeight(800).TextColor(a.cmInk())
-			rollCount(c, l.roll, max(0, l.count), text, a.cmInk().Alpha(0.55))
+			rollCount(c, l.roll, l.count, text, a.cmInk().Alpha(0.55))
 			ui.Spacer(c)
 			// The best, or the latest: once there are best ones to
 			// choose, the switch fades in.

@@ -17,7 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func coverTestImage() *image.RGBA {
@@ -59,7 +59,7 @@ func TestSaveTrackCover(t *testing.T) {
 				}
 				return path, nil
 			}
-			song := netease.Track{Name: `雨/夜:*?`, Album: netease.Album{PicURL: srv.URL + "/original"}}
+			song := fixtureTrack(0, music.Track{Name: `雨/夜:*?`, Album: music.Album{ImageURL: srv.URL + "/original"}})
 			ok, err := saveTrackCover(song, nil)
 			if err != nil || !ok {
 				t.Fatalf("saved %v: %v", ok, err)
@@ -86,7 +86,7 @@ func TestSaveTrackCoverFailures(t *testing.T) {
 	var b bytes.Buffer
 	png.Encode(&b, coverTestImage())
 	os.WriteFile(source, b.Bytes(), 0o600)
-	song := netease.Track{Album: netease.Album{PicURL: source}}
+	song := fixtureTrack(0, music.Track{Album: music.Album{ImageURL: source}})
 	chooseCoverFile = func(mygo.SaveDialogOptions) (string, error) { return "", nil }
 	if ok, err := saveTrackCover(song, nil); ok || err != nil {
 		t.Fatalf("cancel: %v, %v", ok, err)
@@ -122,7 +122,7 @@ func TestSaveTrackCoverFailures(t *testing.T) {
 		return "", nil
 	}
 	for _, path := range []string{"", filepath.Join(dir, "missing.png"), target} {
-		song.Album.PicURL = path
+		song.Album.ImageURL = path
 		if ok, err := saveTrackCover(song, nil); ok || err == nil {
 			t.Errorf("invalid source %q: %v, %v", path, ok, err)
 		}
@@ -133,11 +133,11 @@ func coverMenuApp(nowPlaying bool) (*app, *ui.Tester) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.dl.loaded = true
-	tr := netease.Track{ID: 7, Name: "雨后的岛屿", Artists: []netease.Artist{{Name: "测试歌手"}}, Album: netease.Album{Name: "海边来信", PicURL: "cover-fixture"}, Duration: 240000}
+	tr := fixtureTrack(7, music.Track{Name: "雨后的岛屿", Artists: []music.Artist{{Name: "测试歌手"}}, Album: music.Album{Name: "海边来信", ImageURL: "cover-fixture"}, Duration: 240000})
 	for _, key := range []string{"cover-fixture", "cover-fixture#backdrop"} {
 		a.art.add(key, &artwork{bmp: ui.NewBitmap(coverTestImage()), tint: ui.RGB(70, 120, 180), used: time.Now(), size: 1})
 	}
-	a.pl.Cue([]netease.Track{tr})
+	a.pl.Cue([]music.Track{tr})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = nowPlaying
 	tt := ui.NewTester(a.view, 1180, 780)
@@ -160,8 +160,8 @@ func TestCoverDownloadMenus(t *testing.T) {
 		{"歌曲详情", false, false}, {"更多", true, false},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			saved := make(chan netease.Track, 1)
-			exportCover = func(tr netease.Track, _ *mygo.Window) (bool, error) { saved <- tr; return false, nil }
+			saved := make(chan music.Track, 1)
+			exportCover = func(tr music.Track, _ *mygo.Window) (bool, error) { saved <- tr; return false, nil }
 			a, tt := coverMenuApp(tc.now)
 			var err error
 			if tc.right {
@@ -173,17 +173,17 @@ func TestCoverDownloadMenus(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			if a.nowPlaying != tc.now || a.pl.Current().ID != 7 {
+			if a.nowPlaying != tc.now || a.pl.Current().ID != "7" {
 				t.Fatal("opening menu changed playback or view")
 			}
-			a.pl.Cue([]netease.Track{{ID: 8, Name: "另一首"}})
+			a.pl.Cue([]music.Track{namedSong(8, "另一首")})
 			if err := tt.Click("下载封面"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Frame()
 			select {
 			case tr := <-saved:
-				if tr.ID != 7 || tr.Album.PicURL != "cover-fixture" {
+				if tr.ID != "7" || tr.Album.ImageURL != "cover-fixture" {
 					t.Fatalf("saved wrong cover: %+v", tr)
 				}
 			case <-time.After(time.Second):
@@ -201,14 +201,14 @@ func TestCoverDownloadMenus(t *testing.T) {
 func TestCoverDownloadSources(t *testing.T) {
 	a := newTestApp()
 	a.dl.loaded = true
-	for _, tr := range []netease.Track{{ID: -1, LocalPath: "song.mp3"}, {ID: 7, ProgramID: 42}, {ID: 8}} {
+	for _, tr := range []music.Track{fixtureTrack(-1, music.Track{LocalPath: "song.mp3"}), fixtureTrack(7, music.Track{EpisodeID: "42"}), fixtureSong(8)} {
 		for _, has := range []bool{false, true} {
-			tr.Album.PicURL = ""
+			tr.Album.ImageURL = ""
 			if has {
-				tr.Album.PicURL = "cover.png"
+				tr.Album.ImageURL = "cover.png"
 			}
 			found := false
-			for _, group := range a.songActions(&tr, 0) {
+			for _, group := range a.songActions(&tr, music.Ref{}) {
 				for _, action := range group {
 					if action.label == "下载封面" {
 						found = true

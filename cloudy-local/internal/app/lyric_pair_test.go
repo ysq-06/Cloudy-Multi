@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Under the line sung, the analysis and the mini window show what 原文下方
@@ -17,8 +17,8 @@ import (
 func TestLyricPairFollowsUnder(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 7, Name: "宝船", Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	tr := fixtureTrack(7, music.Track{Name: "宝船", Duration: 200000})
+	a.pl.Cue([]music.Track{tr})
 	a.pl.SetLyrics([]lyrics.Line{
 		{At: 0, Text: "風が吹いた", Translation: "风吹过", Roman: "kaze ga fuita"},
 		{At: 5 * time.Second, Text: ""},
@@ -60,7 +60,7 @@ func TestLyricPairFollowsUnder(t *testing.T) {
 func TestAnalysisLyricsPureMusic(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(func(c *ui.Context) { a.anLyrics(c, 1) }, 900, 200)
 	tt.Frame()

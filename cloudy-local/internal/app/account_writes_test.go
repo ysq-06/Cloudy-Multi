@@ -4,20 +4,20 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // What is left of a batch of hearts is not sent as another account (#120).
 func TestBatchLikesEndWithLogin(t *testing.T) {
 	for _, pause := range []time.Duration{0, 50 * time.Millisecond} {
 		a := newTestApp()
-		a.profile = &netease.Profile{UserID: 1}
-		a.liked = map[int64]bool{}
+		a.profile = &music.Account{ID: "1"}
+		a.liked = map[music.Ref]bool{}
 		oldPause, oldLike := batchLikePause, likeSong
 		started, gate := make(chan int64, 9), make(chan bool)
 		batchLikePause = pause
-		likeSong = func(id int64, _ bool) error { started <- id; <-gate; return nil }
-		a.likeAll([]netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+		likeSong = func(ref music.Ref, _ bool) error { id := neteaseNum(ref.ID); started <- id; <-gate; return nil }
+		a.likeAll([]music.Track{fixtureSong(1), fixtureSong(2), fixtureSong(3)})
 		<-started
 		a.nextLogin()
 		gate <- true
@@ -34,14 +34,14 @@ func TestBatchLikesEndWithLogin(t *testing.T) {
 // A batch goes through while the login stays.
 func TestBatchLikesSendAll(t *testing.T) {
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 1}
-	a.liked = map[int64]bool{}
+	a.profile = &music.Account{ID: "1"}
+	a.liked = map[music.Ref]bool{}
 	oldPause, oldLike := batchLikePause, likeSong
 	defer func() { batchLikePause, likeSong = oldPause, oldLike }()
 	started := make(chan int64, 9)
 	batchLikePause = time.Millisecond
-	likeSong = func(id int64, _ bool) error { started <- id; return nil }
-	a.likeAll([]netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+	likeSong = func(ref music.Ref, _ bool) error { id := neteaseNum(ref.ID); started <- id; return nil }
+	a.likeAll([]music.Track{fixtureSong(1), fixtureSong(2), fixtureSong(3)})
 	for want := int64(1); want <= 3; want++ {
 		select {
 		case id := <-started:
@@ -58,16 +58,16 @@ func TestBatchLikesSendAll(t *testing.T) {
 // songs added to it as that account.
 func TestPlaylistCreatedForEarlierLogin(t *testing.T) {
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 1}
+	a.profile = &music.Account{ID: "1"}
 	old := addToPlaylist
 	defer func() { addToPlaylist = old }()
 	added := make(chan int64, 1)
-	addToPlaylist = func(pid int64, _ ...int64) error { added <- pid; return nil }
+	addToPlaylist = numEdit(func(pid int64, _ ...int64) error { added <- pid; return nil })
 	a.naming.open, a.naming.busy = true, true
 	gen := a.accountGen
 	a.nextLogin()
-	a.playlistCreated(gen, &netease.Playlist{ID: 9}, nil, &netease.Track{ID: 1}, nil)
-	if len(a.mine) != 0 || a.playlists[9] != nil || a.naming.open || a.naming.busy {
+	a.playlistCreated(gen, new(fixtureList(music.Playlist{ID: "9"})), nil, &music.Track{Source: music.NetEase, ID: "1"}, nil)
+	if len(a.mine) != 0 || a.playlists[neteaseRef(9)] != nil || a.naming.open || a.naming.busy {
 		t.Fatal("the next account has the earlier one's playlist")
 	}
 	select {
@@ -77,10 +77,10 @@ func TestPlaylistCreatedForEarlierLogin(t *testing.T) {
 	}
 
 	a.naming.busy = true
-	a.playlistCreated(a.accountGen, &netease.Playlist{ID: 9}, nil, &netease.Track{ID: 1}, nil)
+	a.playlistCreated(a.accountGen, new(fixtureList(music.Playlist{ID: "9"})), nil, &music.Track{Source: music.NetEase, ID: "1"}, nil)
 	select {
 	case pid := <-added:
-		if pid != 9 || len(a.mine) != 1 || a.route.id != 9 {
+		if pid != 9 || len(a.mine) != 1 || a.route.neteaseID() != 9 {
 			t.Fatalf("added to %d, mine %d, route %+v", pid, len(a.mine), a.route)
 		}
 	case <-time.After(3 * time.Second):

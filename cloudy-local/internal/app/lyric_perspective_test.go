@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The arc keeps the sung line in the middle of the window and tilted rows still seek after reflow.
@@ -21,7 +21,7 @@ func TestLyricPerspectiveSeeksAfterReflow(t *testing.T) {
 	// Left still it would calm, and a click would only wake it.
 	a.settings.NpCalm = false
 	a.nowPlaying = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "x", Duration: 60000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "x", Duration: 60000})})
 	a.pl.SetLyrics(lyrics.Build("[00:00]第一句歌词\n[00:05]第二句歌词\n[00:10]最后一句歌词", "[00:10]翻译", ""))
 	tt := ui.NewTester(a.view, 1100, 760)
 	tt.SetScale(0.25) // Geometry and input stay in DIPs; render fewer pixels.
@@ -124,7 +124,7 @@ func TestLyricToolsWheelValues(t *testing.T) {
 	a.npPointer = true
 	const id = 1
 	tt := ui.NewTester(func(c *ui.Context) {
-		a.lyricTools(c, id, ui.Rect{X: 20, Y: 60, W: 430, H: 32}, lyricToolsAll)
+		a.lyricTools(c, neteaseRef(id), ui.Rect{X: 20, Y: 60, W: 430, H: 32}, lyricToolsAll)
 	}, 470, 160)
 	tt.Frame()
 	click := func(label string) {
@@ -149,7 +149,7 @@ func TestLyricToolsWheelValues(t *testing.T) {
 		}
 		tt.Frame()
 		during := loadSettingsFrom(a.settings.path)
-		if during.LyricScale != before.LyricScale || during.LyricShift[id] != before.LyricShift[id] {
+		if during.LyricScale != before.LyricScale || during.LyricShift[neteaseRef(id)] != before.LyricShift[neteaseRef(id)] {
 			t.Fatal("the wheel saved settings before it rested")
 		}
 		a.lyricWheelAt = time.Now().Add(-lyricWheelRest)
@@ -166,14 +166,14 @@ func TestLyricToolsWheelValues(t *testing.T) {
 	}
 	click("歌词提前 0.1 秒")
 	wheel("恢复歌词时间", 3)
-	if got := a.lyricShift(id); got != 130*time.Millisecond {
+	if got := a.lyricShift(neteaseRef(id)); got != 130*time.Millisecond {
 		t.Errorf("the wheel shifted lyrics by %v, want 130 ms", got)
 	}
-	if got := loadSettingsFrom(a.settings.path).LyricShift[id]; got != 130 {
+	if got := loadSettingsFrom(a.settings.path).LyricShift[neteaseRef(id)]; got != 130 {
 		t.Errorf("saved shift is %d ms, want 130 ms", got)
 	}
 	click("恢复歌词时间")
-	if got := a.lyricShift(id); got != 0 {
+	if got := a.lyricShift(neteaseRef(id)); got != 0 {
 		t.Errorf("click reset shift to %v, want 0", got)
 	}
 }

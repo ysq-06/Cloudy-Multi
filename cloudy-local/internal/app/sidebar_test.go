@@ -13,7 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Expanding the sidebar keeps the page in place and the left button still opens the full page.
@@ -45,7 +45,7 @@ func TestSidebarPlaylistExpand(t *testing.T) {
 	if err := tt.Click("查看全部 12 个"); err != nil {
 		t.Fatal(err)
 	}
-	if a.route != (route{page: pageUser, id: 1}) || !a.mineView.open[mineMade] {
+	if a.route != (route{page: pageUser, ref: neteaseRef(1)}) || !a.mineView.open[mineMade] {
 		t.Fatalf("left button opened %+v, want the complete playlist page", a.route)
 	}
 }
@@ -86,10 +86,10 @@ func TestSidebarPlaylistDragKeepsOrder(t *testing.T) {
 	if err := json.Unmarshal(b, &reloaded); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(reloaded.SidebarPlaylistOrder[a.profile.UserID], want) {
+	if !slices.Equal(reloaded.SidebarPlaylistOrder[a.uid()], want) {
 		t.Fatal("the new order was not saved for this account")
 	}
-	a.profile = &netease.Profile{UserID: 2}
+	a.profile = &music.Account{ID: "2"}
 	if !slices.Equal(playlistIDs(a.orderedMine(a.mine)), playlistIDs(a.mine)) {
 		t.Fatal("another account inherited the playlist order")
 	}
@@ -181,8 +181,8 @@ func TestSidebarPlaylistCollapse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := editTestApp()
-			a.playlists[tc.playlist] = &netease.Playlist{ID: tc.playlist, Name: tc.row}
-			a.pl.Cue(a.playlists[10].Tracks)
+			a.playlists[neteaseRef(tc.playlist)] = new(fixtureList(music.Playlist{ID: fixtureID(tc.playlist), Name: tc.row}))
+			a.pl.Cue(a.playlists[neteaseRef(10)].Tracks)
 			before := a.route
 			tt := ui.NewTester(a.view, 1200, 800)
 			tt.Frame()
@@ -207,7 +207,7 @@ func TestSidebarPlaylistCollapse(t *testing.T) {
 				t.Fatalf("the restored playlist cannot be opened: %v", err)
 			}
 			tt.Frame()
-			if a.route != (route{page: pagePlaylist, id: tc.playlist}) {
+			if a.route != (route{page: pagePlaylist, ref: neteaseRef(tc.playlist)}) {
 				t.Errorf("opened %+v, want playlist %d", a.route, tc.playlist)
 			}
 		})
@@ -249,8 +249,8 @@ func TestSidebarPlaylistsByRecentPlay(t *testing.T) {
 	a.settings.SidebarRecent = true
 	a.settings.SidebarPlaylistOrder = map[int64][]int64{1: {105, 104, 103, 102, 101}}
 	now := time.Now().Unix()
-	a.resume = resumeState{loaded: true, from: 103, spots: map[int64]listSpot{
-		102: {When: now - 60}, 104: {When: now - 3600}, 103: {When: now - 7200},
+	a.resume = resumeState{loaded: true, from: neteaseRef(103), spots: map[music.Ref]listSpot{
+		neteaseRef(102): {When: now - 60}, neteaseRef(104): {When: now - 3600}, neteaseRef(103): {When: now - 7200},
 	}}
 	want := []int64{100, 103, 102, 104, 101, 105}
 	if got := playlistIDs(a.orderedMine(a.mine)); !slices.Equal(got, want) {

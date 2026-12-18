@@ -5,18 +5,18 @@ import (
 	"strings"
 	"unicode"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // albumOrder orders two songs of one album as the album does: by disc,
 // then by number, and those the tags leave unnumbered by their files'
 // names, or else their own, numbers in them read as numbers (02 before 10).
-func albumOrder(x, y *netease.Track) int {
-	if x.Cd != y.Cd {
-		return cmpUnknownLast(int(x.Cd), int(y.Cd))
+func albumOrder(x, y *music.Track) int {
+	if x.Disc != y.Disc {
+		return cmpUnknownLast(x.Disc, y.Disc)
 	}
 	if x.No != y.No {
-		return cmpUnknownLast(int(x.No), int(y.No))
+		return cmpUnknownLast(x.No, y.No)
 	}
 	if c := naturalCompare(sortName(x), sortName(y)); c != 0 {
 		return c
@@ -41,7 +41,7 @@ func cmpUnknownLast(x, y int) int {
 
 // sortName is what names t for its order in an album: its file's name for
 // a file, else its title.
-func sortName(t *netease.Track) string {
+func sortName(t *music.Track) string {
 	if t.LocalPath != "" {
 		return strings.TrimSuffix(filepath.Base(t.LocalPath), filepath.Ext(t.LocalPath))
 	}

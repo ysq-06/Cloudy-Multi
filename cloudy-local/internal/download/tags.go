@@ -7,20 +7,26 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Tags are what a downloaded song's file says of it, so that it shows as
 // itself in other players, and here again if the index is lost.
 type Tags struct {
-	Title, Artist, Album string
-	Lyrics               string // as LRC
-	Cover                []byte // JPEG or PNG
-	// ID is the NetEase song the file is, so that it is known again
-	// without the index.
-	ID int64
+	Title, Artist, Album, AlbumArtist string
+	Lyrics                            string // as LRC
+	Cover                             []byte // JPEG or PNG
+	// Ref is the song the file is, written as CLOUDY_SOURCE and
+	// CLOUDY_TRACK_ID, so that it is known again without the index.
+	Ref music.Ref
+	// Also are more text tags its source asks for, as NETEASE_ID, which
+	// Cloudy before sources reads.
+	Also map[string]string
 	// Track and Disc are where the song sits in its album: its number,
 	// and the disc's; 0 where unknown, and then not written.
 	Track, Disc int
@@ -119,6 +125,35 @@ func headOf(r io.ReaderAt, size int64, flac bool) ([]byte, error) {
 	return at(0, end)
 }
 
+// texts are the song's own tags, its Ref and Also, in an order of their
+// keys.
+func (t Tags) texts() [][2]string {
+	var out [][2]string
+	if !t.Ref.IsZero() {
+		out = append(out, [2]string{"CLOUDY_SOURCE", t.Ref.Source}, [2]string{"CLOUDY_TRACK_ID", t.Ref.ID})
+	}
+	keys := make([]string, 0, len(t.Also))
+	for k := range t.Also {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if v := t.Also[k]; v != "" {
+			out = append(out, [2]string{k, v})
+		}
+	}
+	return out
+}
+
+func ascii(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // LyricsPath is where the .lrc of the song at path is kept: beside it, by
 // the same name, as players look for it.
 func LyricsPath(path string) string {
@@ -164,9 +199,16 @@ func tagMP3(src []byte, t Tags) []byte {
 	if t.Disc > 0 {
 		text("TPOS", strconv.Itoa(t.Disc))
 	}
-	if t.ID > 0 {
-		// Latin-1, the description, the value.
-		frame(&frames, "TXXX", []byte("\x00NETEASE_ID\x00"+strconv.FormatInt(t.ID, 10)))
+	text("TPE2", t.AlbumArtist)
+	for _, kv := range t.texts() {
+		// The encoding, the description, the value: Latin-1 where it can
+		// be, which Cloudy before 1.6 alone reads.
+		if ascii(kv[0] + kv[1]) {
+			frame(&frames, "TXXX", []byte("\x00"+kv[0]+"\x00"+kv[1]))
+		} else {
+			body := append([]byte{1}, utf16BOM(kv[0])...)
+			frame(&frames, "TXXX", append(body, utf16BOM(kv[1])...))
+		}
 	}
 	if t.Lyrics != "" {
 		// Encoding, language, an empty description, the text.
@@ -269,9 +311,10 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 	if t.Disc > 0 {
 		add("DISCNUMBER", strconv.Itoa(t.Disc))
 	}
+	add("ALBUMARTIST", t.AlbumArtist)
 	add("LYRICS", t.Lyrics)
-	if t.ID > 0 {
-		add("NETEASE_ID", strconv.FormatInt(t.ID, 10))
+	for _, kv := range t.texts() {
+		add(kv[0], kv[1])
 	}
 	binary.Write(&comments, binary.LittleEndian, uint32(len(fields)))
 	for _, f := range fields {

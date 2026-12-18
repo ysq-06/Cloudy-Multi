@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The wall lays the queue out as a wall of its covers, under the song
@@ -34,8 +34,8 @@ type wallState struct {
 	off   ui.Point // where Draggable rests it
 	pan   ui.Point // where the trackpad moved it, besides
 	shown ui.Point // where Draggable showed it in the last frame
-	// The song the wall last brought into view, 0 until it shows.
-	track int64
+	// The song the wall last brought into view, none until it shows.
+	track music.TrackKey
 	find  wallFind
 }
 
@@ -96,7 +96,7 @@ func (l wallLayout) shows(i int, off ui.Point, w, h, top, foot float32) bool {
 
 // wallPane fills Now Playing with the wall, the song playing over it and
 // the controls along its foot.
-func (a *app) wallPane(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool) {
+func (a *app) wallPane(c *ui.Context, tr *music.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool) {
 	// The song starts under the tabs, which are over its left.
 	top := topBar(c) + npTabsHeight
 	songH := min(max(h*0.36, 200), 320)
@@ -136,14 +136,14 @@ func (a *app) wallPane(c *ui.Context, tr *netease.Track, art *artwork, accent ui
 // wallSong is the song playing, over the wall: its cover, which breathes
 // as Now Playing's does, its name, and the line of its lyrics sung, with
 // the next.
-func (a *app) wallSong(c *ui.Context, tr *netease.Track, art *artwork, top, h float32) {
+func (a *app) wallSong(c *ui.Context, tr *music.Track, art *artwork, top, h float32) {
 	pl := a.pl
 	ui.Row(c.Key("wall-song")).Absolute().Top(top).Left(0).Right(0).Height(h).Padding(0, 72).Gap(36).
 		Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 		// Not Now Playing's cover, which the pointer tilts and flings: here
 		// the wall is what the pointer moves.
 		size := h - 48
-		cov := ui.Box(c.Key(coverKey{tr.ID, 0})).Size(size, size).Radius(14).Shadow(0, 24, 50, -12, ui.RGBA(0, 0, 0, 0.55))
+		cov := ui.Box(c.Key(coverKey{tr.Key(), 0})).Size(size, size).Radius(14).Shadow(0, 24, 50, -12, ui.RGBA(0, 0, 0, 0.55))
 		scale := float32(1)
 		if !pl.Playing() {
 			scale = 0.92
@@ -199,15 +199,15 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 	}
 	// Shown, the wall brings the song playing to its middle; after, it
 	// glides to the next as little as shows it, unless held.
-	if tr := pl.Current(); tr != nil && tr.ID != ws.track && playing >= 0 {
-		if ws.track == 0 {
+	if tr := pl.Current(); tr != nil && tr.Key() != ws.track && playing >= 0 {
+		if ws.track == (music.TrackKey{}) {
 			ws.pan, ws.off = ui.Point{}, l.centre(playing, w, h, top, foot)
 		} else if ws.find.finding() {
 			// The wall is where the search took it.
 		} else if !l.shows(playing, addPoint(ws.shown, ws.pan), w, h, top, foot) {
 			ws.off = subPoint(l.centre(playing, w, h, top, foot), ws.pan)
 		}
-		ws.track = tr.ID
+		ws.track = tr.Key()
 	}
 	// Searched, it goes to the song found, its cover to the middle, and
 	// from there as the pointer moves it.
@@ -327,9 +327,9 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 			}
 		})
 		if hover >= 0 {
-			a.songContext(plane, &queue[hover], 0)
+			a.songContext(plane, &queue[hover], music.Ref{})
 		}
-		if plane.Clicked() && hover >= 0 && hover != playing && queue[hover].Playable() {
+		if plane.Clicked() && hover >= 0 && hover != playing && !queue[hover].Unavailable {
 			if finding {
 				a.closeWallFind()
 			}
@@ -370,7 +370,7 @@ type wallLook struct {
 }
 
 // wallTile is the cover of the i-th song of the queue, tr, x along its row.
-func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, look wallLook) {
+func (a *app) wallTile(c *ui.Context, tr *music.Track, i int, x float32, look wallLook) {
 	playing, ring := look.playing, float32(0.9)
 	if look.dim {
 		ring = 0.35 // what is found stands out, not what plays
@@ -378,7 +378,7 @@ func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, look 
 	tile := ui.Box(c.Key(i)).Absolute().Left(x).Top(0).Size(wallTile, wallTile).Radius(14).
 		Label(tr.Name)
 	tile.AnimatePose(ui.Pose{Scale: look.lift}, ui.Animation{Spring: ui.SpringOptions{Duration: 400 * time.Millisecond, Bounce: 0.2}})
-	if !tr.Playable() && a.dimUnplayable() {
+	if !!tr.Unavailable {
 		tile.Opacity(0.4)
 	}
 	if playing {
@@ -395,7 +395,7 @@ func (a *app) wallTile(c *ui.Context, tr *netease.Track, i int, x float32, look 
 			fade = 1 - wallDim
 		}
 		art.AnimatePose(ui.Pose{Fade: fade}, a.wallFade())
-		art.Children(func() { a.cover(c, tr.Album.PicURL, 240, wallTile, 14) })
+		art.Children(func() { a.cover(c, tr.Album.ImageURL, 240, wallTile, 14) })
 		if look.caption {
 			// Its name and artists over a shade along its foot, on the
 			// cover, so that they move with it.

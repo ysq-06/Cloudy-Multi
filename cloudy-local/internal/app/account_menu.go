@@ -111,7 +111,7 @@ func (a *app) accountMenu(c *ui.Context, row ui.Element, k float32) {
 		// last row. Its hover only shows as the pane goes.
 		here := ui.ButtonBase(c.Key("account-here")).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).PaddingX(8).Gap(10).
 			Radius(lerp(8, 14, clamp01(k))).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).TextColor(p.text).
-			Label(prof.Nickname).Expanded(open)
+			Label(prof.Name).Expanded(open)
 		if here.Hovered() {
 			if f := 1 - smoothstep(0, 0.35, k); f > 0 {
 				here.Background(p.hover.Alpha(float32(p.hover.A) / 255 * f))

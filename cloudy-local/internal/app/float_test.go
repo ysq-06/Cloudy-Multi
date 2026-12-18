@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The mini window seeks where its bar is dragged, and sets the volume where its
@@ -16,7 +16,7 @@ func TestMiniSeeksAndSetsVolume(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.volume = 0.8
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Duration: 200000})})
 	tt := ui.NewTester(a.miniView, miniW, miniH)
 	tt.Frame()
 
@@ -62,7 +62,7 @@ func TestMiniCoverHoverAndRestore(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
 			a.art.add("mini-cover-art", &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
-			a.pl.Cue([]netease.Track{{ID: 7, Name: "Flower of Life", Album: netease.Album{PicURL: "mini-cover-art"}, Duration: 200000}})
+			a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "Flower of Life", Album: music.Album{ImageURL: "mini-cover-art"}, Duration: 200000})})
 
 			restored := 0
 			restoreFromMini = func(*app) { restored++ }

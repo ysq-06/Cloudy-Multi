@@ -1,18 +1,40 @@
 package app
 
 import (
+	"strconv"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 const personalRefreshGap = 5 * time.Second
 
 var (
-	fetchPlaylist          = netease.PlaylistDetail
-	fetchLiked             = netease.LikedIDs
-	fetchPersonalPlaylists = netease.UserPlaylists
+	fetchPlaylist          = sourcePlaylist
+	fetchLiked             = accountLikedIDs
+	fetchPersonalPlaylists = accountPlaylists
 )
+
+// accountLikedIDs are all the songs uid likes, at the account's source.
+func accountLikedIDs(uid int64) ([]music.Ref, error) {
+	lib := accountExtensions().Library
+	if lib == nil {
+		return nil, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	ids, err := lib.LikedIDs(ctx, strconv.FormatInt(uid, 10))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]music.Ref, 0, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			out = append(out, music.Ref{Source: accountSource, ID: id})
+		}
+	}
+	return out, nil
+}
 
 type librarySync struct {
 	at     time.Time
@@ -21,8 +43,8 @@ type librarySync struct {
 }
 
 type libraryReply struct {
-	liked              []int64
-	made, saved        []netease.Playlist
+	liked              []music.Ref
+	made, saved        []music.Playlist
 	likesErr, listsErr error
 }
 
@@ -32,7 +54,7 @@ func (a *app) freshenPersonal() {
 	a.freshenHome()
 	a.refreshLibrary(time.Now())
 	if a.route.page == pagePlaylist {
-		a.loadPlaylist(a.route.id, false)
+		a.loadPlaylist(a.route.ref, false)
 	}
 }
 
@@ -49,7 +71,7 @@ func (a *app) refreshLibrary(now time.Time) {
 		return
 	}
 	a.librarySync.busy, a.librarySync.at = true, now
-	uid, gen, revision := a.profile.UserID, a.accountGen, a.likeRevision
+	uid, gen, revision := a.uid(), a.accountGen, a.likeRevision
 	go func() {
 		var r libraryReply
 		r.liked, r.likesErr = fetchLiked(uid)
@@ -69,7 +91,7 @@ func (a *app) libraryAnswered(gen, revision int, r libraryReply) {
 		return
 	}
 	if r.likesErr == nil {
-		a.liked = make(map[int64]bool, len(r.liked))
+		a.liked = make(map[music.Ref]bool, len(r.liked))
 		for _, id := range r.liked {
 			a.liked[id] = true
 		}
@@ -80,12 +102,15 @@ func (a *app) libraryAnswered(gen, revision int, r libraryReply) {
 	}
 }
 
-func (a *app) isLikedPlaylist(id int64) bool {
-	if pl := a.playlists[id]; pl != nil && pl.SpecialType == 5 {
+func (a *app) isLikedPlaylist(id music.Ref) bool {
+	if id.Source != accountSource {
+		return false
+	}
+	if pl := a.playlists[id]; pl != nil && pl.Fixed {
 		return true
 	}
-	for _, pl := range a.mine {
-		if pl.ID == id && pl.SpecialType == 5 {
+	for i := range a.mine {
+		if pl := &a.mine[i]; listRef(pl) == id && pl.Fixed {
 			return true
 		}
 	}

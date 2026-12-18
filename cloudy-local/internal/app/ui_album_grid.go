@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The albums of a list of songs sorted by album, a playlist's, the local
@@ -137,7 +137,7 @@ func (a *app) albumViewSwitch(c *ui.Context) {
 
 // albumGridLine is a line of the grid of albums: the cards of groups from
 // line×cols on.
-func (a *app) albumGridLine(c *ui.Context, line, cols int, groups []albumGroup, tracks []netease.Track) {
+func (a *app) albumGridLine(c *ui.Context, line, cols int, groups []albumGroup, tracks []music.Track) {
 	ui.Grid(c.Key(line)).Columns(cols).GapX(20).Padding(0, 12, 28, 12).Children(func() {
 		for k := line * cols; k < min(len(groups), (line+1)*cols); k++ {
 			a.albumGroupCard(c.Key(groups[k].key), groups[k], tracks)
@@ -148,7 +148,7 @@ func (a *app) albumGridLine(c *ui.Context, line, cols int, groups []albumGroup, 
 // albumGroupCard is an album of the listener's songs as a card: its cover,
 // lifting under the pointer, a button over it playing the album, and its
 // name and what it holds. A click shows its songs.
-func (a *app) albumGroupCard(c *ui.Context, g albumGroup, tracks []netease.Track) ui.Element {
+func (a *app) albumGroupCard(c *ui.Context, g albumGroup, tracks []music.Track) ui.Element {
 	p := a.pal
 	card := ui.ButtonBase(c).Column().Gap(10).AlignItems(ui.Stretch).FocusRing(false).Label(g.name)
 	hovered := card.Hovered()

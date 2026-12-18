@@ -11,7 +11,7 @@ import (
 	"netease-music-mygo/internal/legacymusic"
 	ncm "netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/ocr"
-	"netease-music-mygo/internal/songmatch"
+	"netease-music-mygo/internal/legacysongmatch"
 	sourceNetease "netease-music-mygo/internal/source/netease"
 )
 

@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -15,7 +14,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // The picker decodes GIF thumbnails once even when their full animations would exceed the cache budget.
@@ -43,22 +43,22 @@ func TestPrivateStickerPickerCachesThumbnails(t *testing.T) {
 
 	a, _ := privateTestApp(t)
 	// The visible small-emoji tab already has an icon in this fixture.
-	a.art.add(privateSmallEmojiURLs[privateSmallEmojiMarkers[0]], &artwork{bmp: ui.NewBitmap(frames[0]), used: time.Now()})
+	a.art.add(a.dm.emoji.urls[a.dm.emoji.small[0]], &artwork{bmp: ui.NewBitmap(frames[0]), used: time.Now()})
 	a.settings.GlobalGlass, a.settings.GlassPanels = true, true
 	a.openPrivateMessages(&a.dm.contacts[0].User)
 	replies := make(chan func(), 3*stickers)
 	a.art.post = func(fn func()) { replies <- fn }
-	a.dm.stickers.groups = []netease.PrivateStickerGroup{{ID: "1", Name: "一起听"}}
+	a.dm.stickers.groups = []music.StickerGroup{{ID: "1", Name: "一起听"}}
 	a.dm.stickers.group = "1"
 	for i := range stickers {
-		a.dm.stickers.page.Items = append(a.dm.stickers.page.Items, netease.PrivateSticker{
-			ID: json.Number(fmt.Sprint(i + 1)), Group: "1", URL: fmt.Sprintf("%s/%d.gif", cdn.URL, i),
+		a.dm.stickers.page.Items = append(a.dm.stickers.page.Items, music.Sticker{
+			ID: fmt.Sprint(i + 1), Group: "1", URL: fmt.Sprintf("%s/%d.gif", cdn.URL, i),
 		})
 	}
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 	privateShowContents(tt)
-	if err := tt.Click("网易云表情"); err != nil {
+	if err := tt.Click("音源表情"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(500 * time.Millisecond)

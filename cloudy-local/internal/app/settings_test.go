@@ -11,7 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Global glass takes effect only after confirmation, and can be turned off
@@ -146,7 +146,7 @@ func TestSettingsCategoryFrames(t *testing.T) {
 			a.settings = defaultSettings()
 			a.settingsView.open, a.updates = true, true
 			a.settingsView.tab = category
-			a.profile = &netease.Profile{UserID: 1, Nickname: "试听者"}
+			a.profile = &music.Account{ID: "1", Name: "试听者"}
 			tt := ui.NewTester(a.view, size.w, size.h)
 			tt.SetDark(true)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -306,15 +306,15 @@ func TestScrobbleNotOpen(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.Scrobble = true
-	a.profile = &netease.Profile{UserID: 1, Nickname: "试听者"}
+	a.profile = &music.Account{ID: "1", Name: "试听者"}
 	a.settingsView.open, a.settingsView.tab = true, settingsAccount
 	tt := ui.NewTester(a.view, 1000, 700)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
-	if !tt.HasText("未开放") || !tt.HasText("计入网易云听歌记录") {
+	if !tt.HasText("未开放") || !tt.HasText("计入网易云音乐听歌记录") {
 		t.Fatal("the setting is not shown as not open")
 	}
-	_ = tt.Click("计入网易云听歌记录（未开放）")
+	_ = tt.Click("计入网易云音乐听歌记录（未开放）")
 	tt.Frame()
 	if !a.settings.Scrobble {
 		t.Fatal("clicking the closed switch changed what was kept")

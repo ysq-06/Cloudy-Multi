@@ -3,7 +3,7 @@ package app
 import (
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A song's row, under the pointer, shows what can be done with it without
@@ -34,13 +34,13 @@ func rowActsFit(w float32) bool { return w >= 640 }
 
 // rowActsHeld reports whether a menu one of tr's row's buttons opened is
 // open: the row keeps them, and its hover.
-func (a *app) rowActsHeld(tr *netease.Track) bool {
-	return a.menu.open && a.more.rowActs == tr.ID && tr.ID != 0
+func (a *app) rowActsHeld(tr *music.Track) bool {
+	return a.menu.open && a.more.rowActs == tr.Key() && tr.ID != ""
 }
 
-// rowActs are tr's buttons in its row, listed in pid if set, shown as far
+// rowActs are tr's buttons in its row, listed in playlist pid if set, shown as far
 // as shown says, 0 to 1. A file NetEase knows nothing of has its menu only.
-func (a *app) rowActs(c *ui.Context, row ui.Element, tr *netease.Track, pid int64, show bool) {
+func (a *app) rowActs(c *ui.Context, row ui.Element, tr *music.Track, pid music.Ref, show bool) {
 	p := a.pal
 	k := b2f(show)
 	if a.motion != motionOff {
@@ -68,7 +68,7 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *netease.Track, pid int6
 		return b
 	}
 	acts.Children(func() {
-		netEase := tr.ID > 0 && tr.ProgramID == 0
+		netEase := tr.Source == music.NetEase && !tr.IsEpisode()
 		if netEase {
 			if a.downloadedSong(tr) {
 				done := menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent.Alpha(0.85), "已下载"))
@@ -86,7 +86,7 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *netease.Track, pid int6
 		}
 		if commentable(tr) {
 			cm := menu(iconButton(c.Key("comments"), iconComment, rowActsSize-1, ink, "查看评论")).Tooltip("评论")
-			if a.songCommentsOut(tr.ID) {
+			if a.songCommentsOut(tr.Key()) {
 				cm.TextColor(p.text)
 			}
 			if cm.Clicked() {
@@ -97,7 +97,7 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *netease.Track, pid int6
 		}
 		more := menu(iconButton(c.Key("more"), iconMore, rowActsSize, ink, "更多")).Tooltip("更多")
 		if more.Clicked() {
-			a.more.rowActs = song.ID
+			a.more.rowActs = song.Key()
 			a.menuBelow(more, false, a.songActions(&song, pid), a.songHead(&song))
 		}
 	})
@@ -105,16 +105,16 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *netease.Track, pid int6
 
 // downloadedSong reports whether tr is downloaded, its file in the
 // downloads.
-func (a *app) downloadedSong(tr *netease.Track) bool {
+func (a *app) downloadedSong(tr *music.Track) bool {
 	if tr.LocalPath != "" {
 		return a.inDownloads(tr.LocalPath)
 	}
-	return a.downloaded(tr.ID)
+	return a.downloaded(tr.Ref())
 }
 
 // rowAddTo opens, under b, the playlists to add tr to, as 添加到歌单 of its
 // menu lists them; signed out, it asks to sign in.
-func (a *app) rowAddTo(b ui.Element, tr netease.Track, pid int64) {
+func (a *app) rowAddTo(b ui.Element, tr music.Track, pid music.Ref) {
 	if a.profile == nil {
 		a.toast = "登录后才能添加到歌单"
 		a.openLogin()
@@ -122,7 +122,7 @@ func (a *app) rowAddTo(b ui.Element, tr netease.Track, pid int64) {
 	}
 	for _, act := range a.playlistActions(&tr, pid) {
 		if act.sub != nil {
-			a.more.rowActs = tr.ID
+			a.more.rowActs = tr.Key()
 			a.menuBelow(b, false, act.sub, a.songHead(&tr))
 			return
 		}
@@ -134,19 +134,19 @@ func (a *app) rowAddTo(b ui.Element, tr netease.Track, pid int64) {
 // Playing have its comments' button, and the bar's menu, a row longer, no
 // longer fit a short window. On Now Playing, another song's drawer would
 // come out behind it.
-func (a *app) withComments(group []menuAction, tr netease.Track) []menuAction {
+func (a *app) withComments(group []menuAction, tr music.Track) []menuAction {
 	if !commentable(&tr) || a.nowPlaying {
 		return group
 	}
-	if cur := a.pl.Current(); cur != nil && cur.ID == tr.ID {
+	if cur := a.pl.Current(); cur != nil && cur.Ref() == tr.Ref() {
 		return group
 	}
 	return append(group, menuAction{label: "查看评论", icon: iconComment, do: func() { a.openSongComments(tr) }})
 }
 
 // openSongComments brings the comments of tr out over the page.
-func (a *app) openSongComments(tr netease.Track) {
-	if !a.songCommentsOut(tr.ID) {
+func (a *app) openSongComments(tr music.Track) {
+	if !a.songCommentsOut(tr.Key()) {
 		a.toggleSongComments(tr)
 	}
 }

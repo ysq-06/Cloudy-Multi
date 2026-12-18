@@ -4,20 +4,15 @@ import (
 	"bufio"
 	"cmp"
 	"context"
-	"crypto/md5"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"io"
-	"maps"
 	"math"
 	"math/cmplx"
 	"net/http"
-	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +23,7 @@ import (
 	gomp3 "github.com/hajimehoshi/go-mp3"
 
 	"netease-music-mygo/internal/beat"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/diag"
 )
 
 // A download fetches a song as it plays: readers wait for the bytes they
@@ -72,12 +67,10 @@ type download struct {
 	// from a0 up to a1. The head, on its way, takes them as it meets
 	// them. noJump is set once the server would send no part of the
 	// song, and jumpFails counts the connections ahead that failed.
-	base       context.Context
-	url        string
-	md5        string
-	headers    map[string]string
-	triedHosts map[string]bool
-	ahead      *fetcher
+	base      context.Context
+	url       string
+	headers   map[string]string // the source asks the song to be fetched with
+	ahead     *fetcher
 	a0, a1    int64
 	noJump    bool
 	jumpFails int
@@ -97,12 +90,10 @@ type download struct {
 	// the stream plays on, grown while its connection is slower than the
 	// song. hurried counts the jumps that end a wait for one, and waiting
 	// is since when the stream that plays waits for bytes, or zero.
-	pace         pace
-	cushion      time.Duration
-	hurried      int
-	waiting      time.Time
-	trackID      int64
-	slowNotified bool
+	pace    pace
+	cushion time.Duration
+	hurried int
+	waiting time.Time
 }
 
 // A pace is where a connection had got, and when.
@@ -133,51 +124,13 @@ const (
 	slowMax     = 4
 )
 
-// errStreamCorrupt indicates every available CDN copy failed MD5 verification.
-var errStreamCorrupt = errors.New("音频文件已损坏（MD5 校验不通过）")
-
-var (
-	neteaseAudioCDNRe = regexp.MustCompile(`(?i)^m\d+\.music\.126\.net$`)
-	cdnCandidateHosts = []string{
-		"m804.music.126.net",
-		"m702.music.126.net",
-		"m802.music.126.net",
-		"m803.music.126.net",
-		"m801.music.126.net",
-		"m701.music.126.net",
-	}
-	matchCDNHost = func(host string) bool {
-		return neteaseAudioCDNRe.MatchString(host)
-	}
-)
-
-// startDownload fetches url, of size bytes if known, into part, a file
-// that keep keeps once it has all come in: or into memory, without one.
-func startDownload(url string, size int64, part *os.File,
-	keep func(string, int64) (string, bool), settle func(string)) *download {
-	return startDownloadMD5(url, size, "", part, keep, settle)
-}
-
-// startDownloadMD5 fetches url and verifies its full content against md5Hex
-// before committing to cache, rotating NetEase CDN nodes when corrupt or failing.
-func startDownloadMD5(rawURL string, size int64, md5Hex string, part *os.File,
-	keep func(string, int64) (string, bool), settle func(string)) *download {
-	return startDownloadWithHeaders(rawURL, size, md5Hex, nil, part, keep, settle)
-}
-
-func startDownloadWithHeaders(rawURL string, size int64, md5Hex string, headers map[string]string, part *os.File,
+// startDownload fetches url, with headers, of size bytes if known, into
+// part, a file that keep keeps once it has all come in: or into memory,
+// without one.
+func startDownload(url string, headers map[string]string, size int64, part *os.File,
 	keep func(string, int64) (string, bool), settle func(string)) *download {
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &download{
-		size:       size,
-		cancel:     cancel,
-		users:      2,
-		base:       ctx,
-		url:        rawURL,
-		md5:        strings.ToLower(strings.TrimSpace(md5Hex)),
-		headers:    maps.Clone(headers),
-		triedHosts: map[string]bool{},
-	}
+	d := &download{size: size, cancel: cancel, users: 2, base: ctx, url: url, headers: headers}
 	d.cond.L = &d.mu
 	switch {
 	case part != nil:
@@ -299,58 +252,9 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 		}
 		d.cond.Broadcast()
 	}
-	// whole verifies MD5 (rotating CDN nodes on mismatch) and keeps the
-	// completed download if intact. Returns true when fetch should restart
-	// from byte 0 against a fallback CDN node.
-	whole := func() bool {
-		d.mu.Lock()
-		if f.head && d.ahead != nil {
-			d.ahead.cancel(context.Canceled)
-			d.ahead, d.a0, d.a1 = nil, 0, 0
-		}
-		d.waitWriters()
-		wantMD5 := d.md5
-		file := d.file
-		n := d.n
-		var dataCopy []byte
-		if file != nil {
-			d.writing++
-		} else if wantMD5 != "" {
-			dataCopy = d.data[:min(int(n), len(d.data))]
-		}
-		d.mu.Unlock()
-
-		var gotMD5 string
-		if wantMD5 != "" {
-			gotMD5 = computeDownloadMD5(file, dataCopy, n)
-		}
-
-		if file != nil {
-			d.mu.Lock()
-			d.writing--
-			if d.writing == 0 {
-				d.cond.Broadcast()
-			}
-			d.mu.Unlock()
-		}
-
-		if wantMD5 != "" && gotMD5 != wantMD5 {
-			d.mu.Lock()
-			nextURL, ok := "", false
-			if f.head && !d.closed && ctx.Err() == nil {
-				nextURL, ok = d.nextCDNURLLocked()
-			}
-			if ok {
-				d.waitWriters()
-				d.resetForRetryLocked(nextURL)
-				d.mu.Unlock()
-				return true
-			}
-			d.mu.Unlock()
-			finish(errStreamCorrupt)
-			return false
-		}
-
+	// whole ends the download with all of the song in: the cache's, if
+	// it is as long as promised.
+	whole := func() {
 		d.mu.Lock()
 		keepable := d.keep != nil && d.part != "" && (d.size <= 0 || d.n == d.size)
 		d.mu.Unlock()
@@ -358,7 +262,6 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 			d.hand()
 		}
 		finish(nil)
-		return false
 	}
 	canResumeHead := func(at int64, resumes, total int) bool {
 		d.mu.Lock()
@@ -411,11 +314,8 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 			finish(err)
 			return
 		}
-		req.Header.Set("User-Agent", netease.UserAgent)
 		for k, v := range d.headers {
-			if k != "" && v != "" {
-				req.Header.Set(k, v)
-			}
+			req.Header.Set(k, v)
 		}
 		want := http.StatusOK
 		if at > 0 {
@@ -446,11 +346,6 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 				idle.Reset(20 * time.Second)
 				continue
 			}
-			if isHead() && ctx.Err() == nil && d.rotateForRetry() {
-				at, resumes, totalResumes, httpFallback = 0, 0, 0, false
-				idle.Reset(20 * time.Second)
-				continue
-			}
 			finish(cmp.Or(context.Cause(ctx), err))
 			return
 		}
@@ -462,11 +357,6 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 				d.mu.Lock()
 				d.noJump = true
 				d.mu.Unlock()
-			}
-			if isHead() && ctx.Err() == nil && d.rotateForRetry() {
-				at, resumes, totalResumes, httpFallback = 0, 0, 0, false
-				idle.Reset(20 * time.Second)
-				continue
 			}
 			finish(&streamHTTPError{code: res.StatusCode, status: res.Status})
 			return
@@ -498,12 +388,7 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 					return
 				case state == putWhole:
 					res.Body.Close()
-					if whole() {
-						at, resumes, totalResumes, httpFallback = 0, 0, 0, false
-						idle.Reset(20 * time.Second)
-						retryHead = true
-						break
-					}
+					whole()
 					return
 				}
 			}
@@ -536,21 +421,10 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 						retryHead = true
 						break
 					}
-					if isHead() && ctx.Err() == nil && d.rotateForRetry() {
-						at, resumes, totalResumes, httpFallback = 0, 0, 0, false
-						idle.Reset(20 * time.Second)
-						retryHead = true
-						break
-					}
 					finish(io.ErrUnexpectedEOF)
 					return
 				}
-				if whole() {
-					at, resumes, totalResumes, httpFallback = 0, 0, 0, false
-					idle.Reset(20 * time.Second)
-					retryHead = true
-					break
-				}
+				whole()
 				return
 			}
 			if err != nil {
@@ -798,78 +672,6 @@ func (d *download) hand() {
 	if ok {
 		d.part = ""
 	}
-}
-
-func computeDownloadMD5(file *os.File, data []byte, n int64) string {
-	h := md5.New()
-	if file != nil {
-		if _, err := io.Copy(h, io.NewSectionReader(file, 0, n)); err != nil {
-			return ""
-		}
-	} else {
-		h.Write(data[:min(int(n), len(data))])
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func (d *download) nextCDNURLLocked() (string, bool) {
-	u, err := url.Parse(d.url)
-	if err != nil {
-		return "", false
-	}
-	curHost := strings.ToLower(strings.TrimSpace(u.Host))
-	if d.triedHosts == nil {
-		d.triedHosts = map[string]bool{}
-	}
-	d.triedHosts[curHost] = true
-	if !matchCDNHost(curHost) {
-		return "", false
-	}
-	for _, cand := range cdnCandidateHosts {
-		key := strings.ToLower(strings.TrimSpace(cand))
-		if key == "" || d.triedHosts[key] {
-			continue
-		}
-		d.triedHosts[key] = true
-		u.Host = cand
-		return u.String(), true
-	}
-	return "", false
-}
-
-func (d *download) resetForRetryLocked(nextURL string) {
-	if d.ahead != nil {
-		d.ahead.cancel(context.Canceled)
-		d.ahead, d.a0, d.a1 = nil, 0, 0
-	}
-	if d.file != nil {
-		_ = d.file.Truncate(0)
-		_, _ = d.file.Seek(0, io.SeekStart)
-	}
-	if d.data != nil {
-		d.data = d.data[:0]
-	}
-	d.n = 0
-	d.noJump = false
-	d.done = false
-	d.err = nil
-	d.url = nextURL
-	d.cond.Broadcast()
-}
-
-func (d *download) rotateForRetry() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return false
-	}
-	d.waitWriters()
-	nextURL, ok := d.nextCDNURLLocked()
-	if !ok {
-		return false
-	}
-	d.resetForRetryLocked(nextURL)
-	return true
 }
 
 // Close stops the download and wakes its readers: the stream lets the
@@ -1199,11 +1001,7 @@ func (d *download) starved(pos int64) {
 	if d.slowCuts >= slowMax || (f == d.head && n > 0 && d.noJump) {
 		if !d.slowGivenUp {
 			d.slowGivenUp = true
-			netease.DiagNote("STREAM slow: %.0f KB/s for a song of %.0f KB/s at %d/%d bytes, host=%s; not reconnecting again", rate/1024, need/1024, pos, d.size, urlHost(d.url))
-		}
-		if !d.slowNotified && d.trackID != 0 && OnStreamSlow != nil {
-			d.slowNotified = true
-			go OnStreamSlow(d.trackID)
+			diag.Note("STREAM slow: %.0f KB/s for a song of %.0f KB/s at %d/%d bytes, host=%s; not reconnecting again", rate/1024, need/1024, pos, d.size, urlHost(d.url))
 		}
 		return
 	}
@@ -1213,15 +1011,11 @@ func (d *download) starved(pos int64) {
 	d.slowCuts++
 	d.lastCut = now
 	d.starves = d.starves[:0]
-	if d.slowCuts >= 2 && !d.slowNotified && d.trackID != 0 && OnStreamSlow != nil {
-		d.slowNotified = true
-		go OnStreamSlow(d.trackID)
-	}
 	which := "head"
 	if f != d.head {
 		which = "ahead"
 	}
-	netease.DiagNote("STREAM slow: %.0f KB/s for a song of %.0f KB/s, %d starves in %.1fs at %d/%d bytes, host=%s; reconnecting %s (%d/%d)",
+	diag.Note("STREAM slow: %.0f KB/s for a song of %.0f KB/s, %d starves in %.1fs at %d/%d bytes, host=%s; reconnecting %s (%d/%d)",
 		rate/1024, need/1024, slowStarves, took, pos, d.size, urlHost(d.url), which, d.slowCuts, slowMax)
 	f.req(errSlowConnection)
 }
@@ -1360,13 +1154,7 @@ func openStream(dl *download, durationMs int64) (stream, error) {
 		}
 		return nil, &UnsupportedError{Format: format}
 	}
-	s, err := openMP3Stream(dl, durationMs)
-	if err != nil {
-		if mf, mfErr := openOther(dl, durationMs, "MPEG"); mfErr == nil {
-			return mf, nil
-		}
-	}
-	return s, err
+	return openMP3Stream(dl, durationMs)
 }
 
 // UnsupportedError is audio in a format the player cannot decode. The MP3
@@ -1455,8 +1243,6 @@ func (d *download) spectrum(rate int, frames int64) *spectrum {
 // it decodes, for the visualizers.
 type mp3Stream struct {
 	dl      *download
-	dr      *downloadReader
-	br      *bufio.Reader
 	dec     *gomp3.Decoder
 	rate    int
 	frames  int64       // the song's length in frames, from its duration
@@ -1467,7 +1253,6 @@ type mp3Stream struct {
 	spf     int64       // the frames of sound in each
 	pos     int64       // the frame decoded next
 	skip    int         // bytes of decoded audio to drop after a seek
-	resyncs int         // mid-stream resync attempts on damaged/foreign bytes
 	buf     []byte
 	spec    *spectrum
 	drop    func() // lets the download go, as the stream closes
@@ -1477,26 +1262,12 @@ type mp3Stream struct {
 func openMP3Stream(dl *download, durationMs int64) (*mp3Stream, error) {
 	start := id3Size(dl)
 	dr := &downloadReader{d: dl, pos: start}
-	br := bufio.NewReaderSize(dr, 64<<10)
-	dec, err := gomp3.NewDecoder(br)
+	dec, err := gomp3.NewDecoder(bufio.NewReaderSize(dr, 64<<10))
 	if err != nil {
-		if aligned := findFrame(dl, start); aligned > start {
-			drAligned := &downloadReader{d: dl, pos: aligned}
-			brAligned := bufio.NewReaderSize(drAligned, 64<<10)
-			if decAligned, errAligned := gomp3.NewDecoder(brAligned); errAligned == nil {
-				start = aligned
-				dr = drAligned
-				br = brAligned
-				dec = decAligned
-				err = nil
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	dr.rebuffer = dl.parent == nil
-	s := &mp3Stream{dl: dl, dr: dr, br: br, dec: dec, rate: dec.SampleRate(), start: start, scan: start, drop: dl.Close}
+	s := &mp3Stream{dl: dl, dec: dec, rate: dec.SampleRate(), start: start, scan: start, drop: dl.Close}
 	s.frames = durationMs * int64(s.rate) / 1000
 	s.toc = vbrTOC(dl, start)
 	s.spec = dl.spectrum(s.rate, s.frames)
@@ -1542,61 +1313,33 @@ func (s *mp3Stream) Read(dst []float32) (int, error) {
 		s.buf = make([]byte, n)
 	}
 	b := s.buf[:n]
-	for {
-		for s.skip > 0 {
-			got, err := io.ReadFull(s.dec, b[:min(n, s.skip)])
-			s.skip -= got
-			if err != nil {
-				s.skip = 0
-				if err == io.ErrUnexpectedEOF {
-					err = io.EOF
-				}
-				return 0, err
+	for s.skip > 0 {
+		got, err := io.ReadFull(s.dec, b[:min(n, s.skip)])
+		s.skip -= got
+		if err != nil {
+			s.skip = 0
+			if err == io.ErrUnexpectedEOF {
+				err = io.EOF
 			}
+			return 0, err
 		}
-		got, err := io.ReadFull(s.dec, b)
-		got -= got % 4
-		samples := got / 2
-		for i := range samples {
-			dst[i] = float32(int16(binary.LittleEndian.Uint16(b[2*i:]))) / (1 << 15)
-		}
-		frames := int64(samples / 2)
-		s.spec.feed(s.pos, dst[:samples])
-		s.pos += frames
-		if samples > 0 {
-			return samples, nil
-		}
-		if err == io.ErrUnexpectedEOF || err == nil {
-			return 0, io.EOF
-		}
-		if err != io.EOF && s.dl != nil && s.dr != nil && s.br != nil {
-			s.dl.mu.Lock()
-			dlErr := s.dl.err
-			s.dl.mu.Unlock()
-			if dlErr == nil {
-				curPos := s.dr.pos - int64(s.br.Buffered())
-				if curPos < s.start {
-					curPos = s.start
-				}
-				if s.resyncs < 32 {
-					nextOff := findFrame(s.dl, curPos+1)
-					if nextOff > curPos && frameSize(s.dl.peek(nextOff, 4)) > 0 {
-						dr2 := &downloadReader{d: s.dl, pos: nextOff, rebuffer: s.dl.parent == nil}
-						br2 := bufio.NewReaderSize(dr2, 64<<10)
-						if dec2, err2 := gomp3.NewDecoder(br2); err2 == nil {
-							s.dr, s.br, s.dec = dr2, br2, dec2
-							s.resyncs++
-							continue
-						}
-					}
-				}
-				if s.pos > 0 {
-					return 0, io.EOF
-				}
-			}
-		}
-		return 0, err
 	}
+	got, err := io.ReadFull(s.dec, b)
+	got -= got % 4
+	samples := got / 2
+	for i := range samples {
+		dst[i] = float32(int16(binary.LittleEndian.Uint16(b[2*i:]))) / (1 << 15)
+	}
+	frames := int64(samples / 2)
+	s.spec.feed(s.pos, dst[:samples])
+	s.pos += frames
+	if samples > 0 {
+		return samples, nil
+	}
+	if err == io.ErrUnexpectedEOF || err == nil {
+		err = io.EOF
+	}
+	return 0, err
 }
 
 // preroll is how many frames of sound a seek decodes before the one asked
@@ -1634,14 +1377,12 @@ func (s *mp3Stream) SetPosition(frame int64) error {
 		}
 	}
 	dr := &downloadReader{d: s.dl, pos: off}
-	br := bufio.NewReaderSize(dr, 64<<10)
-	dec, err := gomp3.NewDecoder(br)
+	dec, err := gomp3.NewDecoder(bufio.NewReaderSize(dr, 64<<10))
 	if err != nil {
 		return err
 	}
 	dr.rebuffer = s.dl.parent == nil
-	s.dr, s.br, s.dec, s.pos = dr, br, dec, frame
-	s.resyncs = 0
+	s.dec, s.pos = dec, frame
 	// Drop what comes before frame: the preroll, or near the start, all
 	// of it from there.
 	s.skip = int(skip) * 4

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // How many pages of each kind the app keeps loaded, those shown least
@@ -23,7 +23,7 @@ const (
 )
 
 // pageKey is the page a cached entry is shown on, for pageSeen.
-func pageKey(page pageKind, id int64) route { return route{page: page, id: id} }
+func pageKey(page pageKind, id music.Ref) route { return route{page: page, ref: id} }
 
 // seePage notes that r shows now, for trimPageCaches to keep it longest.
 func (a *app) seePage(r route) {
@@ -31,7 +31,7 @@ func (a *app) seePage(r route) {
 		a.pageSeen = map[route]time.Time{}
 	}
 	if r.page != pageSearch {
-		r = pageKey(r.page, r.id)
+		r = route{page: r.page, ref: r.ref}
 	}
 	a.pageSeen[r] = time.Now()
 }
@@ -67,12 +67,12 @@ func trimMap[K comparable, V any](m map[K]V, limit int, seen func(K) time.Time, 
 // playlist being selected in.
 func (a *app) trimPageCaches() {
 	a.trimPageThumbs()
-	seen := func(page pageKind) func(int64) time.Time {
-		return func(id int64) time.Time { return a.pageSeen[pageKey(page, id)] }
+	seen := func(page pageKind) func(music.Ref) time.Time {
+		return func(id music.Ref) time.Time { return a.pageSeen[pageKey(page, id)] }
 	}
-	showing := func(page pageKind, id int64) bool { return a.route.page == page && a.route.id == id }
+	showing := func(page pageKind, id music.Ref) bool { return a.route.page == page && a.route.ref == id }
 	before := len(a.playlists)
-	trimMap(a.playlists, maxCachedPlaylists, seen(pagePlaylist), func(id int64, _ *netease.Playlist) bool {
+	trimMap(a.playlists, maxCachedPlaylists, seen(pagePlaylist), func(id music.Ref, _ *music.Playlist) bool {
 		return showing(pagePlaylist, id) || a.isLikedPlaylist(id) || a.loadingPl[id] || a.batch.on && a.batch.playlist == id
 	})
 	if len(a.playlists) != before {
@@ -87,16 +87,16 @@ func (a *app) trimPageCaches() {
 			}
 		}
 	}
-	trimMap(a.artists, maxCachedArtists, seen(pageArtist), func(id int64, d *artistData) bool {
+	trimMap(a.artists, maxCachedArtists, seen(pageArtist), func(id music.Ref, d *artistData) bool {
 		return showing(pageArtist, id) || d != nil && (d.loading || d.latestLoading)
 	})
-	trimMap(a.albums, maxCachedAlbums, seen(pageAlbum), func(id int64, d *albumData) bool {
+	trimMap(a.albums, maxCachedAlbums, seen(pageAlbum), func(id music.Ref, d *albumData) bool {
 		return showing(pageAlbum, id) || d != nil && d.loading
 	})
-	trimMap(a.users, maxCachedUsers, seen(pageUser), func(id int64, d *userData) bool {
-		return showing(pageUser, id) || a.profile != nil && a.profile.UserID == id || d != nil && (d.loading > 0 || d.subsLoading > 0)
+	trimMap(a.users, maxCachedUsers, seen(pageUser), func(id music.Ref, d *userData) bool {
+		return showing(pageUser, id) || a.ownPage(id) || d != nil && (d.loading > 0 || d.subsLoading > 0)
 	})
-	trimMap(a.podcasts, maxCachedPodcasts, seen(pagePodcast), func(id int64, d *podcastData) bool {
+	trimMap(a.podcasts, maxCachedPodcasts, seen(pagePodcast), func(id music.Ref, d *podcastData) bool {
 		return showing(pagePodcast, id) || d != nil && (d.loading || d.page.loading)
 	})
 	trimMap(a.searches, maxCachedSearches, func(r route) time.Time { return a.pageSeen[r] }, func(r route, d *searchData) bool {
@@ -107,19 +107,19 @@ func (a *app) trimPageCaches() {
 		var kept bool
 		switch r.page {
 		case pagePlaylist:
-			kept = a.playlists[r.id] != nil
+			kept = a.playlists[r.ref] != nil
 		case pageArtist:
-			kept = a.artists[r.id] != nil
+			kept = a.artists[r.ref] != nil
 		case pageAlbum:
-			kept = a.albums[r.id] != nil
+			kept = a.albums[r.ref] != nil
 		case pageUser:
-			kept = a.users[r.id] != nil
+			kept = a.users[r.ref] != nil
 		case pagePodcast:
-			kept = a.podcasts[r.id] != nil
+			kept = a.podcasts[r.ref] != nil
 		case pageSearch:
 			kept = a.searches[r] != nil
 		}
-		if !kept && r != a.route && r != pageKey(a.route.page, a.route.id) {
+		if !kept && r != a.route && r != (route{page: a.route.page, ref: a.route.ref}) {
 			delete(a.pageSeen, r)
 		}
 	}
@@ -144,7 +144,7 @@ func (a *app) trimAutoCache() {
 		if len(a.auto.cache) <= maxAutoTagCache*3/4 {
 			break
 		}
-		if id != a.auto.song && id != a.auto.asked {
+		if id != a.auto.song.Ref && id != a.auto.asked {
 			delete(a.auto.cache, id)
 		}
 	}

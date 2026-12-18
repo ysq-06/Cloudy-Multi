@@ -55,6 +55,23 @@ const input = (action, args = {}) => tool("ui_input", { action, ...args });
 const state = () => tool("app_state");
 const readNodes = (query = "") => tool("ui_inspect", { query, limit: 180 });
 
+function ref({ source, id }) {
+  assert.ok(typeof source === "string" && source && typeof id === "string" && id);
+  return { source, id };
+}
+const same = (a, b) => a?.source === b.source && a.id === b.id;
+const skip = (name, reason) => console.log("SKIP", name, reason);
+async function online(name, enabled, check) {
+  if (!enabled) return skip(name, "no compatible source or fixture");
+  try {
+    return await check();
+  } catch (e) {
+    if (/protocol|协议|lost the connection|invalid_args:|invalid_ref:|unsupported:|no_source:/i.test(e.message)) throw e;
+    if (!/offline|network is unreachable|no such host|dial tcp|i\/o timeout|ENETUNREACH/i.test(e.message)) throw e;
+    skip(name, e.message);
+  }
+}
+
 // A control can already have a label while its pane is still moving.
 // Aim only once it has stayed in place across two reads.
 function settled(find) {
@@ -82,12 +99,50 @@ try {
   const session = await tool("app_session", { action: "start", profile: "isolated" });
   assert.ok(session.connected && session.app.isolated && session.app.pid);
   console.log("Isolated Cloudy process:", session.app.pid, session.app.version, session.directory);
-  // The commands and pages come from Cloudy, so a newer one needs no new server.
-  const names = session.app.actions.map(x => x.name);
-  assert.ok(names.includes("next") && names.includes("open_song_recognition"), "hello did not list the commands: " + names);
-  assert.ok(names.includes("set_liked") && names.includes("set_play_mode"), "missing heart or play mode command");
-  assert.ok(session.app.actions.every(x => x.about), "a command came without a description");
-  assert.ok(session.app.pages.includes("home") && session.app.pages.includes("week"), "hello did not list the pages");
+  assert.equal(session.protocol, 5);
+  const status = await tool("app_session", { action: "status" });
+  assert.equal(status.protocol, 5);
+  const { actions, sources, pages } = status.app;
+  const names = actions.map(x => x.name);
+  const ids = sources.map(s => s.id);
+  const allowed = name => actions.find(a => a.name === name)?.sources ?? [];
+  assert.ok(ids.includes("local"));
+  assert.deepEqual(ids, [...new Set(ids)].sort());
+  assert.deepEqual([...pages].sort(), [...new Set(["home", "downloads", "local", "week", ...sources.flatMap(s => s.pages)])].sort());
+  for (const name of ["navigate", "next", "set_play_mode"]) assert.ok(names.includes(name));
+  for (const action of actions) {
+    assert.ok(action.about);
+    if (action.sources) {
+      assert.ok(action.sources.length);
+      assert.deepEqual(action.sources, ids.filter(id => action.sources.includes(id)));
+    }
+  }
+  for (const { id, capabilities, extensions } of sources) {
+    assert.deepEqual(capabilities, [...new Set(capabilities)].sort());
+    assert.equal(allowed("search").includes(id), capabilities.includes("search"));
+    if (allowed("play_song").includes(id) && id !== "local") {
+      assert.ok(capabilities.includes("stream") && extensions.library);
+    }
+    if (allowed("play_playlist").includes(id)) assert.ok(capabilities.includes("playlist"));
+    if (allowed("set_liked").includes(id)) assert.ok(capabilities.includes("like") || capabilities.includes("likeEpisode"));
+    if (allowed("open_song_recognition").includes(id)) assert.ok(extensions.recognize);
+    for (const name of names.filter(n => n.startsWith("together_"))) {
+      if (allowed(name).includes(id)) assert.ok(extensions.together);
+    }
+  }
+  const huge = "900719925474099312345678901234567890";
+  const link = "https://st.music.163.com/listen-together/share/?roomId=a&inviterId=1";
+  const probes = {
+    search: { query: "test" }, play_song: { id: huge }, play_playlist: { id: huge },
+    set_liked: { id: huge, enabled: true }, open_song_recognition: {}, close_song_recognition: {},
+    together_open: { id: huge }, together_create: { id: huge }, together_join: { args: { link } }, together_leave: { id: huge }
+  };
+  for (const [name, args] of Object.entries(probes)) {
+    if (allowed(name).length) continue;
+    assert.ok(!names.includes(name), name + " should be hidden");
+    await assert.rejects(app(name, { source: "local", ...args }), /unsupported:/);
+    skip(name, "unavailable, direct call refused");
+  }
   await assert.rejects(app("no_such_command"), /this Cloudy has: .*navigate/, "an unknown command was not refused with the list");
   console.log("Commands and pages from Cloudy:", names.length, session.app.pages.length);
   const first = await state();
@@ -160,10 +215,16 @@ try {
   assert.equal(playing.track.local, true);
   assert.equal(playing.can_like, false);
   assert.equal(playing.liked, false);
+  assert.deepEqual(ref(playing.track), ref(playing.queue[0]));
+  assert.ok(!same(ref(playing.queue[1]), playing.track));
+  const snapshot = s => [s.page, s.page_ref, s.page_source, ref(s.track), s.queue.map(ref), s.queue_count];
+  assert.ok(!ids.includes("missing-h8"));
+  await assert.rejects(app("play_song", { source: "missing-h8", id: huge }), /no_source:/);
+  assert.deepEqual(snapshot(await state()), snapshot(playing));
   for (const mode of ["loop", "one", "shuffle", "order"]) {
     const changed = await app("set_play_mode", { args: { mode } });
     assert.equal(changed.play_mode, mode);
-    assert.equal(changed.track.id, playing.track.id);
+    assert.deepEqual(ref(changed.track), ref(playing.track));
     assert.equal((await state()).play_mode, mode);
   }
   // The player bar and commands share the same mode, even in the tray.
@@ -238,33 +299,49 @@ try {
   assert.equal((await readFile(path)).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   console.log("Live PNG:", width, height, path);
   await app("next");
-  await until(state, s => s.ready && s.track?.id !== playing.track.id, "next did not switch to another track");
+  await until(state, s => s.ready && same(s.track, playing.queue[1]), "next did not switch to another track");
   await app("previous");
-  await until(state, s => s.ready && s.track?.id === playing.track.id, "previous did not return to first track");
+  await until(state, s => s.ready && same(s.track, playing.track), "previous did not return to first track");
   await app("play_queue_item", { index: 1 });
-  await until(state, s => s.ready && s.track?.id === playing.queue[1].id, "queue index did not select second track");
-  // These ask NetEase itself: offline, they are skipped, not failed.
-  let searched;
-  try {
-    searched = await app("search", { query: "海阔天空", args: { limit: 3 } });
-  } catch (e) {
-    if (!/search failed/.test(e.message)) throw e;
-    console.log(`NetEase search, play_song and play_playlist skipped: ${e.message}`);
-  }
-  if (searched) {
-    assert.ok(Array.isArray(searched.search_results) && searched.search_results.length > 0 && searched.search_results.length <= 3, "search did not return bounded search_results");
-    assert.ok(searched.search_results[0].id && searched.search_results[0].name, "search_results entry missing id or name");
-    const picked = searched.search_results[0].id;
-    await app("play_song", { id: Number(picked) });
-    await until(state, s => s.track?.id === picked, "play_song did not load the selected track");
-    // Signed out there are no playlists of the user's: a query plays
-    // nothing and names playlists to pass back by id.
-    await assert.rejects(app("play_playlist", { query: "海阔天空" }), /pass one of these as id/, "play_playlist played a stranger's playlist on a guess");
-    assert.equal((await state()).track?.id, picked, "a refused play_playlist changed the track");
-    const plState = await app("play_playlist", { id: 3778678, args: { shuffle: true } });
-    assert.ok(plState.playlist && plState.queue_count > 0, "play_playlist did not load playlist into queue");
-    console.log("NetEase search, play_song and play_playlist verified");
-  }
+  await until(state, s => s.ready && same(s.track, playing.queue[1]), "queue index did not select second track");
+  const search = allowed("search");
+  const source = search.find(id => allowed("play_song").includes(id)) ?? search[0];
+  const query = "海阔天空";
+  const picked = await online("search", source, async () => {
+    const { search_results: results } = await app("search", { source, query, args: { limit: 3 } });
+    assert.ok(Array.isArray(results) && results.length <= 3);
+    if (!results.length) return skip("search fixture", "no results");
+    for (const item of results) assert.equal(ref(item).source, source);
+    return ref(results[0]);
+  });
+  await online("play_song", picked && allowed("play_song").includes(source), async () => {
+    assert.deepEqual(ref((await app("play_song", picked)).track), picked);
+    const loaded = await until(state, s => same(s.track, picked) && (s.ready || s.playback_error), "play_song did not settle");
+    if (loaded.playback_error) throw Error(loaded.playback_error);
+  });
+  const playlists = allowed("play_playlist");
+  const byName = playlists.find(id => search.includes(id));
+  await online("playlist ambiguity", byName, async () => {
+    const before = snapshot(await state());
+    try {
+      await app("play_playlist", { source: byName, query });
+      assert.fail("played a public playlist by guess");
+    } catch (e) {
+      const match = e.message.match(/ambiguous_playlist:\s*(\[.*\])/);
+      if (!match) throw e;
+      const choices = JSON.parse(match[1]);
+      assert.ok(choices.length && choices.length <= 5);
+      for (const item of choices) assert.equal(ref(item).source, byName);
+    }
+    assert.deepEqual(snapshot(await state()), before);
+  });
+  await online("playlist shuffle", playlists.includes("netease"), async () => {
+    const playlist = { source: "netease", id: "3778678" };
+    const loaded = await app("play_playlist", { ...playlist, args: { shuffle: true } });
+    assert.deepEqual(loaded.playlist_ref, playlist);
+    assert.ok(loaded.playlist && loaded.queue_count > 0);
+    assert.equal(ref(loaded.queue[0]).source, playlist.source);
+  });
   await app("pause");
   await app("set_desktop_lyrics", { enabled: true });
   const inWindow = (name, visible = true) => s => s.windows.some(w => w.name === name && w.visible === visible);
@@ -279,43 +356,52 @@ try {
   // screen button over the settings button the background checks press).
   await until(() => readNodes("全屏"), r => !r.nodes.some(n => n.label?.startsWith("全屏")), "Now Playing did not fold away");
   // 听歌识曲 (Windows): its dialog opens and closes; recording is never started here.
-  if (process.platform === "win32") {
-    await app("open_song_recognition");
+  const recognition = allowed("open_song_recognition")[0];
+  if (recognition) {
+    assert.ok(allowed("close_song_recognition").includes(recognition));
+    const opened = await app("open_song_recognition", { source: recognition });
+    assert.equal(opened.recognition_source, recognition);
+    assert.equal(opened.recognizing, false);
     assert.equal((await state()).song_recognition, true);
     await until(() => readNodes("开始识曲"), r => r.nodes.some(n => n.label === "开始识曲" && !n.offscreen), "song recognition dialog did not show its start button");
     await until(() => readNodes("识曲记录"), r => r.nodes.some(n => n.label === "识曲记录" && !n.offscreen), "song recognition dialog did not offer its records");
-    await app("close_song_recognition");
+    await app("close_song_recognition", { source: recognition });
     await until(state, s => !s.song_recognition, "song recognition dialog did not close");
     console.log("Song recognition dialog verified");
   }
-  // 一起听: signed out, its commands say what they need, and nothing
-  // reaches NetEase. A room needs two real accounts, tried by hand.
-  {
-    const listed = session.app.actions.map(x => x.name);
-    for (const name of ["together_open", "together_create", "together_join", "together_leave"]) {
-      assert.ok(listed.includes(name), name + " is not listed");
-    }
-    await assert.rejects(app("together_create"), /signed-in/, "together_create ran signed out");
-    await assert.rejects(app("together_join", { args: { link: "https://st.music.163.com/listen-together/share/?roomId=a&inviterId=1" } }), /signed-in/, "together_join ran signed out");
-    await assert.rejects(app("together_leave"), /not in a 一起听 room/, "together_leave ran outside a room");
-    assert.equal((await state()).together, undefined, "a signed-out Cloudy showed a room");
-    console.log("一起听 commands verified signed out");
-  }
+  const current = async () => {
+    const { track } = await state();
+    return { ...ref(track), ...(track.episode_id && { args: { episode_id: track.episode_id } }) };
+  };
+  const target = await current();
+  if (allowed("together_create").includes(target.source)) {
+    await assert.rejects(app("together_create", target), /sign_in:/);
+  } else skip("together_create", "no compatible current track");
+  if (allowed("together_join").includes("netease")) {
+    await assert.rejects(app("together_join", { source: "netease", args: { link } }), /sign_in:/);
+  } else skip("together_join", "no matching invitation fixture");
+  const roomSource = allowed("together_leave")[0];
+  if (roomSource) await assert.rejects(app("together_leave", { source: roomSource, id: "a" }), /sign_in:|stale_target:/);
+  assert.equal((await state()).together, undefined);
   // An album's 下载, and a batch's 下载 asking first how many of the songs
   // are on the disk (#86); cancelling the dialog keeps the choice. Nothing
   // is downloaded here.
-  {
+  const album = sources.find(s => s.id === "netease" && s.pages.includes("album"));
+  await online("album", album, async () => {
     const byLabel = (r, label) => r.nodes.find(n => n.label === label && !n.offscreen);
     const barButton = (r, label) => r.nodes.find(n => n.label === label && n.parent === -1 && !n.offscreen);
-    await app("navigate", { page: "album", id: 74265645 });
+    const page = { source: album.id, id: "74265645" };
+    assert.deepEqual((await app("navigate", { page: "album", ...page })).page_ref, page);
     const head = await until(() => readNodes("批量操作"), r => byLabel(r, "批量操作"), "album page did not show 批量操作", 20000);
     assert.ok((await readNodes("下载")).nodes.some(n => n.role === "button" && ["下载", "下载中", "已下载"].includes(n.label) && n.parent !== -1), "album page has no 下载 button");
-    // The album's comments come out beside its songs, and go back.
-    const social = await readNodes("评论");
-    await input("click", { element: social.nodes.find(n => n.role === "button" && n.label === "评论" && n.parent !== -1 && !n.offscreen).id });
-    const drawer = await until(() => readNodes("收起评论"), r => byLabel(r, "收起评论"), "the album's comments did not come out");
-    await input("click", { element: byLabel(drawer, "收起评论").id });
-    await until(() => readNodes("收起评论"), r => !byLabel(r, "收起评论"), "the album's comments did not go back");
+    if (album.extensions.threads) {
+      // The album's comments come out beside its songs, and go back.
+      const social = await readNodes("评论");
+      await input("click", { element: social.nodes.find(n => n.role === "button" && n.label === "评论" && n.parent !== -1 && !n.offscreen).id });
+      const drawer = await until(() => readNodes("收起评论"), r => byLabel(r, "收起评论"), "the album's comments did not come out");
+      await input("click", { element: byLabel(drawer, "收起评论").id });
+      await until(() => readNodes("收起评论"), r => !byLabel(r, "收起评论"), "the album's comments did not go back");
+    } else skip("album comments", "no threads extension");
     await input("click", { element: byLabel(head, "批量操作").id });
     const all = await until(() => readNodes("全选"), r => barButton(r, "全选"), "batch bar did not show 全选");
     await input("click", { element: barButton(all, "全选").id });
@@ -326,8 +412,8 @@ try {
     await input("click", { element: (byLabel(dialog, "取消") ?? byLabel(dialog, "知道了")).id });
     await until(() => readNodes(""), r => barButton(r, "取消全选") && !byLabel(r, "下载选中的歌曲"), "cancelling the download dialog dropped the choice");
     await input("click", { element: barButton(await readNodes("取消"), "取消").id });
-    console.log("Album comments, download and batch download dialog verified");
-  }
+    console.log("Album download and batch download dialog verified");
+  });
   await app("open_mini");
   await until(state, s => inWindow("mini")(s) && inWindow("main", false)(s), "mini window did not replace the main window");
   const mini = await tool("ui_inspect", { window: "mini", limit: 80 });
@@ -351,7 +437,9 @@ try {
     await until(state, inBackground, how + " did not take");
     const mode = how === "hide" ? "loop" : "one";
     await app("set_play_mode", { args: { mode } });
-    await assert.rejects(app("set_liked", { id: 1, enabled: true }), /signed-in/, "set_liked ran signed out");
+    const track = await current();
+    const refusal = allowed("set_liked").includes(track.source) ? /sign_in:/ : /unsupported:/;
+    await assert.rejects(app("set_liked", { ...track, enabled: true }), refusal);
     const after = await state();
     assert.equal(after.play_mode, mode);
     assert.equal(after.can_like, false);

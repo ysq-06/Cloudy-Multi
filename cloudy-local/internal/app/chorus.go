@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Where a song's choruses are shows on the progress bars as lighter
@@ -17,8 +18,32 @@ import (
 // the rest, the same lines sung again, or, where NetEase marks none, the
 // lines sung most often. 设置 → 播放 turns them on.
 
-// songChoruses asks NetEase where songs' choruses are; tests replace it.
-var songChoruses = netease.Choruses
+// songChorus is where a song's chorus is, from Start to End.
+type songChorus struct{ Start, End time.Duration }
+
+// songChoruses asks the songs' source, theirs all, where their choruses
+// are; tests replace it.
+var songChoruses = func(refs []music.Ref) (map[music.Ref]songChorus, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	info := sourceExtensions(refs[0]).SongInfo
+	if info == nil {
+		return nil, music.ErrUnsupported
+	}
+	ids := make([]string, len(refs))
+	for i, ref := range refs {
+		ids[i] = ref.ID
+	}
+	got, err := info.Choruses(context.Background(), ids)
+	out := make(map[music.Ref]songChorus, len(got))
+	for id, c := range got {
+		var span songChorus
+		span.Start, span.End = c.Span()
+		out[music.Ref{Source: refs[0].Source, ID: id}] = span
+	}
+	return out, err
+}
 
 // chorusFade is how long the choruses take to come in on the bars, as they
 // are known or the song starts; chorusLiteFade in Lite.
@@ -31,40 +56,43 @@ const (
 // marks each, the songs asked of, once each, and those of the song playing
 // as its lyrics give them, with when they came in.
 type chorusState struct {
-	spans map[int64]netease.Chorus
-	asked map[int64]bool
+	spans map[music.Ref]songChorus
+	asked map[music.Ref]bool
 	// shown are the choruses of the song playing, song, as worked out from
 	// lines and whether NetEase marked one (marked); since is when they
 	// came in on the bars.
-	song   int64
+	song   music.TrackKey
 	lines  *lyrics.Line
 	nLines int
 	marked bool
-	shown  []netease.Chorus
+	shown  []songChorus
 	since  time.Time
 }
 
-// chorusOf returns where NetEase marks tr's chorus, if it does: asked of
-// it the first time, off the main thread. Programs and local songs have
-// none.
-func (a *app) chorusOf(tr *netease.Track) (netease.Chorus, bool) {
-	if tr == nil || tr.ID <= 0 || tr.ProgramID != 0 {
-		return netease.Chorus{}, false
+// chorusOf returns where tr's source marks its chorus, if it does: asked
+// of it the first time, off the main thread. Programs and local songs have
+// none, nor the songs of a source without SongInfo.
+func (a *app) chorusOf(tr *music.Track) (songChorus, bool) {
+	if tr == nil || tr.IsEpisode() {
+		return songChorus{}, false
 	}
 	st := &a.chorus
-	if span, ok := st.spans[tr.ID]; ok {
+	id := tr.Ref()
+	if span, ok := st.spans[id]; ok {
 		return span, true
 	}
-	if st.asked[tr.ID] {
-		return netease.Chorus{}, false
+	if st.asked[id] {
+		return songChorus{}, false
 	}
 	if st.asked == nil {
-		st.asked, st.spans = map[int64]bool{}, map[int64]netease.Chorus{}
+		st.asked, st.spans = map[music.Ref]bool{}, map[music.Ref]songChorus{}
 	}
-	st.asked[tr.ID] = true
-	id := tr.ID
+	st.asked[id] = true
+	if sourceExtensions(id).SongInfo == nil {
+		return songChorus{}, false
+	}
 	go func() {
-		got, err := songChoruses([]int64{id})
+		got, err := songChoruses([]music.Ref{id})
 		if err != nil {
 			return
 		}
@@ -74,16 +102,16 @@ func (a *app) chorusOf(tr *netease.Track) (netease.Chorus, bool) {
 			}
 		})
 	}()
-	return netease.Chorus{}, false
+	return songChorus{}, false
 }
 
 // choruses returns where the choruses of the song playing are, in order,
 // and when they came in on the bars: none while they are off.
-func (a *app) choruses(now time.Time) ([]netease.Chorus, time.Time) {
+func (a *app) choruses(now time.Time) ([]songChorus, time.Time) {
 	st := &a.chorus
 	tr := a.pl.Current()
-	if !a.settings.ChorusMarks || tr == nil || tr.ProgramID != 0 {
-		st.song, st.shown = 0, nil
+	if !a.settings.ChorusMarks || tr == nil || tr.IsEpisode() {
+		st.song, st.shown = music.TrackKey{}, nil
 		return nil, time.Time{}
 	}
 	span, marked := a.chorusOf(tr)
@@ -92,10 +120,10 @@ func (a *app) choruses(now time.Time) ([]netease.Chorus, time.Time) {
 	if len(lines) > 0 {
 		first = &lines[0]
 	}
-	if st.song != tr.ID || st.lines != first || st.nLines != len(lines) || st.marked != marked {
-		was := len(st.shown) > 0 && st.song == tr.ID
-		st.song, st.lines, st.nLines, st.marked = tr.ID, first, len(lines), marked
-		var official *netease.Chorus
+	if key := tr.Key(); st.song != key || st.lines != first || st.nLines != len(lines) || st.marked != marked {
+		was := len(st.shown) > 0 && st.song == key
+		st.song, st.lines, st.nLines, st.marked = key, first, len(lines), marked
+		var official *songChorus
 		if marked {
 			official = &span
 		}
@@ -141,8 +169,8 @@ func chorusLine(text string) string {
 // the run of lines sung most often, two lines or more, wherever it is sung.
 // Each runs from its first line to the end of its last; those that touch
 // are one.
-func chorusSegments(official *netease.Chorus, lines []lyrics.Line) []netease.Chorus {
-	var out []netease.Chorus
+func chorusSegments(official *songChorus, lines []lyrics.Line) []songChorus {
+	var out []songChorus
 	if official != nil {
 		out = append(out, *official)
 	}
@@ -207,7 +235,7 @@ func chorusSegments(official *netease.Chorus, lines []lyrics.Line) []netease.Cho
 				m++
 			}
 			if m >= least {
-				out = append(out, netease.Chorus{Start: lines[idx[j]].At, End: end(j + m - 1)})
+				out = append(out, songChorus{Start: lines[idx[j]].At, End: end(j + m - 1)})
 				j += m
 				continue
 			}
@@ -233,13 +261,13 @@ func chorusSegments(official *netease.Chorus, lines []lyrics.Line) []netease.Cho
 		}
 		if bestFrom >= 0 {
 			for _, j := range where(bestFrom, bestLen) {
-				out = append(out, netease.Chorus{Start: lines[idx[j]].At, End: end(j + bestLen - 1)})
+				out = append(out, songChorus{Start: lines[idx[j]].At, End: end(j + bestLen - 1)})
 			}
 		}
 	}
 	// In order; those that touch or overlap, one.
-	slices.SortFunc(out, func(x, y netease.Chorus) int { return int(x.Start - y.Start) })
-	var merged []netease.Chorus
+	slices.SortFunc(out, func(x, y songChorus) int { return int(x.Start - y.Start) })
+	var merged []songChorus
 	for _, c := range out {
 		if k := len(merged) - 1; k >= 0 && c.Start <= merged[k].End+1500*time.Millisecond {
 			merged[k].End = max(merged[k].End, c.End)
@@ -280,7 +308,7 @@ func chorusColor(fill, smoke ui.Color) ui.Color {
 // drawChorusName names the chorus with the pointer over it, k of the way
 // in: 副歌 and when it is, in a bubble over its middle, x, as the time the
 // bar is dragged to shows, in r.
-func drawChorusName(p *ui.Painter, r ui.Rect, x, top float32, span netease.Chorus, k float32) {
+func drawChorusName(p *ui.Painter, r ui.Rect, x, top float32, span songChorus, k float32) {
 	sp := ui.Span{Text: "副歌  " + clock(span.Start) + "–" + clock(span.End), Size: 12, Weight: 700, Color: white.Alpha(k), Features: "tnum"}
 	tw, th := p.MeasureText(200, sp)
 	w, h := tw+16, th+8
@@ -293,7 +321,7 @@ func drawChorusName(p *ui.Painter, r ui.Rect, x, top float32, span netease.Choru
 
 // chorusSpan is where along a bar from x, w wide, a song of dur seconds
 // has span.
-func chorusSpan(span netease.Chorus, x, w float32, dur float64) (x0, x1 float32, ok bool) {
+func chorusSpan(span songChorus, x, w float32, dur float64) (x0, x1 float32, ok bool) {
 	if dur <= 0 || span.End <= span.Start {
 		return 0, 0, false
 	}
@@ -303,11 +331,11 @@ func chorusSpan(span netease.Chorus, x, w float32, dur float64) (x0, x1 float32,
 
 // chorusUnder is the chorus of segs under x along a bar from x0, w wide,
 // for a song of dur seconds, if any.
-func chorusUnder(segs []netease.Chorus, x, x0, w float32, dur float64) (netease.Chorus, bool) {
+func chorusUnder(segs []songChorus, x, x0, w float32, dur float64) (songChorus, bool) {
 	for _, c := range segs {
 		if a, b, ok := chorusSpan(c, x0, w, dur); ok && x >= a && x <= b {
 			return c, true
 		}
 	}
-	return netease.Chorus{}, false
+	return songChorus{}, false
 }

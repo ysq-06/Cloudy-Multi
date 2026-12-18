@@ -1,15 +1,15 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/diag"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
 )
 
 // NetEase has taken back hearts given here hours after it took them, with
@@ -40,13 +40,20 @@ var heartsPath = func() (string, error) {
 	return filepath.Join(dir, "hearts-made.json"), nil
 }
 
-func (a *app) loadHearts() []madeHeart {
+func (a *app) loadHearts() []store.Heart {
 	if a.hearts == nil {
-		a.hearts = []madeHeart{}
+		a.hearts = []store.Heart{}
 		if path, err := heartsPath(); err == nil {
-			if b, err := os.ReadFile(path); err == nil {
-				if json.Unmarshal(b, &a.hearts) != nil || a.hearts == nil {
-					a.hearts = []madeHeart{}
+			if store.Path(path) != path {
+				if store.ReadJSON(store.Path(path), &a.hearts) != nil || a.hearts == nil {
+					a.hearts = []store.Heart{}
+				}
+			} else {
+				var old []madeHeart
+				if store.ReadJSON(path, &old) == nil {
+					for _, h := range old {
+						a.hearts = append(a.hearts, store.Heart{User: neteaseRef(h.User), Song: neteaseRef(h.Song), At: h.At})
+					}
 				}
 			}
 		}
@@ -54,48 +61,52 @@ func (a *app) loadHearts() []madeHeart {
 	return a.hearts
 }
 
-func (a *app) saveHearts(hearts []madeHeart) {
+func (a *app) saveHearts(hearts []store.Heart) {
 	a.hearts = hearts
 	path, err := heartsPath()
 	if err != nil {
 		return
 	}
-	if b, err := json.Marshal(hearts); err == nil {
-		writeFileAtomic(path, b, 0o600)
+	var old []madeHeart
+	for _, h := range hearts {
+		if h.User.Source == music.NetEase && keepsSetting(h.Song) {
+			old = append(old, madeHeart{neteaseNum(h.User.ID), neteaseNum(h.Song.ID), h.At})
+		}
 	}
+	store.Save(path, hearts, old)
 }
 
-// heartMade notes a heart NetEase took, or took away as asked here.
-func (a *app) heartMade(song int64, like bool, now time.Time) {
-	if a.profile == nil {
+// heartMade notes the heart given or taken away here.
+func (a *app) heartMade(ref music.Ref, like bool, now time.Time) {
+	if a.profile == nil || ref.Source != music.NetEase && !canSaveTrack(heartsPath) {
 		return
 	}
-	user := a.profile.UserID
-	kept := []madeHeart{}
+	user, song := neteaseRef(a.uid()), ref
+	kept := []store.Heart{}
 	for _, h := range a.loadHearts() {
 		if (h.User != user || h.Song != song) && now.Sub(time.Unix(h.At, 0)) < heartsKept {
 			kept = append(kept, h)
 		}
 	}
 	if like {
-		kept = append(kept, madeHeart{user, song, now.Unix()})
+		kept = append(kept, store.Heart{User: user, Song: song, At: now.Unix()})
 	}
 	a.saveHearts(kept)
 }
 
 // heartsGone looks for the hearts made here among the liked songs NetEase
 // answered with, and returns those that are gone, which it says once.
-func (a *app) heartsGone(liked map[int64]bool, now time.Time) []madeHeart {
+func (a *app) heartsGone(liked map[music.Ref]bool, now time.Time) []madeHeart {
 	if a.profile == nil {
 		return nil
 	}
 	var gone []madeHeart
-	kept := []madeHeart{}
+	kept := []store.Heart{}
 	for _, h := range a.loadHearts() {
 		age := now.Sub(time.Unix(h.At, 0))
-		if h.User == a.profile.UserID && !liked[h.Song] && age >= heartSettle {
-			gone = append(gone, h)
-			netease.DiagNote("LIKE gone: song %d, liked here %s ago", h.Song, age.Round(time.Minute))
+		if h.User == neteaseRef(a.uid()) && h.Song.Source == music.NetEase && !liked[h.Song] && age >= heartSettle {
+			gone = append(gone, madeHeart{a.uid(), neteaseNum(h.Song.ID), h.At})
+			diag.Note("LIKE gone: song %s, liked here %s ago", h.Song.ID, age.Round(time.Minute))
 			continue
 		}
 		kept = append(kept, h)

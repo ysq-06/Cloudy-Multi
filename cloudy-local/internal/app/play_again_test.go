@@ -3,7 +3,7 @@ package app
 import (
 	"testing"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A song's menu plays it next; for the song playing that would do nothing,
@@ -12,8 +12,8 @@ import (
 func TestPlayAgainInTheMenus(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	cur, other := netease.Track{ID: 1, Name: "一"}, netease.Track{ID: 2, Name: "二"}
-	a.pl.Cue([]netease.Track{cur, other})
+	cur, other := namedSong(1, "一"), namedSong(2, "二")
+	a.pl.Cue([]music.Track{cur, other})
 	if acts := a.nextActions(other); len(acts) != 1 || acts[0].label != "下一首播放" {
 		t.Fatalf("another song offers %v", acts)
 	}
@@ -42,17 +42,17 @@ func TestPlayAgainInTheMenus(t *testing.T) {
 		}
 		return n
 	}
-	if n := count(a.songActions(&cur, 0)); n != 1 {
+	if n := count(a.songActions(&cur, music.Ref{})); n != 1 {
 		t.Fatalf("the song menu has it %d times", n)
 	}
-	if n := count(a.songActionsNext(&cur, 0, false)); n != 0 {
+	if n := count(a.songActionsNext(&cur, music.Ref{}, false)); n != 0 {
 		t.Fatalf("the bar's song actions have it %d times", n)
 	}
-	file := netease.Track{Name: "文件", LocalPath: "x.mp3"}
-	if g := a.songActions(&file, 0); g[0][0].label != "下一首播放" {
+	file := fixtureTrack(0, music.Track{Name: "文件", LocalPath: "x.mp3"})
+	if g := a.songActions(&file, music.Ref{}); g[0][0].label != "下一首播放" {
 		t.Fatalf("a file's menu starts %q", g[0][0].label)
 	}
-	if n := count(a.songActionsNext(&file, 0, false)); n != 0 {
+	if n := count(a.songActionsNext(&file, music.Ref{}, false)); n != 0 {
 		t.Fatalf("the bar's actions for a file have it %d times", n)
 	}
 	// In a room both hear the same: nothing plays again for one.

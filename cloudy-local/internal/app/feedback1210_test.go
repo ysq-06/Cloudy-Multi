@@ -5,18 +5,18 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
 // Shuffling a list starts from any of its songs that play, not always the
 // first, and never from one that does not.
 func TestShuffleStartsAnywhere(t *testing.T) {
-	tracks := make([]netease.Track, 20)
+	tracks := make([]music.Track, 20)
 	for i := range tracks {
-		tracks[i] = netease.Track{ID: int64(i + 1)}
+		tracks[i] = fixtureSong(int64(i + 1))
 	}
-	tracks[0].Privilege = &netease.Privilege{St: -200} // taken down
+	tracks[0] = withRights(tracks[0], 0, &fixturePrivilege{St: -200}) // taken down
 	starts := map[int]bool{}
 	for range 200 {
 		at := randomPlayable(tracks)
@@ -44,7 +44,7 @@ func TestShuffleStartsAnywhere(t *testing.T) {
 func TestModeToastsReplaceEachOther(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "song", Duration: 200000}, {ID: 2, Name: "two", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "song", Duration: 200000}), fixtureTrack(2, music.Track{Name: "two", Duration: 200000})})
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 	for range 2 {

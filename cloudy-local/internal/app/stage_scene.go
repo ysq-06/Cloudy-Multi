@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/scene"
 )
 
@@ -191,7 +191,7 @@ type sceneSection struct {
 type scenePlan struct {
 	head     *lyrics.Line
 	n        int
-	id       int64
+	id       music.TrackKey
 	dur      float64
 	measured bool // the roles come from the loudness curve
 	secs     []sceneSection
@@ -222,7 +222,7 @@ func (a *app) sceneOn(lines []lyrics.Line) bool {
 // bar.
 // art is the song's own cover, nil while it loads, which the group is
 // chosen by; shown is the cover showing, perhaps still the last song's.
-func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, accent ui.Color) {
+func (a *app) sceneStage(c *ui.Context, tr *music.Track, art, shown *artwork, accent ui.Color) {
 	lines, _ := a.shownLyrics()
 	dur := a.pl.Duration()
 	ui.Box(c.Key("scene")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().
@@ -275,14 +275,14 @@ func (a *app) sceneStage(c *ui.Context, tr *netease.Track, art, shown *artwork, 
 // scenePlanFor returns the plan of the song playing, with lines, made
 // again when they change. The sections up to t keep their roles when the
 // loudness comes: only those to come change.
-func (a *app) scenePlanFor(tr *netease.Track, lines []lyrics.Line, dur time.Duration, t float64) *scenePlan {
+func (a *app) scenePlanFor(tr *music.Track, lines []lyrics.Line, dur time.Duration, t float64) *scenePlan {
 	var head *lyrics.Line
 	if len(lines) > 0 {
 		head = &lines[0]
 	}
-	var id int64
+	var id music.TrackKey
 	if tr != nil {
-		id = tr.ID
+		id = tr.Key()
 	}
 	curve, measured := a.pl.LoudnessCurve()
 	p := a.scene.plan

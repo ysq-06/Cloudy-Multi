@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,7 +17,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A failed request must keep the chosen entry loading instead of skipping, in either direction.
@@ -25,8 +26,8 @@ func TestNavigationLoadFailureStaysSelected(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				quietNavigation(t)
-				songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.DeadlineExceeded }
-				p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
+				songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.DeadlineExceeded }
+				p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "3"}, {Source: "netease", ID: "4"}})
 				p.at, p.track = 1, &p.queue[1]
 				want := int64(3)
 				switch action {
@@ -40,8 +41,8 @@ func TestNavigationLoadFailureStaysSelected(t *testing.T) {
 					p.Jump(3)
 				}
 				settleRetries(ch)
-				if p.Current().ID != want || !p.Loading() || !p.Playing() {
-					t.Fatalf("failed selection: id=%d want=%d loading=%v playing=%v", p.Current().ID, want, p.Loading(), p.Playing())
+				if num(*p.Current()) != want || !p.Loading() || !p.Playing() {
+					t.Fatalf("failed selection: id=%d want=%d loading=%v playing=%v", num(*p.Current()), want, p.Loading(), p.Playing())
 				}
 			})
 		})
@@ -65,10 +66,10 @@ func quietNavigation(t *testing.T) {
 	t.Cleanup(func() { songURL, http.DefaultTransport = old, transport })
 }
 
-func navigationPlayer(t *testing.T, tracks []netease.Track) (*Player, chan func()) {
+func navigationPlayer(t *testing.T, tracks []music.Track) (*Player, chan func()) {
 	t.Helper()
 	ch := make(chan func(), 1024)
-	p := &Player{post: func(fn func()) { ch <- fn }, at: -1, volume: 0, gain: 1}
+	p := &Player{Media: testMedia{}, post: func(fn func()) { ch <- fn }, at: -1, volume: 0, gain: 1}
 	p.Cue(tracks)
 	t.Cleanup(p.stop)
 	return p, ch
@@ -93,7 +94,7 @@ func cacheNavigationTrack(t *testing.T, p *Player, id int64) {
 			}
 		})
 	}
-	st := &netease.Stream{Size: int64(len(b)), Type: "mp3", Level: "exhigh"}
+	st := &Stream{Size: int64(len(b)), Type: "mp3", Level: "exhigh"}
 	f := p.Cache.part(st)
 	if f == nil {
 		t.Fatal("could not create cache fixture")
@@ -102,7 +103,7 @@ func cacheNavigationTrack(t *testing.T, p *Player, id int64) {
 		t.Fatal(err)
 	}
 	f.Close()
-	path, ok := p.Cache.keep(id, st, f.Name(), int64(len(b)))
+	path, ok := p.Cache.keep(strconv.FormatInt(id, 10), st, f.Name(), int64(len(b)))
 	if !ok {
 		t.Fatal("could not cache fixture")
 	}
@@ -128,20 +129,20 @@ func TestNavigationAddressFailureKeepsLoading(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
 		var asked []int64
-		songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+		songURL = func(ctx context.Context, id int64, level string) (*Stream, error) {
 			asked = append(asked, id)
-			return nil, &netease.StreamError{Code: 301}
+			return nil, errors.New("获取播放地址失败（301）")
 		}
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "3"}})
 		p.Next()
 		settleRetries(ch)
-		if p.Current().ID != 2 || !p.Loading() || !p.Playing() {
+		if p.Current().ID != "2" || !p.Loading() || !p.Playing() {
 			t.Fatalf("address rejection stopped or moved: %+v", p.Current())
 		}
 		time.Sleep(500 * time.Millisecond)
 		settleRetries(ch)
-		if !reflect.DeepEqual(asked, []int64{2, 2}) || p.Current().ID != 2 {
-			t.Fatalf("retry asked for %v, selected %d", asked, p.Current().ID)
+		if !reflect.DeepEqual(asked, []int64{2, 2}) || p.Current().ID != "2" {
+			t.Fatalf("retry asked for %v, selected %v", asked, p.Current().ID)
 		}
 	})
 }
@@ -152,11 +153,11 @@ func TestNavigationUnavailableKeepsDirection(t *testing.T) {
 		t.Run(direction, func(t *testing.T) {
 			quietNavigation(t)
 			var asked []int64
-			songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+			songURL = func(ctx context.Context, id int64, level string) (*Stream, error) {
 				asked = append(asked, id)
-				return nil, netease.ErrUnavailable
+				return nil, music.ErrUnavailable
 			}
-			p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
+			p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "3"}, {Source: "netease", ID: "4"}})
 			p.order = []int{0, 2, 1, 3}
 			if direction == "next" {
 				p.Next()
@@ -185,24 +186,24 @@ func TestNavigationCorruptCacheReloadsSameTrack(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b) }))
 	defer srv.Close()
 	c := NewCache(t.TempDir(), 1<<30)
-	st := &netease.Stream{Size: int64(len(b)), Type: "mp3", Level: "exhigh", URL: srv.URL}
+	st := &Stream{Size: int64(len(b)), Type: "mp3", Level: "exhigh", URL: srv.URL}
 	f := c.part(st)
 	if _, err := f.Write(make([]byte, len(b))); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
-	path, ok := c.keep(7, st, f.Name(), int64(len(b)))
+	path, ok := c.keep("7", st, f.Name(), int64(len(b)))
 	if !ok {
 		t.Fatal("could not seed cache")
 	}
 	c.settled(path)
 	var asked []int64
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+	songURL = func(ctx context.Context, id int64, level string) (*Stream, error) {
 		asked = append(asked, id)
 		return st, nil
 	}
-	p := &Player{Cache: c}
-	_, s, err := p.open(netease.Track{ID: 7, Duration: 5000}, "exhigh")
+	p := &Player{Media: testMedia{}, Cache: c}
+	_, s, err := p.open(music.Track{Source: "netease", ID: "7", Duration: 5000}, "exhigh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,10 +226,10 @@ func TestNavigationCancelsStalledLoad(t *testing.T) {
 		close(cancelled)
 	}))
 	defer srv.Close()
-	songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
-		return &netease.Stream{URL: srv.URL, Type: "mp3", Level: "exhigh"}, nil
+	songURL = func(ctx context.Context, id int64, level string) (*Stream, error) {
+		return &Stream{URL: srv.URL, Type: "mp3", Level: "exhigh"}, nil
 	}
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2, Duration: 5000}})
+	p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2", Duration: 5000}})
 	cacheNavigationTrack(t, p, 2)
 	p.Jump(0)
 	select {
@@ -246,8 +247,8 @@ func TestNavigationCancelsStalledLoad(t *testing.T) {
 	for len(ch) > 0 {
 		(<-ch)()
 	}
-	if p.Current().ID != 2 || !p.Playing() || p.Err() != "" {
-		t.Fatalf("stale load changed the selection: id=%d error=%q", p.Current().ID, p.Err())
+	if p.Current().ID != "2" || !p.Playing() || p.Err() != "" {
+		t.Fatalf("stale load changed the selection: id=%v error=%q", p.Current().ID, p.Err())
 	}
 }
 
@@ -257,14 +258,14 @@ func TestNavigationLastSelectionWins(t *testing.T) {
 		quietNavigation(t)
 		entered, release := make(chan struct{}), make(chan struct{})
 		var calls atomic.Int32
-		songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+		songURL = func(ctx context.Context, id int64, level string) (*Stream, error) {
 			if calls.Add(1) == 1 {
 				close(entered)
 				<-release
 			}
-			return nil, &netease.StreamError{Code: 301}
+			return nil, errors.New("获取播放地址失败（301）")
 		}
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "3"}, {Source: "netease", ID: "4"}})
 		p.Next()
 		<-entered
 		p.Next()
@@ -276,8 +277,8 @@ func TestNavigationLastSelectionWins(t *testing.T) {
 		for len(ch) > 0 {
 			(<-ch)()
 		}
-		if p.Current().ID != 2 || !p.Playing() || !p.Loading() {
-			t.Fatalf("last choice lost: id=%d loading=%v", p.Current().ID, p.Loading())
+		if p.Current().ID != "2" || !p.Playing() || !p.Loading() {
+			t.Fatalf("last choice lost: id=%v loading=%v", p.Current().ID, p.Loading())
 		}
 	})
 }
@@ -286,7 +287,7 @@ func TestNavigationLastSelectionWins(t *testing.T) {
 func TestNavigationBrokenStreamDoesNotAdvance(t *testing.T) {
 	for _, failure := range []string{"decode", "download", "truncated"} {
 		t.Run(failure, func(t *testing.T) {
-			p, _ := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 600000}, {ID: 2}})
+			p, _ := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1", Duration: 600000}, {Source: "netease", ID: "2"}})
 			dl := downloaded(nil)
 			s := &checkedStream{stream: &mp3Stream{dl: dl, drop: dl.Close, rate: 48000, frames: 48000 * 600}}
 			switch failure {
@@ -297,8 +298,8 @@ func TestNavigationBrokenStreamDoesNotAdvance(t *testing.T) {
 			}
 			p.stream, p.out, p.playing = s, audio.NewPlayer(silence{}), true
 			p.finish(s)
-			if p.Current().ID != 1 || !p.Playing() || !p.Loading() || p.out != nil {
-				t.Fatalf("broken stream advanced or stayed active: id=%d error=%q", p.Current().ID, p.Err())
+			if p.Current().ID != "1" || !p.Playing() || !p.Loading() || p.out != nil {
+				t.Fatalf("broken stream advanced or stayed active: id=%v error=%q", p.Current().ID, p.Err())
 			}
 		})
 	}
@@ -307,7 +308,7 @@ func TestNavigationBrokenStreamDoesNotAdvance(t *testing.T) {
 // A normally completed song must still advance once to the next queue entry.
 func TestNavigationNaturalEndAdvances(t *testing.T) {
 	quietNavigation(t)
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 600000}, {ID: 2, Duration: 5000}})
+	p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1", Duration: 600000}, {Source: "netease", ID: "2", Duration: 5000}})
 	cacheNavigationTrack(t, p, 2)
 	dl := downloaded(nil)
 	s := &checkedStream{stream: &mp3Stream{dl: dl, drop: dl.Close}}
@@ -315,29 +316,29 @@ func TestNavigationNaturalEndAdvances(t *testing.T) {
 	p.out.Seek(599 * time.Second)
 	p.finish(s)
 	finishNavigation(t, p, ch)
-	if p.Current().ID != 2 || !p.Playing() || p.Err() != "" {
-		t.Fatalf("natural end did not play the next song: id=%d error=%q", p.Current().ID, p.Err())
+	if p.Current().ID != "2" || !p.Playing() || p.Err() != "" {
+		t.Fatalf("natural end did not play the next song: id=%v error=%q", p.Current().ID, p.Err())
 	}
 }
 
 // Next at a radio's end must invalidate the old load while waiting for its feed.
 func TestNavigationRadioWaitDropsOldLoad(t *testing.T) {
 	quietNavigation(t)
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 5000}})
+	p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1", Duration: 5000}})
 	cacheNavigationTrack(t, p, 1)
 	cacheNavigationTrack(t, p, 2)
 	p.Jump(0)
-	var got func([]netease.Track)
-	p.AttachRadio("fm:DEFAULT", func(fn func([]netease.Track)) { got = fn })
+	var got func([]music.Track)
+	p.AttachRadio("fm:DEFAULT", func(fn func([]music.Track)) { got = fn })
 	p.Next()
 	next(t, ch)
 	if p.Ready() || !p.awaiting || !p.Loading() {
 		t.Fatal("old load resumed instead of waiting for the next radio song")
 	}
-	got([]netease.Track{{ID: 2, Duration: 5000}})
+	got([]music.Track{{Source: "netease", ID: "2", Duration: 5000}})
 	finishNavigation(t, p, ch)
-	if p.Current().ID != 2 || !p.Playing() || p.Err() != "" {
-		t.Fatalf("radio did not continue: id=%d error=%q", p.Current().ID, p.Err())
+	if p.Current().ID != "2" || !p.Playing() || p.Err() != "" {
+		t.Fatalf("radio did not continue: id=%v error=%q", p.Current().ID, p.Err())
 	}
 }
 
@@ -345,17 +346,17 @@ func TestNavigationRadioWaitDropsOldLoad(t *testing.T) {
 func TestNavigationLoadDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
-		songURL = func(ctx context.Context, id int64, level string) (*netease.Stream, error) {
+		songURL = func(ctx context.Context, id int64, level string) (*Stream, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "3"}})
 		p.Next()
 		time.Sleep(20 * time.Second)
 		synctest.Wait()
 		settleRetries(ch)
-		if p.Current().ID != 2 || !p.Playing() || !p.Loading() || p.retryTimer == nil {
-			t.Fatalf("deadline moved or hung the selection: id=%d error=%q", p.Current().ID, p.Err())
+		if p.Current().ID != "2" || !p.Playing() || !p.Loading() || p.retryTimer == nil {
+			t.Fatalf("deadline moved or hung the selection: id=%v error=%q", p.Current().ID, p.Err())
 		}
 	})
 }

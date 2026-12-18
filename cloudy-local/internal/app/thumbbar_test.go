@@ -6,7 +6,7 @@ import (
 	"image/png"
 	"testing"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Each glyph is a PNG of its own, ink on nothing, of the size Windows
@@ -43,7 +43,7 @@ func TestThumbsWithoutSong(t *testing.T) {
 	if a.hasSong() {
 		t.Fatal("a song before any was cued")
 	}
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "七"}})
+	a.pl.Cue([]music.Track{namedSong(7, "七")})
 	if !a.hasSong() {
 		t.Fatal("no song once cued")
 	}

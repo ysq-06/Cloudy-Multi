@@ -13,7 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The glow is on by default, for settings kept before it was there, and
@@ -61,7 +61,7 @@ func TestWordHeld(t *testing.T) {
 func TestGlowIdle(t *testing.T) {
 	a := newTestApp()
 	a.settings.NpLight = true
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "chaotic", Duration: 180000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "chaotic", Duration: 180000})})
 	a.pl.SetLyrics([]lyrics.Line{{At: 0, Text: "Who knew"}, {At: time.Minute, Text: "that wanting"}})
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1100, 760)
@@ -84,7 +84,7 @@ func TestGlowFrames(t *testing.T) {
 	a := newTestApp()
 	a.settings.NpLight = true
 	a.volume = 0.6
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "chaotic", Duration: 180000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "chaotic", Duration: 180000})})
 	a.pl.SetLyrics([]lyrics.Line{
 		{At: 0, Text: "前一句歌词"},
 		{At: 70 * time.Second, End: 76 * time.Second, Text: "谁知道这份渴望", Timed: true, Words: []lyrics.Word{
@@ -240,7 +240,7 @@ func TestGlowComesInWithTheLine(t *testing.T) {
 		shot := func(light bool) (*image.RGBA, ui.Rect) {
 			a := newTestApp()
 			a.settings.NpLight, a.settings.GlowLevel = light, 0.5
-			a.pl.Cue([]netease.Track{{ID: 1, Name: "chaotic", Duration: 180000}})
+			a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "chaotic", Duration: 180000})})
 			a.pl.SetLyrics([]lyrics.Line{
 				{At: 0, End: 9 * time.Second, Text: "前一句歌词", Timed: true, Words: words(0, "前一", "句歌词")},
 				{At: 10 * time.Second, End: 40 * time.Second, Text: "谁知道这份渴望", Timed: true, Words: words(10*time.Second, "谁知道", "这份", "渴望")},

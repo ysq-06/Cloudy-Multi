@@ -3,14 +3,14 @@ package app
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 const (
@@ -49,7 +49,8 @@ func privateInboxInterval(ws privateWindowState) (time.Duration, bool) {
 }
 
 type privateInboxChange struct {
-	id, after int64
+	id    string // the chat's user, "" for the conversations
+	after int64
 }
 
 // One inbox per open panel. Messages and unread counts belong to the chats.
@@ -60,15 +61,15 @@ type privateInbox struct {
 	requestCancel  context.CancelFunc
 	gen            int
 	busy           bool
-	requestID      int64
+	requestID      string
 	syncAt         time.Time
 	lastContactsAt time.Time
 	primed         bool
 	pending        *privateInboxChange
 }
 
-func (in *privateInbox) queuePending(id, after int64) {
-	if in == nil || id <= 0 {
+func (in *privateInbox) queuePending(id string, after int64) {
+	if in == nil || id == "" {
 		return
 	}
 	if in.pending != nil && in.pending.id == id && in.pending.after >= 0 && (after < 0 || in.pending.after < after) {
@@ -161,7 +162,7 @@ func (a *app) privateWindowWake(now time.Time, focusedEvent bool) {
 	if !active {
 		return
 	}
-	contactsInFlight := (a.dm.loading && a.dm.contactsOffset == 0) || (in.busy && in.requestID == 0)
+	contactsInFlight := (a.dm.loading && a.dm.contactsOffset == 0) || (in.busy && in.requestID == "")
 	throttled := !in.lastContactsAt.IsZero() && now.Sub(in.lastContactsAt) < privateWakeThrottle
 	if !contactsInFlight && !throttled {
 		in.syncAt = now
@@ -176,7 +177,7 @@ func (a *app) privateWindowWake(now time.Time, focusedEvent bool) {
 		}
 		a.schedulePrivateInbox(now)
 	}
-	if ws.focused && a.dm.selected != 0 {
+	if ws.focused && a.dm.selected != "" {
 		a.redraw()
 	}
 }
@@ -192,7 +193,7 @@ func (a *app) notePrivateContactsStart(now time.Time) {
 	}
 }
 
-func (a *app) privateHasPendingTarget(id int64) bool {
+func (a *app) privateHasPendingTarget(id string) bool {
 	if in := a.dm.inbox; in != nil && ((in.pending != nil && in.pending.id == id) || (in.busy && in.requestID == id)) {
 		return true
 	}
@@ -259,7 +260,7 @@ func (a *app) privateInboxNext(in *privateInbox) (due time.Time, runHistory bool
 }
 
 // An explicit refresh supersedes any older inbox request for the same data.
-func (a *app) yieldPrivateInbox(id int64) {
+func (a *app) yieldPrivateInbox(id string) {
 	if in := a.dm.inbox; in != nil && in.busy && in.requestID == id {
 		in.cancelRequest()
 	}
@@ -278,15 +279,7 @@ func isPrivateRateLimitError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var httpErr *netease.PrivateMessageHTTPError
-	if errors.As(err, &httpErr) {
-		return httpErr.StatusCode == http.StatusTooManyRequests
-	}
-	var statusErr *netease.PrivateMessageStatusError
-	if errors.As(err, &statusErr) {
-		return statusErr.Code == http.StatusTooManyRequests
-	}
-	return strings.Contains(err.Error(), "429")
+	return errors.Is(err, music.ErrRateLimited) || strings.Contains(err.Error(), "429")
 }
 
 func (a *app) recordPrivateBackoff(err error, now time.Time) {
@@ -346,10 +339,10 @@ func (a *app) tickPrivateInbox(now time.Time) {
 	}
 	go func() {
 		defer cancel()
-		var contacts netease.PrivateConversationPage
-		var history netease.PrivateHistoryPage
+		var contacts music.ConversationsPage
+		var history music.HistoryPage
 		var err error
-		if request.id == 0 {
+		if request.id == "" {
 			contacts, err = client.Conversations(ctx, 0)
 		} else {
 			history, err = fetchPrivateInboxHistory(ctx, client, request.id, lastKnown)
@@ -365,10 +358,10 @@ func (a *app) tickPrivateInbox(now time.Time) {
 	}()
 }
 
-func fetchPrivateInboxHistory(ctx context.Context, client privateMessageBackend, id, lastKnown int64) (netease.PrivateHistoryPage, error) {
+func fetchPrivateInboxHistory(ctx context.Context, client privateMessageBackend, id string, lastKnown int64) (music.HistoryPage, error) {
 	history, err := client.History(ctx, id, 0)
 	if err != nil {
-		return netease.PrivateHistoryPage{}, err
+		return music.HistoryPage{}, err
 	}
 	if history.Before <= 0 {
 		history.More = false
@@ -376,12 +369,12 @@ func fetchPrivateInboxHistory(ctx context.Context, client privateMessageBackend,
 	pages := 1
 	for lastKnown > 0 && history.More && history.Before > lastKnown && pages < privateInboxMaxHistoryPages {
 		if err := ctx.Err(); err != nil {
-			return netease.PrivateHistoryPage{}, err
+			return music.HistoryPage{}, err
 		}
 		cursor := history.Before
 		page, err := client.History(ctx, id, cursor)
 		if err != nil {
-			return netease.PrivateHistoryPage{}, err
+			return music.HistoryPage{}, err
 		}
 		pages++
 		history.Items = append(history.Items, page.Items...)
@@ -398,15 +391,12 @@ func fetchPrivateInboxHistory(ctx context.Context, client privateMessageBackend,
 		history.Exhausted = page.Exhausted
 	}
 	if err := ctx.Err(); err != nil {
-		return netease.PrivateHistoryPage{}, err
-	}
-	for i := range history.Items {
-		history.Items[i] = history.Items[i].WithContentCache()
+		return music.HistoryPage{}, err
 	}
 	return history, nil
 }
 
-func privateMessagesTailTime(items []netease.PrivateMessage) int64 {
+func privateMessagesTailTime(items []music.PrivateMessage) int64 {
 	var tail int64
 	for _, msg := range items {
 		if msg.Time > tail {
@@ -418,7 +408,7 @@ func privateMessagesTailTime(items []netease.PrivateMessage) int64 {
 
 // Report whether the reply changed what the app shows. Polling and retries
 // alone should not rebuild the window while only its stickers are animating.
-func (a *app) privateInboxAnswered(in *privateInbox, account, gen int, request privateInboxChange, contacts netease.PrivateConversationPage, history netease.PrivateHistoryPage, err error, now time.Time) bool {
+func (a *app) privateInboxAnswered(in *privateInbox, account, gen int, request privateInboxChange, contacts music.ConversationsPage, history music.HistoryPage, err error, now time.Time) bool {
 	if a.profile == nil || a.accountGen != account || a.dm.inbox != in || in.gen != gen {
 		return false
 	}
@@ -432,7 +422,7 @@ func (a *app) privateInboxAnswered(in *privateInbox, account, gen int, request p
 	// An overlapping panel request may have set a fresher backoff.
 	a.clearPrivateBackoff(now)
 	changed := false
-	if request.id == 0 {
+	if request.id == "" {
 		changed = a.applyPrivateContactsSnapshot(0, contacts.Items, true, now)
 		if !a.dm.loaded {
 			a.dm.loaded = true
@@ -445,14 +435,14 @@ func (a *app) privateInboxAnswered(in *privateInbox, account, gen int, request p
 		if len(chat.messages) > 0 {
 			latest := chat.messages[len(chat.messages)-1]
 			user := chat.user
-			if latest.From.UserID == request.id {
+			if latest.From.ID == request.id {
 				user = mergePrivateUser(user, latest.From)
-			} else if latest.To.UserID == request.id {
+			} else if latest.To.ID == request.id {
 				user = mergePrivateUser(user, latest.To)
 			}
 			changed = changed || chat.user != user
 			chat.user = user
-			changed = a.mergePrivateContacts([]netease.PrivateConversation{{User: user, Summary: latest.Text(), Time: latest.Time}}, true) || changed
+			changed = a.mergePrivateContacts([]music.Conversation{{User: user, Summary: privateSummary(latest), Time: latest.Time}}, true) || changed
 		}
 		if in.pending != nil && in.pending.id == request.id && privateMessagesTailTime(chat.messages) >= chat.contactAt {
 			in.pending = nil
@@ -461,11 +451,11 @@ func (a *app) privateInboxAnswered(in *privateInbox, account, gen int, request p
 	return changed
 }
 
-func (a *app) applyPrivateContactsSnapshot(offset int, items []netease.PrivateConversation, fromBackground bool, _ time.Time) bool {
+func (a *app) applyPrivateContactsSnapshot(offset int, items []music.Conversation, fromBackground bool, _ time.Time) bool {
 	in := a.dm.inbox
-	oldUnread := make(map[int64]int, len(items))
+	oldUnread := make(map[string]int, len(items))
 	for _, item := range items {
-		id := item.User.UserID
+		id := item.User.ID
 		if chat := a.dm.chats[id]; chat != nil {
 			oldUnread[id] = chat.unread
 		}
@@ -474,8 +464,8 @@ func (a *app) applyPrivateContactsSnapshot(offset int, items []netease.PrivateCo
 	if offset == 0 && in != nil {
 		selected := a.dm.selected
 		for _, item := range items {
-			id := item.User.UserID
-			if id <= 0 {
+			id := item.User.ID
+			if id == "" {
 				continue
 			}
 			chat := a.dm.chats[id]
@@ -486,7 +476,7 @@ func (a *app) applyPrivateContactsSnapshot(offset int, items []netease.PrivateCo
 			if item.Time > chat.contactAt {
 				chat.contactAt = item.Time
 			}
-			if id != selected || selected == 0 {
+			if id != selected || selected == "" {
 				continue
 			}
 			chatTail := privateMessagesTailTime(chat.messages)
@@ -500,7 +490,7 @@ func (a *app) applyPrivateContactsSnapshot(offset int, items []netease.PrivateCo
 			}
 			if needsFetch {
 				after := int64(-1)
-				if !item.UnreadKnown {
+				if item.Unread == nil {
 					after = max(chat.serverUnreadAt, chatTail)
 				}
 				in.queuePending(selected, after)
@@ -512,10 +502,10 @@ func (a *app) applyPrivateContactsSnapshot(offset int, items []netease.PrivateCo
 	changed = a.mergePrivateContacts(items, false) || changed
 	if fromBackground && wasPrimed {
 		for _, item := range items {
-			if !item.UnreadKnown || item.Time <= 0 {
+			if item.Unread == nil || item.Time <= 0 {
 				continue
 			}
-			id := item.User.UserID
+			id := item.User.ID
 			if chat := a.dm.chats[id]; chat != nil && chat.unread > oldUnread[id] {
 				prevToast := a.toast
 				a.notifyPrivateIncoming(id)
@@ -526,24 +516,25 @@ func (a *app) applyPrivateContactsSnapshot(offset int, items []netease.PrivateCo
 	return changed
 }
 
-func (a *app) applyPrivateUnreadSnapshot(items []netease.PrivateConversation) bool {
+func (a *app) applyPrivateUnreadSnapshot(items []music.Conversation) bool {
 	changed := false
 	for _, item := range items {
-		if !item.UnreadKnown || item.Time <= 0 {
+		if item.Unread == nil || item.Time <= 0 {
 			continue
 		}
-		chat := a.dm.chats[item.User.UserID]
+		unread := *item.Unread
+		chat := a.dm.chats[item.User.ID]
 		if chat == nil {
 			chat = a.privateChatFor(item.User)
 		}
-		sameMsHigher := chat.unreadEstimated && item.Time == chat.readAt && item.Unread > chat.unread
-		sameMsZero := item.Unread == 0 && item.Time == chat.readAt && (chat.unread > 0 || chat.hasNewTail)
+		sameMsHigher := chat.unreadEstimated && item.Time == chat.readAt && unread > chat.unread
+		sameMsZero := unread == 0 && item.Time == chat.readAt && (chat.unread > 0 || chat.hasNewTail)
 		if item.Time >= chat.serverUnreadAt && (item.Time > chat.readAt || sameMsHigher || sameMsZero) {
-			clearedNewTail := item.Unread == 0 && chat.hasNewTail
-			changed = changed || chat.unread != item.Unread || clearedNewTail
-			chat.unread, chat.serverUnreadAt = item.Unread, item.Time
+			clearedNewTail := unread == 0 && chat.hasNewTail
+			changed = changed || chat.unread != unread || clearedNewTail
+			chat.unread, chat.serverUnreadAt = unread, item.Time
 			chat.unreadEstimated = false
-			if item.Unread == 0 {
+			if unread == 0 {
 				chat.hasNewTail = false
 			}
 		}
@@ -551,20 +542,20 @@ func (a *app) applyPrivateUnreadSnapshot(items []netease.PrivateConversation) bo
 	return changed
 }
 
-func (a *app) privateChatFor(user netease.MessageUser) *privateChat {
+func (a *app) privateChatFor(user music.User) *privateChat {
 	if a.dm.chats == nil {
-		a.dm.chats = map[int64]*privateChat{}
+		a.dm.chats = map[string]*privateChat{}
 	}
-	chat := a.dm.chats[user.UserID]
+	chat := a.dm.chats[user.ID]
 	if chat == nil {
 		for _, contact := range a.dm.contacts {
-			if contact.User.UserID == user.UserID {
+			if contact.User.ID == user.ID {
 				user = mergePrivateUser(contact.User, user)
 				break
 			}
 		}
 		chat = &privateChat{user: user}
-		a.dm.chats[user.UserID] = chat
+		a.dm.chats[user.ID] = chat
 	} else {
 		chat.user = mergePrivateUser(chat.user, user)
 	}
@@ -572,25 +563,25 @@ func (a *app) privateChatFor(user netease.MessageUser) *privateChat {
 }
 
 // History and conversation snapshots can carry only part of a user profile.
-func mergePrivateUser(prior, incoming netease.MessageUser) netease.MessageUser {
-	if prior.UserID == incoming.UserID {
-		if incoming.AvatarURL == "" {
-			incoming.AvatarURL = prior.AvatarURL
+func mergePrivateUser(prior, incoming music.User) music.User {
+	if prior.ID == incoming.ID {
+		if incoming.ImageURL == "" {
+			incoming.ImageURL = prior.ImageURL
 		}
-		if incoming.Nickname == "" {
-			incoming.Nickname = prior.Nickname
+		if incoming.Name == "" {
+			incoming.Name = prior.Name
 		}
 	}
 	return incoming
 }
 
-func (a *app) mergePrivateContacts(items []netease.PrivateConversation, fromHistory bool) bool {
-	merged := append([]netease.PrivateConversation(nil), a.dm.contacts...)
+func (a *app) mergePrivateContacts(items []music.Conversation, fromHistory bool) bool {
+	merged := append([]music.Conversation(nil), a.dm.contacts...)
 	chatChanged := false
 	for _, item := range items {
 		incoming := item.User
-		index := slices.IndexFunc(merged, func(prior netease.PrivateConversation) bool {
-			return prior.User.UserID == incoming.UserID
+		index := slices.IndexFunc(merged, func(prior music.Conversation) bool {
+			return prior.User.ID == incoming.ID
 		})
 		if index >= 0 {
 			prior := merged[index]
@@ -603,7 +594,7 @@ func (a *app) mergePrivateContacts(items []netease.PrivateConversation, fromHist
 			}
 			item.User = mergePrivateUser(prior.User, incoming)
 		}
-		if chat := a.dm.chats[incoming.UserID]; chat != nil {
+		if chat := a.dm.chats[incoming.ID]; chat != nil {
 			item.User = mergePrivateUser(chat.user, item.User)
 			user := mergePrivateUser(item.User, mergePrivateUser(chat.user, incoming))
 			if user != chat.user {
@@ -618,7 +609,7 @@ func (a *app) mergePrivateContacts(items []netease.PrivateConversation, fromHist
 		}
 	}
 	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Time > merged[j].Time })
-	if slices.EqualFunc(merged, a.dm.contacts, func(x, y netease.PrivateConversation) bool {
+	if slices.EqualFunc(merged, a.dm.contacts, func(x, y music.Conversation) bool {
 		return x.User == y.User && x.Summary == y.Summary && x.Time == y.Time
 	}) {
 		return chatChanged
@@ -627,13 +618,13 @@ func (a *app) mergePrivateContacts(items []netease.PrivateConversation, fromHist
 	return true
 }
 
-func (a *app) privateReading(id int64) bool {
+func (a *app) privateReading(id string) bool {
 	ws := privateWindowQuery(a)
 	return a.dm.open && a.dm.selected == id && a.dm.presentation.chat &&
 		ws.visible && ws.focused && !ws.minimized
 }
 
-func (a *app) notifyPrivateIncoming(id int64) {
+func (a *app) notifyPrivateIncoming(id string) {
 	ws := privateWindowQuery(a)
 	if !ws.hasWindow || !ws.visible || !ws.focused || ws.minimized || a.privateReading(id) {
 		return

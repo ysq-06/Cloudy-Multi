@@ -13,7 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // With NM_FRAMES set, saves 添加到歌单 of a song's menu, its playlists with
@@ -43,14 +43,14 @@ func TestMenuCoverFrames(t *testing.T) {
 		}
 		return path
 	}
-	mine := []netease.Playlist{
-		{ID: 5, Name: "小明喜欢的音乐", SpecialType: 5},
-		{ID: 10, Name: "通勤"},
-		{ID: 11, Name: "peaceful familiar melody", CoverURL: cover("a", color.RGBA{250, 196, 120, 255}, color.RGBA{230, 90, 110, 255})},
-		{ID: 12, Name: "peaceful familiar melody", CoverURL: cover("b", color.RGBA{90, 170, 240, 255}, color.RGBA{60, 60, 160, 255})},
-		{ID: 13, Name: "lyrics", CoverURL: cover("c", color.RGBA{120, 220, 170, 255}, color.RGBA{30, 120, 110, 255})},
-		{ID: 14, Name: "一个名字很长很长的歌单，看看它在菜单里怎么收尾", CoverURL: cover("d", color.RGBA{200, 160, 250, 255}, color.RGBA{110, 70, 190, 255})},
-		{ID: 15, Name: "还没有封面的歌单"},
+	mine := []music.Playlist{
+		fixtureList(music.Playlist{ID: "5", Name: "小明喜欢的音乐", Fixed: true}),
+		fixtureList(music.Playlist{ID: "10", Name: "通勤"}),
+		fixtureList(music.Playlist{ID: "11", Name: "peaceful familiar melody", ImageURL: cover("a", color.RGBA{250, 196, 120, 255}, color.RGBA{230, 90, 110, 255})}),
+		fixtureList(music.Playlist{ID: "12", Name: "peaceful familiar melody", ImageURL: cover("b", color.RGBA{90, 170, 240, 255}, color.RGBA{60, 60, 160, 255})}),
+		fixtureList(music.Playlist{ID: "13", Name: "lyrics", ImageURL: cover("c", color.RGBA{120, 220, 170, 255}, color.RGBA{30, 120, 110, 255})}),
+		fixtureList(music.Playlist{ID: "14", Name: "一个名字很长很长的歌单，看看它在菜单里怎么收尾", ImageURL: cover("d", color.RGBA{200, 160, 250, 255}, color.RGBA{110, 70, 190, 255})}),
+		fixtureList(music.Playlist{ID: "15", Name: "还没有封面的歌单"}),
 	}
 	for _, glass := range []bool{true, false} {
 		for _, dark := range []bool{false, true} {
@@ -96,9 +96,9 @@ func TestMenuCoverFrames(t *testing.T) {
 	// The player bar's, with many: it searches, and scrolls.
 	many := slices.Clone(mine)
 	for i := range 12 {
-		pl := netease.Playlist{ID: int64(20 + i), Name: fmt.Sprintf("歌单 %d", i+1)}
+		pl := fixtureList(music.Playlist{ID: fixtureID(int64(20 + i)), Name: fmt.Sprintf("歌单 %d", i+1)})
 		if i%3 != 2 {
-			pl.CoverURL = cover(fmt.Sprint("m", i), color.RGBA{uint8(60 + 15*i), 140, uint8(220 - 12*i), 255}, color.RGBA{40, uint8(40 + 10*i), 90, 255})
+			pl.ImageURL = cover(fmt.Sprint("m", i), color.RGBA{uint8(60 + 15*i), 140, uint8(220 - 12*i), 255}, color.RGBA{40, uint8(40 + 10*i), 90, 255})
 		}
 		many = append(many, pl)
 	}
@@ -106,7 +106,7 @@ func TestMenuCoverFrames(t *testing.T) {
 		a := playerBarLayoutApp()
 		posts := make(chan func(), 64)
 		a.art = newArtCache(func(f func()) { posts <- f })
-		a.profile = &netease.Profile{UserID: 1, Nickname: "小明"}
+		a.profile = &music.Account{ID: "1", Name: "小明"}
 		a.mine = many
 		tt := playerBarTester(a, 1200)
 		tt.SetDark(dark)
@@ -146,9 +146,9 @@ func shot(t *testing.T, path string, tt *ui.Tester) {
 // their icons, for all the names to start in one line.
 func TestAddToPlaylistShowsCovers(t *testing.T) {
 	a := editTestApp()
-	a.mine[2].CoverURL = "https://p1.music.126.net/sleep.jpg"
-	tr := &netease.Track{ID: 2, Name: "宝船"}
-	acts := a.playlistActions(tr, 10)
+	a.mine[2].ImageURL = "https://p1.music.126.net/sleep.jpg"
+	tr := new(namedSong(2, "宝船"))
+	acts := a.playlistActions(tr, neteaseRef(10))
 	sub := acts[0].sub
 	var rows []menuAction
 	for _, g := range sub {

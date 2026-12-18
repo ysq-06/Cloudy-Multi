@@ -1,11 +1,12 @@
 package app
 
 import (
+	"context"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 var playlistFilters = [...]struct {
@@ -22,13 +23,23 @@ var playlistFilters = [...]struct {
 	{"运动", "运动", false},
 }
 
+// These ask the account's source for playlists of a category and its
+// best; tests replace them.
 var (
-	categoryPlaylists = netease.CategoryPlaylists
-	qualityPlaylists  = netease.HighQualityPlaylists
+	categoryPlaylists = func(category string, limit int) ([]music.Playlist, error) {
+		return discoverPlaylists(func(ctx context.Context, d music.Discover) ([]music.Playlist, error) {
+			return d.Category(ctx, category, limit)
+		})
+	}
+	qualityPlaylists = func(limit int) ([]music.Playlist, error) {
+		return discoverPlaylists(func(ctx context.Context, d music.Discover) ([]music.Playlist, error) {
+			return d.HighQuality(ctx, limit)
+		})
+	}
 )
 
 type playlistBrowseData struct {
-	lists   []netease.Playlist
+	lists   []music.Playlist
 	loading bool
 	err     string
 }
@@ -103,7 +114,7 @@ func (a *app) loadPlaylistFilter(filter int) {
 	gen := a.accountGen
 	pick := playlistFilters[filter]
 	go func() {
-		var lists []netease.Playlist
+		var lists []music.Playlist
 		var err error
 		if pick.quality {
 			lists, err = qualityPlaylists(30)
@@ -114,7 +125,7 @@ func (a *app) loadPlaylistFilter(filter int) {
 	}()
 }
 
-func (a *app) playlistFilterAnswered(gen, filter int, data *playlistBrowseData, lists []netease.Playlist, err error) {
+func (a *app) playlistFilterAnswered(gen, filter int, data *playlistBrowseData, lists []music.Playlist, err error) {
 	if gen != a.accountGen || a.filteredPlaylists[filter] != data {
 		return
 	}

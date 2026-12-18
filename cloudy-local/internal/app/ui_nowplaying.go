@@ -9,8 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/furigana"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -86,7 +85,7 @@ func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 	player.SetAnalyzing(open && a.npPane == paneAnalysis)
 	if !open || a.npPane != paneAnalysis {
 		// Shown again, its sleeve is there already, not coming in.
-		a.an.sleeveTrack = 0
+		a.an.sleeveTrack = music.TrackKey{}
 	}
 	k := a.npK
 	dim := 0.4 * k
@@ -105,7 +104,7 @@ func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 		}
 		a.backdropCache = backdropCache{}
 		layer.Top(0).Left(0).Right(0).Bottom(0).Invisible()
-		a.queueAt, a.wallState.track, a.wallState.find = -1, 0, wallFind{}
+		a.queueAt, a.wallState.track, a.wallState.find = -1, music.TrackKey{}, wallFind{}
 		a.npK = 0
 		return
 	}
@@ -158,7 +157,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	pl := a.pl
 	tr := pl.Current()
 	w, h := c.Size()
-	art := a.art.get(netease.Sized(tr.Album.PicURL, 600), true)
+	art := a.art.get(sizedImage(tr.Album.ImageURL, 600), true)
 	shown := a.npArt
 	tint := ui.RGB(120, 120, 130)
 	if shown != nil && !shown.failed {
@@ -214,12 +213,12 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	})
 }
 
-func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
+func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
 	a.commentsFor(tr)
 	a.npSpot = flightSpot{radius: 14, track: white.Alpha(0.18), fill: white.Alpha(0.9), smoke: accent.Mix(white, 0.35)}
 	// An episode has what it is about and its captions in place of lyrics;
 	// a song, lyrics in place of those.
-	switch program := tr.ProgramID != 0; {
+	switch program := tr.IsEpisode(); {
 	case program && (a.npPane == paneWall || a.npPane == paneWiki || a.npPane == paneAnalysis):
 		a.npPane = paneQueue
 	case program && (a.npPane == paneLyrics || a.npPane == paneStage):
@@ -241,7 +240,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 		a.queueAt = -1
 	}
 	if a.npPane != paneWall {
-		a.wallState.track, a.wallState.find = 0, wallFind{}
+		a.wallState.track, a.wallState.find = music.TrackKey{}, wallFind{}
 	}
 	{
 		// The top strip drags the window; the chevron closes the view,
@@ -487,7 +486,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *netease.Track, art *artwork, acc
 					c.AnimationFrame() // not laid out yet: the next frame places them
 					return
 				}
-				a.lyricTools(c, tr.ID, ui.Rect{X: s.X - r.X, Y: v.Y + v.H - r.Y + 12, W: s.W}, tools)
+				a.lyricTools(c, tr.Ref(), ui.Rect{X: s.X - r.X, Y: v.Y + v.H - r.Y + 12, W: s.W}, tools)
 			}
 		})
 	}
@@ -555,7 +554,7 @@ const (
 
 // npPaneBody fills Now Playing's pane with the one chosen, and says which of
 // the lyrics' tools it has use for.
-func (a *app) npPaneBody(c *ui.Context, tr *netease.Track, h float32) lyricToolSet {
+func (a *app) npPaneBody(c *ui.Context, tr *music.Track, h float32) lyricToolSet {
 	switch a.npPane {
 	case paneLyrics:
 		return a.lyricsPane(c, tr, h)
@@ -575,7 +574,7 @@ func (a *app) npPaneBody(c *ui.Context, tr *netease.Track, h float32) lyricToolS
 
 // npInfo is what plays, under or beside the cover: the title, and the
 // singers under it.
-func (a *app) npInfo(c *ui.Context, tr *netease.Track, titleSize float32) {
+func (a *app) npInfo(c *ui.Context, tr *music.Track, titleSize float32) {
 	if r := a.pl.Radio(); r != "" {
 		a.radioChip(c, r)
 	}
@@ -588,7 +587,7 @@ func (a *app) npInfo(c *ui.Context, tr *netease.Track, titleSize float32) {
 	if a.npTitleFlying() {
 		title.Opacity(0)
 	}
-	if !tr.Explicit() {
+	if !tr.Explicit {
 		a.artistLinks(c, tr, white.Alpha(0.6), white, true).FontSize(15).SingleLine()
 		return
 	}
@@ -601,7 +600,7 @@ func (a *app) npInfo(c *ui.Context, tr *netease.Track, titleSize float32) {
 
 // npActions are the heart, the comments, in a room the two listening, and
 // 添加到歌单, by what plays.
-func (a *app) npActions(c *ui.Context, tr *netease.Track, size float32) {
+func (a *app) npActions(c *ui.Context, tr *music.Track, size float32) {
 	a.likeCountButton(c.Key("like"), tr, size, white.Alpha(0.7))
 	a.commentCountButton(c.Key("comment-count"), tr, size, white.Alpha(0.7))
 	if a.inTogether() {
@@ -615,7 +614,7 @@ func (a *app) npActions(c *ui.Context, tr *netease.Track, size float32) {
 // npControls are the progress, the times by it, play and the volume, under
 // what plays; calm, all but the progress fold up. It returns the volume's
 // row, which the lyrics' tools go under.
-func (a *app) npControls(c *ui.Context, tr *netease.Track, accent ui.Color, calm float32) ui.Element {
+func (a *app) npControls(c *ui.Context, tr *music.Track, accent ui.Color, calm float32) ui.Element {
 	pl := a.pl
 	var volume ui.Element
 	scrub := a.scrubber(c.Key("np-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 16, accent.Mix(white, 0.35))
@@ -627,7 +626,7 @@ func (a *app) npControls(c *ui.Context, tr *netease.Track, accent ui.Color, calm
 		ui.Row(c).Height(16).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, clock(pl.Position())).FontSize(11).FontFeatures("tnum").TextColor(white.Alpha(0.5))
 			ui.Spacer(c)
-			if tr.ProgramID != 0 {
+			if tr.IsEpisode() {
 				// An episode's speed, where a song shows its quality.
 				a.speedButton(c)
 			} else {
@@ -709,7 +708,7 @@ type npTab struct {
 // npTabs returns the tabs of Now Playing, in order, for what plays: ⌘1
 // chooses the first, ⌘2 the second, and on.
 func (a *app) npTabs() []npTab {
-	if tr := a.pl.Current(); tr != nil && tr.ProgramID != 0 {
+	if tr := a.pl.Current(); tr != nil && tr.IsEpisode() {
 		tabs := []npTab{{paneProgram, "简介"}}
 		if a.captionsShown() {
 			tabs = append(tabs, npTab{paneCaptions, "字幕"})
@@ -799,31 +798,16 @@ func (a *app) radioChip(c *ui.Context, name string) {
 // its own lossless goes to 48 kHz/16-bit at most; and a FLAC of the
 // listener's own is "lossless" by its name. So the file decides too: past
 // 48 kHz or 16 bits, Hi-Res. 超清母带 only NetEase can say (1.4.1-test.11).
-func qualityTier(st *netease.Stream, rate, bits int) (string, ui.Color) {
+func qualityTier(st *player.Stream, rate, bits int) (string, ui.Color) {
 	if st == nil {
 		return "", ui.Color{}
-	}
-	if st.Source == "qq" {
-		switch st.Level {
-		case "standard":
-			return "128 kbps", ui.Hex("#b7d8ff")
-		case "exhigh":
-			return "320 kbps", ui.Hex("#b7d8ff")
-		case "lossless":
-			if st.Type == "flac" {
-				return "SQ FLAC", ui.Hex("#f5d58a")
-			}
-			return "", ui.Color{}
-		default:
-			return "", ui.Color{}
-		}
 	}
 	switch {
 	case st.Level == "jymaster":
 		return "超清母带", ui.Hex("#d8b4ff")
 	case st.Level == "hires" || bits == 1:
 		return "Hi-Res", ui.Hex("#ffb86b")
-	case !netease.Lossless(st.Level) || rate <= 0:
+	case !music.Lossless(st.Level) || rate <= 0:
 		return "", ui.Color{}
 	case bits >= 24 || rate > 48000:
 		return "Hi-Res", ui.Hex("#ffb86b")
@@ -848,7 +832,7 @@ func (a *app) qualityBadge(c *ui.Context) {
 
 // stageBar is the slim bar along the foot of the stage: what plays, where
 // it is, and the controls.
-func (a *app) stageBar(c *ui.Context, tr *netease.Track, art *artwork, accent ui.Color, calm float32) {
+func (a *app) stageBar(c *ui.Context, tr *music.Track, art *artwork, accent ui.Color, calm float32) {
 	a.tickTimes(c)
 	pl := a.pl
 	ui.Column(c).Padding(0, 48, 28, 48).Gap(10).Children(func() {
@@ -909,7 +893,7 @@ func (a *app) paneTab(c *ui.Context, i int, label string) ui.Element {
 
 // lyricsPane shows the lyrics of tr, and reports which of their tools to
 // show with them.
-func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolSet {
+func (a *app) lyricsPane(c *ui.Context, tr *music.Track, h float32) lyricToolSet {
 	pl := a.pl
 	lines, loaded := a.shownLyrics()
 	if len(lines) == 0 {
@@ -935,15 +919,15 @@ func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolS
 		a.plainLyrics(c, "plain-lyrics", lines, 24*a.lyricScale(), a.more.npPortrait)
 		return lyricToolsPlain
 	}
-	shift := a.lyricShift(tr.ID)
+	shift := a.lyricShift(tr.Ref())
 	pos := pl.Position() + shift
 	cur := lyrics.Index(lines, pos)
 	// Redraw as the next line begins.
 	if pl.Playing() && cur+1 < len(lines) {
 		c.After(lines[cur+1].At - pos + 20*time.Millisecond)
 	}
-	if a.lyricTrack != tr.ID {
-		a.lyricTrack, a.lyricAt = tr.ID, -2
+	if a.lyricTrack != tr.Key() {
+		a.lyricTrack, a.lyricAt = tr.Key(), -2
 		a.lyricScroll, a.lyricGlide, a.lyricDots = ui.ScrollState{}, lyricGlide{}, lyricDots{}
 	}
 	beforeY := a.lyricScroll.Y
@@ -966,15 +950,11 @@ func (a *app) lyricsPane(c *ui.Context, tr *netease.Track, h float32) lyricToolS
 		scroll.Effect(scrollEdgeFade{depth: 72, top: easeRange(a.lyricScroll.Y, 0, 16), bottom: 1})
 	}
 	st := linesStyle{size: 30 * a.lyricScale() * npLyricGrow(a.more.npPaneW), weight: 800, lineHeight: 1.25, shift: shift,
-		furigana: a.settings.LyricFurigana && furigana.Ready() && furigana.IsJapaneseLyrics(lines),
 		edges: !a.settings.LyricPerspective || drum, scrolled: a.lyricScroll.Y - beforeY,
 		// Tall, the flat lyrics have the width of the view under the cover:
 		// set from the left, they left its right half empty. The perspective
 		// ones keep to their arc, which turns about their left ends.
 		center: a.more.npPortrait && !a.settings.LyricPerspective}
-	if st.furigana {
-		st.lineHeight = max(st.lineHeight, 1.55)
-	}
 	if a.settings.LyricPerspective {
 		st.tilt = 2 * clamp01(float32(a.settings.LyricTilt))
 		if a.motion != motionOff {
@@ -1041,7 +1021,6 @@ type linesStyle struct {
 	bounce    float32 // the strength of the automatic scroll's overshoot
 	quiet     bool
 	dots      bool          // three dots stand through a long break (#428)
-	furigana  bool
 	shift     time.Duration // how early they run, as a line clicked seeks
 }
 
@@ -1125,12 +1104,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				if st.center {
 					align = ui.Center
 				}
-				line := ui.ButtonBase(c.Key(i)).Column().AlignItems(align).Radius(14).Gap(6).FocusRing(false).Label(l.Text)
-				if st.furigana && furigana.HasKanji(l.Text) {
-					line.Padding(10+furiganaTopPad(st.size), 12, 10, 12)
-				} else {
-					line.Padding(10, 12)
-				}
+				line := ui.ButtonBase(c.Key(i)).Column().AlignItems(align).Padding(10, 12).Radius(14).Gap(6).FocusRing(false).Label(l.Text)
 				// Through a break the line before is sung: the dots stand
 				// for the one to come.
 				on := i == cur && !dotsOn
@@ -1209,10 +1183,6 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 								if on {
 									words.Opacity(0)
 									sung.Draw(func(p *ui.Painter, r ui.Rect) { a.paintLineSung(p, r, l, st) })
-								} else if st.furigana && furigana.HasKanji(l.Text) {
-									sung.DrawOver(func(p *ui.Painter, r ui.Rect) {
-										a.paintLineFurigana(p, ui.Point{X: r.X, Y: r.Y}, r.W, l, st, false, -1, 0)
-									})
 								}
 							} else {
 								t := ui.Text(c, l.Text).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(npLyricSpacing).TextColor(white)

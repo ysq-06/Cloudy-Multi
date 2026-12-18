@@ -4,15 +4,15 @@ import (
 	"fmt"
 	"time"
 
-	"netease-music-mygo/internal/netease"
-
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 // cloudState is the listener's music cloud drive, as the 我的音乐云盘 page
 // lists it.
 type cloudState struct {
-	drive   *netease.CloudDrive
+	drive   *music.CloudDrive // its songs at the account's source
 	loading bool
 	err     string
 	gen     int  // the account the drive is loading for (accountGen)
@@ -21,8 +21,20 @@ type cloudState struct {
 	deletion cloudDelete
 }
 
-// fetchCloud reads the drive; tests replace it.
-var fetchCloud = netease.CloudSongs
+// fetchCloud reads the drive of the account's source; tests replace it.
+var fetchCloud = func() (*music.CloudDrive, error) {
+	cloud := accountExtensions().Cloud
+	if cloud == nil {
+		return nil, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	d, err := cloud.List(ctx)
+	if err == nil {
+		music.FromSource(accountSource, d.Tracks)
+	}
+	return d, err
+}
 
 // loadCloud reads the drive once, or again with again.
 func (a *app) loadCloud(again bool) {
@@ -58,12 +70,12 @@ func (a *app) loadCloud(again bool) {
 
 // cloudUsage says how much of the drive the songs take: how many, how long
 // they play, and the room they take of the drive's.
-func cloudUsage(d *netease.CloudDrive) string {
+func cloudUsage(d *music.CloudDrive) string {
 	var total time.Duration
-	for i := range d.Songs {
-		total += d.Songs[i].Length()
+	for i := range d.Tracks {
+		total += d.Tracks[i].Length()
 	}
-	songs := fmt.Sprintf("%d 首 · %s", len(d.Songs), longTime(total))
+	songs := fmt.Sprintf("%d 首 · %s", len(d.Tracks), longTime(total))
 	gb := func(n int64) string {
 		if n < 1<<30 {
 			return fmt.Sprintf("%d MB", n>>20)
@@ -81,7 +93,7 @@ func cloudUsage(d *netease.CloudDrive) string {
 func (a *app) cloudPage(c *ui.Context) {
 	s := &a.cloud
 	if a.profile == nil {
-		a.centered(c, "登录后可以播放上传到网易云音乐云盘的歌曲", nil)
+		a.centered(c, "登录后可以播放上传到"+accountSourceName()+"云盘的歌曲", nil)
 		return
 	}
 	a.loadCloud(false)
@@ -93,7 +105,7 @@ func (a *app) cloudPage(c *ui.Context) {
 		a.centered(c, "正在读取音乐云盘…", nil)
 		return
 	}
-	tracks := s.drive.Songs
+	tracks := s.drive.Tracks
 	header := a.cloudHeader
 	if len(tracks) == 0 {
 		a.trackRows(c, nil, true, header, func(c *ui.Context) {
@@ -108,7 +120,7 @@ func (a *app) cloudPage(c *ui.Context) {
 // of its newest song, what it holds, and what plays or uploads.
 func (a *app) cloudHeader(c *ui.Context) {
 	s := &a.cloud
-	tracks := s.drive.Songs
+	tracks := s.drive.Tracks
 	covers := listCovers(tracks)
 	cover := ""
 	if len(covers) > 0 {
@@ -118,7 +130,7 @@ func (a *app) cloudHeader(c *ui.Context) {
 		kind: "云盘", title: "我的音乐云盘", meta: cloudUsage(s.drive),
 		cover: cover, covers: covers, tracks: tracks,
 		buttons: func(c *ui.Context, words bool) {
-			if a.wordPill(c.Key("upload"), iconUpload, "上传音乐", words).Clicked() {
+			if accountExtensions().Cloud != nil && a.wordPill(c.Key("upload"), iconUpload, "上传音乐", words).Clicked() {
 				a.pickUploads()
 			}
 			// How far the song going up has come stays in the words.

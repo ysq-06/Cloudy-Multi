@@ -5,7 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // The volume opens as the pointer comes over the speaker, which shows that
@@ -14,7 +15,7 @@ import (
 func TestVolumeOpensOnHover(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "song", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "song", Duration: 200000})})
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 	r, ok := tt.Find("音量")

@@ -30,9 +30,9 @@ func (a *app) privateEmojiGrid(c *ui.Context, chat *privateChat, ink paneInk) {
 	glyphs, key := privateEmojiGlyphs, "emoji-list"
 	small, classic := a.dm.stickers.smallEmoji, a.dm.stickers.classic
 	if small {
-		glyphs, key = privateSmallEmojiMarkers, "small-emoji-list"
+		glyphs, key = a.dm.emoji.small, "small-emoji-list"
 	} else if classic {
-		glyphs, key = privateClassicEmojiMarkers, "classic-emoji-list"
+		glyphs, key = a.dm.emoji.classic, "classic-emoji-list"
 		small = true
 	}
 	ui.Scroll(c.Key(key)).Grow(1).MinHeight(0).Gap(3).Children(func() {

@@ -3,18 +3,52 @@ package app
 import (
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
-var loadPrivateMediaDetail = netease.PrivateMessageMediaDetail
+// loadPrivateMediaDetail fills in what a message shares, of the account's
+// source, the only one with messages; tests replace it.
+var loadPrivateMediaDetail = func(kind, id string) (music.MessageMedia, error) {
+	m := music.MessageMedia{Kind: kind, ID: id}
+	switch kind {
+	case "song":
+		tracks, err := sourceDetails(accountSource, []string{id})
+		if err != nil {
+			return m, err
+		}
+		for _, tr := range tracks {
+			if tr.ID == id {
+				m.Title, m.Subtitle, m.CoverURL = tr.Name, tr.ArtistNames(), tr.Album.ImageURL
+				return m, nil
+			}
+		}
+	case "playlist":
+		pl, err := playlistSummary(accountRef(id))
+		if err != nil {
+			return m, err
+		}
+		if pl != nil && pl.ID == id {
+			m.Title, m.Subtitle, m.CoverURL = pl.Name, pl.Owner, pl.ImageURL
+			return m, nil
+		}
+	case "album":
+		page, err := sourceAlbum(accountRef(id))
+		if err != nil {
+			return m, err
+		}
+		al := page.Album
+		m.Title, m.Subtitle, m.CoverURL = al.Name, (music.Track{Artists: al.Artists}).ArtistNames(), al.ImageURL
+		return m, nil
+	}
+	return m, music.ErrUnavailable
+}
 
 type privateMediaKey struct {
-	kind string
-	id   int64
+	kind, id string
 }
 
 type privateMediaEntry struct {
-	media   netease.PrivateMessageMedia
+	media   music.MessageMedia
 	loading bool
 	retryAt time.Time
 }
@@ -25,7 +59,7 @@ type privateMediaCache struct {
 	items map[privateMediaKey]*privateMediaEntry
 }
 
-func (a *app) privateMedia(media netease.PrivateMessageMedia) netease.PrivateMessageMedia {
+func (a *app) privateMedia(media music.MessageMedia) music.MessageMedia {
 	if a.profile == nil {
 		return media
 	}
@@ -45,9 +79,9 @@ func (a *app) privateMedia(media netease.PrivateMessageMedia) netease.PrivateMes
 	})
 }
 
-func (c *privateMediaCache) resolve(media netease.PrivateMessageMedia, now time.Time,
-	load func(string, int64) (netease.PrivateMessageMedia, error), post func(func())) netease.PrivateMessageMedia {
-	if media.CoverURL != "" || media.ID <= 0 {
+func (c *privateMediaCache) resolve(media music.MessageMedia, now time.Time,
+	load func(string, string) (music.MessageMedia, error), post func(func())) music.MessageMedia {
+	if media.CoverURL != "" || media.ID == "" {
 		return media
 	}
 	switch media.Kind {
@@ -80,8 +114,8 @@ func (c *privateMediaCache) resolve(media netease.PrivateMessageMedia, now time.
 	return c.cached(media)
 }
 
-func (c *privateMediaCache) cached(media netease.PrivateMessageMedia) netease.PrivateMessageMedia {
-	if c == nil || media.CoverURL != "" || media.ID <= 0 {
+func (c *privateMediaCache) cached(media music.MessageMedia) music.MessageMedia {
+	if c == nil || media.CoverURL != "" || media.ID == "" {
 		return media
 	}
 	if e := c.items[privateMediaKey{media.Kind, media.ID}]; e != nil {

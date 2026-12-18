@@ -83,7 +83,11 @@ func (a *app) privateOutgoingRow(c *ui.Context, out *privateOutgoing, history *u
 			})
 			if v.space > 0 {
 				ui.Box(c.Key("failure-caption")).Height(20*v.space).Padding(3, 28*v.space, 0, 0).AlignSelf(ui.Stretch).Children(func() {
-					ui.Text(c, "尚未送达").FontSize(11).TextColor(dangerColor).TextAlign(ui.End).Opacity(v.text).Translate(0, v.textRise)
+					caption := "尚未送达"
+					if out.uncertain {
+						caption = "发送结果待确认"
+					}
+					ui.Text(c, caption).FontSize(11).TextColor(dangerColor).TextAlign(ui.End).Opacity(v.text).Translate(0, v.textRise)
 				})
 			}
 		})

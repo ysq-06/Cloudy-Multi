@@ -8,14 +8,14 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // An .lrc chosen for a song is kept as its lyrics; a file of no lyrics is
 // refused, and a song of none has none.
 func TestOwnLyricsKeptForTheSong(t *testing.T) {
 	dir := t.TempDir()
-	song := netease.Track{ID: 42, Name: "宝船"}
+	song := namedSong(42, "宝船")
 	good := filepath.Join(dir, "mine.lrc")
 	os.WriteFile(good, []byte("[00:01.00]第一句\n[00:05.00]第二句\n"), 0o644)
 	bad := filepath.Join(dir, "empty.txt")
@@ -36,11 +36,11 @@ func TestOwnLyricsKeptForTheSong(t *testing.T) {
 	if len(lines) != 2 || lines[0].Text != "第一句" {
 		t.Fatalf("own lyrics read back as %+v", lines)
 	}
-	if other := readOwnLyrics(keep, netease.Track{ID: 43}); other != nil {
+	if other := readOwnLyrics(keep, fixtureSong(43)); other != nil {
 		t.Errorf("another song took them: %v", other)
 	}
-	local := netease.Track{LocalPath: `D:\音乐\a.flac`}
-	if ownLyricsKey(local) == "" || ownLyricsKey(netease.Track{ID: 1, ProgramID: 9}) != "" {
+	local := fixtureTrack(0, music.Track{LocalPath: `D:\音乐\a.flac`})
+	if ownLyricsKey(local) == "" || ownLyricsKey(fixtureTrack(1, music.Track{EpisodeID: "9"})) != "" {
 		t.Error("a file of one's own has no key, or an episode has one")
 	}
 }

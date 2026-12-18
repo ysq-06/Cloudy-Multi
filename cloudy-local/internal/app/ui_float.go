@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
 )
 
 // Windows of their own, over the others: the lyrics on the desktop, and the
@@ -1235,7 +1234,7 @@ func (a *app) startMorph(x, y int, toMini bool) bool {
 	m.square = miniRound >= 26 && disc.W >= mini.W-0.5
 	m.artPx = miniArtPx(disc.W, disc.H)
 	if tr := a.pl.Current(); tr != nil {
-		a.art.get(netease.Sized(tr.Album.PicURL, m.artPx), false) // asked now, there when it lands
+		a.art.get(sizedImage(tr.Album.ImageURL, m.artPx), false) // asked now, there when it lands
 	}
 	if !toMini {
 		m.box[0], m.box[1] = m.box[1], m.box[0]
@@ -1345,7 +1344,7 @@ func (a *app) morphView(c *ui.Context) {
 		capsule.Children(func() {
 			ui.Box(c.Key("morph-cover")).Absolute().Left(disc.X-box.X).Top(disc.Y-box.Y).Size(disc.W, disc.H).Radius(r).Opacity(cover).
 				Shadow(0, 6, 18, -6, ui.RGBA(0, 0, 0, 0.4*cover*(1-b2f(m.square)))).Children(func() {
-				a.coverFill(c, tr.Album.PicURL, m.artPx, r)
+				a.coverFill(c, tr.Album.ImageURL, m.artPx, r)
 				if m.square {
 					// The square's shade, coming as the cover grows into it.
 					near := easeRange(k, 0.45, 1)

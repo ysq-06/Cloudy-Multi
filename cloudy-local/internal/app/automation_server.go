@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"netease-music-mygo/internal/distprofile"
 )
 
 // Cloudy listens on a Unix socket in the listener's temporary folder
@@ -79,9 +79,6 @@ func isolatedVolume() float64 {
 
 // automationSocket is where Cloudy listens for the MCP server.
 func automationSocket() (string, error) {
-	if distprofile.Installed() {
-		return filepath.Join(os.TempDir(), "cloudy-multi-installed.sock"), nil
-	}
 	if p := os.Getenv("CLOUDY_AUTOMATION_SOCKET"); p != "" {
 		return p, nil
 	}
@@ -192,31 +189,63 @@ func (a *app) acceptAutomation(ln net.Listener) {
 
 // serveAutomation answers the requests read from in, a line each.
 func (a *app) serveAutomation(in io.Reader, out io.Writer) {
+	serveAutomationLines(in, out, func(req automationRequest) (automationResponse, error) {
+		a.automation.busy.Lock()
+		defer a.automation.busy.Unlock()
+		return a.automate(req)
+	}, mygo.App.Quit)
+}
+
+// automationMismatch is the answer to a client of another version, or to
+// a request before the hello that greets with this one.
+var automationMismatch = automationResponse{Protocol: automationProtocol,
+	Error: fmt.Sprintf("Cloudy automation %d requires cloudy-dev-mcp %d. Update the MCP server and reconnect.", automationProtocol, automationProtocol)}
+
+// serveAutomationLines answers the requests read from in, a line each,
+// through do: those of a connection that greeted with hello of this
+// version, and only once it did. An isolated profile quits after a quit
+// carried out.
+func serveAutomationLines(in io.Reader, out io.Writer, do func(automationRequest) (automationResponse, error), quit func()) {
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 8*1024), 1024*1024)
 	encoder := json.NewEncoder(out)
+	greeted := false
 	for lines.Scan() {
 		var req automationRequest
 		var resp automationResponse
-		if err := json.Unmarshal(lines.Bytes(), &req); err != nil {
-			resp.Error = "invalid automation request"
-		} else {
-			a.automation.busy.Lock()
-			var err error
-			resp, err = a.automate(req)
-			a.automation.busy.Unlock()
-			if err != nil {
+		err := json.Unmarshal(lines.Bytes(), &req)
+		hello := err == nil && req.Action == "hello"
+		switch {
+		case err != nil:
+			resp.Error = automationDecodeError(err)
+		case hello && req.Protocol != automationProtocol, !hello && !greeted:
+			greeted = greeted && !hello
+			resp = automationMismatch
+		default:
+			if resp, err = do(req); err != nil {
 				resp.Error = err.Error()
+			}
+			if hello {
+				greeted = err == nil
 			}
 		}
 		if encoder.Encode(resp) != nil {
 			return
 		}
-		if req.Action == "quit" && isolatedProfile {
-			mygo.App.Quit()
+		if req.Action == "quit" && greeted && resp.Error == "" && isolatedProfile {
+			quit()
 			return
 		}
 	}
+}
+
+// automationDecodeError is what a line that is no request of ours is
+// answered: a number where an ID's string goes, say.
+func automationDecodeError(err error) string {
+	if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && te.Field != "" {
+		return fmt.Sprintf("invalid_args: %s must be a JSON %s", te.Field, te.Type)
+	}
+	return "invalid_args: not a JSON automation request"
 }
 
 // quitWithParent quits an isolated profile once the MCP server that

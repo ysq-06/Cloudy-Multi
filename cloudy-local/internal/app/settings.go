@@ -5,20 +5,18 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/egoist/mygo"
 
-	"netease-music-mygo/internal/furigana"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
-	"netease-music-mygo/internal/source/lx"
-	"netease-music-mygo/internal/wordlyrics"
+	"netease-music-mygo/internal/store"
 )
 
 // settings are the listener's choices, kept in settings.json in the user
 // data directory.
 type settings struct {
-	// SchemaVersion tracks persisted settings format version for safe migrations.
-	SchemaVersion int `json:"schemaVersion,omitempty"`
 	// Notch shows the quick player around the notch: the listener turns
 	// it on.
 	Notch bool `json:"notch"`
@@ -39,40 +37,11 @@ type settings struct {
 	DeckOrder []string `json:"deckOrder,omitempty"`
 	DeckOff   []string `json:"deckOff,omitempty"`
 	// Quality is the level of the streams: standard, higher, exhigh,
-	// lossless or hires. It only applies to NetEase.
+	// lossless or hires.
 	Quality string `json:"quality"`
-	// QQQuality is the level for QQ Music: standard (128k) or exhigh
-	// (320k). QQ has no FLAC we can play, so it gets its own setting
-	// instead of sharing Quality, which tops out at Hi-Res.
-	QQQuality string `json:"qqQuality,omitempty"`
-	// SearchSource 是搜索页要问哪些源：all / netease / qq。
-	// 空值按聚合处理，这样旧的设置文件仍然保留聚合搜索。
-	SearchSource string `json:"searchSource,omitempty"`
-	// CrossSourceFallback 在某源无版权或仅限 30s 试听时自动切换另一源同名完整版。
-	CrossSourceFallback bool `json:"crossSourceFallback"`
-	// DimVIPTracks 控制列表/队列/迷你栏/歌曲墙中 VIP 或不可播曲目是否置灰显示（默认开启）。
-	DimVIPTracks bool `json:"dimVIPTracks"`
-	// VIPBadgeMode 控制歌曲列表中 VIP 铭牌的显示范围：all / qq / netease / none（默认 all）。
-	VIPBadgeMode string `json:"vipBadgeMode,omitempty"`
-	// HomeDailyMode 控制主页日推与今日为你推荐展示的来源：all / qq / netease / none（默认 all）。
-	HomeDailyMode string `json:"homeDailyMode,omitempty"`
-	// 洛雪自定义音源实验开关与多音源/统一排序配置（默认关闭）。
-	LXSourceEnabled        bool                      `json:"lxSourceEnabled,omitempty"`
-	LXManualHealthCheck    bool                      `json:"lxManualHealthCheck,omitempty"`
-	LXQualityBestMatch     bool                      `json:"lxQualityBestMatch,omitempty"`
-	LXMirrorURL            string                    `json:"lxMirrorURL,omitempty"`
-	ProxyMode              string                    `json:"proxyMode,omitempty"`
-	ProxyURL               string                    `json:"proxyURL,omitempty"`
-	SourceOrder            []string                  `json:"sourceOrder,omitempty"`
-	LXSources              []lx.Entry                `json:"lxSources,omitempty"`
-	DisabledPlugins        []string                  `json:"disabledPlugins"`
-	PluginConfigs          map[string]map[string]any `json:"pluginConfigs,omitempty"`
-	PluginRegistries       []string                  `json:"pluginRegistries,omitempty"`
-	DecoupleBuiltinNetease bool                      `json:"decoupleBuiltinNetease,omitempty"`
-	// 旧版单音源字段，仅用于向 LXSources 自动迁移。
-	LXSourceURL  string `json:"lxSourceURL,omitempty"`
-	LXSourceKey  string `json:"lxSourceKey,omitempty"`
-	LXSourceName string `json:"lxSourceName,omitempty"`
+	// SourceQuality is the level of each other source's songs, by the
+	// source's own name for it: Quality is the account source's.
+	SourceQuality map[string]string `json:"sourceQuality,omitempty"`
 	// Appearance is light, dark, or system to follow the system.
 	Appearance string `json:"appearance"`
 	// Font is the font of the app's text (uiFonts): empty for the default.
@@ -200,6 +169,9 @@ type settings struct {
 	// GroupNoticed is set once the listener was told, at the first launch
 	// after an update, of the QQ group.
 	GroupNoticed bool `json:"groupNoticed,omitempty"`
+	// SourcesCalled is set once the board asked, at the first launch after
+	// an update, for help with sources.
+	SourcesCalled bool `json:"sourcesCalled,omitempty"`
 	// WallHall is the hall of the thanks wall the support page last showed;
 	// a later one, opened since, is shown arriving once.
 	WallHall int `json:"wallHall,omitempty"`
@@ -229,26 +201,18 @@ type settings struct {
 	// MoreWords looks for word-timed lyrics elsewhere (the AMLL TTML
 	// database, Kugou) for songs NetEase times only by line.
 	MoreWords bool `json:"moreWords"`
-	// LyricPriority 控制多源歌词获取优先级：bilingual-word / bilingual / word / source-only。
-	LyricPriority string `json:"lyricPriority,omitempty"`
-	// LyricAutoTranslateFetch 在外语/粤语歌词缺乏翻译时自动从多源补全双语歌词（默认开启）。
-	LyricAutoTranslateFetch bool `json:"lyricAutoTranslateFetch"`
-	// LyricFurigana 控制是否在日语歌词汉字上方自动标注平假名读音（默认关闭，需下载可选词典）。
-	LyricFurigana bool `json:"lyricFurigana"`
-	// FuriganaDictSource 控制日语分词词典下载源（auto / jsdelivr / ghfast / ghproxy / github）。
-	FuriganaDictSource string `json:"furiganaDictSource,omitempty"`
 	// Zero is meaningful for both sliders, so keep it when saving.
 	LyricTilt   float64 `json:"lyricTilt"`
 	LyricBounce float64 `json:"lyricBounce"`
-	// LyricShift is how many milliseconds a song's lyrics run early, by its
-	// ID, where they don't keep time with it.
-	LyricShift map[int64]int `json:"lyricShift,omitempty"`
+	// LyricShift is how many milliseconds a song's lyrics run early, where
+	// they don't keep time with it.
+	LyricShift savedMap[int] `json:"lyricShift,omitempty"`
 	// SceneSong and SceneArtist are the group of sets 换景 sets a song in,
-	// as the listener chose it for the song or for its first artist, by
-	// their IDs: 0 安静, 1 复古纸感, 2 几何科技, 3 流行高能. A song's own
-	// comes first.
-	SceneSong   map[int64]int `json:"sceneSong,omitempty"`
-	SceneArtist map[int64]int `json:"sceneArtist,omitempty"`
+	// as the listener chose it for the song or for its first artist (by the
+	// song's source and the artist's ID): 0 安静, 1 复古纸感, 2 几何科技,
+	// 3 流行高能. A song's own comes first.
+	SceneSong   savedMap[int] `json:"sceneSong,omitempty"`
+	SceneArtist savedMap[int] `json:"sceneArtist,omitempty"`
 	// DeskLyrics shows the lyrics in a window of their own, over the others,
 	// at DeskX and DeskY, or at the foot of the screen, DeskScale of their
 	// size as designed. DeskLock lets the pointer through them.
@@ -478,6 +442,8 @@ type settings struct {
 	SidebarAll bool `json:"sidebarAll,omitempty"`
 	// SidebarPlaylistOrder keeps the order of created playlists by account.
 	SidebarPlaylistOrder map[int64][]int64 `json:"sidebarPlaylistOrder,omitempty"`
+	// Keep orders belonging to other sources when editing this account.
+	otherOrders map[music.Ref][]music.Ref
 	// SidebarRecent lists the listener's own playlists in the sidebar by
 	// when they were last played on this computer, the latest first, 我喜欢的
 	// 音乐 still at the top, rather than in SidebarPlaylistOrder (#195).
@@ -493,6 +459,9 @@ type settings struct {
 	// "custom" once a band moved.
 	Effects       player.Effects `json:"effects"`
 	EffectsPreset string         `json:"effectsPreset,omitempty"`
+	// NetEaseOffered is that the listener of 1.x was offered the official
+	// NetEase plugin, once; the home page offers it after.
+	NetEaseOffered bool `json:"netEaseOffered,omitempty"`
 	// PowerSaver has the effects that cost power turned off, SaverBefore
 	// keeping how they were, to put back as it is turned off again.
 	PowerSaver  bool          `json:"powerSaver,omitempty"`
@@ -509,13 +478,9 @@ type settings struct {
 	opaque bool
 }
 
-const settingsSchemaVersion = 2
-
 func defaultSettings() settings {
-	return settings{SchemaVersion: settingsSchemaVersion, UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "exhigh", SearchSource: "all", ProxyMode: "system", CrossSourceFallback: true, LXQualityBestMatch: true, DimVIPTracks: true, VIPBadgeMode: "all", HomeDailyMode: "all", DisabledPlugins: []string{officialMultisourcePluginID}, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricFurigana: false, FuriganaDictSource: "auto", LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
-
-func (a *app) dimUnplayable() bool { return a.settings.DimVIPTracks }
 
 func (s settings) playerGlass() bool {
 	return !s.PowerSaver && !s.opaque && (s.GlobalGlass || s.LiquidGlass)
@@ -723,30 +688,36 @@ func loadSettings() settings {
 // the next save, of the defaults, does not lose what it held for good.
 func loadSettingsFrom(path string) settings {
 	s := defaultSettings()
-	tryLoad := func(p string, moveBad bool) bool {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return false
-		}
-		tmp := defaultSettings()
-		if err := json.Unmarshal(b, &tmp); err != nil {
-			log.Println("settings:", err)
-			if moveBad {
-				_ = os.Rename(p, p+".bad")
+	dest := store.Path(path)
+	if b, err := os.ReadFile(dest); err == nil {
+		var loadErr error
+		if dest == path {
+			loadErr = json.Unmarshal(b, &s)
+		} else {
+			v := settingsRecord{settings: &s}
+			loadErr = json.Unmarshal(b, &v)
+			s.LyricShift, s.SceneSong, s.SceneArtist = v.LyricShift, v.SceneSong, v.SceneArtist
+			s.SidebarPlaylistOrder = make(map[int64][]int64)
+			s.otherOrders = v.SidebarPlaylistOrder
+			for user, lists := range v.SidebarPlaylistOrder {
+				if user.Source == music.NetEase {
+					uid := neteaseNum(user.ID)
+					s.SidebarPlaylistOrder[uid] = nil
+					for _, list := range lists {
+						if list.Source == music.NetEase {
+							s.SidebarPlaylistOrder[uid] = append(s.SidebarPlaylistOrder[uid], neteaseNum(list.ID))
+						}
+					}
+				}
 			}
-			return false
 		}
-		tmp.SchemaVersion = settingsSchemaVersion
-		tmp.VIPBadgeMode = normalizeVIPBadgeMode(tmp.VIPBadgeMode)
-		tmp.HomeDailyMode = normalizeHomeDailyMode(tmp.HomeDailyMode)
-		tmp.LyricPriority = string(wordlyrics.NormalizePriority(tmp.LyricPriority))
-		tmp.FuriganaDictSource = furigana.NormalizeSource(tmp.FuriganaDictSource)
-		tmp.loaded = true
-		s = tmp
-		return true
-	}
-	if !tryLoad(path, true) {
-		_ = tryLoad(path+".bak", false)
+		if err := loadErr; err != nil {
+			log.Println("settings:", err)
+			os.Rename(dest, dest+".bad")
+			s = defaultSettings()
+		} else {
+			s.loaded = true
+		}
 	}
 	s.path = path
 	return s
@@ -759,12 +730,31 @@ func (s settings) save() error {
 	if path == "" {
 		return s.pathErr
 	}
-	s.SchemaVersion = settingsSchemaVersion
+	if store.Path(path) != path {
+		orders := make(map[music.Ref][]music.Ref)
+		for user, lists := range s.otherOrders {
+			if user.Source != music.NetEase {
+				orders[user] = lists
+			}
+		}
+		for uid, lists := range s.SidebarPlaylistOrder {
+			user := neteaseRef(uid)
+			for _, id := range lists {
+				orders[user] = append(orders[user], neteaseRef(id))
+			}
+			for _, list := range s.otherOrders[user] {
+				if list.Source != music.NetEase {
+					orders[user] = append(orders[user], list)
+				}
+			}
+		}
+		return store.Save(path, settingsRecord{&s, s.LyricShift, s.SceneSong, s.SceneArtist, orders}, s)
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomicWithBackup(path, b, 0o600); err != nil {
+	if err := writeFileAtomic(path, b, 0o600); err != nil {
 		log.Println("settings:", err)
 		return err
 	}
@@ -803,4 +793,53 @@ var cacheLimits = []struct {
 	{2048, "2 GB"},
 	{5120, "5 GB"},
 	{10240, "10 GB"},
+}
+
+// savedMap is what the app keeps of songs or artists in its files. The
+// files keep it by NetEase's number, or a file's negative one, as 1.5 did,
+// so they keep only those of NetEase and of files.
+type savedMap[V any] map[music.Ref]V
+
+// keepsSetting reports whether ref is one the files can keep.
+func keepsSetting(ref music.Ref) bool {
+	return (ref.Source == music.NetEase || ref.Source == music.Local) && ref.ID != ""
+}
+
+func (m savedMap[V]) MarshalJSON() ([]byte, error) {
+	out := make(map[string]V, len(m))
+	for ref, v := range m {
+		if keepsSetting(ref) {
+			out[ref.ID] = v
+		}
+	}
+	return json.Marshal(out)
+}
+
+func (m *savedMap[V]) UnmarshalJSON(b []byte) error {
+	var in map[int64]V
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	*m = make(savedMap[V], len(in))
+	for id, v := range in {
+		ref := music.Ref{Source: music.NetEase, ID: strconv.FormatInt(id, 10)}
+		if id < 0 {
+			ref.Source = music.Local
+		}
+		(*m)[ref] = v
+	}
+	return nil
+}
+
+// The four reference fields shadow their numeric counterparts in settings.
+type settingsRecord struct {
+	*settings
+	LyricShift           map[music.Ref]int         `json:"lyricShift,omitempty"`
+	SceneSong            map[music.Ref]int         `json:"sceneSong,omitempty"`
+	SceneArtist          map[music.Ref]int         `json:"sceneArtist,omitempty"`
+	SidebarPlaylistOrder map[music.Ref][]music.Ref `json:"sidebarPlaylistOrder,omitempty"`
+}
+
+func (s *settings) keeps(ref music.Ref) bool {
+	return keepsSetting(ref) || !ref.IsZero() && store.Path(s.path) != s.path
 }

@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // 听歌周报: the listener's weeks, Sunday to Saturday by NetEase's (Beijing's)
@@ -122,8 +122,7 @@ func (a *app) weekSheet(c *ui.Context, back bool) {
 	if len(r.songs) == 0 {
 		return
 	}
-	tracks := r.tracks()
-	a.knownPrivileges(tracks)
+	tracks := a.ledgerTracks(a.weekTracks(r))
 	inner := a.deckInner(c)
 	ours := a.queueIs(tracks)
 	playing := a.pl.Playing()
@@ -131,7 +130,7 @@ func (a *app) weekSheet(c *ui.Context, back bool) {
 	if !current {
 		label = "上周听歌 · " + weekRange(r.start)
 	}
-	a.deckSheet(c, deckWeek, back, r.songs[0].Track.Album.PicURL, func() {
+	a.deckSheet(c, deckWeek, back, r.songs[0].Track.Album.ImageURL, func() {
 		a.week = weekState{tab: weekTabNow}
 		if !current {
 			a.week = weekState{tab: weekTabPast, pick: r.start.Unix()}
@@ -175,13 +174,13 @@ func (a *app) weekSheet(c *ui.Context, back bool) {
 
 // weekTop is the week's first three songs, their covers numbered, each
 // playing the week's songs from it.
-func (a *app) weekTop(c *ui.Context, r *weekReport, tracks []netease.Track, ours bool) {
+func (a *app) weekTop(c *ui.Context, r *weekReport, tracks []music.Track, ours bool) {
 	cur := a.pl.Current()
 	playing := a.pl.Playing()
 	ui.Row(c.Key("top")).Gap(14).Shrink(0).AlignItems(ui.Start).Children(func() {
 		for i := range min(3, len(r.songs)) {
 			s := &r.songs[i]
-			current := ours && cur != nil && cur.ID == s.Track.ID
+			current := ours && cur != nil && cur.Ref() == tracks[i].Ref()
 			label := "播放 " + s.Track.Name
 			if current && playing {
 				label = "暂停 " + s.Track.Name
@@ -190,7 +189,7 @@ func (a *app) weekTop(c *ui.Context, r *weekReport, tracks []netease.Track, ours
 			up := b.AnimateTo("up", b2f(b.Hovered()), ui.Snappy)
 			b.Children(func() {
 				ui.Box(c).Size(84, 84).Radius(14).Shadow(0, 8, 18, -6, ui.RGBA(0, 0, 0, 0.45)).Translate(0, -3*up).Children(func() {
-					a.coverFill(c, s.Track.Album.PicURL, 200, 14)
+					a.coverFill(c, s.Track.Album.ImageURL, 200, 14)
 					ui.Box(c).Absolute().Top(6).Left(6).Size(22, 22).Radius(999).Center().Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
 						ui.Text(c, fmt.Sprint(i+1)).FontSize(11.5).FontWeight(800).TextColor(white)
 					})
@@ -245,7 +244,7 @@ func weekBars(c *ui.Context, days [7]int, today int) {
 
 // weekMosaic is the week's first four covers, two by two, where the page
 // is narrow.
-func (a *app) weekMosaic(c *ui.Context, tracks []netease.Track, hovered bool, size float32) {
+func (a *app) weekMosaic(c *ui.Context, tracks []music.Track, hovered bool, size float32) {
 	box := ui.Box(c.Key("mosaic")).Size(size, size).Shrink(0).Radius(14).ClipY().Shadow(0, 10, 24, -6, ui.RGBA(0, 0, 0, 0.45)).Margin(0, 12, 0, 0)
 	pose := ui.Pose{}
 	if hovered {
@@ -255,7 +254,7 @@ func (a *app) weekMosaic(c *ui.Context, tracks []netease.Track, hovered bool, si
 	box.Children(func() {
 		for i := range min(4, len(tracks)) {
 			ui.Box(c).Absolute().Left(float32(i%2)*size/2).Top(float32(i/2)*size/2).Size(size/2, size/2).Children(func() {
-				a.coverFill(c, tracks[i].Album.PicURL, 200, 0)
+				a.coverFill(c, tracks[i].Album.ImageURL, 200, 0)
 			})
 		}
 	})
@@ -388,7 +387,7 @@ func (a *app) weekNote(c *ui.Context, text string) {
 
 // weekPlayButtons are the buttons that play the week's songs, in order or
 // shuffled.
-func (a *app) weekPlayButtons(c *ui.Context, tracks []netease.Track) {
+func (a *app) weekPlayButtons(c *ui.Context, tracks []music.Track) {
 	p := a.pal
 	ui.Row(c.Key("buttons")).Gap(10).Wrap().Margin(0, 0, 18, 0).Children(func() {
 		if pillButton(c.Key("play"), iconPlay, "播放全部", p.accent, p.onAccent).Clicked() {
@@ -404,8 +403,7 @@ func (a *app) weekPlayButtons(c *ui.Context, tracks []netease.Track) {
 func (a *app) thisWeekPage(c *ui.Context, now time.Time) {
 	start := weekStartOf(now)
 	r := a.report(start)
-	tracks := r.tracks()
-	a.knownPrivileges(tracks)
+	tracks := a.ledgerTracks(a.weekTracks(r))
 	today := weekdayOf(now)
 	header := func(c *ui.Context) {
 		sub := fmt.Sprintf("%s · 第 %d 周", weekRange(start), weekNumber(start))
@@ -427,7 +425,7 @@ func (a *app) thisWeekPage(c *ui.Context, now time.Time) {
 		a.weekTime(c, r, &days, &lastDays, today)
 		a.weekRanks(c, r, tracks)
 		a.weekFacts(c, r, now)
-		a.weekNote(c, "按北京时间算一周（周日到周六）。这周在 Cloudy 听的歌都计入了网易云时，时长和每天的分钟数用网易云「听歌足迹」的数字，几分钟后更新；否则按 Cloudy 记下的算。歌曲、歌手、专辑按逐次播放记录，手机等其他设备从网易云补记，满 30 秒才算。")
+		a.weekNote(c, "按北京时间算一周（周日到周六）。这周在 Cloudy 听的歌都计入了"+accountSourceName()+"时，时长和每天的分钟数用"+accountSourceName()+"「听歌足迹」的数字，几分钟后更新；否则按 Cloudy 记下的算。歌曲、歌手、专辑按逐次播放记录，手机等其他设备从"+accountSourceName()+"补记，满 30 秒才算。")
 		a.weekSection(c, "这周听过的歌", fmt.Sprintf("共 %d 首 · 按播放次数", len(r.songs)))
 	}
 	a.toolRows(c, tracks, true, header)
@@ -460,8 +458,7 @@ func (a *app) pastWeekPage(c *ui.Context, now time.Time) {
 		}
 	}
 	r := a.report(pick)
-	tracks := r.tracks()
-	a.knownPrivileges(tracks)
+	tracks := a.ledgerTracks(a.weekTracks(r))
 	before := a.report(pick.AddDate(0, 0, -7))
 	a.toolRows(c, tracks, true, func(c *ui.Context) {
 		header(c)
@@ -534,7 +531,7 @@ func (a *app) weekStrip(c *ui.Context, weeks []time.Time, pick time.Time) {
 
 // weekPicker is the week shown, the buttons to the ones beside it, and
 // what can be done with it.
-func (a *app) weekPicker(c *ui.Context, weeks []time.Time, pick time.Time, r *weekReport, tracks []netease.Track) {
+func (a *app) weekPicker(c *ui.Context, weeks []time.Time, pick time.Time, r *weekReport, tracks []music.Track) {
 	at := 0
 	for i, w := range weeks {
 		if w.Equal(pick) {
@@ -609,7 +606,7 @@ func (a *app) weekFigures(c *ui.Context, r *weekReport, secs int, ne bool, chang
 	a.weekGrid(c, "figures", 200, 4, func() {
 		note := "按实际听的秒数"
 		if ne {
-			note = "网易云"
+			note = accountSourceName()
 		}
 		if change != "" {
 			note += " · " + change
@@ -621,7 +618,7 @@ func (a *app) weekFigures(c *ui.Context, r *weekReport, secs int, ne bool, chang
 		} else {
 			liked := 0
 			for i := range r.songs {
-				if a.liked[r.songs[i].Track.ID] {
+				if a.isLiked(&r.songs[i].Track) {
 					liked++
 				}
 			}
@@ -755,7 +752,7 @@ func weekChip(c *ui.Context, p palette, text string) {
 
 // weekRanks is the week's first ten songs as bars as long as they were
 // played, each playing the week from it; its singers and its albums.
-func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []netease.Track) {
+func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []music.Track) {
 	p := a.pal
 	a.weekSection(c, "最常听的歌", "次数 · 听了多久")
 	top := max(1, r.songs[0].Plays)
@@ -773,7 +770,7 @@ func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []netease.Track) {
 			b.Children(func() {
 				ui.Text(c, fmt.Sprint(i+1)).Width(20).FontSize(13).FontWeight(700).FontFeatures("tnum").TextColor(p.muted)
 				ui.Box(c).Size(40, 40).Radius(8).Shrink(0).ClipY().Children(func() {
-					a.coverFill(c, s.Track.Album.PicURL, 100, 8)
+					a.coverFill(c, s.Track.Album.ImageURL, 100, 8)
 				})
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
 					ui.Row(c).Gap(8).Justify(ui.SpaceBetween).Children(func() {
@@ -796,8 +793,8 @@ func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []netease.Track) {
 			for i := range min(5, len(r.artists)) {
 				ar := r.artists[i]
 				a.weekNameRow(c, &ar, func() {
-					if ar.ID > 0 {
-						a.open(route{page: pageArtist, id: ar.ID})
+					if !ar.Ref.IsZero() {
+						a.open(route{page: pageArtist, ref: ar.Ref})
 					}
 				})
 			}
@@ -816,8 +813,8 @@ func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []netease.Track) {
 						ui.Text(c, al.Name).FontSize(12.5).FontWeight(600).SingleLine()
 						ui.Textf(c, "%d 次 · %d 首", al.Plays, al.Songs).FontSize(11.5).TextColor(p.muted).SingleLine()
 					})
-					if b.Clicked() && al.ID > 0 {
-						a.open(route{page: pageAlbum, id: al.ID})
+					if b.Clicked() && !al.Ref.IsZero() {
+						a.open(route{page: pageAlbum, ref: al.Ref})
 					}
 				}
 			})
@@ -827,7 +824,7 @@ func (a *app) weekRanks(c *ui.Context, r *weekReport, tracks []netease.Track) {
 
 // nameStatKey keys a row of nameStat.
 type nameStatKey struct {
-	id   int64
+	ref  music.Ref
 	name string
 }
 
@@ -836,7 +833,7 @@ type nameStatKey struct {
 func (a *app) weekNameRow(c *ui.Context, n *nameStat, open func()) {
 	p := a.pal
 	// By ID and name: two singers may share a name, or have no ID.
-	b := ui.ButtonBase(c.Key(nameStatKey{n.ID, n.Name})).Row().Gap(12).AlignItems(ui.Center).Padding(3).Radius(8).Label(n.Name)
+	b := ui.ButtonBase(c.Key(nameStatKey{n.Ref, n.Name})).Row().Gap(12).AlignItems(ui.Center).Padding(3).Radius(8).Label(n.Name)
 	if b.Hovered() {
 		b.Background(p.hover)
 	}
@@ -928,20 +925,16 @@ func (a *app) weekFact(c *ui.Context, key string, icon *ui.SVG, label, value, no
 func (a *app) allListenPage(c *ui.Context, now time.Time) {
 	l := a.ledger()
 	a.loadAllListening()
-	tracks := make([]netease.Track, len(l.all))
-	for i := range l.all {
-		tracks[i] = l.all[i].Track
-	}
-	a.knownPrivileges(tracks)
+	tracks := a.ledgerTracks(a.allTracks())
 	days := listenDays(l.plays)
 	a.toolRows(c, tracks, true, func(c *ui.Context) {
-		a.weekHead(c, "全部听歌记录", "网易云账号的数据 + Cloudy 自己记下的")
+		a.weekHead(c, "全部听歌记录", accountSourceName()+"账号的数据 + Cloudy 自己记下的")
 		a.allFigures(c, l, days, now)
 		a.allCalendar(c, days, l.since, now)
 		a.allRanks(c, l, tracks)
-		a.weekNote(c, "「累计听过」和「历史最常听」来自网易云账号，含手机上听的；在 Cloudy 里听的，打开「计入网易云听歌记录」后才算进去。时长、天数和日历是 Cloudy 自己记下的。")
+		a.weekNote(c, "「累计听过」和「历史最常听」来自"+accountSourceName()+"账号，含手机上听的；在 Cloudy 里听的，打开「计入"+accountSourceName()+"听歌记录」后才算进去。时长、天数和日历是 Cloudy 自己记下的。")
 		if len(tracks) > 0 {
-			a.weekSection(c, "历史最常听的歌", fmt.Sprintf("网易云「所有时间」排行 · %d 首", len(tracks)))
+			a.weekSection(c, "历史最常听的歌", fmt.Sprintf(accountSourceName()+"「所有时间」排行 · %d 首", len(tracks)))
 		}
 	})
 }
@@ -953,7 +946,7 @@ func (a *app) allFigures(c *ui.Context, l *listenState, days map[int64]int, now 
 	secs, songs := 0, map[string]bool{}
 	for i := range l.plays {
 		secs += l.plays[i].Secs
-		songs[playKey(&l.plays[i].Track)] = true
+		songs[playKey(&l.plays[i].Track.Track)] = true
 	}
 	var best time.Time
 	bestSecs := 0
@@ -969,7 +962,7 @@ func (a *app) allFigures(c *ui.Context, l *listenState, days map[int64]int, now 
 	span := int(dayStartOf(now).Sub(dayStartOf(first))/(24*time.Hour)) + 1
 	a.weekGrid(c, "all", 300, 2, func() {
 		ui.Column(c.Key("hero")).Padding(22, 24).Radius(20).Gap(10).Background(p.accent).TextColor(p.onAccent).Justify(ui.Center).Children(func() {
-			ui.Text(c, "这个账号在网易云累计听过").FontSize(13).Opacity(0.85)
+			ui.Text(c, "这个账号在"+accountSourceName()+"累计听过").FontSize(13).Opacity(0.85)
 			total := l.total.Songs
 			if total == 0 {
 				ui.Text(c, "正在读取…").FontSize(28).FontWeight(700)
@@ -1072,17 +1065,17 @@ func (a *app) allCalendar(c *ui.Context, days map[int64]int, since int64, now ti
 
 // allRanks is NetEase's all-time first eight as bars, and the singers its
 // hundred add up to.
-func (a *app) allRanks(c *ui.Context, l *listenState, tracks []netease.Track) {
+func (a *app) allRanks(c *ui.Context, l *listenState, tracks []music.Track) {
 	p := a.pal
 	if len(l.all) == 0 {
 		if l.allLoading {
-			a.empty(c, "正在读取网易云的历史排行…")
+			a.empty(c, "正在读取"+accountSourceName()+"的历史排行…")
 		}
 		return
 	}
 	a.weekGrid(c, "ranks", 380, 2, func() {
 		a.weekCard(c.Key("all-top")).Children(func() {
-			a.weekCardTitle(c, "历史最常听", "网易云「所有时间」排行")
+			a.weekCardTitle(c, "历史最常听", accountSourceName()+"「所有时间」排行")
 			top := max(1, l.all[0].Plays)
 			for i := range min(8, len(l.all)) {
 				s := &l.all[i]
@@ -1093,7 +1086,7 @@ func (a *app) allRanks(c *ui.Context, l *listenState, tracks []netease.Track) {
 				b.Children(func() {
 					ui.Text(c, fmt.Sprint(i+1)).Width(18).FontSize(13).FontWeight(700).FontFeatures("tnum").TextColor(p.muted)
 					ui.Box(c).Size(36, 36).Radius(8).Shrink(0).ClipY().Children(func() {
-						a.coverFill(c, s.Track.Album.PicURL, 100, 8)
+						a.coverFill(c, s.Track.Album.ImageURL, 100, 8)
 					})
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(5).Children(func() {
 						ui.Row(c).Gap(8).Justify(ui.SpaceBetween).Children(func() {
@@ -1116,8 +1109,8 @@ func (a *app) allRanks(c *ui.Context, l *listenState, tracks []netease.Track) {
 			for i := range min(8, len(artists)) {
 				ar := artists[i]
 				a.weekNameRow(c, &ar, func() {
-					if ar.ID > 0 {
-						a.open(route{page: pageArtist, id: ar.ID})
+					if !ar.Ref.IsZero() {
+						a.open(route{page: pageArtist, ref: ar.Ref})
 					}
 				})
 			}

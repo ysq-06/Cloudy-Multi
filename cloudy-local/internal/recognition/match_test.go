@@ -4,43 +4,57 @@ import (
 	"testing"
 	"time"
 
-	ncm "github.com/XiaoMengXinX/NeteaseCloudMusic-Audio-Recognize-Reverse"
+	"netease-music-mygo/internal/music"
 )
 
-// Recognition results carry catalog song IDs and use a different metadata shape from song details.
-func TestRecognitionResults(t *testing.T) {
-	results, err := matches(&ncm.Response{Code: 200, Data: []byte(`{"result":[
-		{"startTime":1020,"song":{"id":19,"name":"Test Song","artists":[{"id":1,"name":"Artist"}],"album":{"id":2,"picUrl":"https://example.test/cover.jpg"},"duration":200000}},
-		{"song":{"id":19,"name":"Duplicate"}},
-		{"song":{"name":"No catalog ID"}},
-		{"song":{"id":25,"name":"Another candidate"}},
-		{"startTime":-180,"song":{"id":26,"name":"At the beginning"}}
-	]}`)})
-	if err != nil || len(results) != 3 {
-		t.Fatalf("results=%+v, err=%v", results, err)
+func ms(n int64) *int64 { return &n }
+
+func found(id, name string, start *int64) music.Recognized {
+	return music.Recognized{Track: music.Track{Source: "netease", ID: id, Name: name, Duration: 200000}, Start: start}
+}
+
+// A source's answer comes as at most three songs, each once, those without
+// an ID or a name left out, where each was heard kept if it lies in the
+// song, a negative one taken as its start.
+func TestResults(t *testing.T) {
+	rs := results([]music.Recognized{
+		found("19", "Test Song", ms(1020)),
+		found("19", "Duplicate", nil),
+		found("", "No catalog ID", nil),
+		found("25", "Another candidate", nil),
+		found("26", "At the beginning", ms(-180)),
+		found("27", "A fourth", nil),
+	})
+	if len(rs) != 3 || rs[0].Track.ID != "19" || rs[1].Track.ID != "25" || rs[2].Track.ID != "26" {
+		t.Fatalf("results=%+v", rs)
 	}
-	if song := results[0].Track; song.ID != 19 || song.Duration != 200000 || song.ArtistNames() != "Artist" || song.Album.PicURL == "" || results[1].Track.ID != 25 {
-		t.Fatalf("lost playable metadata or changed result order: %+v", results)
-	}
-	if at := results[0].Start; at == nil || *at != 1020*time.Millisecond {
+	if at := rs[0].Start; at == nil || *at != 1020*time.Millisecond {
 		t.Fatalf("expected a 1.020s match, got %v", at)
 	}
-	if results[1].Start != nil {
+	if rs[1].Start != nil {
 		t.Fatal("a missing match position became an explicit seek")
 	}
-	if at := results[2].Start; at == nil || *at != 0 {
+	if at := rs[2].Start; at == nil || *at != 0 {
 		t.Fatalf("a negative position should seek to the beginning, got %v", at)
+	}
+	if rs := results([]music.Recognized{found("1", "Past its end", ms(300000))}); rs[0].Start != nil {
+		t.Fatal("a position past the song's end was kept")
+	}
+	// The same ID of two sources is two songs.
+	other := found("19", "Elsewhere", nil)
+	other.Track.Source = "other"
+	if rs := results([]music.Recognized{found("19", "Here", nil), other}); len(rs) != 2 {
+		t.Fatalf("results=%+v", rs)
 	}
 }
 
 // NetEase swapped the positions of two candidates now and then, and a song
 // played from another's (2026-11-28): positions that disagree are dropped.
 func TestDisagreeingPositionsDropped(t *testing.T) {
-	results, err := matches(&ncm.Response{Code: 200, Data: []byte(`{"result":[
-		{"startTime":123760,"song":{"id":1,"name":"A"}},
-		{"startTime":60020,"song":{"id":2,"name":"B"}}
-	]}`)})
-	if err != nil || len(results) != 2 || results[0].Start != nil || results[1].Start != nil {
-		t.Fatalf("results=%+v, err=%v", results, err)
+	a, b := found("1", "A", ms(123760)), found("2", "B", ms(60020))
+	a.Track.Duration, b.Track.Duration = 0, 0
+	rs := results([]music.Recognized{a, b})
+	if len(rs) != 2 || rs[0].Start != nil || rs[1].Start != nil {
+		t.Fatalf("results=%+v", rs)
 	}
 }

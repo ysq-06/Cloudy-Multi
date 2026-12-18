@@ -6,21 +6,21 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Browsing many playlists keeps the ones shown last, the one showing, the
 // liked songs and one loading, and lets the others go.
 func TestTrimPageCachesKeepsRecentAndNeeded(t *testing.T) {
 	a := newTestApp()
-	a.playlistAt = map[int64]time.Time{}
-	a.playlists[1] = &netease.Playlist{ID: 1, SpecialType: 5} // liked, never shown
-	a.loadingPl[2] = true
-	a.playlists[2] = &netease.Playlist{ID: 2}
+	a.playlistAt = map[music.Ref]time.Time{}
+	a.playlists[neteaseRef(1)] = new(fixtureList(music.Playlist{ID: "1", Fixed: true})) // liked, never shown
+	a.loadingPl[neteaseRef(2)] = true
+	a.playlists[neteaseRef(2)] = new(fixtureList(music.Playlist{ID: "2"}))
 	for id := int64(10); id < 10+maxCachedPlaylists+20; id++ {
-		visit(a, route{page: pagePlaylist, id: id})
-		a.playlists[id] = &netease.Playlist{ID: id}
-		a.playlistAt[id] = time.Now()
+		visit(a, route{page: pagePlaylist, ref: neteaseRef(id)})
+		a.playlists[neteaseRef(id)] = new(fixtureList(music.Playlist{ID: fixtureID(id)}))
+		a.playlistAt[neteaseRef(id)] = time.Now()
 		time.Sleep(time.Microsecond)
 	}
 	// The last one shown is put in after its show: once more to trim.
@@ -30,20 +30,20 @@ func TestTrimPageCachesKeepsRecentAndNeeded(t *testing.T) {
 	}
 	last := int64(10 + maxCachedPlaylists + 19)
 	for _, id := range []int64{1, 2, last, last - 1, last - 5} {
-		if a.playlists[id] == nil {
+		if a.playlists[neteaseRef(id)] == nil {
 			t.Errorf("playlist %d let go", id)
 		}
 	}
-	if a.playlists[10] != nil || a.playlists[11] != nil {
+	if a.playlists[neteaseRef(10)] != nil || a.playlists[neteaseRef(11)] != nil {
 		t.Error("the playlists shown first were kept")
 	}
 	for id := range a.playlistAt {
 		if a.playlists[id] == nil {
-			t.Errorf("when playlist %d loaded kept after it went", id)
+			t.Errorf("when playlist %v loaded kept after it went", id)
 		}
 	}
 	for r := range a.pageSeen {
-		if r.page == pagePlaylist && a.playlists[r.id] == nil && r != a.route {
+		if r.page == pagePlaylist && a.playlists[r.ref] == nil && r != a.route {
 			t.Errorf("seen time of %v kept after it went", r)
 		}
 	}
@@ -55,7 +55,7 @@ func TestTrimSearchesKeepsShowing(t *testing.T) {
 	a := newTestApp()
 	var first route
 	for i := range maxCachedSearches + 10 {
-		r := route{page: pageSearch, query: string(rune('a' + i)), kind: netease.SearchSongs}
+		r := route{page: pageSearch, query: string(rune('a' + i)), kind: music.SearchTracks}
 		if i == 0 {
 			first = r
 		}
@@ -78,28 +78,28 @@ func TestTrimSearchesKeepsShowing(t *testing.T) {
 func TestHistoryBounded(t *testing.T) {
 	a := newTestApp()
 	for id := range int64(maxNavHistory + 30) {
-		a.pushHistory(route{page: pageArtist, id: id + 1})
+		a.pushHistory(route{page: pageArtist, ref: neteaseRef(id + 1)})
 	}
 	if len(a.history) != maxNavHistory {
 		t.Fatalf("history has %d pages, want %d", len(a.history), maxNavHistory)
 	}
-	if got := a.history[len(a.history)-1]; got.id != maxNavHistory+30 {
+	if got := a.history[len(a.history)-1]; got.neteaseID() != maxNavHistory+30 {
 		t.Fatalf("the last page left is %v", got)
 	}
 }
 
 func TestAutoCacheBounded(t *testing.T) {
 	a := newTestApp()
-	a.auto.cache = map[int64][2][]string{}
-	a.auto.song = 7
+	a.auto.cache = map[music.Ref][2][]string{}
+	a.auto.song = neteaseKey(7)
 	for id := range int64(maxAutoTagCache + 1) {
-		a.auto.cache[id] = [2][]string{}
+		a.auto.cache[neteaseRef(id)] = [2][]string{}
 	}
 	a.trimAutoCache()
 	if n := len(a.auto.cache); n > maxAutoTagCache*3/4 {
 		t.Fatalf("kept %d songs' tags", n)
 	}
-	if _, ok := a.auto.cache[7]; !ok {
+	if _, ok := a.auto.cache[neteaseRef(7)]; !ok {
 		t.Fatal("the playing song's tags went")
 	}
 }
@@ -253,7 +253,7 @@ func TestArtCacheSweepsGone(t *testing.T) {
 // list the page cache holds.
 func TestPageChangeDropsShownTracks(t *testing.T) {
 	a := newTestApp()
-	a.shownTracks = []netease.Track{{ID: 1, Name: "song"}}
+	a.shownTracks = []music.Track{namedSong(1, "song")}
 	a.open(route{page: pageRecent})
 	if a.shownTracks != nil {
 		t.Fatal("the page left kept its songs")

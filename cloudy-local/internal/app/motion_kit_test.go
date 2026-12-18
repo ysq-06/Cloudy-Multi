@@ -10,7 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A hover's colors take motionHover, never a time of their own.
@@ -74,7 +74,7 @@ func TestGrowSourceIsFresh(t *testing.T) {
 func TestMenuGrowsOutOfItsButton(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -164,7 +164,7 @@ func TestEnterAfterPaint(t *testing.T) {
 func TestLoadedInFollowsTheSkeleton(t *testing.T) {
 	a := newTestApp()
 	a.motion = motionFull
-	a.route = route{page: pagePlaylist, id: 1}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(1)}
 	shown := false
 	tt := ui.NewTester(func(c *ui.Context) {
 		if !shown {
@@ -180,7 +180,7 @@ func TestLoadedInFollowsTheSkeleton(t *testing.T) {
 	if px := tt.Image().RGBAAt(50, 50); px.G < 200 {
 		t.Errorf("after a skeleton, the content shows at once: %v", px)
 	}
-	a.route = route{page: pagePlaylist, id: 2}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(2)}
 	tt2 := ui.NewTester(func(c *ui.Context) {
 		box := ui.Box(c.Key("head")).Size(100, 100).Background(ui.RGB(255, 0, 0))
 		a.loadedIn(box, 0)

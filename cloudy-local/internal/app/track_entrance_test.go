@@ -7,11 +7,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
-func entranceTracks(n int, grouped bool) []netease.Track {
-	tracks := make([]netease.Track, n)
+func entranceTracks(n int, grouped bool) []music.Track {
+	tracks := make([]music.Track, n)
 	for i := range tracks {
 		albumID := int64(1)
 		albumName := "Album 01"
@@ -20,13 +20,7 @@ func entranceTracks(n int, grouped bool) []netease.Track {
 			albumID = int64(g)
 			albumName = fmt.Sprintf("Album %02d", g)
 		}
-		tracks[i] = netease.Track{
-			ID:       int64(i + 1),
-			Name:     fmt.Sprintf("Track %03d", i+1),
-			Duration: 200000,
-			Album:    netease.Album{ID: albumID, Name: albumName},
-			Artists:  []netease.Artist{{ID: 1, Name: "Artist"}},
-		}
+		tracks[i] = fixtureTrack(int64(i+1), music.Track{Name: fmt.Sprintf("Track %03d", i+1), Duration: 200000, Album: music.Album{ID: fixtureID(albumID), Name: albumName, Thread: "R_AL_3_" + fixtureID(albumID)}, Artists: []music.Artist{{ID: "1", Name: "Artist"}}})
 	}
 	return tracks
 }
@@ -40,8 +34,8 @@ func TestTrackVisibleEntranceLifecycle(t *testing.T) {
 	a.settings.Smoke = false
 	a.settings.BarSpin = false
 	tracks := entranceTracks(40, false)
-	r := route{page: pagePlaylist, id: 7}
-	a.playlists[7] = &netease.Playlist{ID: 7, Name: "Tall Playlist", Tracks: tracks, TrackCount: len(tracks)}
+	r := route{page: pagePlaylist, ref: neteaseRef(7)}
+	a.playlists[neteaseRef(7)] = new(fixtureList(music.Playlist{ID: "7", Name: "Tall Playlist", Tracks: tracks, TrackCount: len(tracks)}))
 	a.route = r
 	a.pageDir = 1
 
@@ -125,14 +119,14 @@ func TestTrackVisibleEntranceLifecycle(t *testing.T) {
 
 	// Empty-list layout on a new route must not consume the entrance before
 	// async tracks arrive.
-	a.open(route{page: pagePlaylist, id: 8})
-	a.playlists[8] = &netease.Playlist{ID: 8, Name: "Async Playlist"}
+	a.open(route{page: pagePlaylist, ref: neteaseRef(8)})
+	a.playlists[neteaseRef(8)] = new(fixtureList(music.Playlist{ID: "8", Name: "Async Playlist"}))
 	tt.Frame()
 	if a.rowsRoute == a.route {
 		t.Fatal("empty track list consumed route entrance before tracks loaded")
 	}
-	a.playlists[8].Tracks = tracks
-	a.playlists[8].TrackCount = len(tracks)
+	a.playlists[neteaseRef(8)].Tracks = tracks
+	a.playlists[neteaseRef(8)].TrackCount = len(tracks)
 	probeIdx = 0
 	logs = logs[:0]
 	record = true
@@ -174,8 +168,8 @@ func TestTrackVisibleEntranceGroupsAndOff(t *testing.T) {
 	a.settings.BarSpin = false
 	a.settings.AlbumGrid = false
 	tracks := entranceTracks(45, true)
-	r := route{page: pagePlaylist, id: 11}
-	a.playlists[11] = &netease.Playlist{ID: 11, Name: "Grouped Playlist", Tracks: tracks, TrackCount: len(tracks)}
+	r := route{page: pagePlaylist, ref: neteaseRef(11)}
+	a.playlists[neteaseRef(11)] = new(fixtureList(music.Playlist{ID: "11", Name: "Grouped Playlist", Tracks: tracks, TrackCount: len(tracks)}))
 	a.route = r
 	a.pageDir = 1
 	a.plView = plView{route: r, sort: sortAlbum}
@@ -220,8 +214,8 @@ func TestTrackVisibleEntranceGroupsAndOff(t *testing.T) {
 
 	// ReduceMotion / motionOff and motionLite skip entrance immediately on frame 0.
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	a.playlists[12] = &netease.Playlist{ID: 12, Name: "Still Playlist", Tracks: tracks, TrackCount: len(tracks)}
-	a.open(route{page: pagePlaylist, id: 12})
+	a.playlists[neteaseRef(12)] = new(fixtureList(music.Playlist{ID: "12", Name: "Still Playlist", Tracks: tracks, TrackCount: len(tracks)}))
+	a.open(route{page: pagePlaylist, ref: neteaseRef(12)})
 	probeIdx = 0
 	tt.Frame()
 	if a.rowsPending || a.rowsCount != 0 || probeShown != 1 {
@@ -229,8 +223,8 @@ func TestTrackVisibleEntranceGroupsAndOff(t *testing.T) {
 	}
 	tt.SetPreferences(ui.Preferences{ReduceMotion: false})
 	a.settings.Motion = "lite"
-	a.playlists[13] = &netease.Playlist{ID: 13, Name: "Lite Playlist", Tracks: tracks, TrackCount: len(tracks)}
-	a.open(route{page: pagePlaylist, id: 13})
+	a.playlists[neteaseRef(13)] = new(fixtureList(music.Playlist{ID: "13", Name: "Lite Playlist", Tracks: tracks, TrackCount: len(tracks)}))
+	a.open(route{page: pagePlaylist, ref: neteaseRef(13)})
 	tt.Frame()
 	if a.rowsPending || a.rowsCount != 0 || probeShown != 1 {
 		t.Fatalf("motionLite should skip entrance: pending=%v count=%d shown=%v", a.rowsPending, a.rowsCount, probeShown)

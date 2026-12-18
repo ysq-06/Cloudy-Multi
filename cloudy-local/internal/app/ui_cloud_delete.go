@@ -5,29 +5,38 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
-// deleteCloud deletes files from the cloud drive; tests replace it.
-var deleteCloud = netease.CloudDelete
+// deleteCloud deletes files, by their IDs, from the drive of the account's
+// source; tests replace it.
+var deleteCloud = func(ids []string) ([]string, error) {
+	cloud := accountExtensions().Cloud
+	if cloud == nil {
+		return nil, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return cloud.Delete(ctx, ids)
+}
 
 // cloudDelete is the dialog that asks before songs leave the cloud drive
 // for good (#75): from a song's menu on the drive's page, or its batch.
 type cloudDelete struct {
 	open   bool
-	tracks []netease.Track
+	tracks []music.Track
 	size   int64 // the bytes of their files
-	busy   bool  // NetEase is deleting them
+	busy   bool  // the source is deleting them
 }
 
 // confirmCloudDelete asks before the files of tracks, those of them in the
 // drive, are deleted from it.
-func (a *app) confirmCloudDelete(tracks []netease.Track) {
+func (a *app) confirmCloudDelete(tracks []music.Track) {
 	d := cloudDelete{open: true}
 	for _, tr := range tracks {
-		if id, size := a.cloud.drive.File(tr); id != 0 {
+		if f, ok := a.cloud.drive.File(tr); ok {
 			d.tracks = append(d.tracks, tr)
-			d.size += size
+			d.size += f.Size
 		}
 	}
 	if len(d.tracks) == 0 {
@@ -47,10 +56,10 @@ func (a *app) cloudDeleteConfirmed() {
 		return
 	}
 	drive := a.cloud.drive
-	ids := make([]int64, 0, len(d.tracks))
+	ids := make([]string, 0, len(d.tracks))
 	for _, tr := range d.tracks {
-		if id, _ := drive.File(tr); id != 0 {
-			ids = append(ids, id)
+		if f, ok := drive.File(tr); ok {
+			ids = append(ids, f.ID)
 		}
 	}
 	d.busy = true

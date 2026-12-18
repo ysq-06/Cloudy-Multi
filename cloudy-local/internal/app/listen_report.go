@@ -2,18 +2,17 @@ package app
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // What the ledger tells of a week, and of all of it.
 
 // songStat is a song of a week, and how often and long it was heard.
 type songStat struct {
-	Track netease.Track
+	Track music.Track
 	Plays int
 	Secs  int
 }
@@ -21,7 +20,7 @@ type songStat struct {
 // nameStat is a singer, an album or a source of a week: how often its
 // songs were played, how many of them, and a cover to show it by.
 type nameStat struct {
-	ID    int64
+	Ref   music.Ref
 	Name  string
 	Plays int
 	Songs int
@@ -37,6 +36,7 @@ type weekReport struct {
 	secs  int // heard, all told
 	count int // plays
 	songs []songStat
+	list  []music.Track // the songs' tracks, made once
 	// artists and albums, the most played first.
 	artists, albums []nameStat
 	days            [7]int  // seconds heard each day
@@ -59,13 +59,17 @@ type weekReport struct {
 // end is the Monday after the week.
 func (r *weekReport) end() time.Time { return r.start.AddDate(0, 0, 7) }
 
-// tracks is the week's songs, the most played first.
-func (r *weekReport) tracks() []netease.Track {
-	out := make([]netease.Track, len(r.songs))
-	for i := range r.songs {
-		out[i] = r.songs[i].Track
+// weekTracks is r's songs, the most played first, made once with what
+// NetEase said since of those that look unplayable (privKnown).
+func (a *app) weekTracks(r *weekReport) []music.Track {
+	if r.list == nil {
+		r.list = make([]music.Track, len(r.songs))
+		for i := range r.songs {
+			r.list[i] = r.songs[i].Track
+		}
+		r.list = withPrivileges(r.list, a.privKnown)
 	}
-	return out
+	return r.list
 }
 
 // isPhone reports whether NetEase's device name is a phone's or a tablet's.
@@ -78,14 +82,23 @@ func isPhone(dev string) bool {
 }
 
 // playKey tells songs apart in a report: by NetEase's id, or a file's path.
-func playKey(t *netease.Track) string {
-	if t.ID > 0 {
-		return "id:" + idText(t.ID)
+func playKey(t *music.Track) string {
+	if t.Source == music.NetEase && t.ID != "" {
+		return "id:" + t.ID
+	}
+	if t.Source != music.Local {
+		return t.Ref().Key()
 	}
 	return "file:" + t.LocalPath
 }
 
-func idText(n int64) string { return strconv.FormatInt(n, 10) }
+// nameRef is the singer or album id of t, at t's source; zero for a file's.
+func nameRef(t *music.Track, id string) music.Ref {
+	if id == "" || t.Source == music.Local {
+		return music.Ref{}
+	}
+	return music.Ref{Source: t.Source, ID: id}
+}
 
 // weekPlays is the plays of all within [start, end), all being the
 // earliest first.
@@ -128,10 +141,10 @@ func buildReport(all []listenEntry, start time.Time, since int64) *weekReport {
 	lateScore := -1
 	for i := range r.plays {
 		e := &r.plays[i]
-		k := playKey(&e.Track)
+		k := playKey(&e.Track.Track)
 		s := songs[k]
 		if s == nil {
-			s = &songStat{Track: e.Track}
+			s = &songStat{Track: e.Track.Track}
 			songs[k] = s
 			order = append(order, k)
 		}
@@ -166,7 +179,7 @@ func buildReport(all []listenEntry, start time.Time, since int64) *weekReport {
 			ar := e.Track.Artists[0]
 			n := artists[ar.Name]
 			if n == nil {
-				n = &nameStat{ID: ar.ID, Name: ar.Name, Cover: e.Track.Album.PicURL}
+				n = &nameStat{Ref: nameRef(&e.Track.Track, ar.ID), Name: ar.Name, Cover: e.Track.Album.ImageURL}
 				artists[ar.Name] = n
 				artistSongs[ar.Name] = map[string]bool{}
 			}
@@ -174,10 +187,10 @@ func buildReport(all []listenEntry, start time.Time, since int64) *weekReport {
 			artistSongs[ar.Name][k] = true
 		}
 		if al := e.Track.Album; al.Name != "" {
-			key := al.Name + "\x00" + idText(al.ID)
+			key := al.Name + "\x00" + al.ID
 			n := albums[key]
 			if n == nil {
-				n = &nameStat{ID: al.ID, Name: al.Name, Cover: al.PicURL}
+				n = &nameStat{Ref: nameRef(&e.Track.Track, al.ID), Name: al.Name, Cover: al.ImageURL}
 				albums[key] = n
 				albumSongs[key] = map[string]bool{}
 			}
@@ -234,7 +247,7 @@ func buildReport(all []listenEntry, start time.Time, since int64) *weekReport {
 			if all[i].At >= start.UnixMilli() {
 				break
 			}
-			before[playKey(&all[i].Track)] = true
+			before[playKey(&all[i].Track.Track)] = true
 		}
 		for _, k := range order {
 			if !before[k] {
@@ -330,7 +343,7 @@ func longestStreak(days map[int64]int) int {
 }
 
 // rankedArtists adds up NetEase's ranking by singer, the most played first.
-func rankedArtists(songs []netease.Ranked) []nameStat {
+func rankedArtists(songs []music.Ranked) []nameStat {
 	byName := map[string]*nameStat{}
 	var out []nameStat
 	var names []string
@@ -341,7 +354,7 @@ func rankedArtists(songs []netease.Ranked) []nameStat {
 		ar := s.Track.Artists[0]
 		n := byName[ar.Name]
 		if n == nil {
-			n = &nameStat{ID: ar.ID, Name: ar.Name, Cover: s.Track.Album.PicURL}
+			n = &nameStat{Ref: nameRef(&s.Track, ar.ID), Name: ar.Name, Cover: s.Track.Album.ImageURL}
 			byName[ar.Name] = n
 			names = append(names, ar.Name)
 		}

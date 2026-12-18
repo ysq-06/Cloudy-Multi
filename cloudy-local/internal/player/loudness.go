@@ -14,7 +14,8 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
 )
 
 // Many songs come from NetEase without their loudness: gain 0, and only
@@ -46,7 +47,7 @@ type loudness struct {
 
 // streamLoudness returns what NetEase says of a stream's loudness, if it
 // measured it. Gain 0 is what it sends of songs it did not.
-func streamLoudness(st *netease.Stream) (loudness, bool) {
+func streamLoudness(st *Stream) (loudness, bool) {
 	if st == nil || st.Gain == 0 {
 		return loudness{}, false
 	}
@@ -71,6 +72,8 @@ type Loudness struct {
 	mu    sync.Mutex
 	known map[string]loudness
 	due   bool // a save is waiting to run
+
+	saveMu sync.Mutex
 }
 
 // loudLimit is how many tracks the file keeps at most: some 30 bytes each.
@@ -83,7 +86,7 @@ func OpenLoudness(path string) *Loudness {
 	if path == "" {
 		return l
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(store.Path(path))
 	if err != nil {
 		return l
 	}
@@ -92,6 +95,7 @@ func OpenLoudness(path string) *Loudness {
 		return l
 	}
 	for k, v := range kept {
+		k = memoryLoudKey(k)
 		if validLoudness(loudness{Gain: v[0], Peak: v[1]}) {
 			l.known[k] = loudness{Gain: v[0], Peak: v[1]}
 		}
@@ -145,6 +149,8 @@ func (l *Loudness) put(key string, v loudness) {
 
 // save writes the file, in place of the one before.
 func (l *Loudness) save() {
+	l.saveMu.Lock()
+	defer l.saveMu.Unlock()
 	l.mu.Lock()
 	kept := make(map[string][2]float64, len(l.known))
 	for k, v := range l.known {
@@ -152,31 +158,42 @@ func (l *Loudness) save() {
 	}
 	l.due = false
 	l.mu.Unlock()
-	b, err := json.Marshal(kept)
-	if err != nil {
-		return
-	}
-	writeLoudnessFile(l.path, b)
+	saveMeasurements(l.path, kept)
 }
 
-func writeLoudnessFile(path string, b []byte) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
+func memoryLoudKey(key string) string {
+	if id, ok := strings.CutPrefix(key, "netease:"); ok {
+		return "n" + id
 	}
-	tmp := path + ".part"
-	if os.WriteFile(tmp, b, 0o600) != nil {
-		os.Remove(tmp)
-		return
+	if id, ok := strings.CutPrefix(key, "episode:netease:"); ok {
+		return "p" + id
 	}
-	if os.Rename(tmp, path) != nil {
-		os.Remove(tmp)
+	return key
+}
+
+func saveMeasurements[T any](path string, kept map[string]T) {
+	current, old := make(map[string]T), make(map[string]T)
+	for k, v := range kept {
+		key := k
+		switch {
+		case strings.HasPrefix(k, "f") && strings.Contains(k, "|"):
+		case strings.Contains(k, ":"):
+			current[k] = v
+			continue
+		case strings.HasPrefix(k, "n"):
+			key = "netease:" + k[1:]
+		case strings.HasPrefix(k, "p"):
+			key = "episode:netease:" + k[1:]
+		}
+		old[k], current[key] = v, v
 	}
+	store.Save(path, current, old)
 }
 
 // loudKey names a track among those whose loudness is kept: a NetEase
 // song or episode by its id, a file of the listener's by its path, size
 // and time, so that a file changed is measured again. "" for none.
-func loudKey(t netease.Track, path string) string {
+func loudKey(t music.Track, path string) string {
 	if path != "" {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -184,13 +201,15 @@ func loudKey(t netease.Track, path string) string {
 		}
 		return "f" + strings.ToLower(filepath.Clean(path)) + "|" + strconv.FormatInt(info.Size(), 10) + "|" + strconv.FormatInt(info.ModTime().Unix(), 10)
 	}
-	if t.ProgramID != 0 {
-		return "p" + strconv.FormatInt(t.ProgramID, 10)
+	switch {
+	case !online(t):
+		return ""
+	case t.Source != "netease":
+		return store.LoudnessKey(t.Key(), "")
+	case t.IsEpisode():
+		return "p" + t.EpisodeID
 	}
-	if t.ID > 0 {
-		return "n" + strconv.FormatInt(t.ID, 10)
-	}
-	return ""
+	return "n" + t.ID
 }
 
 // measuring lets one track be measured at a time: decoding a whole song

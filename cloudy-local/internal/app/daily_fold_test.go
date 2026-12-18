@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // 今日为你推荐 shows two rows of the day's playlists and unfolds to all
@@ -15,10 +15,10 @@ import (
 func TestDailyRecommendUnfolds(t *testing.T) {
 	a := newTestApp()
 	accentHome(a)
-	a.profile = &netease.Profile{UserID: 1, Nickname: "听众"}
-	a.recPlaylists = []netease.Playlist{{ID: radars[0].id, Name: "私人雷达"}}
+	a.profile = &music.Account{ID: "1", Name: "听众"}
+	a.recPlaylists = []music.Playlist{{ID: radars[0].id, Name: "私人雷达"}}
 	for i := range 18 {
-		a.recPlaylists = append(a.recPlaylists, netease.Playlist{ID: int64(1000 + i), Name: fmt.Sprintf("推荐歌单 %02d", i+1)})
+		a.recPlaylists = append(a.recPlaylists, music.Playlist{ID: fmt.Sprint(1000 + i), Name: fmt.Sprintf("推荐歌单 %02d", i+1)})
 	}
 	a.settings.DeckOff = []string{"radar"}
 	tt := ui.NewTester(a.view, 1200, 3000)

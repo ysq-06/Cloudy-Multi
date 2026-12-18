@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"netease-music-mygo/internal/netease"
 )
 
 // The home page's sections under the calendar are the listener's to
@@ -311,75 +309,4 @@ func (a *app) homeManager(c *ui.Context, ink paneInk) {
 			}
 		}
 	})
-}
-
-const (
-	homeDailyAll     = "all"
-	homeDailyQQ      = "qq"
-	homeDailyNetease = "netease"
-	homeDailyNone    = "none"
-)
-
-var homeDailyModes = []struct{ mode, label string }{
-	{mode: homeDailyAll, label: "同时展示 QQ + 网易云"},
-	{mode: homeDailyQQ, label: "仅 QQ 音乐"},
-	{mode: homeDailyNetease, label: "仅网易云音乐"},
-	{mode: homeDailyNone, label: "都不展示"},
-}
-
-func normalizeHomeDailyMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case homeDailyQQ, homeDailyNetease, homeDailyNone:
-		return strings.ToLower(strings.TrimSpace(mode))
-	default:
-		return homeDailyAll
-	}
-}
-
-func (a *app) homeDailyMode() string {
-	return normalizeHomeDailyMode(a.settings.HomeDailyMode)
-}
-
-func (a *app) showNeteaseDaily() bool {
-	m := a.homeDailyMode()
-	return m == homeDailyAll || m == homeDailyNetease
-}
-
-func (a *app) showQQDaily() bool {
-	m := a.homeDailyMode()
-	return m == homeDailyAll || m == homeDailyQQ
-}
-
-// dailyRecommendedPlaylists returns the playlists shown in "今日为你推荐"
-// according to HomeDailyMode, keeping radars in their dedicated section.
-func (a *app) dailyRecommendedPlaylists() []netease.Playlist {
-	ncmRecs := slices.DeleteFunc(slices.Clone(a.recPlaylists), func(pl netease.Playlist) bool {
-		return isRadar(pl.ID)
-	})
-	switch a.homeDailyMode() {
-	case homeDailyNone:
-		return nil
-	case homeDailyNetease:
-		return ncmRecs
-	case homeDailyQQ:
-		return slices.Clone(a.qqRecPlaylists)
-	default:
-		if len(a.qqRecPlaylists) == 0 {
-			return ncmRecs
-		}
-		if len(ncmRecs) == 0 {
-			return slices.Clone(a.qqRecPlaylists)
-		}
-		out := make([]netease.Playlist, 0, len(ncmRecs)+len(a.qqRecPlaylists))
-		n := max(len(ncmRecs), len(a.qqRecPlaylists))
-		for i := range n {
-			if i < len(ncmRecs) {
-				out = append(out, ncmRecs[i])
-			}
-			if i < len(a.qqRecPlaylists) {
-				out = append(out, a.qqRecPlaylists[i])
-			}
-		}
-		return out
-	}
 }

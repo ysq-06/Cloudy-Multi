@@ -1,8 +1,6 @@
 package app
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -11,8 +9,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/recognition"
+	"netease-music-mygo/internal/store"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // The songs recognized (听歌识曲) are kept in recognized.json in the user
@@ -25,7 +25,10 @@ const recognizedLimit = 50
 type recognizedSongs struct {
 	loaded bool
 	songs  []playedSong
-	open   bool // shown in the dialog, in place of listening
+	// list is the songs as the dialog shows them, with what NetEase said
+	// since of those that looked unplayable; made again as either changes.
+	list []music.Track
+	open bool // shown in the dialog, in place of listening
 	// sure is the 清空记录 button asked again, its next click clearing.
 	sure bool
 }
@@ -50,27 +53,25 @@ func (a *app) loadRecognized() {
 	if err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var songs []playedSong
-	if json.Unmarshal(b, &songs) == nil {
-		r.songs = songs
-	}
+	r.songs = readPlayed(path)
 }
 
-// rememberRecognized adds a song recognized at at.
-func (a *app) rememberRecognized(t netease.Track, at time.Time) {
+// rememberRecognized adds a song recognized at at, if the file can hold it.
+func (a *app) rememberRecognized(t music.Track, at time.Time) {
+	if !legacy.Storable(t) && !canSaveTrack(recognizedPath) {
+		return
+	}
 	a.loadRecognized()
 	songs := addPlayed(a.recognized.songs, t, at)
 	a.recognized.songs = songs[:min(len(songs), recognizedLimit)]
+	a.recognized.list = nil
 	a.saveRecognized()
 }
 
 // clearRecognized forgets the songs recognized.
 func (a *app) clearRecognized() {
 	a.recognized.songs, a.recognized.loaded = nil, true
+	a.recognized.list = nil
 	a.saveRecognized()
 }
 
@@ -86,10 +87,7 @@ var (
 
 // saveRecognized writes the songs recognized, off the main thread.
 func (a *app) saveRecognized() {
-	b, err := json.Marshal(a.recognized.songs)
-	if err != nil {
-		return
-	}
+	current, old := playedRecords(a.recognized.songs)
 	path, err := recognizedPath()
 	if err != nil {
 		return
@@ -102,7 +100,7 @@ func (a *app) saveRecognized() {
 		if gen <= w.last {
 			return
 		}
-		if writeFileAtomic(path, b, 0o600) == nil {
+		if store.Save(path, current, old) == nil {
 			w.last = gen
 		}
 	}()
@@ -118,12 +116,15 @@ func (a *app) recognizedList(c *ui.Context, ink paneInk) {
 		})
 		return
 	}
-	tracks := make([]netease.Track, len(songs))
-	for i := range songs {
-		tracks[i] = songs[i].Track
+	if a.recognized.list == nil {
+		list := make([]music.Track, len(songs))
+		for i := range songs {
+			list[i] = songs[i].Track.Track
+		}
+		a.recognized.list = withPrivileges(list, a.privKnown)
 	}
-	// What was kept may have become playable since, or not.
-	a.knownPrivileges(tracks)
+	tracks := a.recognized.list
+	a.recheckPlayable(tracks, true, nil)
 	ui.Scroll(c.Key("records")).MaxHeight(max(a.winHeight(c)-300, 150)).Padding(4, 28, 4, 28).Gap(8).Children(func() {
 		for i := range tracks {
 			when := commentTime(time.UnixMilli(songs[i].At), c.Now())

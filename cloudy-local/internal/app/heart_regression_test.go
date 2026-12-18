@@ -11,34 +11,35 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Repeated clicks before submission collapse to one final state, including cancelling a whole burst.
 func TestLikeBurstCoalescesBeforeRequest(t *testing.T) {
 	old := likeSong
 	calls := make(chan bool, 8)
-	likeSong = func(_ int64, like bool) error { calls <- like; return nil }
+	likeSong = func(_ music.Ref, like bool) error { calls <- like; return nil }
 	defer func() { likeSong = old }()
 	a, pl := likedTestPage()
 	tr := pl.Tracks[10]
 	for range 20 {
 		a.toggleLike(&tr)
 	}
-	if len(a.likeEdits) != 0 || len(calls) != 0 || !a.liked[tr.ID] {
+	if len(a.likeEdits) != 0 || len(calls) != 0 || !a.liked[tr.Ref()] {
 		t.Fatal("an even click burst did not cancel its unsent request")
 	}
 	for range 21 {
 		a.toggleLike(&tr)
 	}
-	if len(calls) != 0 || a.liked[tr.ID] {
+	if len(calls) != 0 || a.liked[tr.Ref()] {
 		t.Fatal("click burst submitted before the quiet interval or lost its final state")
 	}
-	flushTestLike(a, tr.ID)
+	flushTestLike(a, trackNum(tr))
 	if wait(t, calls, "the final unlike") {
 		t.Fatal("final request was not an unlike")
 	}
-	a.likeAnswered(a.accountGen, tr.ID, false, nil)
+	a.likeAnswered(a.accountGen, tr.Ref(), false, nil)
 	if len(a.likeEdits) != 0 || len(calls) != 0 {
 		t.Fatal("click burst left extra requests or pending state")
 	}
@@ -48,32 +49,32 @@ func TestLikeBurstCoalescesBeforeRequest(t *testing.T) {
 func TestLikeFailureDoesNotLockFurtherActions(t *testing.T) {
 	old := likeSong
 	calls := make(chan bool, 4)
-	likeSong = func(_ int64, like bool) error { calls <- like; return nil }
+	likeSong = func(_ music.Ref, like bool) error { calls <- like; return nil }
 	defer func() { likeSong = old }()
 	a, pl := likedTestPage()
 	tr := pl.Tracks[10]
 	a.toggleLike(&tr)
-	flushTestLike(a, tr.ID)
+	flushTestLike(a, trackNum(tr))
 	if wait(t, calls, "first unlike") {
 		t.Fatal("expected unlike")
 	}
-	a.likeAnswered(a.accountGen, tr.ID, false, errors.New("rate limited"))
-	if len(a.likeEdits) != 0 || !a.liked[tr.ID] {
+	a.likeAnswered(a.accountGen, tr.Ref(), false, errors.New("rate limited"))
+	if len(a.likeEdits) != 0 || !a.liked[tr.Ref()] {
 		t.Fatal("failed request left the heart locked or failed to restore its state")
 	}
 	a.toggleLike(&tr)
-	flushTestLike(a, tr.ID)
+	flushTestLike(a, trackNum(tr))
 	if wait(t, calls, "retry unlike") {
 		t.Fatal("retry was not an unlike")
 	}
-	a.likeAnswered(a.accountGen, tr.ID, false, nil)
+	a.likeAnswered(a.accountGen, tr.Ref(), false, nil)
 	a.toggleLike(&tr)
-	flushTestLike(a, tr.ID)
+	flushTestLike(a, trackNum(tr))
 	if !wait(t, calls, "like after retry") {
 		t.Fatal("like could not run after a failure")
 	}
-	a.likeAnswered(a.accountGen, tr.ID, true, nil)
-	if !a.liked[tr.ID] || len(a.likeEdits) != 0 {
+	a.likeAnswered(a.accountGen, tr.Ref(), true, nil)
+	if !a.liked[tr.Ref()] || len(a.likeEdits) != 0 {
 		t.Fatal("heart did not recover after failure")
 	}
 }
@@ -82,19 +83,19 @@ func TestLikeFailureDoesNotLockFurtherActions(t *testing.T) {
 // says that reason rather than "try again later"; one without says that still.
 func TestLikeRefusalSaysWhy(t *testing.T) {
 	old := likeSong
-	likeSong = func(int64, bool) error { return nil }
+	likeSong = func(music.Ref, bool) error { return nil }
 	defer func() { likeSong = old }()
 	a, pl := likedTestPage()
 	tr := pl.Tracks[10]
-	delete(a.liked, tr.ID)
+	delete(a.liked, tr.Ref())
 	a.toggleLike(&tr)
-	a.likeAnswered(a.accountGen, tr.ID, true, &netease.RefusedError{Op: "like", Code: 400, Msg: "歌单已满"})
-	if a.liked[tr.ID] || a.toast != "操作失败：歌单已满" {
-		t.Fatalf("liked %t, toast %q", a.liked[tr.ID], a.toast)
+	a.likeAnswered(a.accountGen, tr.Ref(), true, music.Fail(errors.New("like refused (400)"), "歌单已满"))
+	if a.liked[tr.Ref()] || a.toast != "操作失败：歌单已满" {
+		t.Fatalf("liked %t, toast %q", a.liked[tr.Ref()], a.toast)
 	}
 	a.likeEdits = nil
 	a.toggleLike(&tr)
-	a.likeAnswered(a.accountGen, tr.ID, true, errors.New("timeout"))
+	a.likeAnswered(a.accountGen, tr.Ref(), true, errors.New("timeout"))
 	if a.toast != "操作失败，已恢复原状态，请稍后重试" {
 		t.Fatalf("toast %q", a.toast)
 	}
@@ -104,55 +105,55 @@ func TestLikeRefusalSaysWhy(t *testing.T) {
 func TestLikeRequestOwnershipAndSpacing(t *testing.T) {
 	old := likeSong
 	calls := make(chan int64, 4)
-	likeSong = func(id int64, _ bool) error { calls <- id; return nil }
+	likeSong = func(ref music.Ref, _ bool) error { id := neteaseNum(ref.ID); calls <- id; return nil }
 	defer func() { likeSong = old }()
 	a, pl := likedTestPage()
 	x, y := pl.Tracks[10], pl.Tracks[20]
 	a.toggleLike(&x)
-	stale := a.likeEdits[x.ID]
+	stale := a.likeEdits[x.Ref()]
 	a.toggleLike(&x)
 	a.toggleLike(&x)
 	now := time.Unix(1700000000, 0)
-	a.flushLike(x.ID, stale, now)
+	a.flushLike(x.Ref(), stale, now)
 	if len(calls) != 0 {
 		t.Fatal("cancelled timer submitted a new edit")
 	}
-	a.flushLike(x.ID, a.likeEdits[x.ID], now)
-	if wait(t, calls, "first song") != x.ID {
+	a.flushLike(x.Ref(), a.likeEdits[x.Ref()], now)
+	if wait(t, calls, "first song") != trackNum(x) {
 		t.Fatal("wrong first song")
 	}
 	a.toggleLike(&y)
-	a.flushLike(y.ID, a.likeEdits[y.ID], now.Add(likeRequestGap/2))
-	if len(calls) != 0 || a.likeEdits[y.ID].busy {
+	a.flushLike(y.Ref(), a.likeEdits[y.Ref()], now.Add(likeRequestGap/2))
+	if len(calls) != 0 || a.likeEdits[y.Ref()].busy {
 		t.Fatal("second song ignored the request interval")
 	}
-	a.flushLike(y.ID, a.likeEdits[y.ID], now.Add(likeRequestGap))
-	if wait(t, calls, "second song") != y.ID {
+	a.flushLike(y.Ref(), a.likeEdits[y.Ref()], now.Add(likeRequestGap))
+	if wait(t, calls, "second song") != trackNum(y) {
 		t.Fatal("second song did not resume after the interval")
 	}
-	a.likeAnswered(a.accountGen, x.ID, false, nil)
-	a.likeAnswered(a.accountGen, y.ID, false, nil)
+	a.likeAnswered(a.accountGen, x.Ref(), false, nil)
+	a.likeAnswered(a.accountGen, y.Ref(), false, nil)
 }
 
 // A successful heart click and even a failed count refresh keep the last visible number.
 func TestRedCountDoesNotDisappearDuringInteraction(t *testing.T) {
 	a, pl := likedTestPage()
 	tr := pl.Tracks[10]
-	s := &redCountState{known: true, value: netease.RedCount{Count: 270001, Description: "27w+"}, at: time.Unix(1, 0)}
-	a.redCounts = map[int64]*redCountState{tr.ID: s}
+	s := &redCountState{known: true, value: music.RedCount{Count: 270001, Description: "27w+"}, at: time.Unix(1, 0)}
+	a.redCounts = map[music.Ref]*redCountState{tr.Ref(): s}
 	e := a.newLikeEdit(&tr)
 	e.desired, e.busy = false, true
-	a.likeEdits = map[int64]*likeEdit{tr.ID: e}
+	a.likeEdits = map[music.Ref]*likeEdit{tr.Ref(): e}
 	a.applyLike(e, false)
-	a.likeAnswered(a.accountGen, tr.ID, false, nil)
-	if a.redCounts[tr.ID] != s || !s.known || s.value.Description != "27w+" {
+	a.likeAnswered(a.accountGen, tr.Ref(), false, nil)
+	if a.redCounts[tr.Ref()] != s || !s.known || s.value.Description != "27w+" {
 		t.Fatal("heart response removed its visible count")
 	}
-	a.redCountAnswered(tr.ID, s, netease.RedCount{}, errors.New("offline"))
+	a.redCountAnswered(tr.Ref(), s, music.RedCount{}, errors.New("offline"))
 	if !s.known || s.value.Count != 270001 {
 		t.Fatal("failed refresh blanked the last count")
 	}
-	a.redCountAnswered(tr.ID, s, netease.RedCount{Count: 270002, Description: "27w+"}, nil)
+	a.redCountAnswered(tr.Ref(), s, music.RedCount{Count: 270002, Description: "27w+"}, nil)
 	if !s.known || s.value.Count != 270002 {
 		t.Fatal("fresh count did not replace the stale value")
 	}
@@ -219,16 +220,16 @@ func TestHeartReferenceFrames(t *testing.T) {
 	}
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.liked = map[int64]bool{1: true}
-	a.redCounts = map[int64]*redCountState{
-		1: {known: true, value: netease.RedCount{Count: 270000, Description: "27w+"}},
-		2: {known: true, value: netease.RedCount{Count: 270000, Description: "27w+"}},
+	a.liked = map[music.Ref]bool{neteaseRef(1): true}
+	a.redCounts = map[music.Ref]*redCountState{
+		neteaseRef(1): {known: true, value: music.RedCount{Count: 270000, Description: "27w+"}},
+		neteaseRef(2): {known: true, value: music.RedCount{Count: 270000, Description: "27w+"}},
 	}
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		ui.Row(c).Fill().Center().Gap(100).Background(ui.Hex("#180006")).Children(func() {
-			a.likeCountButton(c.Key("liked"), &netease.Track{ID: 1}, 56, ui.Hex("#c4b9bd"))
-			a.likeCountButton(c.Key("unliked"), &netease.Track{ID: 2}, 56, ui.Hex("#c4b9bd"))
+			a.likeCountButton(c.Key("liked"), new(fixtureSong(1)), 56, ui.Hex("#c4b9bd"))
+			a.likeCountButton(c.Key("unliked"), new(fixtureSong(2)), 56, ui.Hex("#c4b9bd"))
 		})
 	}, 600, 220)
 	tt.SetDark(true)
@@ -240,5 +241,15 @@ func TestHeartReferenceFrames(t *testing.T) {
 	defer f.Close()
 	if err := png.Encode(f, tt.Image()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A refused comment shows the source's own sentence.
+func TestCommentFailureAcrossSources(t *testing.T) {
+	const reason = "请先绑定手机号"
+	for _, err := range []error{music.Fail(music.ErrUnavailable, reason)} {
+		if got := commentFailure(err); got != "评论未发送："+reason {
+			t.Fatal(got)
+		}
 	}
 }

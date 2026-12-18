@@ -9,7 +9,9 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // Where each playlist was left (#145): a playlist played, then left for
@@ -18,20 +20,15 @@ import (
 // in resume.json in the user data directory. The current queue's playlist
 // source belongs to session.json, where it is saved together with the queue.
 
-// listSpot is where a playlist was left.
-type listSpot struct {
-	Song int64 `json:"song"` // the song playing
-	At   int64 `json:"at"`   // how far into it, in milliseconds
-	When int64 `json:"when"` // when, in Unix seconds
-}
+type listSpot = store.ResumeSpot
 
 // resumeState is what the app knows of where playlists were left.
 type resumeState struct {
-	spots  map[int64]listSpot // by playlist
-	from   int64              // the playlist the queue plays, or 0
-	songs  map[int64]bool     // that playlist's songs, by ID
-	gen    int                // the player's queue generation from was found for
-	saved  string             // resume.json as last kept
+	spots  map[music.Ref]listSpot // by playlist
+	from   music.Ref              // the playlist the queue plays, or none
+	songs  savedMap[bool]         // that playlist's songs
+	gen    int                    // the player's queue generation from was found for
+	saved  string                 // resume.json as last kept
 	loaded bool
 }
 
@@ -39,14 +36,7 @@ type resumeState struct {
 // other tracks added to the queue later.
 type resumeSource struct {
 	ID    int64          `json:"id"`
-	Songs map[int64]bool `json:"songs"`
-}
-
-// resumeFile is resume.json.
-type resumeFile struct {
-	// Old files also had a From field, saved separately from the queue.
-	// It cannot identify which queue was restored, so only load the spots.
-	Spots map[int64]listSpot `json:"spots"`
+	Songs savedMap[bool] `json:"songs"`
 }
 
 // resumeKeep is how many playlists' places are kept, the latest left, and
@@ -71,21 +61,31 @@ func (a *app) loadResume() {
 		return
 	}
 	r.loaded = true
-	r.spots = map[int64]listSpot{}
+	r.spots = map[music.Ref]listSpot{}
 	path, err := resumePath()
 	if err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(store.Path(path))
 	if err != nil {
 		return
 	}
-	var f resumeFile
-	if json.Unmarshal(b, &f) != nil {
-		return
-	}
-	if f.Spots != nil {
-		r.spots = f.Spots
+	if store.Path(path) == path {
+		var old legacy.Resume
+		if json.Unmarshal(b, &old) != nil {
+			return
+		}
+		for id, spot := range old.Spots {
+			r.spots[legacy.Ref(id)] = listSpot{Song: legacy.SongRef(spot.Song), At: spot.At, When: spot.When}
+		}
+	} else {
+		var f store.Resume
+		if json.Unmarshal(b, &f) != nil {
+			return
+		}
+		if f.Spots != nil {
+			r.spots = f.Spots
+		}
 	}
 	r.saved = string(b)
 }
@@ -97,24 +97,34 @@ func (a *app) saveResume() {
 		return
 	}
 	pruneSpots(r.spots, time.Now())
-	b, err := json.Marshal(resumeFile{Spots: r.spots})
-	if err != nil || string(b) == r.saved {
-		return
-	}
 	path, err := resumePath()
 	if err != nil {
 		return
 	}
-	if writeFileAtomic(path, b, 0o600) == nil {
+	old := legacy.Resume{Spots: make(map[int64]legacy.ResumeSpot)}
+	for id, spot := range r.spots {
+		if id.Source == music.NetEase && keepsSetting(spot.Song) {
+			old.Spots[neteaseNum(id.ID)] = legacy.ResumeSpot{Song: neteaseNum(spot.Song.ID), At: spot.At, When: spot.When}
+		}
+	}
+	var data any = store.Resume{Spots: r.spots}
+	if store.Path(path) == path {
+		data = old
+	}
+	b, err := json.Marshal(data)
+	if err != nil || string(b) == r.saved {
+		return
+	}
+	if store.Save(path, json.RawMessage(b), old) == nil {
 		r.saved = string(b)
 	}
 }
 
 // pruneSpots drops the places too old to go back to, and those beyond the
 // latest resumeKeep.
-func pruneSpots(spots map[int64]listSpot, now time.Time) {
+func pruneSpots(spots map[music.Ref]listSpot, now time.Time) {
 	type kept struct {
-		id   int64
+		id   music.Ref
 		when int64
 	}
 	var all []kept
@@ -139,7 +149,7 @@ func pruneSpots(spots map[int64]listSpot, now time.Time) {
 func (a *app) followResume() {
 	r := &a.resume
 	if a.pl.Current() == nil {
-		r.from, r.songs = 0, nil
+		r.from, r.songs = music.Ref{}, nil
 		return
 	}
 	if gen := a.pl.RadioGeneration(); gen != r.gen {
@@ -154,28 +164,28 @@ func (a *app) followResume() {
 func (a *app) findResumeList() {
 	r := &a.resume
 	if a.pl.Radio() != "" {
-		r.from, r.songs = 0, nil
+		r.from, r.songs = music.Ref{}, nil
 		return
 	}
 	if a.route.page == pagePlaylist {
-		pl := a.playlists[a.route.id]
-		sameSong := func(x, y netease.Track) bool { return x.ID == y.ID }
-		if pl != nil && slices.EqualFunc(a.pl.Queue(), pl.Tracks, sameSong) {
-			r.from, r.songs = pl.ID, songIDs(pl.Tracks)
+		pl, from := a.playlists[a.route.ref], a.route.ref
+		sameSong := func(x, y music.Track) bool { return x.Ref() == y.Ref() }
+		if pl != nil && !from.IsZero() && slices.EqualFunc(a.pl.Queue(), pl.Tracks, sameSong) {
+			r.from, r.songs = from, songIDs(pl.Tracks)
 			return
 		}
 	}
-	if r.from != 0 && !queueHolds(a.pl.Queue(), r.songs) {
-		r.from, r.songs = 0, nil
+	if !r.from.IsZero() && !queueHolds(a.pl.Queue(), r.songs) {
+		r.from, r.songs = music.Ref{}, nil
 	}
 }
 
 // queueHolds reports whether all of songs are in the queue still.
-func queueHolds(queue []netease.Track, songs map[int64]bool) bool {
+func queueHolds(queue []music.Track, songs savedMap[bool]) bool {
 	found := 0
-	seen := map[int64]bool{}
+	seen := map[music.Ref]bool{}
 	for i := range queue {
-		id := queue[i].ID
+		id := queue[i].Ref()
 		if songs[id] && !seen[id] {
 			seen[id] = true
 			found++
@@ -184,11 +194,11 @@ func queueHolds(queue []netease.Track, songs map[int64]bool) bool {
 	return found > 0 && found == len(songs)
 }
 
-func songIDs(tracks []netease.Track) map[int64]bool {
-	ids := make(map[int64]bool, len(tracks))
+func songIDs(tracks []music.Track) savedMap[bool] {
+	ids := make(savedMap[bool], len(tracks))
 	for i := range tracks {
-		if tracks[i].ID != 0 {
-			ids[tracks[i].ID] = true
+		if tracks[i].ID != "" {
+			ids[tracks[i].Ref()] = true
 		}
 	}
 	return ids
@@ -199,22 +209,23 @@ func songIDs(tracks []netease.Track) map[int64]bool {
 func (a *app) noteSpot() {
 	r := &a.resume
 	cur := a.pl.Current()
-	if r.from == 0 || r.gen != a.pl.RadioGeneration() || cur == nil || !r.songs[cur.ID] {
+	if r.from.IsZero() || r.gen != a.pl.RadioGeneration() || cur == nil || !r.songs[cur.Ref()] {
 		return
 	}
 	a.loadResume()
-	r.spots[r.from] = listSpot{Song: cur.ID, At: a.pl.Position().Milliseconds(), When: time.Now().Unix()}
+	r.spots[r.from] = listSpot{Song: cur.Ref(), At: a.pl.Position().Milliseconds(), When: time.Now().Unix()}
 }
 
 // resumeAt is where pl goes on from, if it was left: the song, as where
 // it is in pl's songs, and how far into it. A playlist that plays, or was
 // left at its start or its end, has none.
-func (a *app) resumeAt(pl *netease.Playlist) (int, time.Duration, bool) {
-	if pl == nil || a.resume.from == pl.ID {
+func (a *app) resumeAt(ref music.Ref, pl *music.Playlist) (int, time.Duration, bool) {
+	id := ref
+	if pl == nil || id.IsZero() || a.resume.from == id {
 		return 0, 0, false
 	}
 	a.loadResume()
-	s, ok := a.resume.spots[pl.ID]
+	s, ok := a.resume.spots[id]
 	if !ok || time.Since(time.Unix(s.When, 0)) > resumeFor {
 		return 0, 0, false
 	}
@@ -223,15 +234,16 @@ func (a *app) resumeAt(pl *netease.Playlist) (int, time.Duration, bool) {
 
 // spotIn finds s in tracks: a song nearly over goes on with the next that
 // plays, and none is left at the first song's start.
-func spotIn(tracks []netease.Track, s listSpot) (int, time.Duration, bool) {
-	i := slices.IndexFunc(tracks, func(t netease.Track) bool { return t.ID == s.Song })
+func spotIn(tracks []music.Track, s listSpot) (int, time.Duration, bool) {
+	song := s.Song
+	i := slices.IndexFunc(tracks, func(t music.Track) bool { return t.Ref() == song && !t.IsEpisode() })
 	if i < 0 {
 		return 0, 0, false
 	}
 	at := time.Duration(s.At) * time.Millisecond
 	if n := tracks[i].Length(); n > 0 && at > n-8*time.Second {
 		i, at = i+1, 0
-		for i < len(tracks) && !tracks[i].Playable() {
+		for i < len(tracks) && tracks[i].Unavailable {
 			i++
 		}
 		if i >= len(tracks) {
@@ -241,16 +253,17 @@ func spotIn(tracks []netease.Track, s listSpot) (int, time.Duration, bool) {
 	if at < 3*time.Second {
 		at = 0
 	}
-	if i == firstPlayable(tracks) && at < 10*time.Second {
+	first := slices.IndexFunc(tracks, func(t music.Track) bool { return !t.Unavailable })
+	if i == max(first, 0) && at < 10*time.Second {
 		return 0, 0, false
 	}
-	if !tracks[i].Playable() {
+	if tracks[i].Unavailable {
 		return 0, 0, false
 	}
 	return i, at, true
 }
 
 // resumeList plays pl from where it was left, as the mode is.
-func (a *app) resumeList(pl *netease.Playlist, i int, at time.Duration) {
+func (a *app) resumeList(pl *music.Playlist, i int, at time.Duration) {
 	a.pl.PlayQueueAt(pl.Tracks, i, at)
 }

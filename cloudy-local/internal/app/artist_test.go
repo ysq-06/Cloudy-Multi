@@ -7,23 +7,20 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Each artist's name opens their page: from Now Playing, which closes, and
 // from a song's row, which doesn't play the song as the row's click would.
 func TestArtistNameOpensTheirPage(t *testing.T) {
-	artistDetail = func(int64) (*netease.ArtistProfile, error) { return nil, errors.New("offline") }
-	defer func() { artistDetail = netease.ArtistDetail }()
+	artistDetail = func(music.Ref) (*music.ArtistPage, error) { return nil, errors.New("offline") }
+	defer func() { artistDetail = sourceArtist }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	duet := netease.Track{ID: 1, Name: "广寒宫", Artists: []netease.Artist{{ID: 11, Name: "甲"}, {ID: 12, Name: "乙"}}, Duration: 200000}
-	a.pl.Cue([]netease.Track{duet})
+	duet := fixtureTrack(1, music.Track{Name: "广寒宫", Artists: []music.Artist{{ID: "11", Name: "甲"}, {ID: "12", Name: "乙"}}, Duration: 200000})
+	a.pl.Cue([]music.Track{duet})
 	a.pl.SetLyrics(nil)
-	a.artists[12] = &artistData{profile: &netease.ArtistProfile{
-		Artist: netease.Artist{ID: 12, Name: "乙"},
-		Songs:  []netease.Track{{ID: 2, Name: "起风了", Artists: []netease.Artist{{ID: 13, Name: "丙"}}, Duration: 200000}},
-	}}
+	a.artists[neteaseRef(12)] = &artistData{page: new(music.ArtistPage{Artist: music.Artist{ID: "12", Name: "乙"}, Tracks: []music.Track{fixtureTrack(2, music.Track{Name: "起风了", Artists: []music.Artist{{ID: "13", Name: "丙"}}, Duration: 200000})}})}
 	tt := ui.NewTester(a.view, 1200, 800)
 	a.nowPlaying = true
 	tt.Frame()
@@ -35,7 +32,7 @@ func TestArtistNameOpensTheirPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.nowPlaying || a.route != (route{page: pageArtist, id: 12}) {
+	if a.nowPlaying || a.route != (route{page: pageArtist, ref: neteaseRef(12)}) {
 		t.Fatalf("after the click: Now Playing open %v, page %+v", a.nowPlaying, a.route)
 	}
 
@@ -45,17 +42,17 @@ func TestArtistNameOpensTheirPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.route != (route{page: pageArtist, id: 13}) {
+	if a.route != (route{page: pageArtist, ref: neteaseRef(13)}) {
 		t.Fatalf("a row's artist opened %+v", a.route)
 	}
-	if cur := a.pl.Current(); cur == nil || cur.ID != duet.ID {
+	if cur := a.pl.Current(); cur == nil || trackNum(cur) != neteaseNum(duet.ID) {
 		t.Errorf("a click on a row's artist played %+v", cur)
 	}
 
 	// Back goes to the artist before.
 	tt.Key(0, ui.KeyBack)
 	tt.Frame()
-	if a.route.id != 12 {
+	if a.route.neteaseID() != 12 {
 		t.Errorf("back went to %+v", a.route)
 	}
 }
@@ -63,20 +60,20 @@ func TestArtistNameOpensTheirPage(t *testing.T) {
 // 最新 lists an artist's newest songs, asked of NetEase once, and a click
 // on one plays the list shown.
 func TestArtistSongsByLatest(t *testing.T) {
-	asked := make(chan int64, 4)
-	artistLatestSongs = func(id int64, _, _ int) ([]netease.Track, bool, int, error) {
-		asked <- id
-		return nil, false, 0, errors.New("offline")
+	asked := make(chan music.Ref, 4)
+	artistLatestSongs = func(ref music.Ref, _, _ int) (*music.Page, error) {
+		asked <- ref
+		return nil, errors.New("offline")
 	}
-	defer func() { artistLatestSongs = netease.ArtistLatestSongs }()
+	defer func() { artistLatestSongs = sourceArtistSongs }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	song := func(id int64, name string) netease.Track {
-		return netease.Track{ID: id, Name: name, Artists: []netease.Artist{{ID: 12, Name: "乙"}}, Duration: 200000}
+	song := func(id int64, name string) music.Track {
+		return fixtureTrack(id, music.Track{Name: name, Artists: []music.Artist{{ID: "12", Name: "乙"}}, Duration: 200000})
 	}
-	d := &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 12, Name: "乙"}, Songs: []netease.Track{song(1, "老歌")}}}
-	a.artists[12] = d
-	a.open(route{page: pageArtist, id: 12})
+	d := &artistData{page: new(music.ArtistPage{Artist: music.Artist{ID: "12", Name: "乙"}, Tracks: []music.Track{song(1, "老歌")}})}
+	a.artists[neteaseRef(12)] = d
+	a.open(route{page: pageArtist, ref: neteaseRef(12)})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 
@@ -85,21 +82,21 @@ func TestArtistSongsByLatest(t *testing.T) {
 	}
 	tt.Frame()
 	select {
-	case id := <-asked:
-		if id != 12 {
-			t.Fatalf("asked for the songs of %d", id)
+	case ref := <-asked:
+		if ref != neteaseRef(12) {
+			t.Fatalf("asked for the songs of %+v", ref)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the newest songs weren't asked for")
 	}
 	// As the answer lands, which post drops without a window.
-	d.latest, d.latestLoading = []netease.Track{song(2, "新歌"), song(3, "更新的歌")}, false
+	d.latest, d.latestLoading = []music.Track{song(2, "新歌"), song(3, "更新的歌")}, false
 	tt.Frame()
 	if err := tt.Click("新歌"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if cur := a.pl.Current(); cur == nil || cur.ID != 2 || len(a.pl.Queue()) != 2 {
+	if cur := a.pl.Current(); cur == nil || cur.ID != "2" || len(a.pl.Queue()) != 2 {
 		t.Fatalf("playing %+v of %d", cur, len(a.pl.Queue()))
 	}
 
@@ -117,32 +114,32 @@ func TestArtistSongsByLatest(t *testing.T) {
 // more to come, the end of the list asks for the page after those listed.
 func TestArtistLatestLoadsNextPage(t *testing.T) {
 	type ask struct {
-		id     int64
+		ref    music.Ref
 		offset int
 	}
 	asked := make(chan ask, 4)
-	artistLatestSongs = func(id int64, _, offset int) ([]netease.Track, bool, int, error) {
-		asked <- ask{id, offset}
-		return nil, false, 0, errors.New("offline")
+	artistLatestSongs = func(ref music.Ref, _, offset int) (*music.Page, error) {
+		asked <- ask{ref, offset}
+		return nil, errors.New("offline")
 	}
-	defer func() { artistLatestSongs = netease.ArtistLatestSongs }()
+	defer func() { artistLatestSongs = sourceArtistSongs }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	song := func(id int64, name string) netease.Track {
-		return netease.Track{ID: id, Name: name, Artists: []netease.Artist{{ID: 12, Name: "乙"}}, Duration: 200000}
+	song := func(id int64, name string) music.Track {
+		return fixtureTrack(id, music.Track{Name: name, Artists: []music.Artist{{ID: "12", Name: "乙"}}, Duration: 200000})
 	}
-	d := &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 12, Name: "乙"}}}
-	d.latest = []netease.Track{song(1, "一"), song(2, "二"), song(3, "三")}
+	d := &artistData{page: &music.ArtistPage{Artist: music.Artist{ID: "12", Name: "乙"}}}
+	d.latest = []music.Track{song(1, "一"), song(2, "二"), song(3, "三")}
 	d.latestPage = paged{loaded: true, more: true}
-	a.artists[12] = d
+	a.artists[neteaseRef(12)] = d
 	a.artistTab = artistLatest
-	a.open(route{page: pageArtist, id: 12})
+	a.open(route{page: pageArtist, ref: neteaseRef(12)})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	tt.Frame()
 	select {
 	case got := <-asked:
-		if got.id != 12 || got.offset != 3 {
+		if got.ref != neteaseRef(12) || got.offset != 3 {
 			t.Fatalf("asked for %+v, want the songs of 12 after 3", got)
 		}
 	case <-time.After(time.Second):
@@ -168,16 +165,16 @@ func TestArtistLatestLoadsNextPage(t *testing.T) {
 func TestArtistLatestCountsAll(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	song := func(id int64, name string) netease.Track {
-		return netease.Track{ID: id, Name: name, Artists: []netease.Artist{{ID: 12, Name: "乙"}}, Duration: 200000}
+	song := func(id int64, name string) music.Track {
+		return fixtureTrack(id, music.Track{Name: name, Artists: []music.Artist{{ID: "12", Name: "乙"}}, Duration: 200000})
 	}
-	d := &artistData{profile: &netease.ArtistProfile{Artist: netease.Artist{ID: 12, Name: "乙"}}}
-	d.latest = []netease.Track{song(1, "一"), song(2, "二"), song(3, "三")}
+	d := &artistData{page: &music.ArtistPage{Artist: music.Artist{ID: "12", Name: "乙"}}}
+	d.latest = []music.Track{song(1, "一"), song(2, "二"), song(3, "三")}
 	d.latestPage = paged{loaded: true, more: true, loading: true}
 	d.latestTotal = 250
-	a.artists[12] = d
+	a.artists[neteaseRef(12)] = d
 	a.artistTab = artistLatest
-	a.open(route{page: pageArtist, id: 12})
+	a.open(route{page: pageArtist, ref: neteaseRef(12)})
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if !tt.HasText("共 250 首 · 已加载 3 首") {

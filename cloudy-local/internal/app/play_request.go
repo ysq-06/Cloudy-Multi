@@ -1,5 +1,7 @@
 package app
 
+import "netease-music-mygo/internal/music"
+
 // playRequest is what the listener asked to play before its songs had
 // loaded: a radio, a playlist, a podcast, a song shared or looked up. It
 // belongs to one login and to the last choice: whatever is asked for or
@@ -22,24 +24,24 @@ func (a *app) acceptPlay(req playRequest) bool {
 
 // playlistPlay is a playlist to play once it has loaded.
 type playlistPlay struct {
-	id  int64
+	ref music.Ref
 	req playRequest
 }
 
-// wantsPlaylist reports whether playlist id is to play once it has loaded.
-func (a *app) wantsPlaylist(id int64) bool {
-	return a.playlistPlay != nil && a.playlistPlay.id == id
+// wantsPlaylist reports whether playlist ref is to play once it has loaded.
+func (a *app) wantsPlaylist(ref music.Ref) bool {
+	return a.playlistPlay != nil && a.playlistPlay.ref == ref
 }
 
-// playWanted plays playlist id, loaded now, if the listener asked to and
+// playWanted plays playlist ref, loaded now, if the listener asked to and
 // chose nothing else since.
-func (a *app) playWanted(id int64) {
-	if !a.wantsPlaylist(id) {
+func (a *app) playWanted(ref music.Ref) {
+	if !a.wantsPlaylist(ref) {
 		return
 	}
 	req := a.playlistPlay.req
 	a.playlistPlay = nil
-	if pl := a.playlists[id]; pl != nil && a.acceptPlay(req) {
+	if pl := a.playlists[ref]; pl != nil && a.acceptPlay(req) {
 		a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
 	}
 }

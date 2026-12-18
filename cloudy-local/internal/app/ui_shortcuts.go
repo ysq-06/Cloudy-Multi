@@ -97,7 +97,9 @@ func (a *app) shortcutsGroup(k *settingsKit) {
 			k.toggle("global-keys", "全局快捷键", &s.GlobalKeys, false, a.applyGlobalKeys)
 		})
 		for _, act := range shortcutActions {
-			a.shortcutRow(k, act)
+			if act.id != "like" || installedSource(accountSource) {
+				a.shortcutRow(k, act)
+			}
 		}
 		k.row("恢复默认快捷键", "自己录的组合键和禁用的都会清掉", func() {
 			k.confirm("shortcut-reset", "恢复", false, func() {

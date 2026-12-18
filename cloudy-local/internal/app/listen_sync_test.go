@@ -5,11 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A ledger kept in weeks from Monday moves into weeks from Sunday when it
@@ -75,23 +76,25 @@ func TestListenMovesWeeksToSunday(t *testing.T) {
 	}
 }
 
-// NetEase's full play record, the latest first: as many pages as asked.
-func fakeListens(t *testing.T, all []netease.Listen) *int {
+// NetEase's full play record, the latest first, as its source gives it:
+// as many pages as asked.
+func fakeListens(t *testing.T, record []music.Listen) *int {
+	all := record
 	asked := 0
 	old := listensFor
-	listensFor = func(cursor string, size int) ([]netease.Listen, string, error) {
+	listensFor = func(cursor string, size int) ([]music.Listen, string, error) {
 		asked++
 		from := 0
 		if cursor != "" {
-			at, _ := time.Parse(time.RFC3339Nano, cursor)
-			for from < len(all) && !all[from].At.Before(at) {
+			at, _ := strconv.ParseInt(cursor, 10, 64)
+			for from < len(all) && all[from].At >= at {
 				from++
 			}
 		}
 		to := min(from+size, len(all))
 		next := ""
 		if to < len(all) {
-			next = all[to-1].At.Format(time.RFC3339Nano)
+			next = strconv.FormatInt(all[to-1].At, 10)
 		}
 		return all[from:to], next, nil
 	}
@@ -109,9 +112,9 @@ func TestListenFillsInFromPlayRecord(t *testing.T) {
 	listenDir = func() (string, error) { return dir, nil }
 	t.Cleanup(func() { listenDir = old })
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 42}
-	x := netease.Track{ID: 7, Name: "Slow Motion", Duration: 205000}
-	y := netease.Track{ID: 8, Name: "風になる", Duration: 249000}
+	a.profile = &music.Account{ID: "42"}
+	x := fixtureTrack(7, music.Track{Name: "Slow Motion", Duration: 205000})
+	y := fixtureTrack(8, music.Track{Name: "風になる", Duration: 249000})
 	sun := time.Date(2026, 11, 29, 0, 0, 0, 0, beijing)
 	ours := playAt(x, sun.Add(10*time.Hour), 205, "")
 	// Filled in from the recent plays: one in the record's time, its time
@@ -121,13 +124,13 @@ func TestListenFillsInFromPlayRecord(t *testing.T) {
 	withPlays(a, older, ours, recent)
 	a.listen.since = sun.UnixMilli()
 
-	record := []netease.Listen{
-		{Track: y, At: sun.Add(30 * time.Hour), Device: "nya", DeviceID: "p", Kind: "phone", Effective: true},
-		{Track: x, At: sun.Add(20 * time.Hour), Device: "26065", DeviceID: "c", Kind: "pc", Effective: false},
-		{Track: y, At: sun.Add(12 * time.Hour), Device: "nya", DeviceID: "p", Kind: "phone", Effective: true},
+	record := []music.Listen{
+		{Track: y, At: sun.Add(30 * time.Hour).UnixMilli(), Device: "nya", DeviceID: "p", Kind: "phone", Effective: true},
+		{Track: x, At: sun.Add(20 * time.Hour).UnixMilli(), Device: "26065", DeviceID: "c", Kind: "pc", Effective: false},
+		{Track: y, At: sun.Add(12 * time.Hour).UnixMilli(), Device: "nya", DeviceID: "p", Kind: "phone", Effective: true},
 		// Cloudy's own, told as it ended.
-		{Track: x, At: sun.Add(10*time.Hour + 205*time.Second), Device: "pc", DeviceID: "u", Effective: true},
-		{Track: x, At: sun.Add(-time.Hour), Device: "26065", DeviceID: "c", Kind: "pc", Effective: true},
+		{Track: x, At: sun.Add(10*time.Hour + 205*time.Second).UnixMilli(), Device: "pc", DeviceID: "u", Effective: true},
+		{Track: x, At: sun.Add(-time.Hour).UnixMilli(), Device: "26065", DeviceID: "c", Kind: "pc", Effective: true},
 	}
 	asked := fakeListens(t, record)
 	listens, err := fetchListens(time.Time{})
@@ -140,15 +143,15 @@ func TestListenFillsInFromPlayRecord(t *testing.T) {
 		t.Fatalf("ledger %+v", got)
 	}
 	want := []struct {
-		id  int64
+		id  string
 		at  time.Time
 		dev string
 	}{
-		{8, sun.Add(-48 * time.Hour), "android"},
-		{7, sun.Add(-time.Hour), "pc"},
-		{7, sun.Add(10 * time.Hour), ""},
-		{8, sun.Add(12 * time.Hour), "phone"},
-		{8, sun.Add(30 * time.Hour), "phone"},
+		{"8", sun.Add(-48 * time.Hour), "android"},
+		{"7", sun.Add(-time.Hour), "pc"},
+		{"7", sun.Add(10 * time.Hour), ""},
+		{"8", sun.Add(12 * time.Hour), "phone"},
+		{"8", sun.Add(30 * time.Hour), "phone"},
 	}
 	for i, w := range want {
 		if got[i].Track.ID != w.id || got[i].At != w.at.UnixMilli() || got[i].Dev != w.dev {
@@ -192,9 +195,9 @@ func TestListenFillsInFromPlayRecord(t *testing.T) {
 // A sync stops at the first page older than since.
 func TestListenFetchStopsAtSince(t *testing.T) {
 	start := time.Date(2026, 12, 6, 0, 0, 0, 0, beijing)
-	var all []netease.Listen
+	var all []music.Listen
 	for i := range 450 {
-		all = append(all, netease.Listen{Track: song(int64(i+1), "s"), At: start.Add(-time.Duration(i) * time.Hour), Effective: true})
+		all = append(all, music.Listen{Track: song(int64(i+1), "s"), At: start.Add(-time.Duration(i) * time.Hour).UnixMilli(), Effective: true})
 	}
 	asked := fakeListens(t, all)
 	got, err := fetchListens(start.Add(-150 * time.Hour))

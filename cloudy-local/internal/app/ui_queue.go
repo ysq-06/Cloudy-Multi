@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // queueLook is how the rows of the queue are colored: white over Now
@@ -39,14 +39,14 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	}
 	queue := pl.Queue()
 	// Keyed by the song: removing one shifts the indices of those after it.
-	list.Key = func(row int) any { return queue[order[row]].ID }
+	list.Key = func(row int) any { return queue[order[row]].Key() }
 	// Dragged, the rows move in the play order; the song playing plays on.
 	list.Reorder = func(rows []int, to int) { pl.Reorder(rows, to) }
 	// Taken out, a song's row leaves where it was as those after it close
 	// up (list_leave.go): the rows of the list are the songs and those.
 	leaving := a.leavingRows(c, "queue")
 	if len(leaving) > 0 {
-		list.Key = func(row int) any { return leaveKeyOf(leaving, row, func(r int) any { return queue[order[r]].ID }) }
+		list.Key = func(row int) any { return leaveKeyOf(leaving, row, func(r int) any { return queue[order[r]].Key() }) }
 		list.Reorder = func(rows []int, to int) {
 			var songs []int
 			for _, row := range rows {
@@ -107,17 +107,17 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		i := order[r]
 		tr := &queue[i]
 		playing := r == cur
-		row := ui.ButtonBase(c.Key(tr.ID)).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+		row := ui.ButtonBase(c.Key(tr.Key())).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 		if y := a.leaveShift(leaving, r, 2, now); y > 0 {
 			row.Translate(0, y)
 		}
 		a.contextMenu(row, look.dark, func() [][]menuAction {
-			acts := a.songActions(tr, 0)
+			acts := a.songActions(tr, music.Ref{})
 			if !playing {
 				acts = append([][]menuAction{{{label: "从待播清单移除", icon: iconX, do: func() { remove(r) }}}}, acts...)
 			}
 			return acts
-		}, a.songHead(tr))
+		}, a.trackHead(tr.Name, tr.Album.ImageURL, tr.ArtistNames()))
 		bg := look.hover.Alpha(0)
 		switch {
 		case playing:
@@ -128,11 +128,11 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		row.Background(row.AnimateColor("bg", bg, motionHover))
 		// In a room, what cannot be shared is skipped there (#185).
 		apart := a.inTogether() && !shareable(tr)
-		if (!tr.Playable() && a.dimUnplayable()) || apart {
+		if tr.Unavailable || apart {
 			row.Opacity(0.4)
 		}
 		row.Children(func() {
-			a.cover(c, tr.Album.PicURL, 96, coverSize, 8)
+			a.trackCover(c, tr, 96, coverSize, 8)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				name := ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine()
 				if playing && !look.dark {
@@ -154,12 +154,12 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			})
 		})
 		if row.Clicked() && !playing {
-			if tr.Playable() {
+			if !tr.Unavailable || tr.Source != music.NetEase {
 				pl.Jump(i)
 			} else {
 				// It may play now, a membership renewed: the player takes
 				// the answer by ID.
-				a.playGrey([]netease.Track{*tr}, 0, func() { pl.Jump(i) })
+				a.playGrey([]music.Track{*tr}, 0, func(music.Track) { pl.Jump(i) })
 			}
 		}
 	}).Grow(1).Padding(8, 0, 40, 0).Gap(2)
@@ -253,9 +253,10 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 					bg = ink.hover
 				}
 				b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond}))
-				loading := a.loadingPl[id]
+				ref := listRef(pl)
+				loading := a.loadingPl[ref]
 				b.Children(func() {
-					ui.Box(c).Size(38, 38).Radius(8).Shrink(0).Children(func() { a.coverFill(c, pl.Cover(), 120, 8) })
+					ui.Box(c).Size(38, 38).Radius(8).Shrink(0).Children(func() { a.coverFill(c, a.playlistCover(ref, pl), 120, 8) })
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Text(c, name).FontSize(13.5).FontWeight(600).TextColor(ink.text).SingleLine()
 						sub := fmt.Sprintf("%d 首", pl.TrackCount)
@@ -267,7 +268,7 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 					ui.Icon(c, iconPlay).Size(14, 14).TextColor(ink.muted.Alpha(b.AnimateTo("play", b2f(b.Hovered()), ui.Snappy))).Shrink(0)
 				})
 				if b.Clicked() {
-					a.loadPlaylist(id, true)
+					a.loadPlaylist(ref, true)
 				}
 			}
 		})
@@ -276,14 +277,14 @@ func (a *app) queueEmpty(c *ui.Context, ink paneInk) {
 
 // ownLists is the listener's own playlists, the liked songs first, each
 // with the name the queue shows it by.
-func (a *app) ownLists() (lists []*netease.Playlist, names []string) {
+func (a *app) ownLists() (lists []*music.Playlist, names []string) {
 	if a.profile == nil {
 		return nil, nil
 	}
 	for i := range a.mine {
 		pl := &a.mine[i]
-		if pl.SpecialType == 5 {
-			lists = append([]*netease.Playlist{pl}, lists...)
+		if pl.Fixed {
+			lists = append([]*music.Playlist{pl}, lists...)
 			names = append([]string{"我喜欢的音乐"}, names...)
 		} else {
 			lists = append(lists, pl)
@@ -311,14 +312,14 @@ func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
 				}
 				b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond})).TextColor(look.text)
 				b.Children(func() {
-					ui.Box(c).Size(28, 28).Radius(8).Shrink(0).Children(func() { a.coverFill(c, pl.Cover(), 80, 8) })
+					ui.Box(c).Size(28, 28).Radius(8).Shrink(0).Children(func() { a.coverFill(c, a.playlistCover(listRef(pl), pl), 80, 8) })
 					ui.Text(c, name).FontSize(13.5).SingleLine().Shrink(1).MinWidth(0)
 					ui.Box(c).Grow(1)
 					ui.Textf(c, "%d 首", pl.TrackCount).FontSize(12).TextColor(look.time).SingleLine().Shrink(0)
 				})
 				if b.Clicked() {
 					a.queueAdding = false
-					a.queuePlaylist(id)
+					a.queuePlaylist(listRef(pl))
 				}
 			}
 		})
@@ -327,15 +328,15 @@ func (a *app) queueAddDrawer(c *ui.Context, look queueLook) {
 
 // queuePlaylist puts the playlist id's songs onto the end of the queue,
 // loading the playlist first if it has not been.
-func (a *app) queuePlaylist(id int64) {
-	if pl := a.playlists[id]; pl != nil && len(pl.Tracks) > 0 {
+func (a *app) queuePlaylist(ref music.Ref) {
+	if pl := a.playlists[ref]; pl != nil && len(pl.Tracks) > 0 {
 		a.addAllToQueue(pl.Tracks)
 		return
 	}
 	a.toast = "正在载入歌单…"
 	gen := a.accountGen
 	go func() {
-		pl, err := fetchPlaylist(id)
+		pl, err := sourcePlaylist(ref)
 		a.post(func() {
 			if gen != a.accountGen {
 				return
@@ -351,9 +352,9 @@ func (a *app) queuePlaylist(id int64) {
 
 // queueGhost draws the row of tr, a song just taken out of the queue, as
 // it was as it was taken out: under the pointer, its ✕ showing.
-func (a *app) queueGhost(c *ui.Context, tr *netease.Track, look queueLook, rowH, coverSize float32) {
+func (a *app) queueGhost(c *ui.Context, tr *music.Track, look queueLook, rowH, coverSize float32) {
 	ui.Row(c).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Background(look.hover).Children(func() {
-		a.cover(c, tr.Album.PicURL, 96, coverSize, 8)
+		a.trackCover(c, tr, 96, coverSize, 8)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine()
 			a.artistLinks(c, tr, look.artist, look.text).FontSize(12.5).SingleLine()
@@ -370,11 +371,11 @@ func (a *app) takeOutOfQueue(now time.Time, rowH float32, look queueLook, coverS
 	for _, gone := range a.queueTakeOut {
 		order, _ := pl.PlayOrder()
 		q := pl.Queue()
-		at := slices.IndexFunc(order, func(i int) bool { return q[i].ID == gone.ID && q[i].ProgramID == gone.ProgramID })
+		at := slices.IndexFunc(order, func(i int) bool { return q[i].Key() == gone.Key() })
 		if at < 0 || !pl.RemoveAt(at) {
 			continue
 		}
-		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: gone.ID, draw: func(c *ui.Context) {
+		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: gone.Key(), draw: func(c *ui.Context) {
 			a.queueGhost(c, &gone, look, rowH, coverSize)
 		}})
 	}
@@ -394,7 +395,7 @@ func (a *app) settleQueueTakeOut() {
 	for _, gone := range a.queueTakeOut {
 		order, _ := pl.PlayOrder()
 		q := pl.Queue()
-		if at := slices.IndexFunc(order, func(i int) bool { return q[i].ID == gone.ID && q[i].ProgramID == gone.ProgramID }); at >= 0 {
+		if at := slices.IndexFunc(order, func(i int) bool { return q[i].Key() == gone.Key() }); at >= 0 {
 			pl.RemoveAt(at)
 		}
 	}

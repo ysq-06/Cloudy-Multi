@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A wide window at its least height keeps the progress in it as Now
@@ -31,7 +31,7 @@ func TestNowPlayingCalmKeepsProgressInNarrowerWindow(t *testing.T) {
 func checkCalmKeepsProgress(t *testing.T, w, h int) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "Copines", Duration: 200000, Artists: []netease.Artist{{Name: "Aya Nakamura"}}, Album: netease.Album{Name: "NAKAMURA (Deluxe Edition)"}}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "Copines", Duration: 200000, Artists: []music.Artist{{Name: "Aya Nakamura"}}, Album: music.Album{Name: "NAKAMURA (Deluxe Edition)"}})})
 	var lines []lyrics.Line
 	for i := 0; i < 20; i++ {
 		lines = append(lines, lyrics.Line{At: time.Duration(i) * 4 * time.Second, Text: fmt.Sprintf("第 %d 句歌词在这里", i)})

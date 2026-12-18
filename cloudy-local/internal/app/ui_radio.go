@@ -1,13 +1,14 @@
 package app
 
 import (
+	"context"
 	"math/rand/v2"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Radios play on without end: the personal FM, in one of its modes, as
@@ -15,17 +16,40 @@ import (
 
 const heartRadio = "heart"
 
-// Tests replace the personal feed and heart mode without signing in to a
-// real account.
+// The personal feed and heart mode are the account source's Radio; tests
+// replace them without signing in to a real account.
 var (
-	personalFM = netease.PersonalFM
-	heartMode  = netease.HeartMode
+	personalFM = func(mode string) (ts []music.Track, err error) {
+		err = accountRadio(func(ctx context.Context, r music.Radio) (err error) {
+			ts, err = r.FM(ctx, mode)
+			return err
+		})
+		return ts, err
+	}
+	heartMode = func(song, start, playlist string) (ts []music.Track, err error) {
+		err = accountRadio(func(ctx context.Context, r music.Radio) (err error) {
+			ts, err = r.HeartMode(ctx, song, start, playlist)
+			return err
+		})
+		return ts, err
+	}
 )
 
+// accountRadio gives f the account source's Radio, and a while.
+func accountRadio(f func(context.Context, music.Radio) error) error {
+	r := accountExtensions().Radio
+	if r == nil {
+		return music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return f(ctx, r)
+}
+
 var fmModes = []struct{ mode, label string }{
-	{netease.FMDefault, "推荐"},
-	{netease.FMFamiliar, "熟悉"},
-	{netease.FMExplore, "探索"},
+	{music.FMDefault, "推荐"},
+	{music.FMFamiliar, "熟悉"},
+	{music.FMExplore, "探索"},
 }
 
 func fmRadio(mode string) string { return "fm:" + mode }
@@ -46,52 +70,52 @@ func radioLabel(name string) string {
 	return "私人 FM"
 }
 
-func playable(tracks []netease.Track) []netease.Track {
-	var out []netease.Track
+func playable(tracks []music.Track) []music.Track {
+	var out []music.Track
 	for _, t := range tracks {
-		if t.Playable() {
+		if !t.Unavailable {
 			out = append(out, t)
 		}
 	}
 	return out
 }
 
-// likedPlaylist returns the ID of the listener's liked songs, or 0.
-func (a *app) likedPlaylist() int64 {
-	for _, pl := range a.mine {
-		if pl.SpecialType == 5 {
-			return pl.ID
+// likedPlaylist returns the listener's liked songs, or none.
+func (a *app) likedPlaylist() music.Ref {
+	for i := range a.mine {
+		if a.mine[i].Fixed {
+			return listRef(&a.mine[i])
 		}
 	}
-	return 0
+	return music.Ref{}
 }
 
 // radioFeed returns what gives the radio name more tracks: it loads them
 // on a goroutine, and gives them to got on the main thread, none if it
 // cannot.
-func (a *app) radioFeed(name string) func(got func([]netease.Track)) {
-	return func(got func([]netease.Track)) {
-		var fetch func() ([]netease.Track, error)
+func (a *app) radioFeed(name string) func(got func([]music.Track)) {
+	return func(got func([]music.Track)) {
+		var fetch func() ([]music.Track, error)
 		switch {
 		case strings.HasPrefix(name, "fm:"):
 			mode := strings.TrimPrefix(name, "fm:")
-			fetch = func() ([]netease.Track, error) { return personalFM(mode) }
+			fetch = func() ([]music.Track, error) { return personalFM(mode) }
 		case isRoam(name):
 			label := strings.TrimPrefix(name, stylePrefix)
 			if a.roam == nil {
 				a.roam = &roamer{}
 			}
 			roam := a.roam
-			fetch = func() ([]netease.Track, error) { return roam.next(label) }
+			fetch = func() ([]music.Track, error) { return roam.next(label) }
 		case name == heartRadio:
 			// More like the last song queued, from the song it began with.
 			q, pid := a.pl.Queue(), a.likedPlaylist()
-			if len(q) == 0 || pid == 0 {
+			if len(q) == 0 || pid.IsZero() {
 				got(nil)
 				return
 			}
-			start, last := q[0].ID, q[len(q)-1].ID
-			fetch = func() ([]netease.Track, error) { return heartMode(last, start, pid) }
+			start, last := accountTrackID(q[0]), accountTrackID(q[len(q)-1])
+			fetch = func() ([]music.Track, error) { return heartMode(last, start, pid.ID) }
 		default:
 			got(nil)
 			return
@@ -99,7 +123,7 @@ func (a *app) radioFeed(name string) func(got func([]netease.Track)) {
 		go func() {
 			// The FM gives a song or three at a time, some of them VIP
 			// songs the listener may not play: ask again for those.
-			var tracks []netease.Track
+			var tracks []music.Track
 			for tries := 0; tries < 3 && len(tracks) == 0; tries++ {
 				more, err := fetch()
 				if err != nil {
@@ -128,7 +152,7 @@ func (a *app) playFM() {
 func (a *app) startRadio(name, failed string) {
 	req := a.requestRadio(name)
 	feed := a.radioFeed(name)
-	feed(func(tracks []netease.Track) {
+	feed(func(tracks []music.Track) {
 		if !a.acceptRadio(req) {
 			return
 		}
@@ -200,11 +224,20 @@ func (a *app) trashFM() {
 	if tr == nil {
 		return
 	}
-	id, roaming := tr.ID, isRoam(a.pl.Radio())
+	id, roaming := accountTrackID(*tr), isRoam(a.pl.Radio())
 	a.pl.Next()
-	if !roaming {
-		go netease.FMTrash(id)
+	if !roaming && id != "" {
+		go accountRadio(func(ctx context.Context, r music.Radio) error { return r.Trash(ctx, id) })
 	}
+}
+
+// accountTrackID is tr's ID when it is a song of the account's source, the
+// radio's, or "".
+func accountTrackID(tr music.Track) string {
+	if tr.Source != accountSource {
+		return ""
+	}
+	return tr.ID
 }
 
 // startHeartMode plays songs like one the listener likes: the one playing,
@@ -216,7 +249,7 @@ func (a *app) startHeartMode() {
 		return
 	}
 	pid := a.likedPlaylist()
-	if pid == 0 {
+	if pid.IsZero() {
 		a.toast = "喜欢一些歌曲后，即可开启心动模式"
 		return
 	}
@@ -224,9 +257,9 @@ func (a *app) startHeartMode() {
 		a.nowPlaying = true
 		return
 	}
-	var seed *netease.Track
+	var seed *music.Track
 	fromPlaying := false
-	if cur := a.pl.Current(); cur != nil && a.liked[cur.ID] {
+	if cur := a.pl.Current(); cur != nil && a.liked[cur.Ref()] {
 		s := *cur
 		seed, fromPlaying = &s, true
 	}
@@ -235,18 +268,25 @@ func (a *app) startHeartMode() {
 	go func() {
 		if seed == nil {
 			if liked == nil {
-				liked, _ = netease.PlaylistDetail(pid)
+				liked, _ = fetchPlaylist(pid)
 			}
 			if liked != nil {
-				if ok := playable(liked.Tracks); len(ok) > 0 {
+				var ok []music.Track
+				for _, t := range liked.Tracks {
+					if !t.Unavailable {
+						ok = append(ok, t)
+					}
+				}
+				if len(ok) > 0 {
 					seed = &ok[rand.IntN(len(ok))]
 				}
 			}
 		}
-		var more []netease.Track
+		var more []music.Track
 		var err error
 		if seed != nil {
-			more, err = heartMode(seed.ID, seed.ID, pid)
+			id := seed.ID
+			more, err = heartMode(id, id, pid.ID)
 		}
 		a.post(func() {
 			if !a.acceptRadio(req) {
@@ -256,12 +296,12 @@ func (a *app) startHeartMode() {
 				a.toast = "心动模式暂时无法开启，请稍后再试"
 				return
 			}
-			more = playable(more)
-			if fromPlaying && a.pl.Current() != nil && a.pl.Current().ID == seed.ID {
-				a.pl.RadioFrom(heartRadio, more, a.radioFeed(heartRadio))
+			songs := playable(more)
+			if fromPlaying && a.pl.Current() != nil && a.pl.Current().Key() == seed.Key() {
+				a.pl.RadioFrom(heartRadio, songs, a.radioFeed(heartRadio))
 				return
 			}
-			a.pl.PlayRadio(heartRadio, append([]netease.Track{*seed}, more...), a.radioFeed(heartRadio))
+			a.pl.PlayRadio(heartRadio, append([]music.Track{*seed}, songs...), a.radioFeed(heartRadio))
 		})
 	}()
 }
@@ -269,15 +309,15 @@ func (a *app) startHeartMode() {
 // heartPick reports whether tr, picked in the list the page shows, goes on
 // in heart mode rather than ending it: heart mode plays, and the list is
 // the liked songs, which heart mode is made of (#235).
-func (a *app) heartPick(tr *netease.Track) bool {
+func (a *app) heartPick(tr *music.Track) bool {
 	return a.pl.Radio() == heartRadio && a.route.page == pagePlaylist &&
-		a.isLikedPlaylist(a.route.id) && tr.ID > 0 && tr.ProgramID == 0 && tr.LocalPath == ""
+		a.isLikedPlaylist(a.route.ref) && tr.Source == music.NetEase && !tr.IsEpisode() && tr.LocalPath == ""
 }
 
 // heartFrom plays tr in heart mode, which goes on with songs like it.
-func (a *app) heartFrom(tr netease.Track) {
+func (a *app) heartFrom(tr music.Track) {
 	a.cancelRadioStart()
-	a.pl.PlayRadio(heartRadio, []netease.Track{tr}, a.radioFeed(heartRadio))
+	a.pl.PlayRadio(heartRadio, []music.Track{tr}, a.radioFeed(heartRadio))
 }
 
 // fmPage is the personal FM: what it plays, large, over its cover's
@@ -321,13 +361,13 @@ func (a *app) fmPage(c *ui.Context) {
 func (a *app) fmCard(c *ui.Context) {
 	pl := a.pl
 	onFM := strings.HasPrefix(pl.Radio(), "fm:") || isRoam(pl.Radio())
-	var tr *netease.Track
+	var tr *music.Track
 	if onFM {
 		tr = pl.Current()
 	}
 	var art *artwork
 	if tr != nil {
-		art = a.art.get(netease.Sized(tr.Album.PicURL, 600), true)
+		art = a.art.get(sizedImage(tr.Album.ImageURL, 600), true)
 	}
 	card := ui.Box(c.Key("fm-card")).Height(320).Radius(26).Background(ui.Hex("#232328")).TextColor(white).
 		Shadow(0, 18, 44, -16, a.pal.cardShade)
@@ -408,13 +448,13 @@ func (a *app) fmCard(c *ui.Context) {
 
 // fmCoverKey keeps each queued cover's identity as it moves through the stack.
 type fmCoverKey struct {
-	id    int64
+	id    music.TrackKey
 	index int
 }
 
 type fmCoverItem struct {
 	key   fmCoverKey
-	track netease.Track
+	track music.Track
 	until time.Time
 }
 
@@ -431,7 +471,7 @@ var fmCoverLeave = ui.Animation{Duration: fmCoverExit, Ease: ui.CubicBezier(0.3,
 var fmCoverEnter = ui.Animation{Duration: 420 * time.Millisecond, Delay: 80 * time.Millisecond, Ease: ui.CubicBezier(0.22, 1, 0.36, 1)}
 
 // fmCovers lets the next queued cover come forward as the current one leaves.
-func (a *app) fmCovers(c *ui.Context, tr *netease.Track) {
+func (a *app) fmCovers(c *ui.Context, tr *music.Track) {
 	const size = 232
 	ui.Box(c.Key("fm-cover-stack")).Size(size+36, size).Shrink(0).Children(func() {
 		if tr == nil {
@@ -448,10 +488,10 @@ func (a *app) fmCovers(c *ui.Context, tr *netease.Track) {
 			return
 		}
 		current, next := order[at], a.pl.NextIndex()
-		key := fmCoverKey{tr.ID, current}
+		key := fmCoverKey{tr.Key(), current}
 		state, now := &a.fmCoversState, c.Now()
 		if state.current.key != key {
-			if state.current.track.ID != 0 {
+			if state.current.track.ID != "" {
 				old := state.current
 				old.until = now.Add(fmCoverExit)
 				state.leaving = append(state.leaving, old)
@@ -461,7 +501,7 @@ func (a *app) fmCovers(c *ui.Context, tr *netease.Track) {
 		// A quick reversal can put a departing cover back into the queue.
 		kept := state.leaving[:0]
 		for _, item := range state.leaving {
-			if !now.Before(item.until) || item.key == key || next >= 0 && item.key == (fmCoverKey{queue[next].ID, next}) {
+			if !now.Before(item.until) || item.key == key || next >= 0 && item.key == (fmCoverKey{queue[next].Key(), next}) {
 				continue
 			}
 			kept = append(kept, item)
@@ -476,10 +516,10 @@ func (a *app) fmCovers(c *ui.Context, tr *netease.Track) {
 				Shadow(0, 20, 44, -10, ui.RGBA(0, 0, 0, 0.55)).
 				Transition(ui.ElementTransition{Colors: true, Animation: &fmCoverEnter, Enter: &ui.Motion{}})
 			cover.AnimatePose(pose, animation)
-			cover.Children(func() { a.coverFill(c, item.track.Album.PicURL, 600, 14) })
+			cover.Children(func() { a.coverFill(c, item.track.Album.ImageURL, 600, 14) })
 		}
 		if next >= 0 && next != current {
-			draw(fmCoverItem{key: fmCoverKey{queue[next].ID, next}, track: queue[next]},
+			draw(fmCoverItem{key: fmCoverKey{queue[next].Key(), next}, track: queue[next]},
 				ui.Pose{X: 34, Scale: float32(size-32) / size, Rotate: 4}, fmCoverMove, "下一首封面："+queue[next].Name)
 		}
 		pose := ui.Pose{}

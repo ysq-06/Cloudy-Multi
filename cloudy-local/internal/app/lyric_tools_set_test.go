@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The lyrics' tools are those the lyrics showing have use for: none for a
@@ -27,8 +27,8 @@ func TestLyricToolsFollowTheLyrics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
-			tr := netease.Track{ID: 1, Name: "曲", Duration: 180000}
-			a.pl.Cue([]netease.Track{tr})
+			tr := fixtureTrack(1, music.Track{Name: "曲", Duration: 180000})
+			a.pl.Cue([]music.Track{tr})
 			a.pl.SetLyrics(tc.lines)
 			var got lyricToolSet
 			tt := ui.NewTester(func(c *ui.Context) { got = a.lyricsPane(c, &tr, 600) }, 600, 600)
@@ -50,7 +50,7 @@ func TestLyricToolsOfPlainLyrics(t *testing.T) {
 		time bool
 	}{{lyricToolsPlain, false}, {lyricToolsAll, true}} {
 		tt := ui.NewTester(func(c *ui.Context) {
-			a.lyricTools(c, 1, ui.Rect{X: 20, Y: 60, W: 430, H: 32}, tc.set)
+			a.lyricTools(c, neteaseRef(1), ui.Rect{X: 20, Y: 60, W: 430, H: 32}, tc.set)
 		}, 470, 160)
 		tt.Frame()
 		if _, ok := tt.Find("歌词字号增大"); !ok {
@@ -79,7 +79,7 @@ func TestNowPlayingSettingsAtTheCorner(t *testing.T) {
 		a := newTestApp()
 		a.settings = defaultSettings()
 		a.settings.NpCalm = false
-		a.pl.Cue([]netease.Track{{ID: 1, Name: "纯音乐", Duration: 180000}})
+		a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "纯音乐", Duration: 180000})})
 		a.pl.SetLyrics(nil)
 		a.nowPlaying = true
 		a.npPane = tc.pane

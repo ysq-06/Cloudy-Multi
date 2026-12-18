@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/local"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // mostDropped is the most songs a drop plays: a whole disk dropped by
@@ -35,7 +35,7 @@ func (a *app) listenForDrops() {
 
 // droppedTracks reads the songs at paths, files or folders, in the order
 // they were dropped, and counts the files that are no songs it plays.
-func droppedTracks(paths []string, artDir string) (tracks []netease.Track, other int) {
+func droppedTracks(paths []string, artDir string) (tracks []music.Track, other int) {
 	add := func(path string) {
 		if len(tracks) >= mostDropped {
 			return
@@ -76,7 +76,7 @@ func droppedTracks(paths []string, artDir string) (tracks []netease.Track, other
 // playDropped plays the songs dropped at once, after the song playing,
 // and keeps what was queued after them: in place of the queue, a song
 // dropped alone was all there was to skip to, and played again.
-func (a *app) playDropped(tracks []netease.Track, other int) {
+func (a *app) playDropped(tracks []music.Track, other int) {
 	if len(tracks) == 0 {
 		a.toast = "没有找到支持的音频文件"
 		a.redraw()

@@ -7,14 +7,15 @@ import (
 	"weak"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Closing Now Playing used to keep its background canvas for the whole session.
 func TestNowPlayingReleasesBackdrop(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "song", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "song", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(a.view, 900, 600)
 	a.nowPlaying = true
@@ -45,7 +46,7 @@ func TestNowPlayingReleasesBackdrop(t *testing.T) {
 // An intermediate redraw must preserve the frame that settles the transition.
 func TestNowPlayingSettleSurvivesRedraw(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 1}})
+	a.pl.Cue([]music.Track{fixtureSong(1)})
 	a.nowPlaying = true
 	closed := false
 	tt := ui.NewTester(func(c *ui.Context) {

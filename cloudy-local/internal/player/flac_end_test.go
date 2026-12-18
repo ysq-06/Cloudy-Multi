@@ -7,7 +7,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/audio"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // A FLAC's trailing tag used to look like a broken frame even after all music was decoded.
@@ -37,14 +38,13 @@ func TestFLACTrailingTagEndsNaturally(t *testing.T) {
 		}
 	}
 	quietNavigation(t)
-	cloud := &netease.Privilege{ID: 1, Pl: 320000, Cs: true}
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 600000, Privilege: cloud}, {ID: 2, Duration: 5000}})
+	p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1", Duration: 600000, Badges: []string{music.BadgeCloud}}, {Source: "netease", ID: "2", Duration: 5000}})
 	cacheNavigationTrack(t, p, 2)
 	p.stream, p.out, p.playing = checked, audio.NewPlayer(silence{}), true
 	p.finish(checked)
 	finishNavigation(t, p, ch)
-	if p.Current().ID != 2 || !p.Playing() {
-		t.Fatalf("cloud ending did not advance: id=%d error=%q", p.Current().ID, p.Err())
+	if p.Current().ID != "2" || !p.Playing() {
+		t.Fatalf("cloud ending did not advance: id=%v error=%q", p.Current().ID, p.Err())
 	}
 }
 

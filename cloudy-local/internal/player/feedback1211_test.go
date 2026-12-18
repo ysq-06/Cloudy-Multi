@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A downloaded song plays from its file wherever it was started from, and
@@ -22,19 +22,19 @@ func TestDownloadedSongPlaysFromItsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked := 0
-	defer func(f func(context.Context, int64, string) (*netease.Stream, error)) { songURL = f }(songURL)
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) {
+	defer func(f func(context.Context, int64, string) (*Stream, error)) { songURL = f }(songURL)
+	songURL = func(context.Context, int64, string) (*Stream, error) {
 		asked++
 		return nil, errors.New("offline")
 	}
 	file := path
-	p := &Player{LocalFile: func(t netease.Track) string {
-		if t.ID == 42 {
+	p := &Player{Media: testMedia{}, LocalFile: func(t music.Track) string {
+		if t.ID == "42" {
 			return file
 		}
 		return ""
 	}}
-	st, s, err := p.open(netease.Track{ID: 42, Duration: 1000}, "exhigh")
+	st, s, err := p.open(music.Track{Source: "netease", ID: "42", Duration: 1000}, "exhigh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestDownloadedSongPlaysFromItsFile(t *testing.T) {
 		t.Fatalf("opened %q, asked the network %d times", st.Type, asked)
 	}
 	file = filepath.Join(t.TempDir(), "gone.mp3")
-	if _, _, err := p.open(netease.Track{ID: 42, Duration: 1000}, "exhigh"); err == nil || asked != 1 {
+	if _, _, err := p.open(music.Track{Source: "netease", ID: "42", Duration: 1000}, "exhigh"); err == nil || asked != 1 {
 		t.Fatalf("a missing file: err %v, asked %d", err, asked)
 	}
 }
@@ -68,7 +68,7 @@ func TestCacheMoves(t *testing.T) {
 	if _, err := os.Stat(mine); err != nil {
 		t.Error("a file not the cache's was removed")
 	}
-	if f := c.part(&netease.Stream{Size: 10}); f == nil || filepath.Dir(f.Name()) != to {
+	if f := c.part(&Stream{Size: 10}); f == nil || filepath.Dir(f.Name()) != to {
 		t.Fatalf("a song comes into %v", f)
 	} else {
 		f.Close()

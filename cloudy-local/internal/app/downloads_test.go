@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func testDownloadApp(t *testing.T) *app {
@@ -27,19 +27,13 @@ func testDownloadApp(t *testing.T) *app {
 // could no longer stream it.
 func TestDownloadedTracksPlayLocally(t *testing.T) {
 	a := newTestApp()
-	tr := netease.Track{
-		ID:        7,
-		Name:      "下载测试",
-		Artists:   []netease.Artist{{Name: "测试歌手"}},
-		Fee:       1,
-		Privilege: &netease.Privilege{St: 0, Pl: 0},
-	}
+	tr := withRights(fixtureTrack(7, music.Track{Name: "下载测试", Artists: []music.Artist{{Name: "测试歌手"}}}), 1, &fixturePrivilege{St: 0, Pl: 0})
 	a.dl.items = []download.Item{{Track: tr, Path: filepath.Join("C:", "Music", "下载测试.mp3")}}
 	tracks := a.downloadTracks()
 	if len(tracks) != 1 {
 		t.Fatalf("tracks %+v", tracks)
 	}
-	if !tracks[0].Playable() || tracks[0].LocalPath == "" || tracks[0].ID != 7 {
+	if tracks[0].Unavailable || tracks[0].LocalPath == "" || tracks[0].Ref() != neteaseRef(7) {
 		t.Fatalf("track %+v", tracks[0])
 	}
 }
@@ -47,11 +41,7 @@ func TestDownloadedTracksPlayLocally(t *testing.T) {
 // A song without the right to play it all is not downloaded.
 func TestDownloadWithoutPermission(t *testing.T) {
 	a := testDownloadApp(t)
-	a.startDownload(netease.Track{
-		ID:        8,
-		Name:      "会员歌曲",
-		Privilege: &netease.Privilege{St: 0, Pl: 0},
-	})
+	a.startDownload(withRights(namedSong(8, "会员歌曲"), 0, &fixturePrivilege{St: 0, Pl: 0}))
 	if a.dl.queue.running != nil || len(a.dl.queue.waiting) != 0 {
 		t.Fatal("queued a song without permission")
 	}
@@ -65,16 +55,14 @@ func TestDownloadWithoutPermission(t *testing.T) {
 func TestDownloadFromSongMenu(t *testing.T) {
 	a := testDownloadApp(t)
 	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr netease.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+	fetchDownload = func(ctx context.Context, tr music.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
 	defer func() { fetchDownload = old }()
 
-	a.playlists[42] = &netease.Playlist{ID: 42, Name: "测试歌单", Tracks: []netease.Track{{
-		ID: 2, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000,
-	}}}
-	a.route = route{page: pagePlaylist, id: 42}
+	a.playlists[neteaseRef(42)] = new(fixtureList(music.Playlist{ID: "42", Name: "测试歌单", Tracks: []music.Track{fixtureTrack(2, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}}, Duration: 200000})}}))
+	a.route = route{page: pagePlaylist, ref: neteaseRef(42)}
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	if err := tt.RightClick("宝船"); err != nil {
@@ -83,10 +71,10 @@ func TestDownloadFromSongMenu(t *testing.T) {
 	if err := chooseItem(tt, "下载到本机"); err != nil {
 		t.Fatal(err)
 	}
-	if a.dl.queue.running == nil || a.dl.queue.running.ID != 2 {
+	if a.dl.queue.running == nil || a.dl.queue.running.ID != "2" {
 		t.Fatalf("job %+v, toast %q, queue %+v, downloads %+v", a.dl.queue.running, a.toast, a.dl.queue.waiting, a.dl.items)
 	}
-	a.startDownload(netease.Track{ID: 2, Name: "宝船"})
+	a.startDownload(namedSong(2, "宝船"))
 	if a.toast != "这首歌正在下载" {
 		t.Errorf("toast %q", a.toast)
 	}
@@ -102,14 +90,9 @@ func TestDownloadedSongPlays(t *testing.T) {
 	}
 	a := testDownloadApp(t)
 	a.dl.items = []download.Item{{
-		Track: netease.Track{
-			ID: 9, Name: "下载测试", Duration: 1000,
-			Artists:   []netease.Artist{{Name: "测试歌手"}},
-			Fee:       1,
-			Privilege: &netease.Privilege{St: 0, Pl: 0},
-		},
-		Path: path,
-		At:   time.Now(),
+		Track: withRights(fixtureTrack(9, music.Track{Name: "下载测试", Duration: 1000, Artists: []music.Artist{{Name: "测试歌手"}}}), 1, &fixturePrivilege{St: 0, Pl: 0}),
+		Path:  path,
+		At:    time.Now(),
 	}}
 	a.open(route{page: pageDownloads})
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -225,7 +208,7 @@ func TestDownloadedSongMenu(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ID3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr := netease.Track{ID: 7, Name: "已经下载"}
+	tr := namedSong(7, "已经下载")
 	a.dl.items = []download.Item{{Track: tr, Path: path}}
 	check := func(groups [][]menuAction) (download, remove bool) {
 		for _, group := range groups {
@@ -236,7 +219,7 @@ func TestDownloadedSongMenu(t *testing.T) {
 		}
 		return
 	}
-	if download, remove := check(a.songActions(&tr, 0)); download || !remove {
+	if download, remove := check(a.songActions(&tr, music.Ref{})); download || !remove {
 		t.Fatalf("online menu: download %v, delete %v", download, remove)
 	}
 	local := tr
@@ -256,7 +239,7 @@ func TestDeleteDownload(t *testing.T) {
 	if err := os.WriteFile(path, []byte("ID3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tr := netease.Track{ID: 8, Name: "要删除"}
+	tr := namedSong(8, "要删除")
 	a.dl.items = []download.Item{{Track: tr, Path: path}}
 	a.confirmDeleteDownload(tr)
 	if !a.dl.deletion.open {
@@ -284,7 +267,7 @@ func TestDownloadsBatchDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 		paths = append(paths, path)
-		a.dl.items = append(a.dl.items, download.Item{Track: netease.Track{ID: int64(i + 1), Name: name}, Path: path})
+		a.dl.items = append(a.dl.items, download.Item{Track: namedSong(int64(i+1), name), Path: path})
 	}
 	a.open(route{page: pageDownloads})
 	tt := ui.NewTester(a.view, 1200, 800)

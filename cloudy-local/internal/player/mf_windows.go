@@ -243,8 +243,6 @@ func mfContentType(format string) string {
 		return "audio/aac"
 	case "WMA":
 		return "audio/x-ms-wma"
-	case "MPEG":
-		return "audio/mpeg"
 	}
 	return "audio/mp4"
 }

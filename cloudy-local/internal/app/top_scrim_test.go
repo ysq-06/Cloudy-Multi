@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/picture"
 )
 
 // With NM_FRAMES set, saves an album page whose cover fills the top of the
@@ -41,17 +41,17 @@ func TestTopScrimFrames(t *testing.T) {
 			look.set(&a.settings)
 			// NM_VEIL_OFF saves the same without the veil, to set beside them.
 			a.settings.TopVeil = os.Getenv("NM_VEIL_OFF") == ""
-			a.albums[8].album.Album.PicURL = url
-			for i := range a.albums[8].album.Songs {
-				a.albums[8].album.Songs[i].Album.PicURL = url
+			a.albums[neteaseRef(8)].album.Album.ImageURL = url
+			for i := range a.albums[neteaseRef(8)].album.Tracks {
+				a.albums[neteaseRef(8)].album.Tracks[i].Album.ImageURL = url
 			}
-			a.art.add(netease.Sized(url, 600)+"#backdrop", &artwork{
+			a.art.add(picture.Sized(url, 600)+"#backdrop", &artwork{
 				backdrop: ui.NewBitmap(cover),
 				tint:     dominantColor(cover),
 				used:     time.Now(),
 				size:     1,
 			})
-			a.open(route{page: pageAlbum, id: 8})
+			a.open(route{page: pageAlbum, ref: neteaseRef(8)})
 			tt := ui.NewTester(a.view, 1200, 800)
 			tt.SetDark(dark)
 			tt.Advance(2 * time.Second)

@@ -11,8 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netproxy"
-	"netease-music-mygo/internal/source/qq"
+	"netease-music-mygo/internal/music"
 )
 
 type settingsCategory int
@@ -47,7 +46,7 @@ var settingsCategories = [...]struct {
 	{"首页与侧栏", false, iconHome},
 	{"下载与缓存", true, iconDownload},
 	{"快捷键与窗口", false, iconKeyboard},
-	{"插件与扩展", true, iconPlugins},
+	{"插件", false, iconPuzzle},
 	{"关于", true, iconInfo},
 }
 
@@ -106,6 +105,9 @@ func (a *app) changed() {
 
 // settingsPanel is the settings, a pane over the window while they are open.
 func (a *app) settingsPanel(c *ui.Context) {
+	if a.settingsView.open && a.settingsView.tab == settingsAccount && !installedSource(accountSource) {
+		a.settingsView.tab = settingsPlayback
+	}
 	w, h := c.Size()
 	ink := a.inkOn(false)
 	a.settingsView.drawn = a.dialogProgress(c, "settings", 0.3, &a.settingsView.open, func(panel ui.Element, _ float32, _ bool) {
@@ -203,6 +205,9 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 	for i, category := range settingsCategories {
 		selected := a.settingsView.tab == settingsCategory(i) && !searching
 		account := settingsCategory(i) == settingsAccount
+		if account && !installedSource(accountSource) {
+			continue
+		}
 		button := ui.ButtonBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 			FocusRing(false).Label("设置分类：" + category.label).Selected(selected)
 		if account {
@@ -223,10 +228,10 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		button.Background(bg).TextColor(ink.text)
 		button.Children(func() {
 			if account {
-				name, sub := "未登录", "登录网易云账号"
+				name, sub := "未登录", "登录"+accountSourceName()+"账号"
 				if a.profile != nil {
-					name, sub = a.profile.Nickname, "网易云账号"
-					a.avatar(c, a.profile.AvatarURL, 42, ink.press)
+					name, sub = a.profile.Name, accountSourceName()+"账号"
+					a.avatar(c, a.profile.ImageURL, 42, ink.press)
 				} else {
 					ui.Box(c).Size(42, 42).Radius(999).Center().Shrink(0).Background(ink.press).Children(func() {
 						ui.Icon(c, iconUser).Size(20, 20).TextColor(ink.muted)
@@ -249,6 +254,7 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 			ui.Text(c, category.label).FontSize(14).FontWeight(weight)
 		})
 		if button.Clicked() {
+			a.pluginUI.detail = ""
 			a.settingsView.tab = settingsCategory(i)
 			a.keepNpGear(a.settingsView.tab)
 			a.settingsView.query = ""
@@ -462,9 +468,11 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	c, ink := k.c, k.ink
 	line := ink.line.Alpha(0.75)
-	// Account status can be long. Stack it beneath the title so neither
-	// the text nor the buttons squeeze the title into a vertical column.
-	said := r.desc != "" && (r.keep || r.warn || k.searching)
+	// Under its name only a caution, or anything while searching, where it
+	// may be what was found. How things stand is its value, at its end
+	// (keep); what it is, said as the pointer rests on its name.
+	said := r.desc != "" && (r.warn || k.searching)
+	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
 	row.Padding(4, 12, 4, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).
 		Draw(func(p *ui.Painter, b ui.Rect) {
@@ -477,16 +485,13 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					label := ui.Text(c, r.label).FontSize(14).Shrink(1).MinWidth(0)
-					if r.keep {
-						label.SingleLine()
-					}
 					if r.sub {
 						label.TextColor(ink.muted)
 					}
 					// Said as the pointer rests on its name, not anywhere on
 					// the row; its ⓘ's words too, which has no ⓘ any more.
 					tip := r.tip
-					if r.desc != "" && !said {
+					if r.desc != "" && !said && !state {
 						tip = strings.TrimSpace(r.desc + "\n" + r.tip)
 					}
 					if tip != "" {
@@ -506,11 +511,12 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 					ui.Text(c, r.desc).FontSize(12).TextColor(color).LineHeight(1.4)
 				}
 			})
-			actions := ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0)
-			if r.keep {
-				actions.Shrink(0)
-			}
-			actions.Children(control)
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				if state {
+					ui.Text(c, r.desc).FontSize(14).TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Tooltip(r.desc)
+				}
+				control()
+			})
 		})
 }
 
@@ -721,6 +727,10 @@ func (a *app) settingsBody(c *ui.Context) {
 	k := &settingsKit{a: a, c: c, ink: a.inkOn(false), plain: true, query: strings.ToLower(strings.TrimSpace(a.settingsView.query))}
 	k.searching = k.query != ""
 	key, scroll, label := any(a.settingsView.tab), &a.settingsView.scroll[a.settingsView.tab], settingsCategories[a.settingsView.tab].label
+	if a.settingsView.tab == settingsPlugins && a.pluginUI.detail != "" {
+		key = a.pluginUI.detail
+		scroll = &a.pluginUI.scroll
+	}
 	if k.query != "" {
 		key, scroll, label = "search", &a.settingsView.searchScroll, "搜索"
 	}
@@ -810,7 +820,9 @@ func (a *app) settingsBody(c *ui.Context) {
 func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 	switch category {
 	case settingsAccount:
-		a.settingsAccountPage(k)
+		if installedSource(accountSource) {
+			a.settingsAccountPage(k)
+		}
 	case settingsPlayback:
 		a.settingsPlaybackPage(k)
 	case settingsNowPlaying:
@@ -830,12 +842,14 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 	case settingsAbout:
 		a.settingsAboutPage(k)
 	}
+	a.pluginSettingsOn(k, category)
 }
 
 func (a *app) settingsAccountPage(k *settingsKit) {
 	c, ink := k.c, k.ink
 	// The account and what it is told of the plays: one card.
-	k.group("网易云账号", func() {
+	k.group(accountSourceName()+"账号", func() {
+		defer a.scrobbleRow(k)
 		if a.profile == nil {
 			k.row("未登录", "登录后，每日推荐与歌单将根据你的口味生成", func() {
 				if ui.PrimaryButton(c.Key("login"), "扫码登录").Clicked() {
@@ -846,18 +860,18 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 			return
 		}
 		prof := a.profile
-		k.block("账号 登录 头像 昵称 退出登录 "+prof.Nickname, func() {
+		k.block("账号 登录 头像 昵称 退出登录 "+prof.Name, func() {
 			ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
-				a.avatar(c, prof.AvatarURL, 52, ink.press)
+				a.avatar(c, prof.ImageURL, 52, ink.press)
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, prof.Nickname).FontSize(16).FontWeight(700).SingleLine()
+					ui.Text(c, prof.Name).FontSize(16).FontWeight(700).SingleLine()
 					if len(a.vip) == 0 {
-						ui.Text(c, "已登录网易云音乐").FontSize(12.5).TextColor(ink.muted)
+						ui.Text(c, "已登录"+accountSourceName()).FontSize(12.5).TextColor(ink.muted)
 					}
 					for i, m := range a.vip {
 						ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center).Children(func() {
 							memberTag(c, m, false)
-							ui.Text(c, m.Expires.Format("2006.01.02")+" 到期").FontSize(12).TextColor(ink.muted).SingleLine()
+							ui.Text(c, time.UnixMilli(m.Expires).Format("2006.01.02")+" 到期").FontSize(12).TextColor(ink.muted).SingleLine()
 						})
 					}
 				})
@@ -868,226 +882,64 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 			})
 		})
 	})
-	k.group("QQ 音乐", func() {
-		a.refreshQQLogin()
-		switch {
-		case a.qqLogin.running:
-			k.stateRow("正在等待登录", "在打开的浏览器窗口里登录 QQ 音乐，登录完成后会自动读回来",
-				func() {
-					ui.PrimaryButton(c.Key("qq-waiting"), "等待登录…").Disabled(true).Opacity(0.6)
-				})
-		case a.qqLogin.expired:
-			desc := "保存的 QQ 音乐登录凭据已到期，请使用 QQ / 微信扫码或浏览器重新登录"
-			if a.qqLogin.err != "" {
-				desc = a.qqLogin.err
-			}
-			k.stateRow("登录已过期", desc, func() {
-				if ui.PrimaryButton(c.Key("qq-qr-relogin"), "扫码登录").Clicked() {
-					a.openQQQRLogin(qq.QRChannelQQ)
-				}
-				if ui.Button(c.Key("qq-login"), "浏览器登录（备用）").Clicked() {
-					a.startQQLogin()
-				}
-				if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {
-					a.growFrom("sign-out", b, 14)
-					a.signOutQQ()
-				}
-			})
-		case a.qqLogin.uin == "":
-			desc := "优先支持 QQ / 微信直接扫码登录，保留浏览器 / WebView 登录备用；不登录也能搜索，但结果可能被限流"
-			if a.qqLogin.err != "" {
-				desc = a.qqLogin.err
-			}
-			k.stateRow("未登录", desc, func() {
-				if ui.PrimaryButton(c.Key("qq-qr-login"), "扫码登录").Clicked() {
-					a.openQQQRLogin(qq.QRChannelQQ)
-				}
-				if ui.Button(c.Key("qq-login"), "浏览器登录（备用）").Clicked() {
-					a.startQQLogin()
-				}
-			})
-		default:
-			uin := a.qqLogin.uin
-			k.block("QQ 音乐 已登录 退出登录 "+uin, func() {
-				ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-						ui.Text(c, "QQ "+uin).FontSize(16).FontWeight(700).SingleLine()
-						ui.Text(c, "已保存 QQ 登录凭据（未验证服务端状态）").FontSize(12.5).TextColor(ink.muted)
-					})
-					if ui.Button(c.Key("qq-qr-relogin"), "重新扫码").Clicked() {
-						a.openQQQRLogin(qq.QRChannelQQ)
-					}
-					if ui.Button(c.Key("qq-relogin"), "浏览器备用").Clicked() {
-						a.startQQLogin()
-					}
-					if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {
-						a.growFrom("sign-out", b, 14)
-						a.signOutQQ()
-					}
-				})
-			})
-		}
-	})
-	k.group("听歌记录", func() {
-		a.scrobbleRow(k)
-	})
 }
 
 // scrobbleRow is whether the plays count on NetEase, under the account.
 func (a *app) scrobbleRow(k *settingsKit) {
+	if accountExtensions().Scrobble == nil {
+		return
+	}
 	c, s := k.c, &a.settings
 	if !scrobbleWorks {
 		// Shown, but not to be turned on, while NetEase counts none of
 		// the plays told it: off whatever 1.2.0 kept.
-		k.rowOf(settingRow{label: "计入网易云听歌记录", badge: "未开放", desc: "网易云目前不会计入第三方客户端发来的听歌记录，修好后再开放",
+		k.rowOf(settingRow{label: "计入" + accountSourceName() + "听歌记录", badge: "未开放", desc: accountSourceName() + "目前不会计入第三方客户端发来的听歌记录，修好后再开放",
 			tip: "把听完或听满 30 秒的歌计入账号的听歌时长和排行"}, func() {
 			off := false
-			settingSwitch(c.Key("scrobble"), &off).Label("计入网易云听歌记录（未开放）").Disabled(true)
+			settingSwitch(c.Key("scrobble"), &off).Label("计入" + accountSourceName() + "听歌记录（未开放）").Disabled(true)
 		})
 		return
 	}
-	row := settingRow{label: "计入网易云听歌记录", desc: "以网易云 Mac 客户端的身份上报，理论上有账号风险，社区暂无封号案例",
-		tip: "听完或听满 30 秒的歌会计入最近播放、听歌排行和累计听歌，网易云几分钟后才显示。这是网易云未公开的接口，以官方 Mac 客户端的身份发送：理论上存在账号风险，目前社区里还没有因此被封号的案例；网易云也可能随时不再计入。默认关闭", warn: true}
-	if scrobbleNCBL() {
-		row.desc = "以网易云 Windows 客户端的身份上报，理论上有账号风险，社区暂无封号案例"
-		row.tip = "每首歌开始和结束时，像官方 Windows 客户端一样上传加密的播放日志，计入最近播放、听歌足迹和累计听歌，不足 30 秒的由网易云自己标出。这是网易云未公开的接口：理论上存在账号风险，目前社区里还没有因此被封号的案例；网易云也可能随时不再计入。默认关闭"
+	row := settingRow{label: "计入" + accountSourceName() + "听歌记录", desc: "以" + accountSourceName() + " Mac 客户端的身份上报，理论上有账号风险，社区暂无封号案例",
+		tip: "听完或听满 30 秒的歌会计入最近播放、听歌排行和累计听歌，" + accountSourceName() + "几分钟后才显示。这是" + accountSourceName() + "未公开的接口，以官方 Mac 客户端的身份发送：理论上存在账号风险，目前社区里还没有因此被封号的案例；" + accountSourceName() + "也可能随时不再计入。默认关闭", warn: true}
+	if pairedScrobble() {
+		row.desc = "以" + accountSourceName() + " Windows 客户端的身份上报，理论上有账号风险，社区暂无封号案例"
+		row.tip = "每首歌开始和结束时，像官方 Windows 客户端一样上传加密的播放日志，计入最近播放、听歌足迹和累计听歌，不足 30 秒的由" + accountSourceName() + "自己标出。这是" + accountSourceName() + "未公开的接口：理论上存在账号风险，目前社区里还没有因此被封号的案例；" + accountSourceName() + "也可能随时不再计入。默认关闭"
 	}
 	k.rowOf(row, func() {
-		k.toggle("scrobble", "计入网易云听歌记录", &s.Scrobble, a.profile == nil, nil)
+		k.toggle("scrobble", "计入"+accountSourceName()+"听歌记录", &s.Scrobble, a.profile == nil, nil)
 	})
 }
 
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.c, &a.settings
-	k.group("音质", func() {
-		k.rowOf(settingRow{label: "播放音质", desc: "默认优先请求的音质档位（切换后立即生效）。网易云官方高音质需要对应会员，未登录或无会员时也可选择并通过可用音源播放",
-			tip: "当前音源无法提供所选音质时，自动播放所能播放的最高音质"}, func() {
-			labels := make([]string, len(qualityLevels))
-			chosen := qualityLevels[2].label
-			for i, q := range qualityLevels {
-				labels[i] = q.label
-				if q.level == s.Quality {
-					chosen = q.label
-				}
-			}
-			k.choose("quality", "播放音质", chosen, labels, func(i int) {
-				if why := a.levelLocked(qualityLevels[i].level); why != "" {
-					a.toast = why
-					return
-				}
-				a.setQuality(qualityLevels[i].level)
-			})
-		})
-		k.rowOf(settingRow{label: "QQ 音乐音质", desc: "只影响 QQ 音乐曲目；播放页显示实际音质",
-			tip: "SQ 实验仅在当前 QQ 曲目能以未加密 FLAC 播放时生效"}, func() {
-			options := qqQualityOptions()
-			labels := make([]string, 0, len(options))
-			chosen := ""
-			for _, q := range options {
-				labels = append(labels, q.label)
-				if q.level == a.qqChosenQuality() {
-					chosen = q.label
-				}
-			}
-			k.choose("qqquality", "QQ 音乐音质", chosen, labels, func(i int) {
-				a.setQQQuality(options[i].level)
-			})
-		})
-		k.row("无版权自动换源", "当前源无版权或仅限试听时，自动用另一源同名完整版播放", func() {
-			k.toggle("cross-source-fallback", "无版权自动换源", &s.CrossSourceFallback, false, a.syncCrossSourceFallback)
-		})
-		k.row("VIP / 不可播曲目置灰", "关闭后，列表中需要 VIP 或无版权的曲目保持正常高亮显示（保留 VIP 角标）", func() {
-			k.toggle("dim-vip-tracks", "VIP / 不可播曲目置灰", &s.DimVIPTracks, false, nil)
-		})
-		k.row("曲目 VIP 铭牌显示", "控制歌曲列表中 VIP 铭牌的显示范围", func() {
-			labels := make([]string, 0, len(vipBadgeModes))
-			chosen := vipBadgeModes[0].label
-			mode := a.vipBadgeMode()
-			for _, m := range vipBadgeModes {
-				labels = append(labels, m.label)
-				if m.mode == mode {
-					chosen = m.label
-				}
-			}
-			k.choose("vip-badge-mode", "曲目 VIP 铭牌显示", chosen, labels, func(i int) {
-				s.VIPBadgeMode = vipBadgeModes[i].mode
-				a.changed()
-			})
-		})
-	})
-	k.group("音源排序与洛雪音源", func() {
-		k.row("启用洛雪自定义音源（实验）", "开启后将按下方排序列表中的启停顺序参与取流或兜底", func() {
-			k.toggle("lx-source-enabled", "启用洛雪自定义音源（实验）", &s.LXSourceEnabled, false, a.syncLXSource)
-		})
-		k.row("手动连通性检测", "关闭时每 10 分钟自动检测已加入洛雪音源并自动跳过不可用音源；开启后仅在手动点击检测时执行", func() {
-			k.toggle("lx-manual-health", "手动连通性检测", &s.LXManualHealthCheck, false, nil)
-		})
-		k.row("跨源音质探寻与自动择优", "并发探寻 QQ / 网易云 / 落雪音源可用音质并自动择优，且在右键音质菜单聚合展示", func() {
-			k.toggle("lx-quality-best-match", "跨源音质探寻与自动择优", &s.LXQualityBestMatch, false, a.syncLXSource)
-		})
-		k.row("导入与批量导出", fmt.Sprintf("已导入 %d 个洛雪音源；支持一次多选 .js 脚本、导入/导出含排序的 .json 配置或检测畅通性", len(s.LXSources)), func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if settingButton(c.Key("lx-import"), k.ink, "导入音源 (.js / .json)…", iconFolder, false, false).Clicked() {
-					a.chooseLXScripts()
-				}
-				if settingButton(c.Key("lx-export"), k.ink, "批量导出配置…", nil, len(s.LXSources) == 0, false).Clicked() {
-					a.exportLXSources()
-				}
-				if settingButton(c.Key("lx-health-all"), k.ink, "检测全部畅通性", nil, len(s.LXSources) == 0, false).Clicked() {
-					a.checkAllLXHealth(false)
-				}
-			})
-		})
-		k.row("在线导入音源", "支持直链或 https://ghproxy.net/ 开头的 GitHub 链接；无法访问时自动替换下方加速站点重试", func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInput(c.Key("lx-online-url"), &a.lxImportURL).Placeholder("https://.../source.js 或 .json").Label("在线导入链接").FontSize(12.5).Width(240)
-				if in.Submitted() {
-					a.importLXFromURL()
-				}
-				label := "在线导入"
-				if a.lxImportBusy {
-					label = "导入中…"
-				}
-				if settingButton(c.Key("lx-online-btn"), k.ink, label, nil, a.lxImportBusy, false).Clicked() {
-					a.importLXFromURL()
-				}
-			})
-		})
-		mirrorLabels, mirrorValues, mirrorChosen := a.lxMirrorChoices()
-		k.row("GitHub 加速站点", "在线导入链接无法访问时，替换 ghproxy.net 等前缀依次重试", func() {
-			k.choose("lx-mirror", "GitHub 加速站点", mirrorChosen, mirrorLabels, func(i int) {
-				v := mirrorValues[i]
-				if v == "__custom__" {
-					if strings.TrimSpace(s.LXMirrorURL) == "" {
-						s.LXMirrorURL = "https://"
+	k.group("音质与声音", func() {
+		if installedSource(accountSource) {
+			k.rowOf(settingRow{label: "播放音质", desc: "无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，切换后立即生效",
+				tip: "会员不够时，播放所能播放的最高音质"}, func() {
+				labels := make([]string, len(qualityLevels))
+				chosen := qualityLevels[2].label
+				for i, q := range qualityLevels {
+					labels[i] = q.label
+					if q.level == s.Quality {
+						chosen = q.label
 					}
-				} else {
-					s.LXMirrorURL = v
 				}
-				a.settings.save()
-				a.redraw()
+				k.choose("quality", "播放音质", chosen, labels, func(i int) {
+					if why := a.levelLocked(qualityLevels[i].level); why != "" {
+						a.toast = why
+						return
+					}
+					a.setQuality(qualityLevels[i].level)
+				})
 			})
-		})
-		k.sub("自定义加速站点地址", "填写任意反代前缀（例如 https://gh.llkk.cc/）", mirrorChosen == "自定义", func() {
-			in := ui.TextInput(c.Key("lx-mirror-custom"), &s.LXMirrorURL).Placeholder("https://.../").Label("自定义加速站点").FontSize(12.5).Width(240)
-			if in.Changed() || in.Submitted() {
-				a.settings.save()
+		}
+		for _, src := range sources.All() {
+			if info := src.Info(); info.ID != accountSource && len(info.Qualities) > 0 && src.Can("stream") {
+				a.sourceQualityRow(k, info)
 			}
-		})
-		a.sourceOrderSettings(k)
-		k.sub("手动添加 HTTP 音源", "填写名称、接口地址（支持 {source}/{id}/{quality} 模板）与可选请求密钥", s.LXSourceEnabled, func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("lx-draft-name"), &a.lxDraftName).Placeholder("名称").Label("音源名称").FontSize(12.5).Width(96)
-				ui.TextInput(c.Key("lx-draft-url"), &a.lxDraftURL).Placeholder("https://.../").Label("音源接口地址").FontSize(12.5).Width(170)
-				ui.TextInput(c.Key("lx-draft-key"), &a.lxDraftKey).Placeholder("密钥(可选)").Label("请求密钥").Password().FontSize(12.5).Width(86)
-				if settingButton(c.Key("lx-add"), k.ink, "添加", iconPlus, false, false).Clicked() {
-					a.addManualLXSource()
-				}
-			})
-		})
-	})
-	k.group("声音", func() {
-		k.row("音量均衡", "按网易云测得的响度调整音量，让每首歌听起来一样响", func() {
+		}
+		k.row("音量均衡", "按音源提供的响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
 		})
 		// Smart, how far it goes is the row's value; otherwise what it is,
@@ -1166,7 +1018,7 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		}
 		a.sleepRow(c, sleepRow)
 		a.podcastSpeedRow(c, k.row)
-		k.row("标出副歌", "在进度条上用浅色标出副歌，鼠标停在上面显示时间。网易云没有标的歌，按歌词里重复的段落推测", func() {
+		k.row("标出副歌", "在进度条上用浅色标出副歌，鼠标停在上面显示时间。音源没有标的歌，按歌词里重复的段落推测", func() {
 			k.toggle("chorus-marks", "在进度条上标出副歌", &s.ChorusMarks, false, nil)
 		})
 	})
@@ -1245,7 +1097,7 @@ func (a *app) settingsThemeGroup(k *settingsKit) {
 				}
 				art := ""
 				if tr := a.pl.Current(); tr != nil {
-					art = tr.Album.PicURL
+					art = tr.Album.ImageURL
 				}
 				if a.accentSwatch(c.Key("accent-cover"), ink, "跟随当前歌曲的封面", cover, func(b ui.Element) {
 					if art == "" {
@@ -1374,20 +1226,22 @@ func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool,
 func (a *app) settingsStoragePage(k *settingsKit) {
 	s := &a.settings
 	k.group("下载", func() {
-		k.row("下载音质", "可以和播放音质不同；无损、Hi-Res 与超清母带占用的空间大得多", func() {
-			labels := make([]string, len(downloadLevels))
-			chosen := downloadLevels[0].label
-			for i, d := range downloadLevels {
-				labels[i] = d.label
-				if d.level == s.DownloadQuality {
-					chosen = d.label
+		if accountExtensions().Download != nil {
+			k.row("下载音质", "可以和播放音质不同；无损、Hi-Res 与超清母带占用的空间大得多", func() {
+				labels := make([]string, len(downloadLevels))
+				chosen := downloadLevels[0].label
+				for i, d := range downloadLevels {
+					labels[i] = d.label
+					if d.level == s.DownloadQuality {
+						chosen = d.label
+					}
 				}
-			}
-			k.choose("download-quality", "下载音质", chosen, labels, func(i int) {
-				s.DownloadQuality = downloadLevels[i].level
-				a.changed()
+				k.choose("download-quality", "下载音质", chosen, labels, func(i int) {
+					s.DownloadQuality = downloadLevels[i].level
+					a.changed()
+				})
 			})
-		})
+		}
 		folder := a.downloadFolder()
 		k.row("存放位置", "下载文件夹："+folder+"\n歌曲会写入歌名、歌手、封面和歌词", func() {
 			k.menu("download-folder", "下载文件夹", shortPath(folder), []string{"在资源管理器中打开", "更改位置…"}, func(i int) {
@@ -1413,7 +1267,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			})
 		}
 		k.addRow("local-add", "添加文件夹", a.pickLibraryFolder)
-		k.row("优先播放本地同名歌曲", "在线歌曲和本地音乐、下载文件夹里的文件歌名、歌手相同且时长相差 2 秒以内时，直接播放本地文件。网易云客户端下载的文件不用打开也能认出", func() {
+		k.row("优先播放本地同名歌曲", "在线歌曲和本地音乐、下载文件夹里的文件歌名、歌手相同且时长相差 2 秒以内时，直接播放本地文件", func() {
 			k.toggle("prefer-local", "优先播放本地同名歌曲", &s.PreferLocal, false, a.noteLocalFiles)
 		})
 		if canRegisterOpenWith {
@@ -1588,85 +1442,8 @@ func cacheAmount(n int64) string {
 	return fmt.Sprintf("%d MB", max(n, 0)>>20)
 }
 
-func (a *app) applyProxySettings() error {
-	mode := netproxy.NormalizeMode(a.settings.ProxyMode)
-	a.settings.ProxyMode = mode
-	if mode == netproxy.ModeCustom && strings.TrimSpace(a.settings.ProxyURL) == "" {
-		return nil
-	}
-	return netproxy.Apply(mode, a.settings.ProxyURL)
-}
-
-func (a *app) applyCustomProxyURL() {
-	raw := strings.TrimSpace(a.proxyDraftURL)
-	if err := netproxy.Apply(netproxy.ModeCustom, raw); err != nil {
-		a.toast = err.Error()
-		return
-	}
-	_, normalized := netproxy.Current()
-	a.settings.ProxyMode = netproxy.ModeCustom
-	a.settings.ProxyURL = normalized
-	a.proxyDraftURL = normalized
-	a.settings.save()
-	a.toast = "自定义代理已生效：" + normalized
-	a.redraw()
-}
-
 func (a *app) settingsSystemPage(k *settingsKit) {
-	c, s := k.c, &a.settings
-	k.group("网络代理", func() {
-		proxyModes := []struct {
-			mode  string
-			label string
-		}{
-			{netproxy.ModeSystem, "跟随系统"},
-			{netproxy.ModeDirect, "不使用代理（直连）"},
-			{netproxy.ModeCustom, "自定义代理"},
-		}
-		curMode := netproxy.NormalizeMode(s.ProxyMode)
-		modeLabels := make([]string, len(proxyModes))
-		chosenLabel := proxyModes[0].label
-		for i, pm := range proxyModes {
-			modeLabels[i] = pm.label
-			if pm.mode == curMode {
-				chosenLabel = pm.label
-			}
-		}
-		k.row("代理模式", "控制联网请求、音源抓取与更新的代理方式（本机 127.0.0.1 / localhost 自动直连）", func() {
-			k.choose("proxy-mode", "代理模式", chosenLabel, modeLabels, func(i int) {
-				nextMode := proxyModes[i].mode
-				s.ProxyMode = nextMode
-				if nextMode == netproxy.ModeCustom && strings.TrimSpace(a.proxyDraftURL) == "" {
-					a.proxyDraftURL = s.ProxyURL
-				}
-				s.save()
-				if nextMode == netproxy.ModeCustom && strings.TrimSpace(s.ProxyURL) == "" {
-					a.toast = "请填写代理地址后点击「应用」"
-					a.redraw()
-					return
-				}
-				if err := netproxy.Apply(nextMode, s.ProxyURL); err != nil {
-					a.toast = err.Error()
-				} else {
-					a.toast = "代理模式已切换为：" + proxyModes[i].label
-				}
-				a.redraw()
-			})
-		})
-		k.sub("代理地址", "支持 http://、https://、socks5://，或直接填写 IP:端口", curMode == netproxy.ModeCustom, func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInput(c.Key("proxy-url"), &a.proxyDraftURL).
-					Placeholder("http://127.0.0.1:7890 或 socks5://127.0.0.1:7890").
-					Label("代理地址").FontSize(12.5).Width(240)
-				if in.Submitted() {
-					a.applyCustomProxyURL()
-				}
-				if settingButton(c.Key("proxy-apply"), k.ink, "应用", nil, false, false).Clicked() {
-					a.applyCustomProxyURL()
-				}
-			})
-		})
-	})
+	s := &a.settings
 	a.shortcutsGroup(k)
 	k.group("启动", func() {
 		login := a.openAtLogin()
@@ -1777,6 +1554,11 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 				k.toggle("update-downloads", "自动安装更新", &s.UpdateInstall, false, nil)
 			})
 			a.channelRow(k)
+			k.row("更新公告", "这一版的更新内容", func() {
+				if k.button("whats-new", "查看", nil, false, false).Clicked() {
+					a.openWhatsNew()
+				}
+			})
 			k.row("下载源", "自动：先连 GitHub，连不上再换镜像源；也可以固定用其中一个。无论从哪里下载，都会校验签名", func() {
 				sources := updateSources()
 				labels := make([]string, len(sources))
@@ -1837,3 +1619,50 @@ func (a *app) settingSlider(c *ui.Context, label string, v *float64, on bool, in
 
 // searching reports whether the settings show what a search found.
 func (v *settingsView) searching() bool { return strings.TrimSpace(v.query) != "" }
+
+// qualityFor is the level to stream source's songs at: the account
+// source's as 播放音质 says, another's as its own row says, or the middle
+// of the levels it offers until the listener picks one.
+func (a *app) qualityFor(source string) string {
+	if source == accountSource || source == music.Local || source == "" {
+		return a.settings.Quality
+	}
+	if q := a.settings.SourceQuality[source]; q != "" {
+		return q
+	}
+	src, err := sources.Of(music.Ref{Source: source})
+	if err != nil {
+		return ""
+	}
+	qs := src.Info().Qualities
+	if len(qs) == 0 {
+		return ""
+	}
+	return qs[len(qs)/2].ID
+}
+
+// sourceQualityRow is the level of another source's songs, from the levels
+// its plugin names.
+func (a *app) sourceQualityRow(k *settingsKit, info music.Info) {
+	s := &a.settings
+	labels := make([]string, len(info.Qualities))
+	now, chosen := a.qualityFor(info.ID), ""
+	for i, q := range info.Qualities {
+		labels[i] = q.Label
+		if q.ID == now {
+			chosen = q.Label
+		}
+	}
+	k.row(info.Name+"音质", "来自"+info.Name+"的歌按这个音质播放，选项由插件提供", func() {
+		k.choose("quality-"+info.ID, info.Name+"音质", chosen, labels, func(i int) {
+			if s.SourceQuality == nil {
+				s.SourceQuality = map[string]string{}
+			}
+			s.SourceQuality[info.ID] = info.Qualities[i].ID
+			a.changed()
+			if t := a.pl.Current(); t != nil && t.Source == info.ID {
+				a.pl.Requality()
+			}
+		})
+	})
+}

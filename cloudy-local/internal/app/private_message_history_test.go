@@ -5,7 +5,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // A cold long history builds visible rows, keeps date keys and holds the reader while older pages prepend.
@@ -14,12 +15,12 @@ func TestPrivateVirtualHistory(t *testing.T) {
 	a.settings.Motion = "off"
 	a.openPrivateMessages(nil)
 	a.selectPrivateChat(a.dm.contacts[0].User)
-	chat := a.dm.chats[90002]
+	chat := a.dm.chats["90002"]
 	chat.more = true
 	chat.before = 1794801600000
 	chat.bottom = true
 	for i := range 200 {
-		chat.messages = append(chat.messages, netease.PrivateMessage{ID: int64(i + 1), Time: 1794801600000 + int64(i)*6*60*1000, From: chat.user, Raw: fmt.Sprintf(`{"msg":"长历史消息 %03d"}`, i)})
+		chat.messages = append(chat.messages, privateTextMessage(int64(i+1), 1794801600000+int64(i)*6*60*1000, chat.user, fmt.Sprintf("长历史消息 %03d", i)))
 	}
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
@@ -48,11 +49,11 @@ func TestPrivateVirtualHistory(t *testing.T) {
 	if !ok || chat.history.AtEnd() {
 		t.Fatal("reader did not leave the bottom")
 	}
-	page := netease.PrivateHistoryPage{More: true, Before: 1794801600000 - 20*6*60*1000}
+	page := music.HistoryPage{More: true, Before: 1794801600000 - 20*6*60*1000}
 	for i := range 20 {
-		page.Items = append(page.Items, netease.PrivateMessage{ID: int64(1000 + i), Time: 1794801600000 - int64(20-i)*6*60*1000, From: chat.user, Raw: fmt.Sprintf(`{"msg":"前插旧消息 %d"}`, i)})
+		page.Items = append(page.Items, privateTextMessage(int64(1000+i), 1794801600000-int64(20-i)*6*60*1000, chat.user, fmt.Sprintf("前插旧消息 %d", i)))
 	}
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, chat.before, page, nil)
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, chat.before, page, nil)
 	tt.Frame()
 	after, ok := tt.Find("长历史消息 100")
 	if !ok || after != before || chat.history.AtEnd() || len(chat.messages) != 220 {
@@ -66,22 +67,22 @@ func TestPrivateVirtualHistory(t *testing.T) {
 	// Missing-art metadata work is limited to rows the native list actually builds.
 	oldLoad := loadPrivateMediaDetail
 	defer func() { loadPrivateMediaDetail = oldLoad }()
-	loadPrivateMediaDetail = func(kind string, id int64) (netease.PrivateMessageMedia, error) {
-		return netease.PrivateMessageMedia{Kind: kind, ID: id}, nil
+	loadPrivateMediaDetail = func(kind, id string) (music.MessageMedia, error) {
+		return music.MessageMedia{Kind: kind, ID: id}, nil
 	}
 	b, _ := privateTestApp(t)
 	oldDetail := loadPrivateMediaDetail
 	defer func() { loadPrivateMediaDetail = oldDetail }()
-	loadPrivateMediaDetail = func(kind string, id int64) (netease.PrivateMessageMedia, error) {
-		return netease.PrivateMessageMedia{Kind: kind, ID: id, Title: "离线合成详情"}, nil
+	loadPrivateMediaDetail = func(kind, id string) (music.MessageMedia, error) {
+		return music.MessageMedia{Kind: kind, ID: id, Title: "离线合成详情"}, nil
 	}
 	b.settings.Motion = "off"
 	b.openPrivateMessages(nil)
 	b.selectPrivateChat(b.dm.contacts[0].User)
-	c := b.dm.chats[90002]
+	c := b.dm.chats["90002"]
 	c.bottom = true
 	for i := range 200 {
-		c.messages = append(c.messages, netease.PrivateMessage{ID: int64(i + 1), From: c.user, Raw: fmt.Sprintf(`{"album":{"id":%d,"name":"无封面合成专辑"}}`, i+1)})
+		c.messages = append(c.messages, music.PrivateMessage{ID: sid(int64(i + 1)), To: music.User{System: true}, Key: sid(int64(i + 1)), From: c.user, Media: &music.MessageMedia{Kind: "album", ID: fmt.Sprint(i + 1), Title: "无封面合成专辑"}})
 	}
 	u := ui.NewTester(b.view, 1180, 780)
 	u.Frame()

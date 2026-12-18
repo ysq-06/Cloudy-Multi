@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The stage scales its motion only when full motion is on.
@@ -37,7 +37,7 @@ func TestStageAmp(t *testing.T) {
 // Choosing an intensity in any style saves it and checks it in the next menu.
 func TestStageIntensityMenu(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 7}})
+	a.pl.Cue([]music.Track{fixtureSong(7)})
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Row(c).Children(func() { a.stageStyleButton(c) })

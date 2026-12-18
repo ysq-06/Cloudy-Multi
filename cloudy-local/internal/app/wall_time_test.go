@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The times under the wall and the stage go on each second by themselves,
@@ -18,7 +18,7 @@ func TestFootTimesTick(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
 			a.settings.Motion = "off"
-			a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+			a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Duration: 200000})})
 			a.pl.SetLyrics(nil)
 			out := audio.NewPlayer(&silence{})
 			out.SetVolume(0)

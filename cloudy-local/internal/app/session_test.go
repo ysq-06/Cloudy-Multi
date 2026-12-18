@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func isolateSessionPath(t *testing.T) string {
@@ -32,7 +32,7 @@ func TestSessionRestsWhilePaused(t *testing.T) {
 
 	a := newTestApp()
 	a.pl.Changed = a.keepSession
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Duration: 200000})})
 	out := audio.NewPlayer(&silence{})
 	out.SetVolume(0)
 	out.Play()
@@ -68,9 +68,9 @@ func TestSessionClearInvalidatesSavedSession(t *testing.T) {
 	t.Cleanup(func() { sessionAfter = oldAfter })
 
 	dir := t.TempDir()
-	tracks := []netease.Track{
-		{ID: -1, Name: "第一首", Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")},
-		{ID: -2, Name: "第二首", Duration: 180000, LocalPath: filepath.Join(dir, "b.mp3")},
+	tracks := []music.Track{
+		fixtureTrack(-1, music.Track{Name: "第一首", Duration: 200000, LocalPath: filepath.Join(dir, "a.mp3")}),
+		fixtureTrack(-2, music.Track{Name: "第二首", Duration: 180000, LocalPath: filepath.Join(dir, "b.mp3")}),
 	}
 
 	// Normal save and restore keep the queued tracks across launches.
@@ -85,8 +85,8 @@ func TestSessionClearInvalidatesSavedSession(t *testing.T) {
 	b := newTestApp()
 	b.pl.Changed = b.keepSession
 	b.restoreSession()
-	if len(b.pl.Queue()) != 2 || b.pl.Current() == nil || b.pl.Current().ID != tracks[0].ID {
-		t.Fatalf("restored queue len=%d cur=%v, want 2 tracks starting at %d", len(b.pl.Queue()), b.pl.Current(), tracks[0].ID)
+	if len(b.pl.Queue()) != 2 || b.pl.Current() == nil || trackNum(b.pl.Current()) != neteaseNum(tracks[0].ID) {
+		t.Fatalf("restored queue len=%d cur=%v, want 2 tracks starting at %s", len(b.pl.Queue()), b.pl.Current(), tracks[0].ID)
 	}
 
 	// Clearing only upcoming tracks keeps the current song and its session file.
@@ -150,7 +150,7 @@ func TestSessionClearInvalidatesSavedSession(t *testing.T) {
 	d := newTestApp()
 	t.Cleanup(func() { d.pl.Clear() })
 	d.restoreSession()
-	if len(d.pl.Queue()) != 1 || d.pl.Current() == nil || d.pl.Current().ID != tracks[0].ID {
+	if len(d.pl.Queue()) != 1 || d.pl.Current() == nil || trackNum(d.pl.Current()) != neteaseNum(tracks[0].ID) {
 		t.Fatalf("re-queued session did not restore: len=%d cur=%v", len(d.pl.Queue()), d.pl.Current())
 	}
 }
@@ -164,9 +164,9 @@ func TestSessionClearGuardsAndFailureRetry(t *testing.T) {
 	sessionAfter = func(_ time.Duration, fn func()) {}
 	t.Cleanup(func() { sessionAfter = oldAfter })
 
-	tr := netease.Track{ID: -3, Name: "旧歌", Duration: 150000, LocalPath: filepath.Join(t.TempDir(), "old.mp3")}
+	tr := fixtureTrack(-3, music.Track{Name: "旧歌", Duration: 150000, LocalPath: filepath.Join(t.TempDir(), "old.mp3")})
 	seed := newTestApp()
-	seed.pl.Cue([]netease.Track{tr})
+	seed.pl.Cue([]music.Track{tr})
 	seed.saveSession()
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("seed session missing: %v", err)
@@ -181,7 +181,7 @@ func TestSessionClearGuardsAndFailureRetry(t *testing.T) {
 	}
 
 	booting.restoreSession()
-	if booting.pl.Current() == nil || booting.pl.Current().ID != tr.ID || booting.savedSession == "" {
+	if booting.pl.Current() == nil || trackNum(booting.pl.Current()) != neteaseNum(tr.ID) || booting.savedSession == "" {
 		t.Fatalf("restoreSession failed after early save: cur=%v saved=%q", booting.pl.Current(), booting.savedSession)
 	}
 

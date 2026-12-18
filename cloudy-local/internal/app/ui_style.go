@@ -3,13 +3,14 @@ package app
 import (
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Roaming a style plays on through songs of one kind, as the app's radios do,
@@ -121,26 +122,26 @@ const (
 // radios load on.
 type roamer struct {
 	mu      sync.Mutex
-	pools   map[string][]netease.Playlist // the playlists found for a style
-	dealing map[string][]netease.Track    // what is left of the one it is on
-	played  map[int64]bool                // songs dealt, none twice
+	pools   map[string][]music.Playlist // the playlists found for a style
+	dealing map[string][]music.Track    // what is left of the one it is on
+	played  map[music.Ref]bool          // songs dealt, none twice
 }
 
 // next returns a few songs of a style that haven't played.
-func (r *roamer) next(label string) ([]netease.Track, error) {
+func (r *roamer) next(label string) ([]music.Track, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.pools == nil {
-		r.pools, r.dealing, r.played = map[string][]netease.Playlist{}, map[string][]netease.Track{}, map[int64]bool{}
+		r.pools, r.dealing, r.played = map[string][]music.Playlist{}, map[string][]music.Track{}, map[music.Ref]bool{}
 	}
 	for tries := 0; tries < 4; tries++ {
-		var out []netease.Track
+		var out []music.Track
 		left := r.dealing[label]
 		for len(left) > 0 && len(out) < roamBatch {
 			tr := left[0]
 			left = left[1:]
-			if !r.played[tr.ID] && tr.Playable() {
-				r.played[tr.ID] = true
+			if !r.played[tr.Ref()] && !tr.Unavailable {
+				r.played[tr.Ref()] = true
 				out = append(out, tr)
 			}
 		}
@@ -160,7 +161,7 @@ func (r *roamer) next(label string) ([]netease.Track, error) {
 func (r *roamer) refill(label string) error {
 	pool := r.pools[label]
 	if len(pool) == 0 {
-		res, err := netease.SearchPage(styleWords(label), netease.SearchPlaylists, roamPlaylists, 0)
+		res, err := searchStylePlaylists(styleWords(label))
 		if err != nil {
 			return err
 		}
@@ -171,14 +172,30 @@ func (r *roamer) refill(label string) error {
 	at := min(rand.IntN(len(pool)), rand.IntN(len(pool)))
 	pl := pool[at]
 	r.pools[label] = append(pool[:at:at], pool[at+1:]...)
-	detail, err := netease.PlaylistDetail(pl.ID)
+	detail, err := fetchPlaylist(listRef(&pl))
 	if err != nil {
 		return err
 	}
-	songs := append([]netease.Track(nil), detail.Tracks...)
+	songs := slices.Clone(detail.Tracks)
 	rand.Shuffle(len(songs), func(i, j int) { songs[i], songs[j] = songs[j], songs[i] })
 	r.dealing[label] = songs
 	return nil
+}
+
+// searchStylePlaylists finds the playlists of a style's words, at the
+// account's source.
+func searchStylePlaylists(words string) (*music.SearchResult, error) {
+	src, err := sources.Of(accountRef(""))
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	res, err := src.Search(ctx, words, music.SearchPlaylists, roamPlaylists, 0)
+	if err == nil && res == nil {
+		err = music.ErrUnavailable
+	}
+	return res, err
 }
 
 // roamChoice returns the selected style and language, including one loading.

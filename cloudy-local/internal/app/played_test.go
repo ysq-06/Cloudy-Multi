@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // tempHistory keeps the songs played in a file of the test's own.
@@ -17,11 +18,13 @@ func tempHistory(t *testing.T) string {
 	old := historyPath
 	historyPath = func() (string, error) { return path, nil }
 	t.Cleanup(func() { historyPath = old })
+	// A pending save can still create history.json.part during TempDir cleanup.
+	t.Cleanup(historyWrites.pending.Wait)
 	return path
 }
 
-func song(id int64, name string) netease.Track {
-	return netease.Track{ID: id, Name: name, Duration: 200000}
+func song(id int64, name string) music.Track {
+	return fixtureTrack(id, music.Track{Name: name, Duration: 200000})
 }
 
 // A song played again moves to the head, once, and the list keeps to its
@@ -29,22 +32,22 @@ func song(id int64, name string) netease.Track {
 func TestAddPlayed(t *testing.T) {
 	now := time.Now()
 	var played []playedSong
-	played = addPlayed(played, song(1, "a"), now)
-	played = addPlayed(played, song(2, "b"), now)
-	played = addPlayed(played, song(1, "a"), now)
-	if len(played) != 2 || played[0].Track.ID != 1 || played[1].Track.ID != 2 {
+	played = addPlayed(played, msong(1, "a"), now)
+	played = addPlayed(played, msong(2, "b"), now)
+	played = addPlayed(played, msong(1, "a"), now)
+	if len(played) != 2 || played[0].Track.ID != "1" || played[1].Track.ID != "2" {
 		t.Fatalf("played: %+v", played)
 	}
-	played = addPlayed(played, netease.Track{Name: "x", LocalPath: `D:\x.flac`}, now)
-	played = addPlayed(played, netease.Track{Name: "y", LocalPath: `D:\y.flac`}, now)
+	played = addPlayed(played, fixtureTrack(0, music.Track{Name: "x", LocalPath: `D:\x.flac`}), now)
+	played = addPlayed(played, fixtureTrack(0, music.Track{Name: "y", LocalPath: `D:\y.flac`}), now)
 	if len(played) != 4 {
 		t.Fatalf("two files played came in as %d songs", len(played))
 	}
 	for i := range historyLimit + 20 {
-		played = addPlayed(played, song(int64(100+i), "n"), now)
+		played = addPlayed(played, msong(int64(100+i), "n"), now)
 	}
-	if len(played) != historyLimit || played[0].Track.ID != int64(100+historyLimit+19) {
-		t.Fatalf("kept %d, the latest %d", len(played), played[0].Track.ID)
+	if len(played) != historyLimit || played[0].Track.ID != fmt.Sprint(100+historyLimit+19) {
+		t.Fatalf("kept %d, the latest %s", len(played), played[0].Track.ID)
 	}
 }
 
@@ -54,25 +57,18 @@ func TestRememberKeepsTheSongsPlayed(t *testing.T) {
 	path := tempHistory(t)
 	a := newTestApp()
 	a.recent.loaded = false
-	a.remember(song(1, "skipped"), 3*time.Second, false)
-	a.remember(song(2, "heard"), historyAfter, false)
-	a.remember(song(3, "short, to its end"), 5*time.Second, true)
-	if len(a.recent.played) != 2 || a.recent.played[0].Track.ID != 3 || a.recent.played[1].Track.ID != 2 {
+	a.remember(msong(1, "skipped"), 3*time.Second, false)
+	a.remember(msong(2, "heard"), historyAfter, false)
+	a.remember(msong(3, "short, to its end"), 5*time.Second, true)
+	if len(a.recent.played) != 2 || a.recent.played[0].Track.ID != "3" || a.recent.played[1].Track.ID != "2" {
 		t.Fatalf("played: %+v", a.recent.played)
 	}
-	// The file is written off the main thread.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		b := newTestApp()
-		b.recent.loaded = false
-		b.loadHistory()
-		if len(b.recent.played) == 2 && b.recent.played[0].Track.Name == "short, to its end" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the file has %+v", b.recent.played)
-		}
-		time.Sleep(20 * time.Millisecond)
+	historyWrites.pending.Wait()
+	b := newTestApp()
+	b.recent.loaded = false
+	b.loadHistory()
+	if len(b.recent.played) != 2 || b.recent.played[0].Track.Name != "short, to its end" {
+		t.Fatalf("the file has %+v", b.recent.played)
 	}
 	if _, err := os.Stat(path + ".part"); err == nil {
 		t.Error("a part file was left")
@@ -85,7 +81,7 @@ func TestRecentPageIsThisComputers(t *testing.T) {
 	tempHistory(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.recent.played = []playedSong{{Track: song(2, "昨天听的")}, {Track: song(3, "前天听的")}}
+	a.recent.played = []playedSong{{Track: saved(song(2, "昨天听的"))}, {Track: saved(song(3, "前天听的"))}}
 	a.route = route{page: pageRecent}
 	tt := ui.NewTester(a.view, 1280, 820)
 	tt.Frame()

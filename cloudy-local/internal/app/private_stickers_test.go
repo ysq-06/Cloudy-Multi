@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -18,7 +17,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // A footer cover whose URL artwork was evicted used to remain a gray box.
@@ -39,9 +39,9 @@ func TestPrivateStickerCoverRecoversAfterEviction(t *testing.T) {
 	now := time.Unix(100, 0)
 	a.art.now, a.art.limit = func() time.Time { return now }, 3*len(data)
 	url := cdn.URL + "/cover.webp"
-	a.dm.stickers.groups = []netease.PrivateStickerGroup{{ID: "2", Name: "一起听"}}
-	a.dm.stickers.pages = map[string]netease.PrivateStickerPage{
-		"2": {Items: []netease.PrivateSticker{{ID: "42", Group: "2", URL: url}}},
+	a.dm.stickers.groups = []music.StickerGroup{{ID: "2", Name: "一起听"}}
+	a.dm.stickers.pages = map[string]music.StickerPage{
+		"2": music.StickerPage{Items: []music.Sticker{{ID: "42", Group: "2", URL: url}}},
 	}
 	addBitmap := func(key string) {
 		t.Helper()
@@ -100,29 +100,32 @@ type privateStickerTestBackend struct {
 	*fakePrivateMessages
 	sends chan struct {
 		peer int64
-		item netease.PrivateSticker
+		item music.Sticker
 	}
 	pages       chan [2]string
 	groupsAsked chan struct{}
 }
 
-func (b *privateStickerTestBackend) StickerGroups(_ context.Context) ([]netease.PrivateStickerGroup, error) {
+func (b *privateStickerTestBackend) StickerGroups(_ context.Context) ([]music.StickerGroup, error) {
 	if b.groupsAsked != nil {
 		b.groupsAsked <- struct{}{}
 	}
 	return nil, nil
 }
 
-func (b *privateStickerTestBackend) StickerPage(_ context.Context, group, cursor string) (netease.PrivateStickerPage, error) {
+func (b *privateStickerTestBackend) StickerPage(_ context.Context, group, cursor string) (music.StickerPage, error) {
 	b.pages <- [2]string{group, cursor}
-	return netease.PrivateStickerPage{}, nil
+	return music.StickerPage{}, nil
 }
 
-func (b *privateStickerTestBackend) SendSticker(_ context.Context, id int64, sticker netease.PrivateSticker) error {
+func (b *privateStickerTestBackend) Send(ctx context.Context, id string, m music.Outgoing) error {
+	if m.Kind != "sticker" {
+		return b.fakePrivateMessages.Send(ctx, id, m)
+	}
 	b.sends <- struct {
 		peer int64
-		item netease.PrivateSticker
-	}{id, sticker}
+		item music.Sticker
+	}{nid(id), *m.Sticker}
 	return nil
 }
 
@@ -131,7 +134,7 @@ func TestPrivateStickerPickerClosesWithMotion(t *testing.T) {
 	a, _ := privateTestApp(t)
 	a.settings.GlobalGlass, a.settings.GlassPanels = false, false
 	a.openPrivateMessages(&a.dm.contacts[0].User)
-	a.dm.stickers.groups = []netease.PrivateStickerGroup{{ID: "1", Name: "自定义表情"}}
+	a.dm.stickers.groups = []music.StickerGroup{{ID: "1", Name: "自定义表情"}}
 	a.dm.stickers.group = "1"
 	a.dm.stickers.emoji = true
 	tt := ui.NewTester(a.view, 1180, 780)
@@ -141,7 +144,7 @@ func TestPrivateStickerPickerClosesWithMotion(t *testing.T) {
 	initial.Pix = append([]byte(nil), initial.Pix...)
 	clickAnchor := func() {
 		t.Helper()
-		if err := tt.Click("网易云表情"); err != nil {
+		if err := tt.Click("音源表情"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,7 +153,7 @@ func TestPrivateStickerPickerClosesWithMotion(t *testing.T) {
 		clickAnchor()
 		tt.Advance(time.Second)
 		tt.Frame()
-		r, ok := tt.Find("选择网易云表情")
+		r, ok := tt.Find("选择音源表情")
 		if !ok {
 			t.Fatal("the picker did not open")
 		}
@@ -189,15 +192,15 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 	a, fake := privateTestApp(t)
 	backend := &privateStickerTestBackend{fakePrivateMessages: fake, pages: make(chan [2]string, 2), sends: make(chan struct {
 		peer int64
-		item netease.PrivateSticker
+		item music.Sticker
 	}, 2)}
 	a.dm.client = backend
 	user := a.dm.contacts[0].User
 	a.openPrivateMessages(&user)
-	chat := a.dm.chats[user.UserID]
+	chat := a.dm.chats[user.ID]
 	chat.draft = "保留草稿"
 	chat.loading = false
-	sticker := netease.PrivateSticker{
+	sticker := music.Sticker{
 		ID: "109951166199016469", Group: "100000000000000003", Name: "合成海豹",
 		URL: "https://p1.music.126.net/sticker-fixture.png", Width: 160, Height: 160, Format: "png",
 		AlternateURL: "https://p4.music.126.net/sticker-fallback.png",
@@ -215,7 +218,7 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 	a.art.add(broken.URL, failed)
 	previous := sticker
 	previous.ID, previous.Name = "12", "合成旧图"
-	a.dm.stickers.groups = []netease.PrivateStickerGroup{
+	a.dm.stickers.groups = []music.StickerGroup{
 		{ID: "1", Name: "自定义表情"}, {ID: sticker.Group, Name: "内置表情"},
 	}
 	a.dm.stickers.group = "1"
@@ -240,12 +243,12 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 			t.Fatal("no sticker page request")
 		}
 	}
-	click("网易云表情")
+	click("音源表情")
 	tt.Advance(motionPane.Duration)
 	tt.Frame()
 	checkSize := func() ui.Rect {
 		t.Helper()
-		r, ok := tt.Find("选择网易云表情")
+		r, ok := tt.Find("选择音源表情")
 		if !ok || r.W != 350 || r.H != 310 {
 			t.Fatalf("picker changed size: %+v", r)
 		}
@@ -260,19 +263,19 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 		t.Fatal("the bottom tabs were not left-aligned and evenly spaced")
 	}
 	click("内置表情")
-	awaitPage([2]string{sticker.Group.String(), ""})
-	answerPage := func(cursor string, page netease.PrivateStickerPage) {
+	awaitPage([2]string{sticker.Group, ""})
+	answerPage := func(cursor string, page music.StickerPage) {
 		a.privateStickerPageAnswered(a.accountGen, a.dm.epoch, a.dm.stickers.group, cursor, page, nil)
 	}
-	answerPage("", netease.PrivateStickerPage{Items: []netease.PrivateSticker{previous, broken}, Cursor: "next"})
+	answerPage("", music.StickerPage{Items: []music.Sticker{previous, broken}, Cursor: "next"})
 	tt.Frame()
 	click("加载更多表情")
-	awaitPage([2]string{sticker.Group.String(), "next"})
+	awaitPage([2]string{sticker.Group, "next"})
 	checkSize()
-	next := netease.PrivateStickerPage{Cursor: "tail"}
+	next := music.StickerPage{Cursor: "tail"}
 	for i := range 20 {
 		item := sticker
-		item.ID, item.Name = json.Number(fmt.Sprint(100+i)), ""
+		item.ID, item.Name = fmt.Sprint(100+i), ""
 		next.Items = append(next.Items, item)
 	}
 	answerPage("next", next)
@@ -293,15 +296,15 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 	r := checkSize()
 	tt.Scroll(r.X+100, r.Y+120, 0, 800)
 	tt.Advance(400 * time.Millisecond)
-	awaitPage([2]string{sticker.Group.String(), "tail"})
+	awaitPage([2]string{sticker.Group, "tail"})
 	tt.Frame()
 	if a.dm.stickers.scroll.Y <= 0 || !a.dm.stickers.loading || len(backend.pages) != 0 {
 		t.Fatal("scrolling failed or triggered another in-flight page")
 	}
 	a.dm.stickers.scroll.Y = 36
-	answerPage("tail", netease.PrivateStickerPage{Cursor: "old-next"})
+	answerPage("tail", music.StickerPage{Cursor: "old-next"})
 	tt.Frame()
-	if cached := a.dm.stickers.pages[sticker.Group.String()]; len(cached.Items) != 22 || cached.Cursor != "old-next" {
+	if cached := a.dm.stickers.pages[sticker.Group]; len(cached.Items) != 22 || cached.Cursor != "old-next" {
 		t.Fatal("the group cache did not retain appended pages and their cursor")
 	}
 	click("自定义表情")
@@ -330,7 +333,7 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 	if a.dm.stickers.scroll.Y <= 0 {
 		t.Fatal("the retained grid did not scroll")
 	}
-	answerPage("", netease.PrivateStickerPage{Items: []netease.PrivateSticker{sticker, broken}})
+	answerPage("", music.StickerPage{Items: []music.Sticker{sticker, broken}})
 	tt.Frame()
 	checkSize()
 	if _, visible := tt.Find("表情：合成旧图"); visible || len(a.dm.stickers.page.Items) != 2 || a.dm.stickers.scroll.Y != 0 {
@@ -347,7 +350,7 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 	sticker.URL = sticker.AlternateURL
 	select {
 	case sent := <-backend.sends:
-		if sent.peer != user.UserID || sent.item != sticker {
+		if sid(sent.peer) != user.ID || sent.item != sticker {
 			t.Fatalf("wrong sticker send: %+v", sent)
 		}
 	case <-time.After(2 * time.Second):
@@ -360,30 +363,16 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 	if len(backend.sends) != 0 {
 		t.Fatal("in-flight sticker send was repeated")
 	}
-	a.privateStickerAnswered(a.accountGen, a.dm.epoch, user.UserID, nil)
+	a.privateStickerAnswered(a.accountGen, a.dm.epoch, user.ID, nil)
 	if chat.sending || !chat.refreshingSent {
 		t.Fatal("confirmation did not trigger the existing history refresh")
 	}
 
-	fromWire := func(record map[string]any) netease.PrivateMessage {
-		t.Helper()
-		raw, _ := json.Marshal(record)
-		var msg netease.PrivateMessage
-		if err := json.Unmarshal(raw, &msg); err != nil {
-			t.Fatal(err)
-		}
-		return msg
-	}
-	echo := fromWire(map[string]any{
-		"id": 7101, "time": 20, "fromUser": netease.MessageUser{UserID: a.profile.UserID},
-		"msgType": 1, "msg": fmt.Sprintf(`{"body":{"url":%q,"name":"合成海豹"}}`, sticker.URL),
-	})
-	incoming := fromWire(map[string]any{
-		"id": 7102, "time": 21, "fromUser": user,
-		"msg": fmt.Sprintf(`{"picInfo":{"picUrl":%q,"name":"合成来信","emojiId":0}}`, sticker.URL),
-	})
-	page := netease.PrivateHistoryPage{Items: []netease.PrivateMessage{echo, incoming}}
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0, page, nil)
+	echo := music.PrivateMessage{ID: "7101", To: music.User{System: true}, Key: "7101", Time: 20, From: music.User{ID: sid(a.uid())}, Text: "[表情]", Sticker: &music.Sticker{ID: "0", Group: "0", URL: sticker.URL, Name: "合成海豹"}}
+	// The incoming wire fixture had no userId or nickname.
+	incoming := music.PrivateMessage{ID: "7102", To: music.User{System: true}, Key: "7102", Time: 21, From: music.User{System: true}, Text: "[表情]", Sticker: &music.Sticker{ID: "0", URL: sticker.URL, Name: "合成来信"}}
+	page := music.HistoryPage{Items: []music.PrivateMessage{echo, incoming}}
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0, page, nil)
 	entry := chat.arriving[privateMessageID(echo)]
 	if entry == nil || len(chat.arriving) != 2 {
 		t.Fatal("R23 did not schedule the two server rows")
@@ -396,7 +385,7 @@ func TestPrivateStickerPickerAndHistory(t *testing.T) {
 			t.Fatalf("image was not painted for %s", label)
 		}
 	}
-	a.updatePrivateHistory(user.UserID, 0, page, true, -1)
+	a.updatePrivateHistory(user.ID, 0, page, true, -1)
 	if !entry.done || len(chat.arriving) != 0 || len(chat.messages) != 2 {
 		t.Fatal("same history replayed a sticker entrance or duplicated its row")
 	}
@@ -412,7 +401,7 @@ func TestPrivateStickerPickerSharesPreload(t *testing.T) {
 	}
 	a.dm.client = backend
 	user := a.dm.contacts[0].User
-	groups := []netease.PrivateStickerGroup{
+	groups := []music.StickerGroup{
 		{ID: "2", Name: "一起听"}, {ID: "1", Name: "自定义表情"},
 		{ID: "3", Name: "另一个分组"}, {ID: "4", Name: "最后一个分组"},
 	}
@@ -420,7 +409,7 @@ func TestPrivateStickerPickerSharesPreload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := netease.PrivateStickerPage{Items: []netease.PrivateSticker{
+	page := music.StickerPage{Items: []music.Sticker{
 		{ID: "42", Group: "2", Name: "共享贴图", URL: path},
 	}}
 	posted := make(chan func(), 4)
@@ -453,7 +442,7 @@ func TestPrivateStickerPickerSharesPreload(t *testing.T) {
 		tt.Advance(time.Second)
 	}
 	openPicker := func() {
-		click("网易云表情")
+		click("音源表情")
 		tt.Advance(motionPane.Duration)
 		tt.Frame()
 	}
@@ -493,7 +482,7 @@ func TestPrivateStickerPickerSharesPreload(t *testing.T) {
 	}
 	cachedImage := a.art.peek(path)
 	// The visible small-emoji tab already has its own cached icon.
-	a.art.add(privateSmallEmojiURLs[privateSmallEmojiMarkers[0]], &artwork{bmp: cachedImage.bmp, used: time.Now()})
+	a.art.add(a.dm.emoji.urls[a.dm.emoji.small[0]], &artwork{bmp: cachedImage.bmp, used: time.Now()})
 	openPicker()
 	expectReady("2")
 	click("自定义表情")
@@ -538,11 +527,11 @@ func TestPrivateStickerPickerSharesPreload(t *testing.T) {
 	expectReady("2")
 	click("最后一个分组")
 	awaitPage("4", "tail")
-	a.privateStickerPageAnswered(a.accountGen, oldEpoch, "4", "tail", netease.PrivateStickerPage{}, nil)
+	a.privateStickerPageAnswered(a.accountGen, oldEpoch, "4", "tail", music.StickerPage{}, nil)
 	if p := &a.dm.stickers; !p.pageRequests["4"].pending || p.pages["4"].Cursor != "tail" {
 		t.Fatal("a stale reply populated the cache or consumed the resumed request")
 	}
-	a.privateStickerPageAnswered(a.accountGen, a.dm.epoch, "4", "tail", netease.PrivateStickerPage{}, errors.New("synthetic page failure"))
+	a.privateStickerPageAnswered(a.accountGen, a.dm.epoch, "4", "tail", music.StickerPage{}, errors.New("synthetic page failure"))
 	if request := a.dm.stickers.pageRequests["4"]; !request.failed || request.pending {
 		t.Fatal("a failed preload was queued automatically again")
 	}
@@ -550,7 +539,7 @@ func TestPrivateStickerPickerSharesPreload(t *testing.T) {
 	expectReady("4")
 	click("重试加载表情")
 	awaitPage("4", "tail")
-	a.privateStickerPageAnswered(a.accountGen, a.dm.epoch, "4", "tail", netease.PrivateStickerPage{}, nil)
+	a.privateStickerPageAnswered(a.accountGen, a.dm.epoch, "4", "tail", music.StickerPage{}, nil)
 	tt.Frame()
 	expectReady("4")
 	if len(backend.groupsAsked) != 0 || len(backend.pages) != 0 || a.art.peek(path) != cachedImage || len(a.art.busy) != 0 {
@@ -581,13 +570,13 @@ func TestPrivateStickerPickerWarmsFullFirstScreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Cache the tab icon so the callback queue counts only the group's images.
-	a.art.add(privateSmallEmojiURLs[privateSmallEmojiMarkers[0]], &artwork{bmp: tabCover, used: time.Now()})
+	a.art.add(a.dm.emoji.urls[a.dm.emoji.small[0]], &artwork{bmp: tabCover, used: time.Now()})
 	backend := &privateStickerTestBackend{fakePrivateMessages: fake, pages: make(chan [2]string, 16)}
 	a.dm.client = backend
 	posted := make(chan func(), 64)
 	a.art.post = func(fn func()) { posted <- fn }
 	a.openPrivateMessages(&a.dm.contacts[0].User)
-	a.privateStickerGroupsAnswered(a.accountGen, a.dm.epoch, []netease.PrivateStickerGroup{
+	a.privateStickerGroupsAnswered(a.accountGen, a.dm.epoch, []music.StickerGroup{
 		{ID: "2", Name: "一起听"}, {ID: "3", Name: "其他分组"},
 	}, nil)
 	p := &a.dm.stickers
@@ -602,11 +591,11 @@ func TestPrivateStickerPickerWarmsFullFirstScreen(t *testing.T) {
 			t.Fatalf("no page request for %s/%s", group, cursor)
 		}
 	}
-	makePage := func(group string, start, count int, next string) netease.PrivateStickerPage {
-		page := netease.PrivateStickerPage{Cursor: next}
+	makePage := func(group string, start, count int, next string) music.StickerPage {
+		page := music.StickerPage{Cursor: next}
 		for i := start; i < start+count; i++ {
-			page.Items = append(page.Items, netease.PrivateSticker{
-				ID: json.Number(fmt.Sprint(i + 1)), Group: json.Number(group),
+			page.Items = append(page.Items, music.Sticker{
+				ID: fmt.Sprint(i + 1), Group: group,
 				Name:  fmt.Sprintf("%s-%d", group, i+1),
 				URL:   fmt.Sprintf("%s/%s/%d.webp", cdn.URL, group, i+1),
 				Width: 40, Height: 40,
@@ -614,7 +603,7 @@ func TestPrivateStickerPickerWarmsFullFirstScreen(t *testing.T) {
 		}
 		return page
 	}
-	answer := func(group, cursor string, page netease.PrivateStickerPage) {
+	answer := func(group, cursor string, page music.StickerPage) {
 		a.privateStickerPageAnswered(a.accountGen, a.dm.epoch, group, cursor, page, nil)
 	}
 	for _, group := range []string{"2", "3"} {
@@ -677,7 +666,7 @@ func TestPrivateStickerPickerWarmsFullFirstScreen(t *testing.T) {
 			t.Fatalf("group %s did not paint an image from its third page: %v", group, got)
 		}
 	}
-	click("网易云表情")
+	click("音源表情")
 	tt.Advance(motionPane.Duration)
 	tt.Frame()
 	checkGrid("2", 31)
@@ -686,7 +675,7 @@ func TestPrivateStickerPickerWarmsFullFirstScreen(t *testing.T) {
 	waitForImages(29)
 	tt.Frame()
 	checkGrid("3", 60)
-	panel, _ := tt.Find("选择网易云表情")
+	panel, _ := tt.Find("选择音源表情")
 	tt.Scroll(panel.X+100, panel.Y+120, 0, 800)
 	tt.Advance(400 * time.Millisecond)
 	awaitPage("3", "4")

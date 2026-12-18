@@ -2,17 +2,19 @@ package app
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/speech"
 )
@@ -54,11 +56,11 @@ const captionLead = 30 * time.Second
 type captionState struct {
 	model modelState
 
-	program int64       // the episode the transcript is of, 0 for none
+	program music.Ref   // the episode the transcript is of, none for none
 	tr      *transcript // nil while it loads
 	lines   []lyrics.Line
 	work    *captionWork  // the transcription running, or nil
-	failed  int64         // the episode the transcription failed for
+	failed  music.Ref     // the episode the transcription failed for
 	saved   time.Duration // how far the transcript on disk is written down
 	// idle, while it holds, lets the model go once nothing has asked for
 	// it for keepCaptionModelFor: a gigabyte is held for nothing then.
@@ -88,7 +90,7 @@ type span [2]time.Duration
 // captionWork is a transcription running from from up to until, 0 for the
 // episode's end, written down as far as at.
 type captionWork struct {
-	program     int64
+	program     music.Ref
 	from, until time.Duration
 	at          time.Duration
 	cancel      context.CancelFunc
@@ -103,12 +105,20 @@ func modelDir() (string, error) {
 	return filepath.Join(dir, "models"), nil
 }
 
-func transcriptPath(program int64) (string, error) {
+// transcriptPath is where episode's transcript is kept: by NetEase's
+// number for its episodes, as before, and by a hash of the reference for
+// another source's.
+func transcriptPath(episode music.Ref) (string, error) {
 	dir, err := mygo.App.Path(mygo.PathCache)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "transcripts", strconv.FormatInt(program, 10)+".json"), nil
+	name := episode.ID
+	if episode.Source != music.NetEase {
+		sum := sha1.Sum([]byte(episode.Key()))
+		name = hex.EncodeToString(sum[:])
+	}
+	return filepath.Join(dir, "transcripts", name+".json"), nil
 }
 
 // captionsShown reports whether the app can make captions on this
@@ -223,19 +233,19 @@ func (a *app) deleteModel() {
 // running gets there soon. It runs whenever the player changes.
 func (a *app) syncCaptions() {
 	cs := &a.captions
-	var program int64
+	var program music.Ref
 	if tr := a.pl.Current(); tr != nil {
-		program = tr.ProgramID
+		program = tr.EpisodeRef()
 	}
 	if program != cs.program {
 		a.pauseCaptions()
 		a.saveTranscript()
 		cs.program, cs.tr, cs.lines = program, nil, nil
-		if program != 0 && a.captionsShown() {
+		if !program.IsZero() && a.captionsShown() {
 			a.loadTranscript(program)
 		}
 	}
-	if program == 0 || !a.captionsOn() || cs.failed == program {
+	if program.IsZero() || !a.captionsOn() || cs.failed == program {
 		a.stopCaptions()
 		return
 	}
@@ -326,7 +336,7 @@ func releaseRecognizer() {
 
 // transcribe writes down the episode playing from from up to until, on a
 // goroutine.
-func (a *app) transcribe(program int64, from, until time.Duration) {
+func (a *app) transcribe(program music.Ref, from, until time.Duration) {
 	a.wantCaptionModel()
 	dir, err := modelDir()
 	if err != nil {
@@ -338,7 +348,7 @@ func (a *app) transcribe(program int64, from, until time.Duration) {
 
 // transcribeAudio opens and positions only on its worker, before acquiring
 // the recognizer. Cancelling a stalled seek must not hold up the next job.
-func (a *app) transcribeAudio(program int64, from, until time.Duration, dir string, open func(context.Context) (player.Audio, error)) {
+func (a *app) transcribeAudio(program music.Ref, from, until time.Duration, dir string, open func(context.Context) (player.Audio, error)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &captionWork{program: program, from: from, until: until, at: from, cancel: cancel}
 	a.captions.work = w
@@ -442,7 +452,7 @@ func (a *app) captionsWritten() bool {
 func (a *app) captionsWriting(pos time.Duration) bool {
 	cs := &a.captions
 	if cs.tr == nil {
-		return a.captionsOn() && cs.program != 0
+		return a.captionsOn() && !cs.program.IsZero()
 	}
 	if _, ok := covered(cs.tr.Spans, pos); ok {
 		return false
@@ -452,7 +462,7 @@ func (a *app) captionsWriting(pos time.Duration) bool {
 
 // loadTranscript reads the transcript of an episode on a goroutine, or
 // starts one with nothing in it.
-func (a *app) loadTranscript(program int64) {
+func (a *app) loadTranscript(program music.Ref) {
 	path, err := transcriptPath(program)
 	if err != nil {
 		a.captions.tr = &transcript{Model: speech.ModelName}
@@ -486,7 +496,7 @@ func (a *app) saveTranscript() {
 // it is now, or nil with nothing to write.
 func (a *app) transcriptWrite() func() {
 	cs := &a.captions
-	if cs.program == 0 || cs.tr == nil || len(cs.tr.Spans) == 0 {
+	if cs.program.IsZero() || cs.tr == nil || len(cs.tr.Spans) == 0 {
 		return nil
 	}
 	path, err := transcriptPath(cs.program)

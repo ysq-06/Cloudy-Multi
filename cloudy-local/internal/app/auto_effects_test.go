@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A genre as NetEase says it picks its preset, the first known of several;
@@ -52,8 +52,8 @@ func TestAutoChooses(t *testing.T) {
 	a.settings = defaultSettings()
 	a.settings.Effects.On, a.settings.Effects.Spatial = true, "360"
 	a.settings.EffectsPreset = smartPreset
-	tr := netease.Track{ID: 5, Name: "song"}
-	a.pl.Cue([]netease.Track{tr})
+	tr := namedSong(5, "song")
+	a.pl.Cue([]music.Track{tr})
 	a.autoChoose([]string{"摇滚-硬摇滚"}, nil, &tr)
 	e := a.currentEffects()
 	if e.Bands != presetByID("rock").bands || e.Spatial != "360" || !e.On {

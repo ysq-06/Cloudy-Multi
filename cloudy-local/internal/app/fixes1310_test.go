@@ -13,24 +13,24 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Deleting the listener's own comment, first of the latest as new ones are, takes it out
 // of the list as the rows are built: the rows go on over the list as it was,
 // where they read past its new end and crashed the app (1.3.9, every time).
 func TestDeleteOwnCommentKeepsTheApp(t *testing.T) {
-	asked := make(chan int64, 2)
-	deleteComment = func(thread string, id int64) error { asked <- id; return nil }
-	defer func() { deleteComment = netease.DeleteComment }()
+	asked := make(chan string, 2)
+	deleteComment = func(_, thread, id string) error { asked <- id; return nil }
+	defer func() { deleteComment = realDeleteComment }()
 	a, tt, _ := coverApp(t)
-	a.profile = &netease.Profile{UserID: 1}
-	other := netease.Comment{ID: 8, Content: "好听"}
-	other.User.ID, other.User.Nickname = 2, "别人"
-	own := netease.Comment{ID: 9, Content: "我的"}
-	own.User.ID, own.User.Nickname = 1, "我"
-	a.comments = commentState{track: 2, thread: "R_SO_4_2", loaded: true, total: 2,
-		hot: []netease.Comment{other}, latest: []netease.Comment{own, other}}
+	a.profile = &music.Account{ID: "1"}
+	other := music.Comment{ID: "8", Text: "好听"}
+	other.AuthorID, other.Author = "2", "别人"
+	own := music.Comment{ID: "9", Text: "我的"}
+	own.AuthorID, own.Author = "1", "我"
+	a.comments = commentState{track: neteaseKey(2), source: music.NetEase, thread: "R_SO_4_2", loaded: true, total: 2,
+		hot: []music.Comment{other}, latest: []music.Comment{own, other}}
 	// Among the latest, chosen over the best (2026-12-01).
 	a.comments.newest = true
 	a.npComments = true
@@ -44,11 +44,11 @@ func TestDeleteOwnCommentKeepsTheApp(t *testing.T) {
 	if err := tt.Click("确认删除评论"); err != nil {
 		t.Fatal(err)
 	}
-	if id := wait(t, asked, "the delete"); id != 9 {
-		t.Errorf("asked NetEase to delete %d", id)
+	if id := wait(t, asked, "the delete"); id != "9" {
+		t.Errorf("asked NetEase to delete %s", id)
 	}
 	tt.Frame()
-	if len(a.comments.latest) != 1 || a.comments.latest[0].ID != 8 || len(a.comments.hot) != 1 || a.comments.total != 1 {
+	if len(a.comments.latest) != 1 || a.comments.latest[0].ID != "8" || len(a.comments.hot) != 1 || a.comments.total != 1 {
 		t.Errorf("left latest %v, hot %v, total %d", a.comments.latest, a.comments.hot, a.comments.total)
 	}
 }
@@ -58,37 +58,37 @@ func TestDeleteOwnCommentKeepsTheApp(t *testing.T) {
 // and what it answers now lets them play (1.3.9: renewed, they stayed grey).
 func TestRestoredQueueAsksAgainWhatPlays(t *testing.T) {
 	isolateSessionPath(t)
-	vip := netease.Track{ID: 7, Name: "会员歌", Duration: 200000, Privilege: &netease.Privilege{ID: 7, Pl: 0}}
-	free := netease.Track{ID: 8, Name: "免费歌", Duration: 200000, Privilege: &netease.Privilege{ID: 8, Pl: 320000}}
+	vip := withRights(fixtureTrack(7, music.Track{Name: "会员歌", Duration: 200000}), 0, &fixturePrivilege{ID: 7, Pl: 0})
+	free := withRights(fixtureTrack(8, music.Track{Name: "免费歌", Duration: 200000}), 0, &fixturePrivilege{ID: 8, Pl: 320000})
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{free, vip})
+	a.pl.Cue([]music.Track{free, vip})
 	a.saveSession()
 
-	asked := make(chan []int64, 1)
-	privilegeDetails = func(ids []int64) ([]netease.Track, error) {
+	asked := make(chan []string, 1)
+	privilegeDetails = func(source string, ids []string) ([]music.Track, error) {
 		asked <- ids
-		return []netease.Track{{ID: 7, Privilege: &netease.Privilege{ID: 7, Pl: 320000}}}, nil
+		return []music.Track{withRights(fixtureSong(7), 0, &fixturePrivilege{ID: 7, Pl: 320000})}, nil
 	}
-	defer func() { privilegeDetails = netease.SongDetails }()
+	defer func() { privilegeDetails = sourceDetails }()
 	b := newTestApp()
-	b.profile = &netease.Profile{UserID: 1}
+	b.profile = &music.Account{ID: "1"}
 	b.restoreSession()
 	ids := wait(t, asked, "the privileges")
-	if len(ids) != 1 || ids[0] != 7 {
+	if len(ids) != 1 || ids[0] != "7" {
 		t.Fatalf("asked about %v, not just the grey song", ids)
 	}
 	// What the answer does on the main thread, which tests have none of.
-	b.privilegesCame(b.accountGen, nil, map[int64]netease.Privilege{7: {ID: 7, Pl: 320000}}, nil)
+	b.privilegesCame(b.accountGen, rights(map[int64]fixturePrivilege{7: {ID: 7, Pl: 320000}}), nil)
 	for _, tr := range b.pl.Queue() {
-		if !tr.Playable() {
+		if tr.Unavailable {
 			t.Errorf("%s still grey", tr.Name)
 		}
 	}
 	// Signed in as someone else since, an answer is not theirs.
 	c := newTestApp()
-	c.pl.Cue([]netease.Track{vip})
-	c.privilegesCame(c.accountGen+1, nil, map[int64]netease.Privilege{7: {ID: 7, Pl: 320000}}, nil)
-	if c.pl.Queue()[0].Playable() {
+	c.pl.Cue([]music.Track{vip})
+	c.privilegesCame(c.accountGen+1, rights(map[int64]fixturePrivilege{7: {ID: 7, Pl: 320000}}), nil)
+	if !c.pl.Queue()[0].Unavailable {
 		t.Error("took another login's answer")
 	}
 }
@@ -206,6 +206,7 @@ func TestSidebarAsChosen(t *testing.T) {
 	// Reordered, the hidden stay where they were.
 	b := newTestApp()
 	b.settings = defaultSettings()
+	b.profile = &music.Account{ID: "1"}
 	b.settings.SideHidden = []string{"podcasts"}
 	shown := []string{}
 	for _, id := range b.settings.sideOrder() {
@@ -233,10 +234,10 @@ func TestSidebarAsChosen(t *testing.T) {
 // A song downloaded, or a file found on NetEase, has its heart; a file
 // NetEase knows nothing of has none.
 func TestDownloadedSongsHaveHearts(t *testing.T) {
-	if heartless(&netease.Track{ID: 5, LocalPath: `D:\Music\a.mp3`}) {
+	if heartless(new(fixtureTrack(5, music.Track{LocalPath: `D:\Music\a.mp3`}))) {
 		t.Error("a downloaded song has no heart")
 	}
-	if !heartless(&netease.Track{ID: -3, LocalPath: `D:\Music\b.mp3`}) || !heartless(&netease.Track{LocalPath: `D:\Music\c.mp3`}) {
+	if !heartless(new(fixtureTrack(-3, music.Track{LocalPath: `D:\Music\b.mp3`}))) || !heartless(new(fixtureTrack(0, music.Track{LocalPath: `D:\Music\c.mp3`}))) {
 		t.Error("a file of the listener's own has a heart")
 	}
 }

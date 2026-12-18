@@ -13,21 +13,21 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // These boundaries keep the native dialog and network out of tests.
-var fetchCover = netease.Fetch
+var fetchCover = fetchPicture
 var chooseCoverFile = mygo.Dialog.Save
 var exportCover = saveTrackCover
 
 // saveTrackCover keeps the original image bytes, not the player's thumbnail.
 // The format comes from the image, since CDN URLs need not name an extension.
-func saveTrackCover(song netease.Track, parent *mygo.Window) (bool, error) {
-	if song.Album.PicURL == "" {
+func saveTrackCover(song music.Track, parent *mygo.Window) (bool, error) {
+	if song.Album.ImageURL == "" {
 		return false, fmt.Errorf("这首歌没有封面")
 	}
-	b, err := fetchCover(song.Album.PicURL)
+	b, err := fetchCover(song.Album.ImageURL)
 	if err != nil {
 		return false, fmt.Errorf("无法获取封面：%w", err)
 	}
@@ -72,7 +72,7 @@ func saveTrackCover(song netease.Track, parent *mygo.Window) (bool, error) {
 
 // startCoverDownload captures the selected song before fetching or asking for a
 // path, so changing tracks while the dialog is open cannot change the image.
-func (a *app) startCoverDownload(song netease.Track) {
+func (a *app) startCoverDownload(song music.Track) {
 	if a.savingCover {
 		a.toast = "正在保存封面…"
 		return
@@ -96,14 +96,14 @@ func (a *app) startCoverDownload(song netease.Track) {
 	}()
 }
 
-func (a *app) coverAction(tr *netease.Track) menuAction {
+func (a *app) coverAction(tr *music.Track) menuAction {
 	song := *tr
 	return menuAction{label: "下载封面", icon: iconDownload, do: func() { a.startCoverDownload(song) }}
 }
 
 // coverContext uses the same glass pane and row styling as the song menu.
-func (a *app) coverContext(el ui.Element, tr *netease.Track) {
-	if tr.Album.PicURL == "" {
+func (a *app) coverContext(el ui.Element, tr *music.Track) {
+	if tr.Album.ImageURL == "" {
 		return
 	}
 	a.contextMenu(el, false, func() [][]menuAction {

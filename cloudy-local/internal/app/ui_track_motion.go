@@ -4,12 +4,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 type trackRowLayout struct {
 	route     route
-	first     *netease.Track
+	first     *music.Track
 	rows      int
 	keys      []any
 	positions []float32
@@ -17,8 +18,8 @@ type trackRowLayout struct {
 
 // Cache the identities and content positions, rather than rebuilding a
 // map of a long favorite list on every animation frame.
-func (a *app) movingTrackRows(tracks []netease.Track, items []int, groups []albumGroup, rows int) []float32 {
-	var first *netease.Track
+func (a *app) movingTrackRows(tracks []music.Track, items []int, groups []albumGroup, rows int) []float32 {
+	var first *music.Track
 	if len(tracks) > 0 {
 		first = &tracks[0]
 	}
@@ -26,7 +27,7 @@ func (a *app) movingTrackRows(tracks []netease.Track, items []int, groups []albu
 	if l.route != a.route || l.first != first || l.rows != rows || l.keys == nil {
 		*l = trackRowLayout{route: a.route, first: first, rows: rows, keys: make([]any, rows), positions: make([]float32, len(items))}
 		l.keys[0] = "header"
-		seen := map[[2]int64]int{}
+		seen := map[music.TrackKey]int{}
 		top := float32(0)
 		for n, item := range items {
 			l.positions[n] = top
@@ -39,10 +40,9 @@ func (a *app) movingTrackRows(tracks []netease.Track, items []int, groups []albu
 					top += 70
 				}
 			} else {
-				t := tracks[item]
-				id := [2]int64{t.ID, t.ProgramID}
+				id := tracks[item].Key()
 				l.keys[n+1] = struct {
-					ID         [2]int64
+					ID         music.TrackKey
 					Occurrence int
 				}{id, seen[id]}
 				seen[id]++

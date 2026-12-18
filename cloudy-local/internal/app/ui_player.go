@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
 )
 
@@ -19,7 +18,7 @@ type scrubState struct {
 	v float64
 	// chorusNamed is the chorus the pointer was last over, named as it
 	// goes (#94).
-	chorusNamed netease.Chorus
+	chorusNamed songChorus
 	// flownChoruses is how many choruses the progress flying between the
 	// player bar and Now Playing drew last, for the tests.
 	flownChoruses int
@@ -604,7 +603,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	pl := a.pl
 	tr := pl.Current()
 	a.tickTimes(c)
-	if a.picked.id != 0 && (tr == nil || tr.ID != a.picked.id || pl.Playing()) {
+	if !a.picked.song.IsZero() && (tr == nil || tr.Ref() != a.picked.song || pl.Playing()) {
 		// Played, or gone: it says what it is again.
 		a.picked = pickedUp{}
 	}
@@ -722,7 +721,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					if spinning {
 						shown = a.barDisc(c, tr, 48, discFrame)
 					} else {
-						shown = a.cover(c.Key(tr.ID), tr.Album.PicURL, 120, 48, cover)
+						shown = a.cover(c.Key(tr.ID), tr.Album.ImageURL, 120, 48, cover)
 					}
 					shown.Shadow(0, 2, 8, 0, p.cardShade).
 						Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Scale: 0.9}, Exit: &ui.Motion{Scale: 0.9}})
@@ -745,7 +744,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					var sub string
 					color := muted
 					switch {
-					case a.picked.id == tr.ID:
+					case !a.picked.song.IsZero() && a.picked.song == tr.Ref():
 						sub = a.picked.heard
 					case pl.Loading():
 						sub = "正在缓冲…"
@@ -764,7 +763,9 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			}
 			// Each in a slot of one width, so that they stand at even
 			// steps; roomy, the counts sit in notches of their icons.
-			a.countedHeart(c.Key("like"), tr, 16, muted, !compact).Shrink(0)
+			if installedSource(tr.Source) {
+				a.countedHeart(c.Key("like"), tr, 16, muted, !compact).Shrink(0)
+			}
 			a.barCommentButton(c.Key("comment-count"), tr, 16, muted, !compact).Shrink(0)
 		})
 
@@ -818,7 +819,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 			if iconButton(c.Key("lyric-trans"), crisp(iconTranslate), toolGlyph, trans, "歌词翻译").Size(toolButton, toolButton).Clicked() {
 				a.toggleLyricTrans()
 			}
-			if !compact && tr != nil && tr.ProgramID == 0 && tr.ID > 0 {
+			if !compact && tr != nil && !tr.IsEpisode() && tr.Source == accountSource && tr.ID != "" {
 				add := iconButton(c.Key("add-to-playlist"), crisp(iconBarAdd), toolGlyph, muted, "添加到歌单").Size(toolButton, toolButton)
 				if add.Clicked() {
 					a.addToPlaylistMenu(add, tr)

@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A room's list takes the queue's place in the room's order and mode, and
@@ -15,18 +15,18 @@ import (
 func TestShareTakesTheRoomsList(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
-		songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.DeadlineExceeded }
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}})
+		songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.DeadlineExceeded }
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}})
 		p.at, p.track = 0, &p.queue[0]
 
-		room := []netease.Track{{ID: 7}, {ID: 8}, {ID: 9}}
+		room := []music.Track{{Source: "netease", ID: "7"}, {Source: "netease", ID: "8"}, {Source: "netease", ID: "9"}}
 		p.Share(room, []int{2, 0, 1}, ModeShuffle, 0, 42*time.Second, false)
 		settleRetries(ch)
 		if got := playOrder(p); !slices.Equal(got, []int64{9, 7, 8}) {
 			t.Fatalf("order %v, want the room's 9 7 8", got)
 		}
-		if p.Current().ID != 7 || p.Mode() != ModeShuffle || p.Playing() {
-			t.Fatalf("playing %d in %v (playing %v), want 7 shuffled, paused", p.Current().ID, p.Mode(), p.Playing())
+		if p.Current().ID != "7" || p.Mode() != ModeShuffle || p.Playing() {
+			t.Fatalf("playing %v in %v (playing %v), want 7 shuffled, paused", p.Current().ID, p.Mode(), p.Playing())
 		}
 	})
 }
@@ -36,12 +36,12 @@ func TestShareTakesTheRoomsList(t *testing.T) {
 func TestShareKeepsTheSongPlaying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
-		songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.DeadlineExceeded }
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}, {ID: 2}})
+		songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.DeadlineExceeded }
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}, {Source: "netease", ID: "2"}})
 		p.at, p.track = 1, &p.queue[1]
 		gen := p.gen
 
-		p.Share([]netease.Track{{ID: 5}, {ID: 2}, {ID: 6}}, nil, ModeLoop, 1, 0, true)
+		p.Share([]music.Track{{Source: "netease", ID: "5"}, {Source: "netease", ID: "2"}, {Source: "netease", ID: "6"}}, nil, ModeLoop, 1, 0, true)
 		settleRetries(ch)
 		if p.gen != gen {
 			t.Fatal("the song playing loaded again for a change of list")
@@ -57,12 +57,12 @@ func TestShareKeepsTheSongPlaying(t *testing.T) {
 func TestShareIgnoresABrokenOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quietNavigation(t)
-		songURL = func(context.Context, int64, string) (*netease.Stream, error) { return nil, context.DeadlineExceeded }
-		p, ch := navigationPlayer(t, []netease.Track{{ID: 1}})
-		p.Share([]netease.Track{{ID: 7}, {ID: 8}, {ID: 9}}, []int{2, 2}, ModeShuffle, 1, 0, true)
+		songURL = func(context.Context, int64, string) (*Stream, error) { return nil, context.DeadlineExceeded }
+		p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1"}})
+		p.Share([]music.Track{{Source: "netease", ID: "7"}, {Source: "netease", ID: "8"}, {Source: "netease", ID: "9"}}, []int{2, 2}, ModeShuffle, 1, 0, true)
 		settleRetries(ch)
-		if got := playOrder(p); !slices.Equal(got, []int64{7, 8, 9}) || p.Current().ID != 8 {
-			t.Fatalf("order %v playing %d, want 7 8 9 playing 8", got, p.Current().ID)
+		if got := playOrder(p); !slices.Equal(got, []int64{7, 8, 9}) || p.Current().ID != "8" {
+			t.Fatalf("order %v playing %v, want 7 8 9 playing 8", got, p.Current().ID)
 		}
 	})
 }

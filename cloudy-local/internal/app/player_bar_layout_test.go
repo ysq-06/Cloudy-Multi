@@ -12,7 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -21,13 +21,12 @@ func playerBarLayoutApp() *app {
 	a.settings = defaultSettings()
 	a.dl.loaded = true
 	a.route = route{page: pageRecent}
-	song := netease.Track{ID: 7, Name: "Only Love", Artists: []netease.Artist{{Name: "Ben Howard"}},
-		Album: netease.Album{PicURL: "bar-cover"}, Duration: 249000}
-	a.pl.Cue([]netease.Track{song})
+	song := fixtureTrack(7, music.Track{Name: "Only Love", Artists: []music.Artist{{Name: "Ben Howard"}}, Album: music.Album{ImageURL: "bar-cover"}, Duration: 249000})
+	a.pl.Cue([]music.Track{song})
 	a.pl.Seek(84 * time.Second)
 	a.pl.SetLyrics(nil)
-	a.redCounts = map[int64]*redCountState{7: {known: true, value: netease.RedCount{Count: 230000, Description: "23w+"}}}
-	a.comments = commentState{track: 7, loaded: true, total: 9999}
+	a.redCounts = map[music.Ref]*redCountState{neteaseRef(7): {known: true, value: music.RedCount{Count: 230000, Description: "23w+"}}}
+	a.comments = commentState{track: neteaseKey(7), loaded: true, total: 9999}
 	a.art.add("bar-cover", &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
 	return a
 }
@@ -68,8 +67,8 @@ func TestPlayerBarKeepsReadableCredits(t *testing.T) {
 			// Use a title and credits that cannot fit without truncation.
 			tr := *a.pl.Current()
 			tr.Name = strings.Repeat("那些你很冒险的梦 ", 5)
-			tr.Artists = []netease.Artist{{Name: strings.Repeat("林俊杰 JJ Lin ", 4)}}
-			a.pl.Cue([]netease.Track{tr})
+			tr.Artists = []music.Artist{{Name: strings.Repeat("林俊杰 JJ Lin ", 4)}}
+			a.pl.Cue([]music.Track{tr})
 			tt := playerBarTester(a, tc.width)
 			info := barElement(t, tt, "打开正在播放")
 			cover := barElement(t, tt, "播放栏封面")
@@ -153,8 +152,8 @@ func TestPlayerBarCentered(t *testing.T) {
 // the page.
 func TestPlayerBarCompactActions(t *testing.T) {
 	a := playerBarLayoutApp()
-	a.profile = &netease.Profile{UserID: 1}
-	a.mine = []netease.Playlist{{ID: 42, Name: "收藏测试"}}
+	a.profile = &music.Account{ID: "1"}
+	a.mine = []music.Playlist{fixtureList(music.Playlist{ID: "42", Name: "收藏测试"})}
 	tt := playerBarTester(a, 880)
 	if err := tt.Click("歌曲详情"); err != nil {
 		t.Fatal(err)
@@ -181,7 +180,7 @@ func TestPlayerBarCompactActions(t *testing.T) {
 	if err := chooseItem(tt, "添加到歌单", "新建歌单…"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.naming.open || a.naming.add == nil || a.naming.add.ID != 7 {
+	if !a.naming.open || a.naming.add == nil || a.naming.add.ID != "7" {
 		t.Fatal("playlist action lost the current song")
 	}
 	a.naming.open = false
@@ -189,7 +188,7 @@ func TestPlayerBarCompactActions(t *testing.T) {
 	if err := tt.Click("评论"); err != nil {
 		t.Fatal(err)
 	}
-	if a.nowPlaying || !a.songCommentsOut(7) {
+	if a.nowPlaying || !a.songCommentsOut(neteaseKey(7)) {
 		t.Fatal("comment button no longer opens comments over the page")
 	}
 }

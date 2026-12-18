@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // shapedDecoder is a tone of 8 kHz mono, as loud at each moment as level
@@ -129,19 +129,22 @@ func TestSungUntil(t *testing.T) {
 }
 
 func TestNextOnAlbum(t *testing.T) {
-	on := func(album int64, no, cd int) *netease.Track {
-		return &netease.Track{Album: netease.Album{ID: album}, No: netease.Num(no), Cd: netease.Num(cd)}
+	on := func(album string, no, cd int) *music.Track {
+		return &music.Track{Source: "netease", Album: music.Album{ID: album}, No: no, Disc: cd}
 	}
+	other := on("7", 4, 1)
+	other.Source = "other"
 	for _, c := range []struct {
-		a, b *netease.Track
+		a, b *music.Track
 		want bool
 	}{
-		{on(7, 3, 1), on(7, 4, 1), true},
-		{on(7, 3, 1), on(7, 5, 1), false},
-		{on(7, 3, 1), on(7, 4, 2), false},
-		{on(7, 3, 1), on(8, 4, 1), false},
-		{on(0, 3, 1), on(0, 4, 1), false},
-		{on(7, 0, 0), on(7, 1, 0), false},
+		{on("7", 3, 1), on("7", 4, 1), true},
+		{on("7", 3, 1), on("7", 5, 1), false},
+		{on("7", 3, 1), on("7", 4, 2), false},
+		{on("7", 3, 1), on("8", 4, 1), false},
+		{on("", 3, 1), on("", 4, 1), false},
+		{on("7", 0, 0), on("7", 1, 0), false},
+		{on("7", 3, 1), other, false},
 	} {
 		if got := nextOnAlbum(c.a, c.b); got != c.want {
 			t.Errorf("%+v then %+v: %v", c.a, c.b, got)
@@ -160,7 +163,7 @@ func smartPlayer(t *testing.T, e songEnd, ok bool) (*Player, chan func()) {
 	p.nearEnd(40 * time.Second)
 	waitPreload(t, p, ch)
 	<-p.pre.started
-	if p.Current().ID != 1 {
+	if p.Current().ID != "1" {
 		t.Fatal("the next song came before its time")
 	}
 	return p, ch
@@ -177,12 +180,12 @@ func TestSmartLeavesOutTheSilence(t *testing.T) {
 	p, _ := smartPlayer(t, songEnd{quiet: time.Second, end: time.Second, length: 60 * time.Second}, true)
 	p.pre.start, p.pre.startOK = songStart{}, true
 	at(p, 100*time.Millisecond)
-	if p.Current().ID != 1 {
+	if p.Current().ID != "1" {
 		t.Fatal("went on before the sound ended")
 	}
 	at(p, 900*time.Millisecond)
-	if p.Current().ID != 2 || p.tail == nil {
-		t.Fatalf("did not go on as the sound ended: %d", p.Current().ID)
+	if p.Current().ID != "2" || p.tail == nil {
+		t.Fatalf("did not go on as the sound ended: %v", p.Current().ID)
 	}
 }
 
@@ -191,7 +194,7 @@ func TestSmartSkipsTheLead(t *testing.T) {
 	p, _ := smartPlayer(t, songEnd{quiet: time.Second, end: time.Second, length: 60 * time.Second}, true)
 	p.pre.start, p.pre.startOK = songStart{lead: 1150 * time.Millisecond}, true
 	at(p, 900*time.Millisecond)
-	if p.Current().ID != 2 {
+	if p.Current().ID != "2" {
 		t.Fatal("did not go on")
 	}
 	if pos := p.Position(); pos < 900*time.Millisecond || pos > 1500*time.Millisecond {
@@ -206,11 +209,11 @@ func TestSmartSkipsTheLead(t *testing.T) {
 func TestSmartFallsBack(t *testing.T) {
 	p, _ := smartPlayer(t, songEnd{}, false)
 	p.nearEnd(10 * time.Second)
-	if p.Current().ID != 1 {
+	if p.Current().ID != "1" {
 		t.Fatal("faded too soon")
 	}
 	p.nearEnd(2 * time.Second)
-	if p.Current().ID != 2 || p.tail == nil {
+	if p.Current().ID != "2" || p.tail == nil {
 		t.Fatal("no plain fade")
 	}
 }
@@ -220,7 +223,7 @@ func TestSmartStopsAfterSong(t *testing.T) {
 	p, _ := smartPlayer(t, songEnd{quiet: time.Second, end: time.Second, length: 60 * time.Second}, true)
 	p.StopAfterSong = true
 	at(p, 2*time.Second)
-	if p.Current().ID != 1 {
+	if p.Current().ID != "1" {
 		t.Fatal("went on past a song to stop after")
 	}
 }
@@ -230,10 +233,10 @@ func TestSmartRoundAgain(t *testing.T) {
 	p, _ := smartPlayer(t, songEnd{quiet: time.Second, end: time.Second, length: 60 * time.Second}, true)
 	p.repeat = RepeatOne
 	told := 0
-	p.Listened = func(netease.Track, time.Duration, bool) { told++ }
+	p.Listened = func(music.Track, time.Duration, bool) { told++ }
 	at(p, 2*time.Second)
-	if p.Current().ID != 1 || p.Position() > time.Second || told != 1 {
-		t.Fatalf("id %d at %v, told %d", p.Current().ID, p.Position(), told)
+	if p.Current().ID != "1" || p.Position() > time.Second || told != 1 {
+		t.Fatalf("id %v at %v, told %v", p.Current().ID, p.Position(), told)
 	}
 	p.nearEnd(58 * time.Second)
 	if told != 1 {

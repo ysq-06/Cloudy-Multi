@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The lyrics go right up to any edge of the screen, their tools on the side of
@@ -182,7 +182,7 @@ func TestDeskToolsTakeTheirClicks(t *testing.T) {
 		a.motion = motionOff
 		a.desk.vertical = vertical
 		a.desk.place = deskPlace{side: deskSides(vertical)[1]}
-		a.pl.Cue([]netease.Track{{ID: 1, Name: "歌", Duration: 200000}})
+		a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "歌", Duration: 200000})})
 		a.pl.SetLyrics([]lyrics.Line{{At: 0, Text: "点得到工具栏"}})
 		w, h := deskW, a.deskLieH()
 		if vertical {

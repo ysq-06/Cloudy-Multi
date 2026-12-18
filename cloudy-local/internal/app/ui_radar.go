@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // NetEase makes more radars than the 私人雷达 the day's playlists hold: one
@@ -19,7 +19,7 @@ var iconRadar = strokeIcon(`<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d
 
 // radar is one of NetEase's radar playlists.
 type radar struct {
-	id   int64
+	id   string
 	name string
 	desc string
 }
@@ -27,22 +27,22 @@ type radar struct {
 // radars are NetEase's radars, 私人雷达 first. Their ids are the same for
 // everyone; their songs are picked for whoever opens them.
 var radars = []radar{
-	{3136952023, "私人雷达", "按你的口味挑选"},
-	{5320167908, "时光雷达", "重温听过的老歌"},
-	{5362359247, "宝藏雷达", "小众好歌"},
-	{5300458264, "新歌雷达", "常听歌手的新歌"},
-	{5327906368, "乐迷雷达", "常听歌手的更多作品"},
-	{5341776086, "神秘雷达", "意想不到的好歌"},
-	{8819359201, "热点雷达", "正在流行的歌"},
-	{8402996200, "会员雷达", "黑胶会员专属推荐"},
-	{2829883282, "华语私人雷达", "最懂你的华语推荐"},
-	{2829816518, "欧美私人雷达", "最懂你的欧美推荐"},
-	{2829896389, "日系私人雷达", "最懂你的日系推荐"},
-	{2829920189, "韩系私人雷达", "最懂你的韩系推荐"},
+	{"3136952023", "私人雷达", "按你的口味挑选"},
+	{"5320167908", "时光雷达", "重温听过的老歌"},
+	{"5362359247", "宝藏雷达", "小众好歌"},
+	{"5300458264", "新歌雷达", "常听歌手的新歌"},
+	{"5327906368", "乐迷雷达", "常听歌手的更多作品"},
+	{"5341776086", "神秘雷达", "意想不到的好歌"},
+	{"8819359201", "热点雷达", "正在流行的歌"},
+	{"8402996200", "会员雷达", "黑胶会员专属推荐"},
+	{"2829883282", "华语私人雷达", "最懂你的华语推荐"},
+	{"2829816518", "欧美私人雷达", "最懂你的欧美推荐"},
+	{"2829896389", "日系私人雷达", "最懂你的日系推荐"},
+	{"2829920189", "韩系私人雷达", "最懂你的韩系推荐"},
 }
 
 // isRadar reports whether id is one of the radars.
-func isRadar(id int64) bool {
+func isRadar(id string) bool {
 	for _, r := range radars {
 		if r.id == id {
 			return true
@@ -55,16 +55,30 @@ func isRadar(id int64) bool {
 // the day's titles, as NetEase made them for the listener, and whether the
 // section is unfolded.
 type radarState struct {
-	lists   map[int64]netease.Playlist
+	lists   map[string]music.Playlist
 	loading bool
 	open    bool
 }
 
-var playlistSummary = netease.PlaylistSummary
+// playlistSummary is a playlist's head from its source's library; tests
+// replace it.
+var playlistSummary = func(ref music.Ref) (*music.Playlist, error) {
+	lib := sourceExtensions(ref).Library
+	if lib == nil {
+		return nil, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return lib.Summary(ctx, ref.ID)
+}
+
+// hasRadars reports whether the account's source has the radars' playlists
+// a head at a time.
+func hasRadars() bool { return accountExtensions().Library != nil }
 
 // loadRadars loads the radars' covers and titles for whoever is signed in.
 func (a *app) loadRadars() {
-	if a.profile == nil {
+	if a.profile == nil || !hasRadars() {
 		a.radar = radarState{open: a.radar.open}
 		return
 	}
@@ -74,14 +88,14 @@ func (a *app) loadRadars() {
 	a.radar.loading = true
 	gen := a.accountGen
 	go func() {
-		lists := map[int64]netease.Playlist{}
+		lists := map[string]music.Playlist{}
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		for _, r := range radars {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if pl, err := playlistSummary(r.id); err == nil && pl != nil {
+				if pl, err := playlistSummary(accountRef(r.id)); err == nil && pl != nil {
 					mu.Lock()
 					lists[r.id] = *pl
 					mu.Unlock()
@@ -98,9 +112,15 @@ func (a *app) loadRadars() {
 	}()
 }
 
+// radarCover is a radar's cover, as the day's playlist has it.
+func (a *app) radarCover(r radar) string {
+	pl := a.radar.lists[r.id]
+	return a.playlistCover(accountRef(r.id), &pl)
+}
+
 // radarTitle is the day's title NetEase gave a radar, as "今天从《喵》听起"
 // of "今天从《喵》听起|私人雷达", or what the radar is about.
-func radarTitle(r radar, pl netease.Playlist) string {
+func radarTitle(r radar, pl music.Playlist) string {
 	if t, _, ok := strings.Cut(pl.Name, "|"); ok && strings.TrimSpace(t) != "" {
 		return strings.TrimSpace(t)
 	}
@@ -109,7 +129,7 @@ func radarTitle(r radar, pl netease.Playlist) string {
 
 // radarSection is the radars' section: a row of them, unfolding to all.
 func (a *app) radarSection(c *ui.Context) {
-	if a.profile == nil {
+	if a.profile == nil || !hasRadars() {
 		return
 	}
 	p := a.pal
@@ -129,9 +149,9 @@ func (a *app) radarSection(c *ui.Context) {
 	grid := func(c *ui.Context) ui.Element { return ui.Grid(c).Columns(cols).GapX(20).GapY(28) }
 	a.foldGrid(c, "radars", open, len(radars), cols, 28, grid, func(c *ui.Context, i int) {
 		r := radars[i]
-		pl := a.radar.lists[r.id]
-		if a.coverCard(c.Key(r.id), r.name, pl.Cover(), 0, radarTitle(r, pl), func() { a.loadPlaylist(r.id, true) }) {
-			a.open(route{page: pagePlaylist, id: r.id})
+		ref := accountRef(r.id)
+		if a.coverCard(c.Key(r.id), r.name, a.radarCover(r), 0, radarTitle(r, a.radar.lists[r.id]), func() { a.loadPlaylist(ref, true) }) {
+			a.open(route{page: pagePlaylist, ref: ref})
 		}
 	})
 }

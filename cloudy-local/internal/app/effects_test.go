@@ -10,7 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The details of what plays open the effects; a preset turns them on with
@@ -18,7 +18,7 @@ import (
 func TestEffectsPane(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "song", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "song", Duration: 200000})})
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 	if err := chooseItem(tt, "歌曲详情", "音效"); err != nil {

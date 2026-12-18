@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // fakeUpdateCheck swaps the check for one that says it was asked, and an
@@ -73,7 +73,7 @@ func TestCheckForUpdatesFromSettings(t *testing.T) {
 	a.settings = defaultSettings()
 	a.updates = true
 	a.settingsView.tab = settingsAbout
-	a.profile = &netease.Profile{UserID: 1}
+	a.profile = &music.Account{ID: "1"}
 	tt := ui.NewTester(a.settingsBody, 560, 3000)
 	tt.Frame()
 	if err := tt.Click("检查更新"); err != nil {

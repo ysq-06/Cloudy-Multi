@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Click feedback and failure transitions keep one local row, editable focus and the same bubble after late confirmation.
@@ -20,7 +21,7 @@ func TestPrivateOutgoingInteraction(t *testing.T) {
 	a, backend := privateTestApp(t)
 	a.openPrivateMessages(nil)
 	a.selectPrivateChat(a.dm.contacts[0].User)
-	chat := a.dm.chats[90002]
+	chat := a.dm.chats["90002"]
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.SetDark(true)
 	tt.Frame()
@@ -85,7 +86,7 @@ func TestPrivateOutgoingInteraction(t *testing.T) {
 	if chat.draft != "下一份草稿" {
 		t.Fatal("in-flight send froze composer")
 	}
-	a.privateSendAnswered(a.accountGen, a.dm.epoch, 90002, out.key, context.DeadlineExceeded)
+	a.privateSendAnswered(a.accountGen, a.dm.epoch, "90002", out.key, context.DeadlineExceeded)
 	tt.Frame()
 	if out.failedAt != tt.Now() || out.at != at {
 		t.Fatal("failure restarted send animation or lacks transition clock")
@@ -99,7 +100,7 @@ func TestPrivateOutgoingInteraction(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	save("05-failure-stable")
 	icon, iconOK := tt.Find("发送失败说明")
-	caption, captionOK := tt.Find("尚未送达")
+	caption, captionOK := tt.Find("发送结果待确认")
 	text, textOK := tt.Find("合成立即发送")
 	viewport, _ := tt.Find("私信消息列表")
 	if !iconOK || !captionOK || !textOK || icon.X <= text.X+text.W || caption.Y <= text.Y || caption.X+caption.W > icon.X || icon.X+icon.W > viewport.X+viewport.W {
@@ -120,8 +121,8 @@ func TestPrivateOutgoingInteraction(t *testing.T) {
 	tt.Advance(6 * time.Second)
 	chat.loading = false
 	a.loadPrivateHistory(false)
-	fresh := netease.PrivateMessage{ID: 71, Time: out.message.Time + 50, From: out.message.From, Raw: out.message.Raw}
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{fresh}}, nil)
+	fresh := privateTextMessage(71, out.message.Time+50, out.message.From, out.message.Text)
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, 0, music.HistoryPage{Items: []music.PrivateMessage{fresh}}, nil)
 	tt.Frame()
 	tt.Advance(60 * time.Millisecond)
 	save("06-confirmed-fading-60ms")
@@ -148,7 +149,7 @@ func TestPrivateOutgoingInteraction(t *testing.T) {
 	stable := append([]byte(nil), tt.Image().Pix...)
 	chat.loading = false
 	a.loadPrivateHistory(false)
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{fresh}}, nil)
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, 0, music.HistoryPage{Items: []music.PrivateMessage{fresh}}, nil)
 	tt.Frame()
 	if !bytes.Equal(stable, tt.Image().Pix) {
 		t.Fatal("repeated history changed stable confirmed image")
@@ -167,7 +168,7 @@ func TestPrivateOutgoingInteraction(t *testing.T) {
 		t.Fatal("no second fake send")
 	}
 	out = chat.outgoing[1]
-	a.privateSendAnswered(a.accountGen, a.dm.epoch, 90002, out.key, &netease.PrivateMessageStatusError{Code: 250})
+	a.privateSendAnswered(a.accountGen, a.dm.epoch, "90002", out.key, music.ErrSendRejected)
 	tt.Frame()
 	save("08-motion-off-failure")
 	if _, ok := tt.Find("发送失败说明"); !ok {
@@ -191,7 +192,7 @@ func TestPrivateOutgoingMultipleAndClose(t *testing.T) {
 	a, backend := privateTestApp(t)
 	a.openPrivateMessages(nil)
 	a.selectPrivateChat(a.dm.contacts[0].User)
-	chat := a.dm.chats[90002]
+	chat := a.dm.chats["90002"]
 	send := func(text string) *privateOutgoing {
 		chat.draft = text
 		a.sendPrivateMessage(time.UnixMilli(1000 + int64(chat.nextOutgoing)))
@@ -207,18 +208,18 @@ func TestPrivateOutgoingMultipleAndClose(t *testing.T) {
 	if len(chat.outgoing) != 1 {
 		t.Fatal("double click created another local message")
 	}
-	a.privateSendAnswered(a.accountGen, a.dm.epoch, 90002, first.key, nil)
+	a.privateSendAnswered(a.accountGen, a.dm.epoch, "90002", first.key, nil)
 	second := send("same")
 	if second.snapshot == nil {
 		t.Fatal("pending confirmation prevented the next Send baseline")
 	}
-	a.privateSendAnswered(a.accountGen, a.dm.epoch, 90002, first.key, nil)
+	a.privateSendAnswered(a.accountGen, a.dm.epoch, "90002", first.key, nil)
 	if chat.activeOutgoing != second || !chat.sending {
 		t.Fatal("duplicate ACK completed a different send")
 	}
-	a.privateSendAnswered(a.accountGen, a.dm.epoch, 90002, second.key, nil)
-	fresh := netease.PrivateMessage{ID: 90, From: first.message.From, Raw: first.message.Raw, Time: 1100}
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{fresh}}, nil)
+	a.privateSendAnswered(a.accountGen, a.dm.epoch, "90002", second.key, nil)
+	fresh := music.PrivateMessage{ID: "90", To: music.User{System: true}, Key: "90", From: first.message.From, Text: first.message.Text, EchoText: first.message.Text, Time: 1100}
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, 0, music.HistoryPage{Items: []music.PrivateMessage{fresh}}, nil)
 	if first.confirmed != nil || second.confirmed != nil {
 		t.Fatal("identical pending texts greedily claimed one server row")
 	}
@@ -232,20 +233,20 @@ func TestPrivateOutgoingMultipleAndClose(t *testing.T) {
 		t.Fatal("close discarded uncertain local text")
 	}
 	a.openPrivateMessages(nil)
-	a.privateSendAnswered(account, epoch, 90002, third.key, nil)
+	a.privateSendAnswered(account, epoch, "90002", third.key, nil)
 	if !third.failed || chat.activeOutgoing != nil {
 		t.Fatal("closed RPC revived after reopen")
 	}
 	chat.loading = false
 	a.loadPrivateHistory(false)
-	thirdServer := netease.PrivateMessage{ID: 91, Time: 1200, From: third.message.From, Raw: third.message.Raw}
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{fresh, thirdServer}}, nil)
+	thirdServer := privateTextMessage(91, 1200, third.message.From, third.message.Text)
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, 0, music.HistoryPage{Items: []music.PrivateMessage{fresh, thirdServer}}, nil)
 	if third.confirmed == nil || *third.confirmed != privateMessageID(thirdServer) || third.failed || first.confirmed != nil || second.confirmed != nil {
 		t.Fatal("late distinct send crossed another local identity")
 	}
 	a.accountGen++
 	a.resetPrivateMessages()
-	a.privateSendAnswered(account, epoch, 90002, third.key, nil)
+	a.privateSendAnswered(account, epoch, "90002", third.key, nil)
 	if len(a.dm.chats) != 0 {
 		t.Fatal("account reset retained private outgoing data")
 	}
@@ -253,9 +254,9 @@ func TestPrivateOutgoingMultipleAndClose(t *testing.T) {
 	b, _ := privateTestApp(t)
 	b.openPrivateMessages(nil)
 	b.selectPrivateChat(b.dm.contacts[0].User)
-	c := b.dm.chats[90002]
-	one := c.addOutgoing("earlier", time.UnixMilli(1000), 90001)
-	two := c.addOutgoing("later", time.UnixMilli(1100), 90001)
+	c := b.dm.chats["90002"]
+	one := c.addOutgoing("earlier", time.UnixMilli(1000), "90001")
+	two := c.addOutgoing("later", time.UnixMilli(1100), "90001")
 	keys := func() []privateHistoryKey {
 		c.prepareHistoryRows()
 		var result []privateHistoryKey
@@ -265,8 +266,8 @@ func TestPrivateOutgoingMultipleAndClose(t *testing.T) {
 		return result
 	}
 	before := keys()
-	found := netease.PrivateMessage{ID: 99, Time: 1150, From: two.message.From, Raw: two.message.Raw}
-	b.privateHistoryAnswered(b.accountGen, b.dm.epoch, 90002, c.gen, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{found}}, nil)
+	found := privateTextMessage(99, 1150, two.message.From, two.message.Text)
+	b.privateHistoryAnswered(b.accountGen, b.dm.epoch, "90002", c.gen, 0, music.HistoryPage{Items: []music.PrivateMessage{found}}, nil)
 	if one.confirmed != nil || two.confirmed == nil || !slices.Equal(before, keys()) {
 		t.Fatal("later confirmation reordered outstanding local rows")
 	}
@@ -278,9 +279,9 @@ func TestPrivateOutgoingVirtualAnchor(t *testing.T) {
 	a.settings.Motion = "off"
 	a.openPrivateMessages(nil)
 	a.selectPrivateChat(a.dm.contacts[0].User)
-	chat := a.dm.chats[90002]
+	chat := a.dm.chats["90002"]
 	for i := range 200 {
-		chat.messages = append(chat.messages, netease.PrivateMessage{ID: int64(i + 1), Time: 1794801600000 + int64(i)*1000, From: chat.user, Raw: fmt.Sprintf(`{"msg":"合成锚点 %03d"}`, i)})
+		chat.messages = append(chat.messages, privateTextMessage(int64(i+1), 1794801600000+int64(i)*1000, chat.user, fmt.Sprintf("合成锚点 %03d", i)))
 	}
 	chat.bottom = true
 	tt := ui.NewTester(a.view, 1180, 780)
@@ -307,15 +308,15 @@ func TestPrivateOutgoingVirtualAnchor(t *testing.T) {
 		t.Fatal("reader failed to leave tail")
 	}
 	out := chat.outgoing[0]
-	a.privateSendAnswered(a.accountGen, a.dm.epoch, 90002, out.key, context.DeadlineExceeded)
+	a.privateSendAnswered(a.accountGen, a.dm.epoch, "90002", out.key, context.DeadlineExceeded)
 	tt.Frame()
 	if after, _ := tt.Find("合成锚点 100"); after != anchor {
 		t.Fatal("offscreen failure moved reading anchor")
 	}
 	chat.loading = false
 	a.loadPrivateHistory(false)
-	fresh := netease.PrivateMessage{ID: 201, Time: out.message.Time, From: out.message.From, Raw: out.message.Raw}
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{fresh}}, nil)
+	fresh := privateTextMessage(201, out.message.Time, out.message.From, out.message.Text)
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, 0, music.HistoryPage{Items: []music.PrivateMessage{fresh}}, nil)
 	tt.Frame()
 	if after, _ := tt.Find("合成锚点 100"); after != anchor || chat.history.AtEnd() || out.confirmed == nil || len(chat.messages) != 201 {
 		t.Fatal("late confirmation moved reader or lost server history")

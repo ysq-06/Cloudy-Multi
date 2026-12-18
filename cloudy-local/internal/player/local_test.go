@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A song from the listener's folder opens from its file, MP3 or FLAC,
@@ -21,8 +21,8 @@ func TestLocalFileOpens(t *testing.T) {
 		if err := os.WriteFile(path, b, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		p := &Player{}
-		st, s, err := p.open(netease.Track{LocalPath: path, Duration: 1000}, "exhigh")
+		p := &Player{Media: testMedia{}}
+		st, s, err := p.open(music.Track{LocalPath: path, Duration: 1000}, "exhigh")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

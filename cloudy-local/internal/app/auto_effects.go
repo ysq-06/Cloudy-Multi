@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -20,16 +20,25 @@ const (
 	moodPreset  = "mood"
 )
 
-// songTags reads a song's genres and moods; tests replace it.
-var songTags = netease.SongTags
+// songTags reads a song's genres and moods from its source; tests replace
+// it.
+var songTags = func(ref music.Ref) (genres, moods []string, err error) {
+	info := sourceExtensions(ref).SongInfo
+	if info == nil {
+		return nil, nil, music.ErrUnsupported
+	}
+	ctx, cancel := sourceContext()
+	defer cancel()
+	return info.Tags(ctx, ref.ID)
+}
 
 // autoState is what was chosen for the song playing.
 type autoState struct {
-	song   int64           // the song it was chosen for
+	song   music.TrackKey  // the song it was chosen for
 	fx     *player.Effects // what was chosen, nil until it was
 	note   string          // what it was chosen by, as the pane says it
-	asked  int64           // the song whose tags are being read
-	cache  map[int64][2][]string
+	asked  music.Ref       // the song whose tags are being read
+	cache  map[music.Ref][2][]string
 	listen time.Time // when the sound began to be listened to, for want of tags
 	heard  []float32 // the sound's levels as it was listened to
 }
@@ -59,30 +68,32 @@ func (a *app) autoFollow() {
 		return
 	}
 	tr := a.pl.Current()
-	if tr == nil || tr.ID == a.auto.song {
+	if tr == nil || tr.Key() == a.auto.song {
 		a.autoListen()
 		return
 	}
-	a.auto.song, a.auto.heard, a.auto.listen = tr.ID, nil, time.Time{}
-	if tr.ID <= 0 || tr.ProgramID != 0 {
+	a.auto.song, a.auto.heard, a.auto.listen = tr.Key(), nil, time.Time{}
+	// A file, or a song of a source that tags none, is chosen for by its
+	// lyrics or its sound.
+	if tr.IsEpisode() || sourceExtensions(tr.Ref()).SongInfo == nil {
 		a.autoChoose(nil, nil, tr)
 		return
 	}
-	if t, ok := a.auto.cache[tr.ID]; ok {
+	ref, song := tr.Ref(), *tr
+	if t, ok := a.auto.cache[ref]; ok {
 		a.autoChoose(t[0], t[1], tr)
 		return
 	}
-	a.auto.asked = tr.ID
-	id, song := tr.ID, *tr
+	a.auto.asked = ref
 	go func() {
-		genres, moods, _ := songTags(id)
+		genres, moods, _ := songTags(ref)
 		a.post(func() {
 			if a.auto.cache == nil {
-				a.auto.cache = map[int64][2][]string{}
+				a.auto.cache = map[music.Ref][2][]string{}
 			}
-			a.auto.cache[id] = [2][]string{genres, moods}
+			a.auto.cache[ref] = [2][]string{genres, moods}
 			a.trimAutoCache()
-			if a.auto.song == id && a.autoOn() {
+			if a.auto.song == song.Key() && a.autoOn() {
 				a.autoChoose(genres, moods, &song)
 			}
 		})
@@ -91,7 +102,7 @@ func (a *app) autoFollow() {
 
 // autoChoose chooses the song's effects from its genres and moods, else
 // from its lyrics, else, a few seconds in, from how it sounds.
-func (a *app) autoChoose(genres, moods []string, tr *netease.Track) {
+func (a *app) autoChoose(genres, moods []string, tr *music.Track) {
 	var fx player.Effects
 	var note string
 	if a.settings.EffectsPreset == smartPreset {

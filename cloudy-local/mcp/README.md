@@ -1,6 +1,6 @@
 # cloudy-dev MCP
 
-让 Claude Code、Codex 直接操作 Cloudy：读页面和控件、点按钮、输入、放歌、截图，也能跑源码回归。默认操作的是你自己正在用、已经登录网易云账号的 Cloudy。窗口藏在托盘里或最小化时同样能用，而且不会动你的鼠标和键盘。
+让 Claude Code、Codex 直接操作 Cloudy：读页面和控件、点按钮、输入、放歌、截图，也能跑源码回归。默认操作的是你自己正在用的 Cloudy，沿用各音乐源当前的登录状态。窗口藏在托盘里或最小化时同样能用，而且不会动你的鼠标和键盘。
 
 ## 工作方式
 
@@ -24,14 +24,22 @@ MCP 服务器 `cloudy-dev-mcp.exe` 连到这个套接字，把下面这些工具
 - `{"action":"start","source":"worktree"}`：Cloudy 没在运行时，按配置的工作树构建一份，用你的数据和登录启动。版本号会比工作树高一个补丁号并带 `-dev`，所以不会弹更新。
 - `{"action":"start","profile":"isolated"}`：按工作树构建一份隔离的、未登录的 Cloudy，和你的 Cloudy 同时运行，MCP 退出时一起退出。之后工具不会再自动改连你的 Cloudy，测试动作不会落到你的账号上。它默认藏在托盘里（托盘图标照常显示）并且静音，加 `"visible":true` 显示窗口，加 `"audible":true` 出声。
 
+## 音乐源和实体引用
+
+Cloudy 和 MCP 服务器之间使用自动化协议 5。每条连接的首包是 `{"action":"hello","protocol":5}`。版本不一致时立即断开，按提示更新并重启对应程序。MCP 客户端的 `initialize.protocolVersion` 保持不变。
+
+`app_session` 的 `start` 和已连接时的 `status` 都返回 `protocol` 和 `app`。启用或停用插件后，用 `status` 重新握手。查看 `app.sources` 中每个源的 `id`、`name`、`capabilities`、`extensions` 和 `pages`。全局命令省略 `sources`，限定来源的命令在 `app.actions[].sources` 列出可用源，没有可用源时隐藏。页面总表见 `app.pages`。
+
+实体引用 `{source,id}` 由两个字符串组成，直接写在请求里。例如，若 `demo` 支持搜索和播放，可先发 `{"action":"search","source":"demo","query":"海阔天空"}`，再将 `search_results` 中选中项的两个字段原样传回，如 `{"action":"play_song","source":"demo","id":"0007:曲"}`。数字类型的 `id` 会被拒绝。播放后轮询 `app_state` 查看 `ready` 和 `playback_error`。
+
 ## 喜欢和播放模式
 
 `app_state` 返回当前曲目的 `can_like`（能否操作）、`liked`（是否喜欢）和播放器的 `play_mode`。以下请求都发给 `app_action`，窗口最小化或隐藏到托盘时也能用。
 
-- `{"action":"set_liked","id":12345678,"enabled":true}` 将当前曲目标为喜欢，传 `false` 取消喜欢。请将 `app_state.track.id` 从字符串转成整数传给 `id`。切歌后 ID 不符会拒绝请求。未登录、没有当前曲目或本地文件未匹配到网易云曲目时，`can_like` 为 `false`。
+- `{"action":"set_liked","source":"demo","id":"9007199254740993","enabled":true}` 将当前曲目标为喜欢，传 `false` 取消喜欢。从 `app_state.track` 原样复制 `source` 和 `id`，播客单集还要将 `episode_id` 原样传给 `args.episode_id`。切歌后引用不符会拒绝请求。
 - `{"action":"set_play_mode","args":{"mode":"shuffle"}}` 设置播放模式，支持 `order`（顺序播放）、`loop`（列表循环）、`one`（单曲循环）和 `shuffle`（随机播放）。
 
-重复设置同一值不会反转状态。喜欢操作会修改已登录的网易云账号。客户端立即更新红心，网易云拒绝时会恢复原状，面板可通过 `app_state` 刷新显示。
+重复设置同一值不会反转状态。喜欢操作会修改对应音乐源的登录账号。客户端立即更新红心，音乐源拒绝时会恢复原状，面板可通过 `app_state` 刷新显示。
 
 ## 静默操作
 
@@ -53,7 +61,7 @@ MCP 服务器 `cloudy-dev-mcp.exe` 连到这个套接字，把下面这些工具
 
 ## 命令清单来自应用
 
-Cloudy 有哪些命令、能打开哪些页面，都写在应用里（`internal/app/automation_actions.go` 的 `automationActions` 和 `automation.go` 的 `automationPages`），连接时随 `hello` 报给 MCP。应用新增命令或页面时，旧的 MCP 照样能用，不用重新构建。新命令需要的新参数放在 `app_action` 的 `args` 里，MCP 原样转给应用。`automationProtocol` 只在旧版本会读错的改动时才加一。
+Cloudy 有哪些命令、能打开哪些页面，都写在应用里（`internal/app/automation_actions.go` 的 `automationActions` 和 `automation.go` 的 `automationPages`），连接时随 `hello` 报给 MCP。同一协议版本下，应用新增命令或页面时，原有 MCP 照样能用，不用重新构建。新命令需要的新参数放在 `app_action` 的 `args` 里，MCP 原样转给应用。`automationProtocol` 只在旧版本会读错的改动时才加一。
 
 ## 安装和注册
 
@@ -77,4 +85,4 @@ Codex 在 `~/.codex/config.toml` 里加一段 `[mcp_servers.cloudy-dev]`，`comm
 node mcp/verify-live.mjs
 ```
 
-脚本会启动一份隔离的 Cloudy，依次验证读控件、点击、中文输入、键盘、滚动、播放、暂停、跳转、拖动进度条、音量、右键菜单、截图、迷你窗口、桌面歌词，以及窗口隐藏和最小化时的读取、点击和截图，最后关闭这份 Cloudy。用环境变量 `CLOUDY_GO` 和 `CLOUDY_GOWORK` 指定 Go 和工作区文件。
+请在无插件和启用目标插件的环境下各跑一次。脚本逐项记录因离线或缺少能力跳过的检查，协议错误会使验收失败。脚本会启动一份隔离的 Cloudy，依次验证读控件、点击、中文输入、键盘、滚动、播放、暂停、跳转、拖动进度条、音量、右键菜单、截图、迷你窗口、桌面歌词，以及窗口隐藏和最小化时的读取、点击和截图，最后关闭这份 Cloudy。用环境变量 `CLOUDY_GO` 和 `CLOUDY_GOWORK` 指定 Go 和工作区文件。

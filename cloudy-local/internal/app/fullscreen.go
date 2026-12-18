@@ -83,10 +83,6 @@ func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 		if iconButton(c.Key("full"), icon, 18, white.Alpha(0.7), label).Clicked() {
 			a.setNpFull(!a.npFull)
 		}
-		if iconButton(c.Key("np-mini"), iconMiniWin, 18, white.Alpha(0.7), "迷你窗口").Clicked() {
-			a.setNpFull(false)
-			a.showMini()
-		}
 		// The settings at the corner, as on the main window: those of
 		// the tab showing (#111, whose pure music had no way there).
 		gear := iconButton(c.Key("np-settings"), iconSettings, 18, white.Alpha(0.7), "设置")
@@ -97,8 +93,8 @@ func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 		}
 	})
 	if hint {
-		// Under the full screen button, left of the mini & settings buttons.
-		ui.Row(c.Key("full-hint")).Absolute().Top(height-2).Right(right-8+2*(npTopButton+npTopGap)).Height(30).PaddingX(12).Radius(999).AlignItems(ui.Center).
+		// Under the full screen button, left of the settings.
+		ui.Row(c.Key("full-hint")).Absolute().Top(height-2).Right(right-8+npTopButton+npTopGap).Height(30).PaddingX(12).Radius(999).AlignItems(ui.Center).
 			Background(ui.RGBA(0, 0, 0, 0.55)).Border(0.5, white.Alpha(0.16)).PassThrough().
 			Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Y: -6}, Exit: &ui.Motion{Y: -6}}).
 			Children(func() {

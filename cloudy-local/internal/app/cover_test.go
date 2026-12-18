@@ -8,14 +8,15 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // coverApp is Now Playing showing the second of three songs.
 func coverApp(t *testing.T) (*app, *ui.Tester, ui.Rect) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一"}, {ID: 2, Name: "二"}, {ID: 3, Name: "三"}})
+	a.pl.Cue([]music.Track{namedSong(1, "一"), namedSong(2, "二"), namedSong(3, "三")})
 	a.pl.Next()
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
@@ -53,19 +54,19 @@ func drag(tt *ui.Tester, r ui.Rect, dx float32, hold time.Duration) {
 // right, for the one before, however far this one has played.
 func TestFlingCover(t *testing.T) {
 	a, tt, r := coverApp(t)
-	if a.pl.Current().ID != 2 {
-		t.Fatalf("playing %d", a.pl.Current().ID)
+	if a.pl.Current().ID != "2" {
+		t.Fatalf("playing %v", a.pl.Current().ID)
 	}
 	drag(tt, r, -r.W*0.8, 0)
-	if id := a.pl.Current().ID; id != 3 {
-		t.Fatalf("flung left: playing %d", id)
+	if id := a.pl.Current().ID; id != "3" {
+		t.Fatalf("flung left: playing %v", id)
 	}
 	if r2, ok := tt.Find("专辑封面"); !ok || r2.X < r.X-2 || r2.X > r.X+2 {
 		t.Errorf("the next cover rests at %v, not %v", r2, r)
 	}
 	drag(tt, r, r.W*0.8, 0)
-	if id := a.pl.Current().ID; id != 2 {
-		t.Errorf("flung right: playing %d", id)
+	if id := a.pl.Current().ID; id != "2" {
+		t.Errorf("flung right: playing %v", id)
 	}
 }
 
@@ -73,8 +74,8 @@ func TestFlingCover(t *testing.T) {
 func TestCoverSpringsBack(t *testing.T) {
 	a, tt, r := coverApp(t)
 	drag(tt, r, -r.W*0.3, 300*time.Millisecond)
-	if id := a.pl.Current().ID; id != 2 {
-		t.Fatalf("a short drag changed the song to %d", id)
+	if id := a.pl.Current().ID; id != "2" {
+		t.Fatalf("a short drag changed the song to %v", id)
 	}
 	if r2, _ := tt.Find("专辑封面"); r2.X < r.X-2 || r2.X > r.X+2 {
 		t.Errorf("the cover rests at %v, not %v", r2, r)
@@ -91,8 +92,8 @@ func TestSwipeCover(t *testing.T) {
 	}
 	tt.Advance(time.Second)
 	tt.Frame()
-	if id := a.pl.Current().ID; id != 3 {
-		t.Errorf("swiped left: playing %d", id)
+	if id := a.pl.Current().ID; id != "3" {
+		t.Errorf("swiped left: playing %v", id)
 	}
 }
 
@@ -112,7 +113,7 @@ func TestCoverSlidesWithTheSong(t *testing.T) {
 		tt.Frame()
 		tt.Advance(60 * time.Millisecond)
 		tt.Frame()
-		if id := a.pl.Current().ID; id != step.id {
+		if id := trackNum(a.pl.Current()); id != step.id {
 			t.Fatalf("%s: playing %d", step.name, id)
 		}
 		if r2, _ := tt.Find("专辑封面"); (r2.X-r.X)*step.dir < r.W*0.1 {
@@ -160,10 +161,10 @@ func TestCoverTiltTransitionsOnNowPlayingToggle(t *testing.T) {
 	url := "https://example.com/tilt-cover.jpg"
 	markArt(a, url, 120)
 	markArt(a, url, 600)
-	a.art.add(netease.Sized(url, 600)+"#backdrop", a.art.peek(netease.Sized(url, 120)))
-	tr := netease.Track{ID: 1, Name: "NIB", Duration: 180000}
-	tr.Album.PicURL = url
-	a.pl.Cue([]netease.Track{tr})
+	a.art.add(picture.Sized(url, 600)+"#backdrop", a.art.peek(picture.Sized(url, 120)))
+	tr := fixtureTrack(1, music.Track{Name: "NIB", Duration: 180000})
+	tr.Album.ImageURL = url
+	a.pl.Cue([]music.Track{tr})
 	a.nowPlaying = true
 
 	tt := ui.NewTester(a.view, 1100, 760)

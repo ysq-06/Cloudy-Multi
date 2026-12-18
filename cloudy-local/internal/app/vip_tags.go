@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The memberships of who is signed in, as NetEase tells them, and the
@@ -67,7 +67,7 @@ func needsTag(c *ui.Context, label string) {
 
 // memberTag marks a membership by the listener's name: its name and level,
 // in full, or short where room is short ("SVIP 7").
-func memberTag(c *ui.Context, m netease.Membership, short bool) ui.Element {
+func memberTag(c *ui.Context, m music.MemberPlan, short bool) ui.Element {
 	name := m.Name
 	if short {
 		name = strings.TrimPrefix(name, "黑胶")
@@ -79,22 +79,26 @@ func memberTag(c *ui.Context, m netease.Membership, short bool) ui.Element {
 		}
 	}
 	if short {
-		return vipTagSized(c, name, m.SVIP(), 8.5)
+		return vipTagSized(c, name, svip(m), 8.5)
 	}
-	return vipTag(c, name, m.SVIP())
+	return vipTag(c, name, svip(m))
 }
 
-// loadMemberships asks NetEase what memberships the listener signed in
-// holds, for the account row and the settings: kept for that sign-in only.
-func (a *app) loadMemberships(prof *netease.Profile) {
+// loadMemberships asks the account's source what memberships the listener
+// signed in holds, for the account row and the settings: kept for that
+// sign-in only.
+func (a *app) loadMemberships(prof *music.Account) {
 	a.vip = nil
 	a.vipKnown = false
-	if prof == nil {
+	m := accountExtensions().Membership
+	if prof == nil || m == nil {
 		return
 	}
-	gen, id := a.accountGen, prof.UserID
+	gen := a.accountGen
 	go func() {
-		ms, err := netease.Memberships(id)
+		ctx, cancel := sourceContext()
+		defer cancel()
+		ms, err := m.Memberships(ctx)
 		if err != nil {
 			log.Printf("vip info: %v", err)
 			return
@@ -109,48 +113,34 @@ func (a *app) loadMemberships(prof *netease.Profile) {
 	}()
 }
 
-// levelLocked reports whether a quality level should be blocked from selection.
-// Multi-source playback (QQ Music / LX custom sources / automatic fallback) can
-// serve lossless/Hi-Res tiers without a NetEase VIP account, and playback
-// automatically falls back to the highest playable tier when unavailable, so no
-// quality tier is hard-locked here. VIP/SVIP badges remain via levelNeeds.
+// svip reports whether m is 黑胶SVIP, the one that plays 超清母带.
+func svip(m music.MemberPlan) bool { return m.Name == "黑胶SVIP" }
+
+// levelLocked reports why level is of no use to who listens, or "": a
+// lossless level needs 黑胶VIP or SVIP and 超清母带 SVIP, so none of them
+// signed out. Signed in, it waits for NetEase to say what they hold.
 func (a *app) levelLocked(level string) string {
-	_ = level
+	need := levelNeeds(level)
+	if need == "" {
+		return ""
+	}
+	name := "黑胶 VIP"
+	if need == "SVIP" {
+		name = "黑胶 SVIP"
+	}
+	if a.profile == nil {
+		return "登录并开通" + name + "后才能使用"
+	}
+	if !a.vipKnown {
+		return ""
+	}
+	vip, top := false, false
+	for _, m := range a.vip {
+		top = top || svip(m)
+		vip = vip || svip(m) || m.Name == "黑胶VIP"
+	}
+	if need == "SVIP" && !top || need == "VIP" && !vip {
+		return "开通" + name + "后才能使用"
+	}
 	return ""
-}
-
-var vipBadgeModes = []struct{ mode, label string }{
-	{"all", "默认（网易云 + QQ）"},
-	{"qq", "仅 QQ"},
-	{"netease", "仅网易云"},
-	{"none", "不显示"},
-}
-
-func normalizeVIPBadgeMode(mode string) string {
-	switch mode {
-	case "all", "qq", "netease", "none":
-		return mode
-	default:
-		return "all"
-	}
-}
-
-func (a *app) vipBadgeMode() string {
-	return normalizeVIPBadgeMode(a.settings.VIPBadgeMode)
-}
-
-func (a *app) showVIPBadge(tr netease.Track) bool {
-	if tr.Playable() {
-		return false
-	}
-	switch a.vipBadgeMode() {
-	case "none":
-		return false
-	case "qq":
-		return multiBridge.IsQQTrack(tr.ID)
-	case "netease":
-		return tr.ID > 0 && !multiBridge.IsQQTrack(tr.ID)
-	default:
-		return true
-	}
 }

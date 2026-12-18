@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Song is a file of the listener's folder, as its tags describe it, or as
@@ -31,9 +33,11 @@ type Song struct {
 	Duration    time.Duration
 	Picture     []byte
 	PictureMIME string
-	// NeteaseID is the NetEase song the file was downloaded as, which Cloudy
-	// writes into what it downloads, or 0.
-	NeteaseID int64
+	// Ref is the song the file was downloaded as, as its tags say: Cloudy's
+	// CLOUDY_SOURCE and CLOUDY_TRACK_ID, else the NETEASE_ID of Cloudy
+	// before sources, else the song NetEase's own app wrote into its
+	// comment; zero for none.
+	Ref music.Ref
 	// Track and Disc are where the song sits in its album, as its tags
 	// number it, or 0.
 	Track, Disc int
@@ -42,6 +46,35 @@ type Song struct {
 	Lyrics string
 
 	pictureType byte
+	// What the tags say of the song, put together as Ref once all are read.
+	source, id string
+	neteaseID  int64
+	keyID      int64
+}
+
+// identify puts together what the tags say of the song as its Ref.
+func (s *Song) identify() {
+	switch {
+	case s.source != "" && s.id != "" && music.ValidSource(s.source):
+		s.Ref = music.Ref{Source: s.source, ID: s.id}
+	case s.neteaseID > 0:
+		s.Ref = music.Ref{Source: "netease", ID: strconv.FormatInt(s.neteaseID, 10)}
+	case s.keyID > 0:
+		s.Ref = music.Ref{Source: "netease", ID: strconv.FormatInt(s.keyID, 10)}
+	}
+}
+
+// text keeps a text tag of the song's own, by its key.
+func (s *Song) text(key, value string) {
+	value = strings.TrimSpace(value)
+	switch strings.ToUpper(key) {
+	case "CLOUDY_SOURCE":
+		s.source = value
+	case "CLOUDY_TRACK_ID":
+		s.id = value
+	case "NETEASE_ID":
+		s.neteaseID, _ = strconv.ParseInt(value, 10, 64)
+	}
 }
 
 // LyricsOf returns the lyrics the tags of the song at path carry, or "".
@@ -145,6 +178,7 @@ func Read(path string) (*Song, error) {
 	default:
 		return nil, fmt.Errorf("local: %s is not a song the player plays", path)
 	}
+	s.identify()
 	infer(s)
 	return s, nil
 }
@@ -301,8 +335,8 @@ func readID3v2(b []byte, s *Song) {
 			readTXXX(body, s)
 		case "COMM", "COM":
 			// NetEase's own app's details of the song, in a comment.
-			if s.NeteaseID == 0 && len(body) > 4 {
-				s.NeteaseID = neteaseKeyID(id3Text(append([]byte{body[0]}, body[4:]...)))
+			if s.keyID == 0 && len(body) > 4 {
+				s.keyID = neteaseKeyID(id3Text(append([]byte{body[0]}, body[4:]...)))
 			}
 		case "APIC":
 			readAPIC(body, s)
@@ -655,13 +689,13 @@ func readVorbisComment(b []byte, s *Song) {
 			s.Album = first(s.Album, value)
 		case "ALBUMARTIST", "ALBUM ARTIST":
 			s.AlbumArtist = first(s.AlbumArtist, value)
-		case "NETEASE_ID":
-			s.NeteaseID, _ = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		case "CLOUDY_SOURCE", "CLOUDY_TRACK_ID", "NETEASE_ID":
+			s.text(key, value)
 		case "DESCRIPTION", "COMMENT":
 			// NetEase's own app's details of the song (#84). Cloudy's
-			// NETEASE_ID, wherever it comes, wins.
-			if id := neteaseKeyID(value); id > 0 && s.NeteaseID == 0 {
-				s.NeteaseID = id
+			// own tags, wherever they come, win.
+			if id := neteaseKeyID(value); id > 0 && s.keyID == 0 {
+				s.keyID = id
 			}
 		case "TRACKNUMBER":
 			if s.Track == 0 {
@@ -715,15 +749,17 @@ func flacBytes(b []byte) ([]byte, []byte) {
 	return b[4 : 4+n], b[4+n:]
 }
 
-// readTXXX reads a user text frame: Cloudy keeps the NetEase song a file
-// was downloaded as in one, as NETEASE_ID, in Latin-1 or UTF-8.
+// readTXXX reads a user text frame: Cloudy keeps the song a file was
+// downloaded as in some, as CLOUDY_SOURCE and CLOUDY_TRACK_ID, and before
+// sources as NETEASE_ID.
 func readTXXX(b []byte, s *Song) {
-	if len(b) < 2 || b[0] != 0 && b[0] != 3 {
+	if len(b) < 2 {
 		return
 	}
-	desc, value, ok := bytes.Cut(b[1:], []byte{0})
-	if !ok || string(desc) != "NETEASE_ID" {
+	value, ok := cutDescription(b[1:], b[0])
+	if !ok {
 		return
 	}
-	s.NeteaseID, _ = strconv.ParseInt(strings.TrimSpace(strings.TrimRight(string(value), "\x00")), 10, 64)
+	desc := id3Text(b[:len(b)-len(value)])
+	s.text(desc, id3Text(append([]byte{b[0]}, value...)))
 }

@@ -2,13 +2,11 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -19,7 +17,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // Hiding the main window used to keep its panel, inbox and history work alive.
@@ -71,9 +71,9 @@ func TestPrivateClosureRateLimitBackoff(t *testing.T) {
 		in := a.dm.inbox
 		a.dm.loading = false
 		now := time.Now()
-		limited := &netease.PrivateMessageHTTPError{StatusCode: http.StatusTooManyRequests}
+		limited := errors.New("私信服务 HTTP 429")
 		a.privateInboxAnswered(in, a.accountGen, in.gen, privateInboxChange{},
-			netease.PrivateConversationPage{}, netease.PrivateHistoryPage{}, limited, now)
+			music.ConversationsPage{}, music.HistoryPage{}, limited, now)
 		if due, ok := a.privateInboxDue(in); !ok || due.Sub(now) != privateRateLimitBackoff {
 			t.Fatalf("HTTP 429 due=%v ok=%t, want %s", due.Sub(now), ok, privateRateLimitBackoff)
 		}
@@ -125,14 +125,14 @@ func TestPrivateClosureOffscreenAvatars(t *testing.T) {
 	cached := &artwork{bmp: ui.NewBitmap(img), used: lastUse}
 	a.art.add("offscreen-cached", cached)
 	for i := range 26 {
-		a.dm.contacts = append(a.dm.contacts, netease.PrivateConversation{User: netease.MessageUser{
-			UserID: int64(91000 + i), Nickname: fmt.Sprintf("联系人 %02d", i),
+		a.dm.contacts = append(a.dm.contacts, music.Conversation{User: music.User{
+			ID: sid(int64(91000 + i)), Name: fmt.Sprintf("联系人 %02d", i),
 		}})
 	}
-	a.dm.contacts[len(a.dm.contacts)-2].User.AvatarURL = "offscreen-cached"
+	a.dm.contacts[len(a.dm.contacts)-2].User.ImageURL = "offscreen-cached"
 	last := &a.dm.contacts[len(a.dm.contacts)-1].User
-	last.AvatarURL = path
-	key := netease.Sized(path, 114)
+	last.ImageURL = path
+	key := picture.Sized(path, 114)
 	posts := make(chan func(), 1)
 	a.art.post = func(fn func()) { posts <- fn }
 
@@ -155,7 +155,7 @@ func TestPrivateClosureOffscreenAvatars(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Advance(artFade.Duration)
-	row, ok := tt.Find("会话：" + last.Nickname)
+	row, ok := tt.Find("会话：" + last.Name)
 	if !ok || tt.Image().RGBAAt(int(row.X+28), int(row.Y+row.H/2)) != green || cached.used != now {
 		t.Fatal("scrolling the contact into view did not paint and touch its artwork")
 	}
@@ -172,12 +172,12 @@ func testPrivateClosureEmptyHistoryRetry(t *testing.T, alreadyLoaded bool) {
 	a, _ := privateTestApp(t)
 	a.settings.Motion = "off"
 	user := a.dm.contacts[0].User
-	chat := a.dm.chats[user.UserID]
+	chat := a.dm.chats[user.ID]
 	chat.loaded = alreadyLoaded
 	a.openPrivateMessages(&user)
 	defer a.closePrivateMessages()
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0,
-		netease.PrivateHistoryPage{}, errors.New("fixture history failed"))
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0,
+		music.HistoryPage{}, errors.New("fixture history failed"))
 
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -196,7 +196,7 @@ func testPrivateClosureEmptyHistoryRetry(t *testing.T, alreadyLoaded bool) {
 	if chat.gen != gen {
 		t.Fatal("clicking refresh during retry started another history request")
 	}
-	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, gen, 0, netease.PrivateHistoryPage{}, nil)
+	a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, gen, 0, music.HistoryPage{}, nil)
 	tt.Frame()
 	if _, found := tt.Find("暂无消息"); !found || chat.loading {
 		t.Fatal("successful retry did not bring back the empty history state")
@@ -212,27 +212,26 @@ type sendLagBackend struct {
 	historyCalls chan int64
 }
 
-func (b *sendLagBackend) Send(ctx context.Context, id int64, text string) error {
+func (b *sendLagBackend) Send(ctx context.Context, id string, m music.Outgoing) error {
+	if m.Kind == "sticker" {
+		b.stickerCalls.Add(1)
+		if b.stickerCh != nil {
+			b.stickerCh <- struct{}{}
+		}
+		return b.fakePrivateMessages.Send(ctx, id, m)
+	}
 	b.sendCalls.Add(1)
 	if b.sendCh != nil {
 		b.sendCh <- struct{}{}
 	}
-	return b.fakePrivateMessages.Send(ctx, id, text)
+	return b.fakePrivateMessages.Send(ctx, id, m)
 }
 
-func (b *sendLagBackend) SendSticker(ctx context.Context, id int64, s netease.PrivateSticker) error {
-	b.stickerCalls.Add(1)
-	if b.stickerCh != nil {
-		b.stickerCh <- struct{}{}
-	}
-	return b.fakePrivateMessages.SendSticker(ctx, id, s)
-}
-
-func (b *sendLagBackend) History(_ context.Context, id, _ int64) (netease.PrivateHistoryPage, error) {
+func (b *sendLagBackend) History(_ context.Context, id string, _ int64) (music.HistoryPage, error) {
 	if b.historyCalls != nil {
-		b.historyCalls <- id
+		b.historyCalls <- nid(id)
 	}
-	return netease.PrivateHistoryPage{}, nil
+	return music.HistoryPage{}, nil
 }
 
 // A send ACK after switching chats must invalidate stale history and keep refreshSent for switching back
@@ -249,7 +248,7 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 			a.openPrivateMessages(&user)
 			defer a.closePrivateMessages()
 			receivePrivateRequest(t, backend.historyCalls)
-			chat := a.dm.chats[user.UserID]
+			chat := a.dm.chats[user.ID]
 			stale := chat.gen
 			chat.draft = "fixture send"
 			a.sendPrivateMessage(time.Now())
@@ -261,9 +260,9 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 			a.dm.loading = false
 			a.win = &mygo.Window{}
 			in.syncAt = time.Now().Add(time.Minute)
-			a.privateSendAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.activeOutgoing.key, nil)
-			a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, stale, 0,
-				netease.PrivateHistoryPage{Items: []netease.PrivateMessage{{ID: 42, From: user}}}, nil)
+			a.privateSendAnswered(a.accountGen, a.dm.epoch, user.ID, chat.activeOutgoing.key, nil)
+			a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, stale, 0,
+				music.HistoryPage{Items: []music.PrivateMessage{{ID: "42", To: music.User{System: true}, Key: "42", From: user, Text: "暂不支持的消息类型"}}}, nil)
 
 			if chat.loading || chat.sending || chat.gen == stale || !chat.refreshSent || len(chat.messages) != 0 || in.pending != nil {
 				t.Fatal("send ACK or stale history mutated the wrong chat or queued unselected background History")
@@ -273,8 +272,8 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 			}
 			// Returning to the original chat consumes refreshSent and requests History.
 			a.selectPrivateChat(user)
-			if got := receivePrivateRequest(t, backend.historyCalls); got != user.UserID {
-				t.Fatalf("returning to sent chat requested history for %d, want %d", got, user.UserID)
+			if got := receivePrivateRequest(t, backend.historyCalls); sid(got) != user.ID {
+				t.Fatalf("returning to sent chat requested history for %d, want %s", got, user.ID)
 			}
 		})
 	})
@@ -292,11 +291,11 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		a.openPrivateMessages(&user)
 		defer a.closePrivateMessages()
 		receivePrivateRequest(t, backend.historyCalls)
-		chat, in := a.dm.chats[user.UserID], a.dm.inbox
-		self := netease.MessageUser{UserID: a.profile.UserID}
-		old := netease.PrivateMessage{ID: 1, Time: 1000, From: user, Raw: `{"msg":"旧消息"}`}
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0,
-			netease.PrivateHistoryPage{Items: []netease.PrivateMessage{old}, Before: old.Time, Authoritative: true}, nil)
+		chat, in := a.dm.chats[user.ID], a.dm.inbox
+		self := music.User{ID: sid(a.uid())}
+		old := privateTextMessage(1, 1000, user, "旧消息")
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0,
+			music.HistoryPage{Items: []music.PrivateMessage{old}, Before: old.Time, Authoritative: true}, nil)
 
 		// 1) Text send ACK triggers one immediate History check. If that check lags or returns an unrelated
 		// cross-device self message, the local bubble remains intact and unconfirmed without fast retries.
@@ -304,12 +303,12 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		a.sendPrivateMessage(time.UnixMilli(2000))
 		receivePrivateRequest(t, backend.sendCh)
 		outA := chat.activeOutgoing
-		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.UserID, outA.key, nil)
+		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.ID, outA.key, nil)
 		receivePrivateRequest(t, backend.historyCalls)
 
-		otherSelf := netease.PrivateMessage{ID: 201, Time: 1500, From: self, Raw: `{"msg":"另一设备文本B"}`}
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0,
-			netease.PrivateHistoryPage{Items: []netease.PrivateMessage{old, otherSelf}, Before: old.Time, Authoritative: true}, nil)
+		otherSelf := privateTextMessage(201, 1500, self, "另一设备文本B")
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0,
+			music.HistoryPage{Items: []music.PrivateMessage{old, otherSelf}, Before: old.Time, Authoritative: true}, nil)
 		if in.pending != nil || outA.confirmed != nil || outA.failed || len(chat.messages) != 2 {
 			t.Fatalf("unrelated self text falsely confirmed outA or queued fast retry: pending=%+v confirmed=%v", in.pending, outA.confirmed)
 		}
@@ -317,8 +316,8 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		// When the next low-frequency Conversations(0) poll advances to @2000, History reconciles outA.
 		now := time.Unix(200, 0)
 		a.privateInboxAnswered(in, a.accountGen, in.gen, privateInboxChange{},
-			netease.PrivateConversationPage{Items: []netease.PrivateConversation{{User: user, Time: 2000, Summary: "文本A"}}},
-			netease.PrivateHistoryPage{}, nil, now)
+			music.ConversationsPage{Items: []music.Conversation{{User: user, Time: 2000, Summary: "文本A"}}},
+			music.HistoryPage{}, nil, now)
 		if in.pending == nil {
 			t.Fatal("advanced C@2000 did not queue History")
 		}
@@ -326,9 +325,9 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		a.tickPrivateInbox(now)
 		receivePrivateRequest(t, backend.historyCalls)
 		msgA := outA.message
-		msgA.ID = 202
-		a.privateInboxAnswered(in, a.accountGen, in.gen, req, netease.PrivateConversationPage{},
-			netease.PrivateHistoryPage{Items: []netease.PrivateMessage{old, otherSelf, msgA}, Before: old.Time, Authoritative: true}, nil, now)
+		msgA.ID = "202"
+		a.privateInboxAnswered(in, a.accountGen, in.gen, req, music.ConversationsPage{},
+			music.HistoryPage{Items: append([]music.PrivateMessage{old, otherSelf}, msgA), Before: old.Time, Authoritative: true}, nil, now)
 		if outA.confirmed == nil || backend.sendCalls.Load() != 1 {
 			t.Fatalf("matching text A did not reconcile or retried Send: confirmed=%v sends=%d", outA.confirmed, backend.sendCalls.Load())
 		}
@@ -339,29 +338,29 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		a.sendPrivateMessage(time.UnixMilli(3000))
 		receivePrivateRequest(t, backend.sendCh)
 		same1 := chat.activeOutgoing
-		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.UserID, same1.key, nil)
+		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.ID, same1.key, nil)
 		receivePrivateRequest(t, backend.historyCalls)
 
 		chat.draft = "相同内容"
 		a.sendPrivateMessage(time.UnixMilli(3001))
 		receivePrivateRequest(t, backend.sendCh)
 		same2 := chat.activeOutgoing
-		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.UserID, same2.key, nil)
+		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.ID, same2.key, nil)
 		receivePrivateRequest(t, backend.historyCalls)
 
 		srv1 := same1.message
-		srv1.ID, srv1.Time = 301, 3000
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0,
-			netease.PrivateHistoryPage{Items: []netease.PrivateMessage{old, otherSelf, msgA, srv1}, Before: old.Time, Authoritative: true}, nil)
+		srv1.ID, srv1.Time = "301", 3000
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0,
+			music.HistoryPage{Items: append([]music.PrivateMessage{old, otherSelf}, msgA, srv1), Before: old.Time, Authoritative: true}, nil)
 		if same1.confirmed != nil || same2.confirmed != nil || backend.sendCalls.Load() != 3 {
 			t.Fatalf("first of two identical texts greedily confirmed or retried Send: c1=%v c2=%v sends=%d", same1.confirmed, same2.confirmed, backend.sendCalls.Load())
 		}
 
 		// 3) Sticker ACK triggers one immediate History refresh and never auto-resends SendSticker.
-		sticker := netease.PrivateSticker{ID: json.Number("71"), Group: "10", Name: "海豹一", URL: "https://p1.music.126.net/s1.png"}
+		sticker := music.Sticker{ID: "71", Group: "10", Name: "海豹一", URL: "https://p1.music.126.net/s1.png"}
 		a.sendPrivateSticker(chat, sticker, time.UnixMilli(4000))
 		receivePrivateRequest(t, backend.stickerCh)
-		a.privateStickerAnswered(a.accountGen, a.dm.epoch, user.UserID, nil)
+		a.privateStickerAnswered(a.accountGen, a.dm.epoch, user.ID, nil)
 		receivePrivateRequest(t, backend.historyCalls)
 		if in.pending != nil || backend.stickerCalls.Load() != 1 {
 			t.Fatalf("sticker ACK queued background fast retry or retried SendSticker: pending=%+v calls=%d", in.pending, backend.stickerCalls.Load())
@@ -383,20 +382,20 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		a.openPrivateMessages(&user)
 		defer a.closePrivateMessages()
 		receivePrivateRequest(t, backend.historyCalls)
-		chat := a.dm.chats[user.UserID]
-		self := netease.MessageUser{UserID: a.profile.UserID}
-		msgA := netease.PrivateMessage{ID: 1, Time: 100, From: user, Raw: `{"msg":"对方消息A"}`}
+		chat := a.dm.chats[user.ID]
+		self := music.User{ID: sid(a.uid())}
+		msgA := privateTextMessage(1, 100, user, "对方消息A")
 		chat.contactAt = 200
 		a.dm.contacts[0].Time = 200
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0,
-			netease.PrivateHistoryPage{Items: []netease.PrivateMessage{msgA}, Before: 100, Authoritative: true}, nil)
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0,
+			music.HistoryPage{Items: []music.PrivateMessage{msgA}, Before: 100, Authoritative: true}, nil)
 
 		// Send S1@200 and confirm it in History.
-		outS1 := chat.addOutgoing("第一条自发S1", time.UnixMilli(200), self.UserID)
+		outS1 := chat.addOutgoing("第一条自发S1", time.UnixMilli(200), self.ID)
 		msgS1 := outS1.message
-		msgS1.ID = 2
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0,
-			netease.PrivateHistoryPage{Items: []netease.PrivateMessage{msgA, msgS1}, Before: 100, Authoritative: true}, nil)
+		msgS1.ID = "2"
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0,
+			music.HistoryPage{Items: []music.PrivateMessage{msgA, msgS1}, Before: 100, Authoritative: true}, nil)
 		if outS1.confirmed == nil || len(chat.messages) != 2 {
 			t.Fatalf("S1@200 did not confirm cleanly: confirmed=%v msgs=%d", outS1.confirmed, len(chat.messages))
 		}
@@ -406,11 +405,11 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		a.sendPrivateMessage(time.UnixMilli(300))
 		receivePrivateRequest(t, backend.sendCh)
 		outS2 := chat.activeOutgoing
-		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.UserID, outS2.key, nil)
+		a.privateSendAnswered(a.accountGen, a.dm.epoch, user.ID, outS2.key, nil)
 		receivePrivateRequest(t, backend.historyCalls)
 
-		laggingPage := netease.PrivateHistoryPage{Items: []netease.PrivateMessage{msgA}, Before: 100, Authoritative: true}
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0, laggingPage, nil)
+		laggingPage := music.HistoryPage{Items: []music.PrivateMessage{msgA}, Before: 100, Authoritative: true}
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0, laggingPage, nil)
 		if len(chat.messages) != 2 || chat.messages[1].ID != msgS1.ID || outS2.confirmed != nil || backend.sendCalls.Load() != 1 {
 			t.Fatalf("post-send lagging Authoritative page pruned S1@200 or mis-confirmed S2: msgs=%d s2Confirmed=%v sends=%d",
 				len(chat.messages), outS2.confirmed, backend.sendCalls.Load())
@@ -419,7 +418,7 @@ func TestPrivateClosureSendACKAndLag(t *testing.T) {
 		// A subsequent genuine manual refresh returning Authoritative [msgA@100] still prunes deleted S1@200.
 		a.loadPrivateHistory(false)
 		receivePrivateRequest(t, backend.historyCalls)
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.UserID, chat.gen, 0, laggingPage, nil)
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, user.ID, chat.gen, 0, laggingPage, nil)
 		if len(chat.messages) != 1 || chat.messages[0].ID != msgA.ID {
 			t.Fatalf("genuine manual refresh did not prune deleted tail S1@200: msgs=%d", len(chat.messages))
 		}

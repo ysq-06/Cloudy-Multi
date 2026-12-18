@@ -6,6 +6,8 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Panes are what floats over the app: menus, popovers, dialogs, toasts and
@@ -96,10 +98,8 @@ type menuAction struct {
 	// press says so, keeping the menu open.
 	locked string
 	danger bool // it deletes: red under the pointer
-	do       func()
-	sub      [][]menuAction
-	hoverSub [][]menuAction
-	liveSub  func() [][]menuAction
+	do     func()
+	sub    [][]menuAction
 	// key tells the row apart from others of the same label, as two of the
 	// listener's playlists of one name (#365); nil, its label does.
 	key any
@@ -132,14 +132,8 @@ type paneMenu struct {
 	srcAt    ui.Rect   // where it was laid out as the menu opened
 	natural  float32   // how tall the page showing is, laid out, for the pane to ease to as pages change
 	rise     bool      // it opened upward from up, chosen as it opened
-	page              string    // the page showing: "" the menu, else the label of its sub
-	pageAt            time.Time // when page came, for the page coming in to wait for the one going
-	hoverKey          any
-	hoverActs         [][]menuAction
-	hoverRowRect      ui.Rect
-	hoverRowHovered   bool
-	hoverPanelHovered bool
-	hoverGraceAt      time.Time
+	page     string    // the page showing: "" the menu, else the label of its sub
+	pageAt   time.Time // when page came, for the page coming in to wait for the one going
 }
 
 // menuSearchFrom is how many rows a menu's list has for a search over it:
@@ -293,7 +287,6 @@ func (a *app) contextMenu(el ui.Element, onDark bool, groups func() [][]menuActi
 // opened it, or out of the pointer, and going back into it as it closes.
 func (a *app) menuOverlay(c *ui.Context) {
 	m := &a.menu
-	m.hoverRowHovered, m.hoverPanelHovered = false, false
 	k := a.growK(c, "menu", m.open, growOpen)
 	if !m.open && k <= growGone {
 		m.source = 0
@@ -394,9 +387,6 @@ func (a *app) menuOverlay(c *ui.Context) {
 				// The menu and a list of it are pages: the list comes in from the
 				// right as the menu goes out to the left, and back the other way.
 				if sub := m.sub; sub != nil {
-					if m.open && sub.liveSub != nil {
-						sub.sub = sub.liveSub()
-					}
 					page := ui.Column(c.Key("menu-page-" + sub.label)).Gap(1).Shrink(0).Transition(menuPage(1))
 					m.measure(page)
 					m.pageIn(page, "sub:"+sub.label)
@@ -404,11 +394,10 @@ func (a *app) menuOverlay(c *ui.Context) {
 						slot := menuSlot(sub.sub)
 						if a.menuRowIn(c.Key("back"), menuAction{label: "返回", title: sub.label, icon: iconBack}, false, max(slot, menuIcon), ink).Clicked() {
 							m.sub, m.query = nil, ""
-							m.hoverKey, m.hoverActs = nil, nil
 						}
 						menuLine(c.Key("back-line"), ink)
 						a.menuSearch(c, ink)
-						ui.Scroll(c.Key("menu-list")).MaxHeight(menuListHeight).Gap(1).Children(func() { a.menuGroupsIn(c, matching(sub.sub, m.query), max(slot, menuIcon), ink, false) })
+						ui.Scroll(c.Key("menu-list")).MaxHeight(menuListHeight).Gap(1).Children(func() { a.menuGroups(c, matching(sub.sub, m.query), max(slot, menuIcon), ink) })
 					})
 					return
 				}
@@ -430,37 +419,11 @@ func (a *app) menuOverlay(c *ui.Context) {
 				})
 			})
 		})
-		if m.open && len(m.hoverActs) > 0 {
-			flyW := float32(216)
-			flyH := float32(12) + menuRows(m.hoverActs)
-			fx := m.at.X + m.at.W
-			if fx+flyW > w-8 {
-				fx = max(8, m.at.X-flyW)
-			}
-			rowY := m.hoverRowRect.Y
-			if rowY <= 0 {
-				rowY = m.at.Y + 40
-			}
-			fy := max(8, min(rowY-6, h-8-flyH))
-			fly := ui.Column(c.Key("menu-hover-flyout")).Absolute().Left(fx).Top(fy).Width(flyW).Padding(6).Gap(1).TextColor(ink.text)
-			a.pane(fly, 16, m.onDark)
-			fly.Children(func() {
-				a.menuGroupsIn(c, m.hoverActs, 0, ink, true)
-			})
-			if fly.Hovered() {
-				m.hoverPanelHovered = true
-			}
-			inFlyout := m.hoverPanelHovered || fly.Hovered()
-			if m.open && (shape.OverlayShortcut(0, ui.KeyEscape) || (!inFlyout && shape.PressedOutside() && fly.PressedOutside())) {
-				m.open, m.closedAt = false, time.Now()
-				m.hoverKey, m.hoverActs = nil, nil
-			}
-		} else if m.open && (shape.PressedOutside() || shape.OverlayShortcut(0, ui.KeyEscape)) {
+		if m.open && (shape.PressedOutside() || shape.OverlayShortcut(0, ui.KeyEscape)) {
 			// The page showing stays as it goes: put back to the menu's first
 			// page now, it would change pages and height while it shrank.
 			// It opens next at its first page (openMenu).
 			m.open, m.closedAt = false, time.Now()
-			m.hoverKey, m.hoverActs = nil, nil
 		}
 	})
 }
@@ -495,10 +458,6 @@ func (a *app) menuSearch(c *ui.Context, ink paneInk) {
 // menuGroups lists groups in the menu, a line between them; slot is the
 // room of the icons of its page's rows, as menuSlot finds it.
 func (a *app) menuGroups(c *ui.Context, groups [][]menuAction, slot float32, ink paneInk) {
-	a.menuGroupsIn(c, groups, slot, ink, false)
-}
-
-func (a *app) menuGroupsIn(c *ui.Context, groups [][]menuAction, slot float32, ink paneInk, inFlyout bool) {
 	// Rows of one label and no key of their own are told apart by how
 	// many came before: with one key, they would be one row to the pointer.
 	seen := map[string]int{}
@@ -513,43 +472,17 @@ func (a *app) menuGroupsIn(c *ui.Context, groups [][]menuAction, slot float32, i
 				}
 				seen[act.label]++
 			}
-			opens := act.sub != nil || len(act.hoverSub) > 0
-			rowKey := any(act.label)
-			if act.key != nil {
-				rowKey = act.key
-			}
-			row := a.menuRowIn(c, act, opens, slot, ink)
-			if inFlyout {
-				if row.Hovered() {
-					a.menu.hoverPanelHovered = true
-					a.menu.hoverGraceAt = time.Now()
-				}
-			} else if len(act.hoverSub) > 0 {
-				if a.menu.hoverKey == rowKey {
-					a.menu.hoverActs = act.hoverSub
-					a.menu.hoverRowRect = row.Bounds()
-				}
-				if row.Hovered() {
-					a.menu.hoverKey = rowKey
-					a.menu.hoverActs = act.hoverSub
-					a.menu.hoverRowRect = row.Bounds()
-					a.menu.hoverRowHovered = true
-					a.menu.hoverGraceAt = time.Now()
-				}
-			}
-			if row.Clicked() {
+			if row := a.menuRowIn(c, act, act.sub != nil, slot, ink); row.Clicked() {
 				if act.locked != "" {
 					a.toast = act.locked
 					continue
 				}
-				if act.do != nil {
+				if act.sub != nil {
+					a.menu.sub, a.menu.query = &act, ""
+				} else {
 					a.menu.open = false // on the page it was chosen on, as it goes
-					a.menu.hoverKey, a.menu.hoverActs = nil, nil
 					a.pressedFrom(row, 14)
 					act.do()
-				} else if act.sub != nil {
-					a.menu.sub, a.menu.query = &act, ""
-					a.menu.hoverKey, a.menu.hoverActs = nil, nil
 				}
 			}
 		}
@@ -562,8 +495,8 @@ type menuRepeat struct {
 	n     int
 }
 
-// menuPlaylist keys a row that names the listener's playlist of that ID.
-type menuPlaylist int64
+// menuPlaylist keys a row that names the listener's playlist of that ref.
+type menuPlaylist music.Ref
 
 // How wide the icons of a menu's rows are: icons, and covers. A page of
 // covers puts the icons of its other rows in the middle of as wide a room,
@@ -646,12 +579,10 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 		case slot > 0:
 			ui.Box(c.Key("no-icon")).Size(slot, menuIcon).Shrink(0)
 		}
-		ui.Row(c.Key("label-wrap")).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Shrink(1).MinWidth(0).TextColor(words)
-			if act.tag != "" {
-				vipTag(c, act.tag, act.tag == "SVIP")
-			}
-		})
+		ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(words)
+		if act.tag != "" {
+			vipTag(c, act.tag, act.tag == "SVIP")
+		}
 		if act.note != "" {
 			ui.Text(c, act.note).FontSize(12).TextColor(ink.faint).Shrink(0)
 		}

@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // In the order mode a press chooses a song and plays nothing, those chosen
@@ -31,8 +31,8 @@ func TestOrderMode(t *testing.T) {
 		t.Fatalf("%v: %q", err, tt.Texts())
 	}
 	tick(90)
-	if !a.ordering(10) || a.plView.sort != 0 || a.plView.query != "" {
-		t.Fatalf("ordering %v, list %+v", a.ordering(10), a.plView)
+	if !a.ordering(neteaseRef(10)) || a.plView.sort != 0 || a.plView.query != "" {
+		t.Fatalf("ordering %v, list %+v", a.ordering(neteaseRef(10)), a.plView)
 	}
 	for _, s := range []string{"歌曲 1", "歌曲 2"} {
 		if err := tt.Click(s); err != nil {
@@ -61,7 +61,7 @@ func TestOrderMode(t *testing.T) {
 
 func TestOrderModeEscapes(t *testing.T) {
 	a, _, _ := orderTestApp(t)
-	a.startOrder(a.playlists[10])
+	a.startOrder(neteaseRef(10))
 	tt := ui.NewTester(a.view, 1200, 900)
 	tt.Frame()
 	tt.Frame()
@@ -76,10 +76,10 @@ func TestOrderModeEscapes(t *testing.T) {
 // those with started its words where the others' icons are.
 func TestMenusHaveIconsOrNone(t *testing.T) {
 	a, _, _ := orderTestApp(t)
-	a.myAlbums = []netease.AlbumProfile{{ID: 1}}
-	pl := a.playlists[10]
-	saved := &netease.Playlist{ID: 20, Name: "飙升榜"}
-	song := &netease.Track{ID: 1, Name: "歌", Album: netease.Album{ID: 2, Name: "专辑", PicURL: "https://x/a.jpg"}, Artists: []netease.Artist{{ID: 3, Name: "人"}}}
+	a.myAlbums = []music.Album{{ID: "1"}}
+	pl := a.playlists[neteaseRef(10)]
+	saved := new(fixtureList(music.Playlist{ID: "20", Name: "飙升榜"}))
+	song := new(fixtureTrack(1, music.Track{Name: "歌", Album: music.Album{ID: "2", Name: "专辑", ImageURL: "https://x/a.jpg", Thread: "R_AL_3_" + "2"}, Artists: []music.Artist{{ID: "3", Name: "人"}}}))
 	var check func(name string, groups [][]menuAction)
 	check = func(name string, groups [][]menuAction) {
 		with, without := 0, ""
@@ -99,13 +99,13 @@ func TestMenusHaveIconsOrNone(t *testing.T) {
 			t.Errorf("%s: %q has no icon", name, without)
 		}
 	}
-	check("own playlist", a.playlistDetailsMenu(pl))
+	check("own playlist", a.playlistDetailsMenu(neteaseRef(10), pl))
 	check("own playlist in the sidebar", a.playlistMenu(pl))
-	check("saved playlist", a.playlistDetailsMenu(saved))
+	check("saved playlist", a.playlistDetailsMenu(neteaseRef(20), new(*saved)))
 	check("albums", a.albumSortMenu())
-	check("song", a.songActions(song, 10))
-	check("episode", a.songActions(&netease.Track{ID: 1, ProgramID: 2, Name: "集"}, 0))
-	check("file", a.downloadedSongActions(&netease.Track{Name: "歌", LocalPath: "x.mp3"}))
+	check("song", a.songActions(song, neteaseRef(10)))
+	check("episode", a.songActions(new(fixtureTrack(1, music.Track{Name: "集", EpisodeID: "2"})), music.Ref{}))
+	check("file", a.downloadedSongActions(new(fixtureTrack(0, music.Track{Name: "歌", LocalPath: "x.mp3"}))))
 	for _, it := range sideItems {
 		check("sidebar "+it.label, a.sideMenu(it.label))
 	}

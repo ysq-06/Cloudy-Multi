@@ -43,10 +43,10 @@ func (a *app) scanText(c *ui.Context) string {
 // arriving while there is no other.
 func (a *app) downloadArtURL() string {
 	if len(a.dl.items) > 0 {
-		return a.dl.items[0].Track.Album.PicURL
+		return a.dl.items[0].Track.Album.ImageURL
 	}
 	if tr, ok := a.dl.queue.current(); ok {
-		return tr.Album.PicURL
+		return tr.Album.ImageURL
 	}
 	return ""
 }
@@ -56,7 +56,7 @@ func (a *app) downloadCovers() []string {
 	urls := make([]string, 0, 3)
 	seen := map[string]bool{}
 	for _, it := range a.dl.items {
-		url := it.Track.Album.PicURL
+		url := it.Track.Album.ImageURL
 		if url != "" && !seen[url] {
 			seen[url] = true
 			urls = append(urls, url)

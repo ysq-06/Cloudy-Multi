@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 type privateReadBackend struct {
@@ -14,8 +15,8 @@ type privateReadBackend struct {
 	reads chan int64
 }
 
-func (b *privateReadBackend) Read(_ context.Context, id int64) error {
-	b.reads <- id
+func (b *privateReadBackend) Read(_ context.Context, id string) error {
+	b.reads <- nid(id)
 	return nil
 }
 
@@ -25,9 +26,9 @@ func TestPrivateReadConversation(t *testing.T) {
 	backend := &privateReadBackend{fakePrivateMessages: fake, reads: make(chan int64, 8)}
 	a.dm.client = backend
 	a.settings.Motion = "off"
-	chat := a.dm.chats[90002]
+	chat := a.dm.chats["90002"]
 	for i := range 60 {
-		chat.messages = append(chat.messages, netease.PrivateMessage{ID: int64(i + 1), Time: int64(1000 + i), From: chat.user, Raw: `{"msg":"合成已读历史"}`})
+		chat.messages = append(chat.messages, privateTextMessage(int64(i+1), int64(1000+i), chat.user, "合成已读历史"))
 	}
 	noRequest := func() {
 		t.Helper()
@@ -55,7 +56,7 @@ func TestPrivateReadConversation(t *testing.T) {
 	}
 	load := func() {
 		t.Helper()
-		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, 90002, chat.gen, 0, netease.PrivateHistoryPage{Items: chat.messages}, nil)
+		a.privateHistoryAnswered(a.accountGen, a.dm.epoch, "90002", chat.gen, 0, music.HistoryPage{Items: chat.messages}, nil)
 	}
 	a.markPrivateRead(chat)
 	noRequest() // Closed panels and background cached history cannot mark read.
@@ -77,10 +78,10 @@ func TestPrivateReadConversation(t *testing.T) {
 	}
 	noRequest()
 	a.selectPrivateChat(a.dm.contacts[1].User)
-	fresh := netease.PrivateMessage{ID: 99, Time: 2000, From: chat.user, Raw: `{"msg":"在旧请求期间到达"}`}
+	fresh := privateTextMessage(99, 2000, chat.user, "在旧请求期间到达")
 	in := a.dm.inbox
-	a.privateInboxAnswered(in, a.accountGen, in.gen, privateInboxChange{id: 90002, after: 1059}, netease.PrivateConversationPage{}, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{fresh}}, nil, time.Unix(100, 0))
-	a.privateReadAnswered(a.accountGen, 90002, first, nil)
+	a.privateInboxAnswered(in, a.accountGen, in.gen, privateInboxChange{id: "90002", after: 1059}, music.ConversationsPage{}, music.HistoryPage{Items: []music.PrivateMessage{fresh}}, nil, time.Unix(100, 0))
+	a.privateReadAnswered(a.accountGen, "90002", first, nil)
 	if chat.unread != 1 || chat.read.confirmed == nil || *chat.read.confirmed == privateMessageID(fresh) {
 		t.Fatal("old read reply cleared or confirmed a newer unread message")
 	}
@@ -89,7 +90,7 @@ func TestPrivateReadConversation(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	second := request()
-	a.privateReadAnswered(a.accountGen, 90002, second, context.DeadlineExceeded)
+	a.privateReadAnswered(a.accountGen, "90002", second, context.DeadlineExceeded)
 	for range 3 {
 		tt.Frame()
 	}
@@ -107,11 +108,11 @@ func TestPrivateReadConversation(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	latest := request()
-	a.privateReadAnswered(a.accountGen, 90002, retry, nil)
+	a.privateReadAnswered(a.accountGen, "90002", retry, nil)
 	if !chat.read.busy {
 		t.Fatal("closed panel's reply completed the new read")
 	}
-	a.privateReadAnswered(a.accountGen, 90002, latest, nil)
+	a.privateReadAnswered(a.accountGen, "90002", latest, nil)
 	tt.Frame()
 	tt.Frame()
 	noRequest()
@@ -132,35 +133,35 @@ func TestPrivateReadConversation(t *testing.T) {
 	// The newest peer message can sit above a batch of own messages. Its
 	// pending entrance outside the viewport must not stall the tail read.
 	delayed := fresh
-	delayed.ID++
+	delayed.ID, delayed.Key = "100", "100"
 	delayed.Time++
-	items := []netease.PrivateMessage{delayed}
+	items := []music.PrivateMessage{delayed}
 	for i := range 30 {
-		items = append(items, netease.PrivateMessage{ID: 200 + int64(i), Time: delayed.Time + 1 + int64(i),
-			From: netease.MessageUser{UserID: a.profile.UserID}, Raw: `{"msg":"合成跨端发送"}`})
+		items = append(items, music.PrivateMessage{ID: sid(200 + int64(i)), To: music.User{System: true}, Key: sid(200 + int64(i)), Time: delayed.Time + 1 + int64(i),
+			From: music.User{ID: sid(a.uid())}, Text: "合成跨端发送", EchoText: "合成跨端发送"})
 	}
-	a.updatePrivateHistory(90002, 0, netease.PrivateHistoryPage{Items: items}, true, -1)
+	a.updatePrivateHistory("90002", 0, music.HistoryPage{Items: items}, true, -1)
 	tt.Frame()
 	tt.Advance(20 * time.Millisecond)
 	got := request()
 	if got.message != privateMessageID(delayed) {
 		t.Fatal("an offscreen arrival blocked the latest peer read")
 	}
-	a.privateReadAnswered(a.accountGen, 90002, got, nil)
+	a.privateReadAnswered(a.accountGen, "90002", got, nil)
 
 	// A same-millisecond peer arrival with a smaller ID sorts before the
 	// confirmed tail ID, yet must still trigger a new read acknowledgement.
 	sameMsSmaller := delayed
-	sameMsSmaller.ID = 98 // Smaller than delayed.ID (100) and distinct from fresh.ID (99).
-	sameMsSmaller.Raw = `{"msg":"同毫秒较小 ID 来信"}`
-	a.updatePrivateHistory(90002, 0, netease.PrivateHistoryPage{Items: []netease.PrivateMessage{sameMsSmaller, delayed}}, true, -1)
+	sameMsSmaller.ID, sameMsSmaller.Key = "98", "98" // Smaller than delayed.ID (100) and distinct from fresh.ID (99).
+	sameMsSmaller.Text, sameMsSmaller.EchoText = "同毫秒较小 ID 来信", "同毫秒较小 ID 来信"
+	a.updatePrivateHistory("90002", 0, music.HistoryPage{Items: []music.PrivateMessage{sameMsSmaller, delayed}}, true, -1)
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
 	if sameMs := request(); sameMs.message != privateMessageID(sameMsSmaller) {
 		t.Fatalf("same-ms smaller ID did not trigger Read: got %+v", sameMs)
 	} else {
-		a.privateReadAnswered(a.accountGen, 90002, sameMs, nil)
+		a.privateReadAnswered(a.accountGen, "90002", sameMs, nil)
 	}
 	tt.Frame()
 	noRequest()

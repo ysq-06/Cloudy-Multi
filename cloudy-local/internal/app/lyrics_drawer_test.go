@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The comments' drawer comes out over the pane rather than take its room:
@@ -21,7 +21,7 @@ func TestLyricsStayPutUnderTheDrawer(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.LyricPerspective = false
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "一", Duration: 400000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "一", Duration: 400000})})
 	var lines []lyrics.Line
 	for i := 0; i < 40; i++ {
 		lines = append(lines, lyrics.Line{At: time.Duration(i) * 8 * time.Second,

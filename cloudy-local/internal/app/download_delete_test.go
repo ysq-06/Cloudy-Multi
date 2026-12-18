@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
 )
 
 // A song that cannot be deleted keeps its lyrics, deleted alone or with
@@ -24,7 +23,7 @@ func TestDeleteRefusedKeepsLyrics(t *testing.T) {
 		if err := os.WriteFile(lrc, []byte("[00:00]x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		it := download.Item{Track: netease.Track{ID: 8, Name: "a"}, Path: path}
+		it := download.Item{Track: namedSong(8, "a"), Path: path}
 		remove := func() {
 			if batch {
 				a.deleteDownloadItems([]download.Item{it})

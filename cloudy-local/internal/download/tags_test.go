@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/local"
+	"netease-music-mygo/internal/music"
 )
 
 // A downloaded song's file carries its title, artist, album and cover, and
@@ -20,7 +21,8 @@ func TestWriteTags(t *testing.T) {
 		}
 		path := filepath.Join(t.TempDir(), "歌手 - 歌名"+filepath.Ext(name))
 		os.WriteFile(path, src, 0o644)
-		tags := Tags{Title: "晴天", Artist: "周杰伦", Album: "叶惠美", Lyrics: "[00:01.00]故事的小黄花", Cover: cover, ID: 186016, Track: 4, Disc: 2}
+		tags := Tags{Title: "晴天", Artist: "周杰伦", Album: "叶惠美", Lyrics: "[00:01.00]故事的小黄花", Cover: cover, Track: 4, Disc: 2,
+			Ref: music.Ref{Source: "netease", ID: "186016"}, Also: map[string]string{"NETEASE_ID": "186016"}}
 		if err := WriteTags(path, tags); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -32,8 +34,8 @@ func TestWriteTags(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Title != "晴天" || s.Artist != "周杰伦" || s.Album != "叶惠美" || s.NeteaseID != 186016 {
-			t.Errorf("%s: read %q / %q / %q / %d", name, s.Title, s.Artist, s.Album, s.NeteaseID)
+		if s.Title != "晴天" || s.Artist != "周杰伦" || s.Album != "叶惠美" || s.Ref != tags.Ref {
+			t.Errorf("%s: read %q / %q / %q / %v", name, s.Title, s.Artist, s.Album, s.Ref)
 		}
 		if s.Track != 4 || s.Disc != 2 {
 			t.Errorf("%s: track %d disc %d, want 4 and 2 (#96)", name, s.Track, s.Disc)
@@ -59,6 +61,32 @@ func audioStart(t *testing.T, b []byte, name string) int {
 		p += 4 + (int(b[p+1])<<16 | int(b[p+2])<<8 | int(b[p+3]))
 		if last {
 			return p
+		}
+	}
+}
+
+// Cloudy's own tags name the song over NETEASE_ID, whatever its ID holds:
+// a colon, a slash, letters not Latin.
+func TestTagsRef(t *testing.T) {
+	for _, name := range []string{"seek.mp3", "seek.flac"} {
+		src, err := os.ReadFile(filepath.Join("..", "player", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "song"+filepath.Ext(name))
+		os.WriteFile(path, src, 0o644)
+		ref := music.Ref{Source: "other.music", ID: "歌:1/2"}
+		if err := WriteTags(path, Tags{Title: "x", Ref: ref, Also: map[string]string{"NETEASE_ID": "186016"}}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := local.Read(path); err != nil || s.Ref != ref {
+			t.Errorf("%s: ref %v, %v", name, s.Ref, err)
+		}
+		if err := WriteTags(path, Tags{Title: "x", Also: map[string]string{"NETEASE_ID": "186016"}}); err != nil {
+			t.Fatal(err)
+		}
+		if s, _ := local.Read(path); s.Ref != (music.Ref{Source: "netease", ID: "186016"}) {
+			t.Errorf("%s: NETEASE_ID alone read as %v", name, s.Ref)
 		}
 	}
 }

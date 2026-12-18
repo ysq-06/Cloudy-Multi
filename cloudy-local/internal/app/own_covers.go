@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"image"
@@ -10,12 +9,14 @@ import (
 	_ "image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
 )
 
 // The listener may give their own playlists and the songs whose files are
@@ -37,8 +38,28 @@ type ownCovers struct {
 	m      map[string]ownCover
 }
 
-func ownPlaylistKey(id int64) string { return fmt.Sprintf("playlist:%d", id) }
-func ownSongKey(path string) string  { return "file:" + downloadPathKey(path) }
+// ownPlaylistKey names playlist ref's cover: NetEase's by their numbers
+// alone, as they were kept before there were other sources.
+func ownPlaylistKey(ref music.Ref) string {
+	if ref.Source == music.NetEase {
+		return "playlist:" + ref.ID
+	}
+	return "playlist:" + ref.Source + ":" + ref.ID
+}
+func ownSongKey(path string) string { return "file:" + downloadPathKey(path) }
+
+// playlistCover is the cover playlist pl, at ref, shows: the one the
+// listener chose in Cloudy, or its own.
+func (a *app) playlistCover(ref music.Ref, pl *music.Playlist) string {
+	return a.playlistImage(ref, pl.ImageURL)
+}
+
+func (a *app) playlistImage(ref music.Ref, fallback string) string {
+	if oc, ok := a.ownCoverMap()[ownPlaylistKey(ref)]; ok {
+		return oc.Path
+	}
+	return fallback
+}
 
 // ownCoversDir is where the copies are kept, beside the settings: none for
 // settings never loaded, as in tests.
@@ -63,8 +84,16 @@ func (a *app) ownCoverMap() map[string]ownCover {
 		oc.loaded = true
 		oc.m = map[string]ownCover{}
 		if path := a.ownCoversFile(); path != "" {
-			if b, err := os.ReadFile(path); err == nil {
-				json.Unmarshal(b, &oc.m)
+			store.ReadJSON(store.Path(path), &oc.m)
+			if store.Path(path) != path {
+				for key, cover := range oc.m {
+					if text, ok := strings.CutPrefix(key, "playlist:"); ok {
+						if ref, err := music.ParseKey(text); err == nil {
+							delete(oc.m, key)
+							oc.m[ownPlaylistKey(ref)] = cover
+						}
+					}
+				}
 			}
 		}
 		if oc.m == nil {
@@ -79,21 +108,21 @@ func (a *app) saveOwnCovers() {
 	if path == "" {
 		return
 	}
-	b, err := json.MarshalIndent(a.ownCoverMap(), "", "  ")
-	if err == nil {
-		os.MkdirAll(filepath.Dir(path), 0o700)
-		writeFileAtomic(path, b, 0o600)
-	}
-}
-
-// useOwnCovers has playlists show the covers chosen for them.
-func (a *app) useOwnCovers() {
-	netease.PlaylistCover = func(id int64) string {
-		if oc, ok := a.ownCoverMap()[ownPlaylistKey(id)]; ok {
-			return oc.Path
+	current, old := store.OwnCovers{}, store.OwnCovers{}
+	for key, cover := range a.ownCoverMap() {
+		if id, ok := strings.CutPrefix(key, "playlist:"); ok {
+			source, raw, other := strings.Cut(id, ":")
+			if other {
+				current[store.PlaylistCoverKey(music.Ref{Source: source, ID: raw})] = store.OwnCover(cover)
+				continue
+			}
+			current[store.PlaylistCoverKey(accountRef(id))] = store.OwnCover(cover)
+		} else {
+			current[key] = store.OwnCover(cover)
 		}
-		return ""
+		old[key] = store.OwnCover(cover)
 	}
+	store.Save(path, current, old)
 }
 
 // applyOwnCovers gives the songs of items the covers chosen for them.
@@ -104,7 +133,7 @@ func (a *app) applyOwnCovers(items []download.Item) {
 	}
 	for i := range items {
 		if oc, ok := m[ownSongKey(items[i].Path)]; ok {
-			items[i].Track.Album.PicURL = oc.Path
+			items[i].Track.Album.ImageURL = oc.Path
 		}
 	}
 }
@@ -220,7 +249,7 @@ func (a *app) resetOwnCover(key, songPath string) {
 		for _, items := range [][]download.Item{a.dl.items, a.lib.items} {
 			for i := range items {
 				if downloadPathKey(items[i].Path) == downloadPathKey(songPath) {
-					items[i].Track.Album.PicURL = oc.Orig
+					items[i].Track.Album.ImageURL = oc.Orig
 				}
 			}
 		}
@@ -234,7 +263,7 @@ func (a *app) songCoverNow(path string) string {
 	for _, items := range [][]download.Item{a.dl.items, a.lib.items} {
 		for _, it := range items {
 			if downloadPathKey(it.Path) == downloadPathKey(path) {
-				return it.Track.Album.PicURL
+				return it.Track.Album.ImageURL
 			}
 		}
 	}

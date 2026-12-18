@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -13,12 +13,13 @@ import (
 // wherever, waiting in the player: paused, with where they heard it under
 // its title.
 
-// recentPlays returns the listener's recent plays; tests replace it.
-var recentPlays = netease.RecentPlays
+// recentPlays returns the listener's recent plays at the account's
+// source; tests replace it.
+var recentPlays = accountPlays
 
 // pickedUp is the song a login picked up, while it waits to play.
 type pickedUp struct {
-	id    int64
+	song  music.Ref
 	heard string // where and when, as "12分钟前在手机上听过"
 }
 
@@ -28,7 +29,7 @@ func (a *app) pickUp(uid int64) {
 	go func() {
 		plays, err := recentPlays(100)
 		a.post(func() {
-			if err != nil || a.profile == nil || a.profile.UserID != uid || a.pl.Current() != nil {
+			if err != nil || a.profile == nil || a.uid() != uid || a.pl.Current() != nil {
 				return
 			}
 			songs, last, ok := lastStretch(plays, time.Now())
@@ -40,7 +41,7 @@ func (a *app) pickUp(uid int64) {
 				order[i] = i
 			}
 			a.pl.Restore(player.Session{Queue: songs, Order: order, At: len(songs) - 1})
-			a.picked = pickedUp{id: last.Track.ID, heard: heardAt(last, time.Now())}
+			a.picked = pickedUp{song: last.Track.Ref(), heard: heardAt(last, time.Now())}
 			where := "上次"
 			if d := deviceName(last.Device); d != "" {
 				where = "在" + d + "上"
@@ -55,19 +56,19 @@ func (a *app) pickUp(uid int64) {
 // device, each song within half an hour of the next, the last in the past
 // week. Songs they may not play are left out, and songs played twice show
 // where they played last.
-func lastStretch(plays []netease.Play, now time.Time) (songs []netease.Track, last netease.Play, ok bool) {
-	if len(plays) == 0 || now.Sub(plays[0].At) > 7*24*time.Hour {
-		return nil, netease.Play{}, false
+func lastStretch(plays []music.Play, now time.Time) (songs []music.Track, last music.Play, ok bool) {
+	if len(plays) == 0 || now.Sub(time.UnixMilli(plays[0].At)) > 7*24*time.Hour {
+		return nil, music.Play{}, false
 	}
-	seen := map[int64]bool{}
+	seen := map[music.Ref]bool{}
 	for i, p := range plays {
-		if i > 0 && (p.Device != plays[0].Device || plays[i-1].At.Sub(p.At) > 30*time.Minute) || len(songs) == 50 {
+		if i > 0 && (p.Device != plays[0].Device || time.Duration(plays[i-1].At-p.At)*time.Millisecond > 30*time.Minute) || len(songs) == 50 {
 			break
 		}
-		if !p.Track.Playable() || seen[p.Track.ID] {
+		if p.Track.Unavailable || seen[p.Track.Ref()] {
 			continue
 		}
-		seen[p.Track.ID] = true
+		seen[p.Track.Ref()] = true
 		if len(songs) == 0 {
 			last = p
 		}
@@ -78,8 +79,8 @@ func lastStretch(plays []netease.Play, now time.Time) (songs []netease.Track, la
 }
 
 // heardAt says when and where a song was played.
-func heardAt(p netease.Play, now time.Time) string {
-	d := now.Sub(p.At)
+func heardAt(p music.Play, now time.Time) string {
+	d := now.Sub(time.UnixMilli(p.At))
 	var when string
 	switch {
 	case d < 2*time.Minute:

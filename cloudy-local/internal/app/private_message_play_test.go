@@ -6,12 +6,16 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/local"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 func privateViewPixels(tt *ui.Tester, r ui.Rect) []byte {
@@ -32,16 +36,17 @@ func TestPrivateCoverPlayInteraction(t *testing.T) {
 	defer func() { albumDetail = old }()
 	called := make(chan int64, 4)
 	var calls atomic.Int32
-	albumDetail = func(id int64) (*netease.AlbumProfile, error) {
+	albumDetail = func(ref music.Ref) (*music.AlbumPage, error) {
+		id := nid(ref.ID)
 		calls.Add(1)
 		called <- id
 		return nil, errors.New("synthetic offline")
 	}
 	a := privateCardApp(t)
 	coverURL := "https://p1.music.126.net/synthetic-r6.jpg"
-	a.art.add(netease.Sized(coverURL, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
-	a.dm.chats[90002].messages = []netease.PrivateMessage{{ID: 1, From: netease.MessageUser{UserID: 90002},
-		Raw: `{"album":{"id":88,"name":"合成分享专辑","picUrl":"` + coverURL + `"},"msg":"合成分享附言"}`}}
+	a.art.add(picture.Sized(coverURL, 120), &artwork{bmp: ui.NewBitmap(coverTestImage()), used: time.Now(), size: 1})
+	a.dm.chats["90002"].messages = []music.PrivateMessage{{ID: "1", To: music.User{System: true}, Key: "1", From: music.User{ID: "90002"},
+		Text: "合成分享附言", Media: &music.MessageMedia{Kind: "album", ID: "88", Title: "合成分享专辑", CoverURL: coverURL}}}
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.SetDark(true)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -102,8 +107,8 @@ func TestPrivateCoverPlayInteraction(t *testing.T) {
 		t.Fatal("the pending play request changed the hovered button")
 	}
 	_ = tt.Click("播放分享专辑")
-	a.playPrivateMedia(netease.PrivateMessageMedia{Kind: "album", ID: 88})
-	if calls.Load() != 1 || a.dm.play != req || a.dm.selected != 90002 || a.dm.chats[90002].sending || a.route.page == pageUser {
+	a.playPrivateMedia(music.MessageMedia{Kind: "album", ID: "88"})
+	if calls.Load() != 1 || a.dm.play != req || a.dm.selected != "90002" || a.dm.chats["90002"].sending || a.route.page == pageUser {
 		t.Fatal("play click repeated or triggered a chat/profile action")
 	}
 	a.privatePlayAnswered(req, nil, errors.New("offline"))
@@ -117,8 +122,10 @@ func TestPrivateCoverPlayInteraction(t *testing.T) {
 	if !bytes.Equal(before, privateViewPixels(tt, cover)) {
 		t.Fatal("play overlay did not hide on pointer exit")
 	}
-	for _, raw := range []string{`{"album":{"name":"缺少资源编号"}}`, `{"msg":"纯文字没有播放操作"}`} {
-		a.dm.chats[90002].messages[0].Raw = raw
+	for _, msg := range []music.PrivateMessage{{Media: &music.MessageMedia{Kind: "album", Title: "缺少资源编号"}}, {Text: "纯文字没有播放操作", EchoText: "纯文字没有播放操作"}} {
+		old := a.dm.chats["90002"].messages[0]
+		msg.ID, msg.Key, msg.Time, msg.From, msg.To = old.ID, old.ID, old.Time, old.From, old.To
+		a.dm.chats["90002"].messages[0] = msg
 		tt.Frame()
 		if tt.Click("播放分享专辑") == nil || a.dm.play != nil || calls.Load() != 1 {
 			t.Fatal("plain text or ID-less share exposed a play action")
@@ -130,13 +137,17 @@ func TestPrivateCoverPlayInteraction(t *testing.T) {
 func TestPrivateCoverPlayKeyboardAndMotion(t *testing.T) {
 	a, _ := privateTestApp(t)
 	a.dm.open = true
-	a.pl.Cue([]netease.Track{{Name: "原曲"}})
-	a.albums[89] = &albumData{album: &netease.AlbumProfile{Album: netease.Album{ID: 89}}}
+	a.pl.Cue([]music.Track{{Source: music.Local, ID: "0", Name: "原曲"}})
+	a.albums[neteaseRef(89)] = &albumData{album: privateAlbum("89", nil)}
 	old := albumDetail
 	defer func() { albumDetail = old }()
 	called := make(chan int64, 2)
-	albumDetail = func(id int64) (*netease.AlbumProfile, error) { called <- id; return nil, errors.New("offline") }
-	media := netease.PrivateMessageMedia{Kind: "album", ID: 89}
+	albumDetail = func(ref music.Ref) (*music.AlbumPage, error) {
+		id := nid(ref.ID)
+		called <- id
+		return nil, errors.New("offline")
+	}
+	media := music.MessageMedia{Kind: "album", ID: "89"}
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		ui.Box(c).Padding(24).Children(func() { a.privateMediaCover(c, media) })
@@ -170,54 +181,59 @@ func TestPrivateCoverPlayKeyboardAndMotion(t *testing.T) {
 func TestPrivatePlayResourceRoutes(t *testing.T) {
 	oldSongs, oldAlbum, oldPlaylist := trackDetails, albumDetail, fetchPlaylist
 	defer func() { trackDetails, albumDetail, fetchPlaylist = oldSongs, oldAlbum, oldPlaylist }()
-	trackDetails = func(ids []int64) ([]netease.Track, error) {
-		if len(ids) != 1 || ids[0] != 91 {
+	trackDetails = func(source string, ids []string) ([]music.Track, error) {
+		if source != "netease" || len(ids) != 1 || ids[0] != "91" {
 			t.Fatal("incorrect single-song lookup")
 		}
-		return []netease.Track{{ID: 999}, {ID: 91}}, nil
+		return []music.Track{privateSong("999", ""), privateSong("91", "")}, nil
 	}
-	albumDetail = func(id int64) (*netease.AlbumProfile, error) {
+	albumDetail = func(ref music.Ref) (*music.AlbumPage, error) {
+		id := nid(ref.ID)
 		if id != 92 {
 			t.Fatal("incorrect album lookup")
 		}
-		return &netease.AlbumProfile{Album: netease.Album{ID: id}, Songs: []netease.Track{{ID: 6}, {ID: 3}}}, nil
+		return privateAlbum(ref.ID, []music.Track{privateSong("6", ""), privateSong("3", "")}), nil
 	}
-	fetchPlaylist = func(id int64) (*netease.Playlist, error) {
+	fetchPlaylist = func(ref music.Ref) (*music.Playlist, error) {
+		id := nid(ref.ID)
 		if id != 93 {
 			t.Fatal("incorrect full playlist lookup")
 		}
-		return &netease.Playlist{ID: id, Tracks: []netease.Track{{ID: 7}, {ID: 2}}}, nil
+		return privatePlaylist(ref.ID, []music.Track{privateSong("7", ""), privateSong("2", "")}), nil
 	}
 	for _, tc := range []struct {
 		kind string
 		id   int64
 		want []int64
 	}{{"song", 91, []int64{91}}, {"album", 92, []int64{6, 3}}, {"playlist", 93, []int64{7, 2}}} {
-		got, err := privateMediaTracks(tc.kind, tc.id)
+		got, err := privateMediaTracks(tc.kind, accountRef(sid(tc.id)))
 		if err != nil || len(got) != len(tc.want) {
 			t.Fatal("share did not load playable catalog tracks")
 		}
 		for i, id := range tc.want {
-			if got[i].ID != id {
+			if trackNum(got[i]) != id {
 				t.Fatal("share changed resource or song order")
 			}
 		}
 	}
 }
 
-func privatePlayFixture(t *testing.T) (*app, *privatePlayRequest, []netease.Track) {
+func privatePlayFixture(t *testing.T) (*app, *privatePlayRequest, []music.Track) {
 	t.Helper()
 	a, _ := privateTestApp(t)
 	a.dm.open = true
-	a.pl.Cue([]netease.Track{{Name: "原曲"}})
-	req := &privatePlayRequest{key: privateMediaKey{"album", 92}, account: a.accountGen, epoch: a.dm.epoch,
+	a.pl.Cue([]music.Track{{Source: music.Local, ID: "0", Name: "原曲"}})
+	req := &privatePlayRequest{key: privateMediaKey{"album", "92"}, account: a.accountGen, epoch: a.dm.epoch,
 		queue: a.pl.RadioGeneration(), radio: a.playGen, track: a.pl.Current()}
 	a.dm.play = req
 	// Non-NetEase, missing local files exercise the real queue synchronously;
 	// asynchronous audio/lyrics workers have no network or personal data to read.
 	path := filepath.Join(t.TempDir(), "synthetic-missing.mp3")
-	tracks := []netease.Track{{Name: "不可播", Privilege: &netease.Privilege{St: -1}},
-		{Name: "第一首可播", LocalPath: path}, {Name: "下一首", LocalPath: path}}
+	blocked := privateSong("1", "不可播")
+	blocked.Unavailable, blocked.TakenDown = true, true
+	blocked.Extra = []byte(`{"privilege":{"id":0,"st":-1,"pl":0,"cs":false}}`)
+	id := strconv.FormatInt(local.FileID(path), 10)
+	tracks := []music.Track{blocked, {Source: music.Local, ID: id, Name: "第一首可播", LocalPath: path}, {Source: music.Local, ID: id, Name: "下一首", LocalPath: path}}
 	return a, req, tracks
 }
 
@@ -228,11 +244,11 @@ func TestPrivatePlayQueue(t *testing.T) {
 		a.dm.play = nil
 		a.pl.ToggleShuffle()
 		if kind == "album" {
-			a.albums[92] = &albumData{album: &netease.AlbumProfile{Album: netease.Album{ID: 92}, Songs: tracks}}
+			a.albums[neteaseRef(92)] = &albumData{album: privateAlbum("92", tracks)}
 		} else {
-			a.playlists[92] = &netease.Playlist{ID: 92, Tracks: tracks}
+			a.playlists[neteaseRef(92)] = privatePlaylist("92", tracks)
 		}
-		a.playPrivateMedia(netease.PrivateMessageMedia{Kind: kind, ID: 92})
+		a.playPrivateMedia(music.MessageMedia{Kind: kind, ID: "92"})
 		if a.dm.play != nil || a.pl.Shuffle() || len(a.pl.Queue()) != 3 || a.pl.Current().Name != "第一首可播" || a.pl.Queue()[2].Name != "下一首" {
 			t.Fatal("share did not reuse the full list and replace the real queue in original order")
 		}
@@ -255,7 +271,7 @@ func TestPrivatePlayRejectedReplies(t *testing.T) {
 			case "new-share":
 				a.dm.play = &privatePlayRequest{}
 			case "switch-song":
-				a.pl.Cue([]netease.Track{{Name: "后来选择"}})
+				a.pl.Cue([]music.Track{{Source: music.Local, ID: "0", Name: "后来选择"}})
 			case "pause":
 				a.pl.Hold(0)
 			case "radio-intent":

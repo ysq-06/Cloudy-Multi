@@ -2,10 +2,12 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
 // The wiki's song and playlist cards keep the one cover they asked for as
@@ -14,8 +16,8 @@ import (
 // blank meanwhile, so the covers flickered (#201).
 func TestWikiCardsKeepTheirCoverAcrossWidths(t *testing.T) {
 	a := newTestApp()
-	song := netease.WikiSong{ID: 1, Name: "相似", Artist: "某人", CoverURL: "http://127.0.0.1:9/song.jpg"}
-	list := netease.WikiPlaylist{ID: 2, Name: "歌单", CoverURL: "http://127.0.0.1:9/list.jpg"}
+	song := music.WikiSong{ID: "1", Name: "相似", Artist: "某人", ImageURL: "http://127.0.0.1:9/song.jpg"}
+	list := music.WikiPlaylist{ID: "2", Name: "歌单", ImageURL: "http://127.0.0.1:9/list.jpg"}
 	width := float32(120)
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
@@ -49,9 +51,9 @@ func TestWikiSimilarRowsStayWhole(t *testing.T) {
 
 func similarRowsStayWhole(t *testing.T, scale float32) {
 	a := newTestApp()
-	var songs []netease.WikiSong
+	var songs []music.WikiSong
 	for i := range 6 {
-		songs = append(songs, netease.WikiSong{ID: int64(i + 1), Name: fmt.Sprintf("相似 %d", i+1), Artist: "人"})
+		songs = append(songs, music.WikiSong{ID: strconv.Itoa(i + 1), Name: fmt.Sprintf("相似 %d", i+1), Artist: "人"})
 	}
 	pane := float32(300)
 	tt := ui.NewTester(func(c *ui.Context) {

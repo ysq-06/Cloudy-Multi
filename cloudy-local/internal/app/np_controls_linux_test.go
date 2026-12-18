@@ -20,13 +20,12 @@ func TestLinuxNowPlayingCaptionControls(t *testing.T) {
 
 		closeButton, closeOK := tt.Find("关闭")
 		full, fullOK := tt.Find("全屏 (F11)")
-		mini, miniOK := tt.Find("迷你窗口")
 		gear, gearOK := tt.Find("设置")
-		if !closeOK || !fullOK || !miniOK || !gearOK {
-			t.Fatalf("title controls missing with right inset %.0f (close=%v full=%v mini=%v gear=%v)", inset, closeOK, fullOK, miniOK, gearOK)
+		if !closeOK || !fullOK || !gearOK {
+			t.Fatalf("title controls missing with right inset %.0f", inset)
 		}
-		if closeButton.X+closeButton.W > full.X || full.X+full.W > mini.X || mini.X+mini.W > gear.X {
-			t.Fatalf("controls do not form a row: close %+v, full %+v, mini %+v, settings %+v", closeButton, full, mini, gear)
+		if closeButton.X+closeButton.W > full.X || full.X+full.W > gear.X {
+			t.Fatalf("controls do not form a row: close %+v, full %+v, settings %+v", closeButton, full, gear)
 		}
 		if want := 860 - inset - npTopGap*float32(a.settings.UIZoom); math.Abs(float64(gear.X+gear.W-want)) > 1 {
 			t.Errorf("settings right edge %v, want %v", gear.X+gear.W, want)

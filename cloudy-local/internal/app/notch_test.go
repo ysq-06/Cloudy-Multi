@@ -13,7 +13,7 @@ import (
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The notch, turned off, shows itself as the first song plays, and only
@@ -24,7 +24,7 @@ func TestNotchGreetsOnce(t *testing.T) {
 	a.settings = defaultSettings()
 	n := &notch{a: a, w0: 200, h0: 32, winW: notchOpenW + 60, winH: 240}
 	a.notch = n
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Duration: 200000})})
 	a.syncWindows()
 	if n.hello {
 		t.Fatal("greeted before the song played")
@@ -50,7 +50,7 @@ func TestNotchGreetsOnce(t *testing.T) {
 
 	// Turned off again, it does not greet the next song.
 	a.settings.Notch = false
-	a.pl.Cue([]netease.Track{{ID: 8, Name: "下一首", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(8, music.Track{Name: "下一首", Duration: 200000})})
 	a.pl.Attach(out)
 	a.syncWindows()
 	if n.hello {
@@ -67,7 +67,7 @@ func TestNotchGreetingKeptUnderPointer(t *testing.T) {
 	a.settings = defaultSettings()
 	n := &notch{a: a, real: true, w0: 185, h0: 32, winW: notchOpenW + 60, winH: 240}
 	a.notch = n
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "宝船", Duration: 200000})})
 	n.greet()
 	if !n.hello {
 		t.Fatal("did not greet")
@@ -111,7 +111,7 @@ func TestFirstUseFrames(t *testing.T) {
 	a.settings = defaultSettings()
 	n := &notch{a: a, real: true, w0: 185, h0: 32, winW: notchOpenW + 60, winH: 240}
 	a.notch = n
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "NAINAINAI", Artists: []netease.Artist{{Name: "ATARASHII GAKKO!"}}, Duration: 193877}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "NAINAINAI", Artists: []music.Artist{{Name: "ATARASHII GAKKO!"}}, Duration: 193877})})
 	main := ui.NewTester(a.view, 1200, 800) // for the app's colors
 	main.Frame()
 	tt := ui.NewTester(n.view, int(n.winW), int(n.winH))
@@ -123,7 +123,7 @@ func TestFirstUseFrames(t *testing.T) {
 		save(fmt.Sprintf("notch-hello-%d", ms), tt)
 	}
 
-	a.picked = pickedUp{id: 7, heard: "3分钟前在手机上听过"}
+	a.picked = pickedUp{song: neteaseRef(7), heard: "3分钟前在手机上听过"}
 	main.Advance(time.Second)
 	main.Frame()
 	save("pickup-bar", main)

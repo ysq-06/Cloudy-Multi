@@ -1,5 +1,9 @@
 package player
 
+import (
+	"netease-music-mygo/internal/music"
+)
+
 import "testing"
 
 // Cover is the cover of the song playing only: one fetched for the song
@@ -9,7 +13,7 @@ func TestCoverOfTrackPlaying(t *testing.T) {
 	if p.Cover() != nil {
 		t.Fatal("a cover before any was fetched")
 	}
-	p.cover, p.coverOf = []byte("jpeg"), 1
+	p.cover, p.coverOf = []byte("jpeg"), music.Ref{Source: "netease", ID: "1"}
 	if string(p.Cover()) != "jpeg" {
 		t.Fatalf("cover %q", p.Cover())
 	}

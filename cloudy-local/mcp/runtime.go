@@ -24,18 +24,28 @@ import (
 // listener's own Cloudy, signed in, at %TEMP%\cloudy-automation.sock, or
 // one this server started.
 
-const automationProtocol = 4
+const automationProtocol = 5
+
+type protocolError string
+
+func (e protocolError) Error() string { return string(e) }
+
+func isProtocolError(err error) bool {
+	_, ok := errors.AsType[protocolError](err)
+	return ok
+}
 
 type appAction struct {
 	Action     string         `json:"action" jsonschema:"A command of the connected Cloudy: app_session(status) lists them as app.actions, with what each takes and does; also play_sample"`
 	Window     string         `json:"window,omitempty" jsonschema:"main (default), mini, or lyrics"`
 	Page       string         `json:"page,omitempty" jsonschema:"Page for navigate: one of app.pages in app_session(status)"`
-	ID         int64          `json:"id,omitempty" jsonschema:"Entity ID for playlist, album, artist, user, or podcast"`
-	Query      string         `json:"query,omitempty" jsonschema:"Search text when navigating to search"`
+	Source     string         `json:"source,omitempty" jsonschema:"Source ID from app.sources for this action or page"`
+	ID         string         `json:"id,omitempty" jsonschema:"Entity ID paired with source. Copy the string unchanged, including leading zeros"`
+	Query      string         `json:"query,omitempty" jsonschema:"Search text or playlist name"`
 	Paths      []string       `json:"paths,omitempty" jsonschema:"Absolute paths for play_files"`
 	PositionMS *int64         `json:"position_ms,omitempty" jsonschema:"Target time for seek, in milliseconds"`
 	Volume     *float64       `json:"volume,omitempty" jsonschema:"Volume for set_volume, from 0 to 1"`
-	Enabled    *bool          `json:"enabled,omitempty" jsonschema:"Show or hide the desktop lyrics for set_desktop_lyrics"`
+	Enabled    *bool          `json:"enabled,omitempty" jsonschema:"Desired value for set_liked or set_desktop_lyrics"`
 	Focus      bool           `json:"focus,omitempty" jsonschema:"For show and restore: also bring the window to the front and take the keyboard. Off by default: the window shows without disturbing what the user works in"`
 	Index      *int           `json:"index,omitempty" jsonschema:"Zero-based position in app_state.queue for play_queue_item"`
 	Width      int            `json:"width,omitempty" jsonschema:"Content width for resize, in DIPs"`
@@ -45,7 +55,8 @@ type appAction struct {
 
 type runtimeRequest struct {
 	appAction
-	UI *uiInput `json:"ui,omitempty"`
+	Protocol int      `json:"protocol,omitempty"`
+	UI       *uiInput `json:"ui,omitempty"`
 }
 
 func runtimeCommand(action string) runtimeRequest {
@@ -80,9 +91,17 @@ type appInfo struct {
 	// what each takes and does, and the pages navigate opens. A command
 	// added to Cloudy works here without rebuilding this server.
 	Actions []struct {
-		Name  string `json:"name"`
-		About string `json:"about"`
+		Name    string   `json:"name"`
+		About   string   `json:"about"`
+		Sources []string `json:"sources,omitempty"`
 	} `json:"actions,omitempty"`
+	Sources []struct {
+		ID           string         `json:"id"`
+		Name         string         `json:"name"`
+		Capabilities []string       `json:"capabilities"`
+		Extensions   map[string]int `json:"extensions"`
+		Pages        []string       `json:"pages"`
+	} `json:"sources"`
 	Pages []string `json:"pages,omitempty"`
 }
 
@@ -98,7 +117,7 @@ type runtimeResponse struct {
 // sessionInput is app_session's.
 type sessionInput struct {
 	Action     string `json:"action" jsonschema:"start (connect, launching Cloudy if needed), status, or stop"`
-	Profile    string `json:"profile,omitempty" jsonschema:"mine (default): your own Cloudy, signed in to your account; isolated: a fresh signed-out profile built from the worktree"`
+	Profile    string `json:"profile,omitempty" jsonschema:"mine (default): your own Cloudy with its existing accounts; isolated: a fresh signed-out profile built from the worktree"`
 	Source     string `json:"source,omitempty" jsonschema:"When start must launch your Cloudy: installed (default) or worktree (build the configured worktree and run it on your data)"`
 	Background bool   `json:"background,omitempty" jsonschema:"Launch hidden in the tray, if start must launch your Cloudy; tools work while it is hidden or minimized either way"`
 	Visible    bool   `json:"visible,omitempty" jsonschema:"Isolated profile: show its window; by default it starts hidden in the tray (its tray icon shows)"`
@@ -195,19 +214,35 @@ func dial(ctx context.Context, socket string) (*appConn, error) {
 	}
 	c := &appConn{conn: conn, scanner: bufio.NewScanner(conn), socket: socket}
 	c.scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	reply, err := c.call(ctx, runtimeCommand("hello"), 10*time.Second)
-	if err == nil && reply.Error != "" {
-		err = errors.New(reply.Error)
-	}
-	if err == nil && (reply.Protocol != automationProtocol || reply.App == nil) {
-		err = fmt.Errorf("Cloudy speaks automation protocol %d, this server %d: rebuild one of them", reply.Protocol, automationProtocol)
-	}
-	if err != nil {
+	if err := c.hello(ctx); err != nil {
 		conn.Close()
 		return nil, err
 	}
-	c.info = *reply.App
 	return c, nil
+}
+
+func (c *appConn) hello(ctx context.Context) error {
+	req := runtimeCommand("hello")
+	req.Protocol = automationProtocol
+	reply, err := c.call(ctx, req, 10*time.Second)
+	if err != nil {
+		return err
+	}
+	if reply.Protocol != automationProtocol {
+		update := "Cloudy"
+		if reply.Protocol > automationProtocol {
+			update = "MCP"
+		}
+		return protocolError(fmt.Sprintf("Cloudy 使用协议 %d，MCP 使用 %d，请更新并重启 %s", reply.Protocol, automationProtocol, update))
+	}
+	if reply.Error != "" {
+		return protocolError(reply.Error)
+	}
+	if reply.App == nil {
+		return protocolError("Cloudy hello omitted app")
+	}
+	c.info = *reply.App
+	return nil
 }
 
 func (c *appConn) call(ctx context.Context, req runtimeRequest, limit time.Duration) (runtimeResponse, error) {
@@ -234,7 +269,7 @@ func (r *liveRuntime) report() map[string]any {
 	if r.conn == nil {
 		return map[string]any{"connected": false}
 	}
-	out := map[string]any{"connected": true, "app": r.conn.info, "socket": r.conn.socket}
+	out := map[string]any{"connected": true, "protocol": automationProtocol, "app": r.conn.info, "socket": r.conn.socket}
 	if p := r.isolated; p != nil {
 		out["directory"], out["log"] = p.dir, p.log
 	}
@@ -250,23 +285,27 @@ func (r *liveRuntime) session(ctx context.Context, in sessionInput) (map[string]
 	case "stop":
 		r.close()
 		return r.report(), nil
-	case "status":
-		if r.conn != nil {
-			if _, err := r.conn.call(ctx, runtimeCommand("state"), 5*time.Second); err != nil {
-				r.close()
+	case "status", "start":
+		mine := in.Profile == "" || in.Profile == "mine"
+		if r.conn != nil && (in.Action == "status" || mine && !r.conn.info.Isolated) {
+			err := r.conn.hello(ctx)
+			if err == nil {
+				return r.report(), nil
+			}
+			r.close()
+			if isProtocolError(err) {
+				return nil, err
 			}
 		}
-		return r.report(), nil
-	case "start":
+		if in.Action == "status" {
+			return r.report(), nil
+		}
 	default:
 		return nil, errors.New("session action must be start, status, or stop")
 	}
 	switch in.Profile {
 	case "", "mine":
 		r.testing = false
-		if r.conn != nil && !r.conn.info.Isolated {
-			return r.report(), nil
-		}
 		r.close()
 		if err := r.startMine(ctx, in); err != nil {
 			return nil, err
@@ -293,6 +332,8 @@ func (r *liveRuntime) startMine(ctx context.Context, in sessionInput) error {
 	if c, err := dial(ctx, socket); err == nil {
 		r.conn = c
 		return nil
+	} else if isProtocolError(err) {
+		return err
 	}
 	if running := cloudyProcesses(); len(running) > 0 {
 		return fmt.Errorf("Cloudy is running (%s) but not listening for AI control: it is a version from before AI control; update it, or quit it from its tray icon and start again with source worktree", strings.Join(running, ", "))
@@ -333,6 +374,9 @@ func (r *liveRuntime) startMine(ctx context.Context, in sessionInput) error {
 	go cmd.Wait()
 	c, err := waitForSocket(ctx, socket, nil)
 	if err != nil {
+		if isProtocolError(err) {
+			return err
+		}
 		return fmt.Errorf("started %s, but it does not listen for AI control (a version from before it): %w", exe, err)
 	}
 	r.conn = c
@@ -393,6 +437,9 @@ func (r *liveRuntime) startIsolated(ctx context.Context, in sessionInput) error 
 	c, err := waitForSocket(ctx, socket, p)
 	if err != nil {
 		r.close()
+		if isProtocolError(err) {
+			return err
+		}
 		return fmt.Errorf("isolated Cloudy did not start (%s): %w", logPath, err)
 	}
 	r.conn = c
@@ -408,8 +455,8 @@ func waitForSocket(ctx context.Context, socket string, p *launched) (*appConn, e
 			return nil, errors.New("Cloudy exited")
 		}
 		c, err := dial(ctx, socket)
-		if err == nil {
-			return c, nil
+		if err == nil || isProtocolError(err) {
+			return c, err
 		}
 		last = err
 		select {
@@ -517,7 +564,9 @@ func (r *liveRuntime) invoke(ctx context.Context, req runtimeRequest) (runtimeRe
 			return runtimeResponse{}, err
 		}
 		if r.conn, err = dial(ctx, socket); err != nil {
-			r.conn = nil
+			if isProtocolError(err) {
+				return runtimeResponse{}, err
+			}
 			return runtimeResponse{}, errors.New("no Cloudy is listening for AI control: call app_session with action start (it can launch Cloudy, in the background too)")
 		}
 	}

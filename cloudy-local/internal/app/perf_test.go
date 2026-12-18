@@ -8,14 +8,15 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // Expanding lyric export options must stop requesting frames once the dialog has settled.
 func TestLyricDownloadStopsAnimating(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.openLyricDownload(netease.Track{Name: "song"})
+	a.openLyricDownload(namedSong(0, "song"))
 	tt := ui.NewTester(func(c *ui.Context) { a.pal = paletteFor(c.Theme()); a.motion = motionFull; a.lyricDownloadDialog(c) }, 600, 620)
 	tt.SetScale(0.3)
 	for _, control := range []string{"切换歌词时间戳", "切换歌词翻译", "切换歌词翻译", "切换分离翻译", "切换歌词时间戳", "切换分离翻译"} {
@@ -36,12 +37,12 @@ func transitionPlaylist() *app {
 	a.settings = defaultSettings()
 	a.settings.GlobalGlass = true
 	a.settings.BarSpin = false
-	tracks := make([]netease.Track, 200)
+	tracks := make([]music.Track, 200)
 	for i := range tracks {
-		tracks[i] = netease.Track{ID: int64(i + 1), Name: fmt.Sprintf("Track %03d", i+1), Duration: 200000}
+		tracks[i] = fixtureTrack(int64(i+1), music.Track{Name: fmt.Sprintf("Track %03d", i+1), Duration: 200000})
 	}
-	a.route = route{page: pagePlaylist, id: 7}
-	a.playlists[7] = &netease.Playlist{ID: 7, Name: "Playlist", Tracks: tracks, TrackCount: len(tracks)}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(7)}
+	a.playlists[neteaseRef(7)] = new(fixtureList(music.Playlist{ID: "7", Name: "Playlist", Tracks: tracks, TrackCount: len(tracks)}))
 	a.pl.Cue(tracks[:2])
 	a.pl.SetLyrics(nil)
 	return a
@@ -139,8 +140,8 @@ func TestNowPlayingRestoresHiddenPlaylist(t *testing.T) {
 func playingApp() (*app, *ui.Tester, *int) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	tr := netease.Track{ID: 7, Name: "宝船", Artists: []netease.Artist{{Name: "DOUDOU"}}, Duration: 200000}
-	a.pl.Cue([]netease.Track{tr})
+	tr := fixtureTrack(7, music.Track{Name: "宝船", Artists: []music.Artist{{Name: "DOUDOU"}}, Duration: 200000})
+	a.pl.Cue([]music.Track{tr})
 	// A line every 10 seconds, sung over the first 5 of them.
 	var lrc string
 	for i := range 12 {
@@ -237,10 +238,10 @@ func TestNowPlayingFrameBudget(t *testing.T) {
 // go, so that the backdrop stops asking for frames.
 func TestBackdropFadeEnds(t *testing.T) {
 	a, tt, _ := coverApp(t)
-	a.art.art[netease.Sized("a", 600)+"#backdrop"] = &artwork{tint: ui.RGB(200, 40, 40)}
-	a.art.art[netease.Sized("b", 600)+"#backdrop"] = &artwork{tint: ui.RGB(40, 40, 200)}
+	a.art.art[picture.Sized("a", 600)+"#backdrop"] = &artwork{tint: ui.RGB(200, 40, 40)}
+	a.art.art[picture.Sized("b", 600)+"#backdrop"] = &artwork{tint: ui.RGB(40, 40, 200)}
 	q := a.pl.Queue()
-	q[1].Album.PicURL, q[2].Album.PicURL = "a", "b"
+	q[1].Album.ImageURL, q[2].Album.ImageURL = "a", "b"
 	tt.Frame()
 	a.pl.Next()
 	tt.Frame()
@@ -257,8 +258,8 @@ func TestBackdropFadeEnds(t *testing.T) {
 // The FM stack stops requesting frames after its covers have changed places.
 func TestFMCoverRestFrames(t *testing.T) {
 	a := newTestApp()
-	a.pl.Cue([]netease.Track{{ID: 1}, {ID: 2}, {ID: 3}})
-	a.pl.AttachRadio(fmRadio(netease.FMDefault), func(func([]netease.Track)) {})
+	a.pl.Cue([]music.Track{fixtureSong(1), fixtureSong(2), fixtureSong(3)})
+	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
 	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current()) }, 360, 300)
 	tt.Frame()
 	a.pl.Next()
@@ -278,7 +279,7 @@ func TestPlaylistFilterRestFrames(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.motion = motionFull
-	a.featured = []netease.Playlist{{ID: 1}}
+	a.featured = []music.Playlist{{ID: "1"}}
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.pal = paletteFor(c.Theme())
 		a.recommendedPlaylists(c)

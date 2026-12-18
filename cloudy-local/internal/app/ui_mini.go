@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The mini window can be dragged larger or smaller by its edges and
@@ -317,7 +317,7 @@ var miniRightClick = (*app).toggleMiniMore
 // cover, square. Hovered, it dims under the expand mark, and a click on it
 // goes back to the main window. As a button it is no handle of the window,
 // as the rest of it is: it does not move the window.
-func (a *app) miniCover(c *ui.Context, tr *netease.Track, size float32, square bool) {
+func (a *app) miniCover(c *ui.Context, tr *music.Track, size float32, square bool) {
 	box := ui.ButtonBase(c.Key("mini-cover")).Size(size, size).Shrink(0).FocusRing(false).
 		Cursor(ui.CursorPointer).Label("迷你窗口封面")
 	a.more.miniCoverAt = box.LayoutBounds()
@@ -336,11 +336,11 @@ func (a *app) miniCover(c *ui.Context, tr *netease.Track, size float32, square b
 			ui.Box(c).Size(size, size).Radius(999).Center().Background(white.Alpha(0.08)).Children(func() { markView(c, size*0.72, white.Alpha(.4)) })
 		case square:
 			ui.Box(c).Size(size, size).Radius(14).Shadow(0, 8, 24, -6, ui.RGBA(0, 0, 0, 0.45)).Children(func() {
-				a.coverFill(c, tr.Album.PicURL, miniArtPx(size, size), 14)
+				a.coverFill(c, tr.Album.ImageURL, miniArtPx(size, size), 14)
 			})
 		case !a.miniSpins():
 			// Still, as chosen, or as motion is less (#204).
-			a.cover(c, tr.Album.PicURL, 120, size, size/2)
+			a.cover(c, tr.Album.ImageURL, 120, size, size/2)
 		default:
 			frame := discSmooth
 			if size < 60 {
@@ -360,7 +360,7 @@ func (a *app) miniCover(c *ui.Context, tr *netease.Track, size float32, square b
 
 // miniTitle is the title and the artists, or the volume's percent in the
 // artists' place while the wheel turns it, where there is no slider.
-func (a *app) miniTitle(c *ui.Context, tr *netease.Track, size float32, percent bool) {
+func (a *app) miniTitle(c *ui.Context, tr *music.Track, size float32, percent bool) {
 	ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
 		name, sub := "未在播放", ""
 		if tr != nil {
@@ -397,7 +397,7 @@ func (a *app) miniBack(c *ui.Context, over, lock, gear bool) {
 
 // miniControls are previous, play and next, then as room allows the heart
 // and the lyrics on the desktop.
-func (a *app) miniControls(c *ui.Context, tr *netease.Track, scale float32, extras bool) {
+func (a *app) miniControls(c *ui.Context, tr *music.Track, scale float32, extras bool) {
 	pl := a.pl
 	bw, bh := 30*scale, 28*scale
 	if iconButton(c.Key("prev"), iconPrev, 14*scale, white, "上一首").Size(bw, bh).Clicked() {
@@ -438,7 +438,7 @@ func (a *app) miniScrubber(c *ui.Context) ui.Element {
 }
 
 // miniStripView is the strip: everything in a row.
-func (a *app) miniStripView(c *ui.Context, tr *netease.Track, w, h float32, over bool) {
+func (a *app) miniStripView(c *ui.Context, tr *music.Track, w, h float32, over bool) {
 	disc := h - 20
 	ui.Row(c.Key("strip")).Fill().Padding(0, 12, 0, 10).Gap(10).AlignItems(ui.Center).Children(func() {
 		a.miniCover(c, tr, disc, false)
@@ -452,7 +452,7 @@ func (a *app) miniStripView(c *ui.Context, tr *netease.Track, w, h float32, over
 }
 
 // miniStandardView is the mini window as it always was.
-func (a *app) miniStandardView(c *ui.Context, tr *netease.Track, w float32, over bool) {
+func (a *app) miniStandardView(c *ui.Context, tr *music.Track, w float32, over bool) {
 	ui.Row(c.Key("top")).Absolute().Top(12).Left(14).Right(12).Gap(13).AlignItems(ui.Start).Children(func() {
 		a.miniCover(c, tr, miniDisc, false)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
@@ -474,7 +474,7 @@ func (a *app) miniStandardView(c *ui.Context, tr *netease.Track, w float32, over
 
 // miniLyric is the line sung, and under it what 原文下方 asks for or the
 // one after it.
-func (a *app) miniLyric(c *ui.Context, tr *netease.Track, size float32, center bool) {
+func (a *app) miniLyric(c *ui.Context, tr *music.Track, size float32, center bool) {
 	main, next := "", ""
 	if tr != nil {
 		lines, _ := a.shownLyrics()
@@ -536,7 +536,7 @@ func (a *app) lyricLines(c *ui.Context, key, main, next string, size, gap, rise 
 }
 
 // miniCardView is the card: the cover beside all the rest.
-func (a *app) miniCardView(c *ui.Context, tr *netease.Track, w, h float32, over bool) {
+func (a *app) miniCardView(c *ui.Context, tr *music.Track, w, h float32, over bool) {
 	side := min(h-32, w*0.42, 300)
 	scale := min(1.3, max(1, h/220))
 	ui.Row(c.Key("card")).Fill().Padding(16, 18, 16, 16).Gap(18).AlignItems(ui.Center).Children(func() {
@@ -568,7 +568,7 @@ func (a *app) miniCardView(c *ui.Context, tr *netease.Track, w, h float32, over 
 // it, all but the lyrics fade away and the lyrics settle, larger and in the
 // middle, low on the cover, as an album's sleeve would set them; the
 // pointer coming back brings the rest back at once.
-func (a *app) miniSquareView(c *ui.Context, tr *netease.Track, w, h float32, over bool) {
+func (a *app) miniSquareView(c *ui.Context, tr *music.Track, w, h float32, over bool) {
 	now := c.Now()
 	if over || a.more.miniResize.key != "" {
 		a.more.miniHoverAt = now
@@ -596,7 +596,7 @@ func (a *app) miniSquareView(c *ui.Context, tr *netease.Track, w, h float32, ove
 
 	if tr != nil {
 		ui.Box(c.Key("square-art")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(26).PassThrough().Children(func() {
-			a.coverFill(c, tr.Album.PicURL, miniArtPx(w, h), 26)
+			a.coverFill(c, tr.Album.ImageURL, miniArtPx(w, h), 26)
 		})
 		a.more.miniCoverAt, a.more.miniCoverRound = ui.Rect{X: 0, Y: 0, W: w, H: h}, 26
 	}

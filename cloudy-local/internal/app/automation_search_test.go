@@ -1,16 +1,17 @@
 package app
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func TestAutomationSearchArgs(t *testing.T) {
-	if _, _, err := automationSearchArgs("   ", nil); err == nil {
-		t.Fatal("expected error for blank query")
+	if _, _, err := automationSearchArgs("   ", nil); err == nil || !strings.HasPrefix(err.Error(), "invalid_args:") {
+		t.Fatalf("blank query: %v", err)
 	}
 	if _, _, err := automationSearchArgs(strings.Repeat("a", 513), nil); err == nil {
 		t.Fatal("expected error for query over 512 bytes")
@@ -52,13 +53,13 @@ func TestAutomationBoolArg(t *testing.T) {
 // An exact name wins over names that only hold the query; several of
 // either come back together, for the caller to refuse rather than guess.
 func TestMatchUserPlaylists(t *testing.T) {
-	lists := []netease.Playlist{
-		{ID: 1, Name: "我的最爱歌单"},
-		{ID: 2, Name: "最爱"},
-		{ID: 3, Name: "跑步歌单"},
-		{ID: 4, Name: "Chill"},
+	lists := []music.Playlist{
+		{ID: "0001", Name: "我的最爱歌单"},
+		{ID: "2", Name: "最爱"},
+		{ID: "3", Name: "跑步歌单"},
+		{ID: "a:4", Name: "Chill"},
 	}
-	ids := func(pls []netease.Playlist) (out []int64) {
+	ids := func(pls []music.Playlist) (out []string) {
 		for _, pl := range pls {
 			out = append(out, pl.ID)
 		}
@@ -66,12 +67,12 @@ func TestMatchUserPlaylists(t *testing.T) {
 	}
 	for _, c := range []struct {
 		query string
-		want  []int64
+		want  []string
 	}{
-		{"最爱", []int64{2}},
-		{"chill", []int64{4}},
-		{"跑步", []int64{3}},
-		{"歌单", []int64{1, 3}},
+		{"最爱", []string{"2"}},
+		{"chill", []string{"a:4"}},
+		{"跑步", []string{"3"}},
+		{"歌单", []string{"0001", "3"}},
 		{"不存在", nil},
 	} {
 		if got := ids(matchUserPlaylists(lists, c.query)); !slices.Equal(got, c.want) {
@@ -80,15 +81,22 @@ func TestMatchUserPlaylists(t *testing.T) {
 	}
 }
 
+// A track goes out with its source and its ID as strings, the ID as it is,
+// and a ref as two strings, not as its Key.
 func TestDescribeAutomationTrack(t *testing.T) {
-	got := describeAutomationTrack(netease.Track{
-		ID:       42,
+	got, err := json.Marshal(describeAutomationTrack(music.Track{
+		Source: "demo", ID: "9007199254740993", EpisodeID: "e:01",
 		Name:     "Song",
 		Duration: 180000,
-		Artists:  []netease.Artist{{Name: "A"}, {Name: "B"}},
-	})
-	if got.ID != 42 || got.Name != "Song" || got.Artist != "A / B" || got.Duration != 180000 || got.Local {
-		t.Fatalf("unexpected track description: %+v", got)
+		Artists:  []music.Artist{{Name: "A"}, {Name: "B"}},
+	}))
+	want := `{"source":"demo","id":"9007199254740993","episode_id":"e:01","name":"Song","artist":"A / B","duration_ms":180000,"local":false}`
+	if err != nil || string(got) != want {
+		t.Fatalf("track = %s, %v\nwant %s", got, err, want)
+	}
+	ref, err := json.Marshal(refOf(music.Ref{Source: "demo", ID: "a:b/0007"}))
+	if err != nil || string(ref) != `{"source":"demo","id":"a:b/0007"}` || refOf(music.Ref{Source: "demo"}) != nil {
+		t.Fatalf("ref = %s, %v", ref, err)
 	}
 }
 

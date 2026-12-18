@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A song NetEase has no lyrics of reads them from the .lrc beside its file,
@@ -14,12 +14,12 @@ import (
 func TestLyricsFallBackToFileWhenNetEaseHasNone(t *testing.T) {
 	old := lyricsOf
 	defer func() { lyricsOf = old }()
-	lyricsOf = func(int64) (netease.LyricTexts, error) { return netease.LyricTexts{}, nil }
+	lyricsOf = func(int64) (music.Lyrics, error) { return music.Lyrics{}, nil }
 	dir := t.TempDir()
 	song := filepath.Join(dir, "a.mp3")
 	os.WriteFile(song, []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(dir, "a.lrc"), []byte("[00:01.00]第一句\n[00:03.00]第二句\n"), 0o644)
-	lines := fetchLyrics(netease.Track{ID: 5, LocalPath: song})
+	lines := (&Player{Media: testMedia{}}).fetchLyrics(music.Track{Source: "netease", ID: "5", LocalPath: song})
 	if len(lines) != 2 || lines[0].Text != "第一句" {
 		t.Fatalf("lines %+v", lines)
 	}
@@ -30,12 +30,12 @@ func TestLyricsFallBackToFileWhenNetEaseHasNone(t *testing.T) {
 func TestCloudSongWithoutLyricsLooksElsewhere(t *testing.T) {
 	old := MoreWords
 	defer func() { MoreWords = old }()
-	MoreWords = func(netease.Track) []lyrics.Line { return nil }
-	cloud := netease.Track{ID: 9, Privilege: &netease.Privilege{Cs: true}}
+	MoreWords = func(music.Track) []lyrics.Line { return nil }
+	cloud := music.Track{Source: "netease", ID: "9", Badges: []string{music.BadgeCloud}}
 	if !wantsFoundLyrics(cloud, nil) {
 		t.Error("cloud song not looked for")
 	}
-	if wantsFoundLyrics(netease.Track{ID: 9}, nil) {
+	if wantsFoundLyrics(music.Track{Source: "netease", ID: "9"}, nil) {
 		t.Error("catalog song looked for")
 	}
 	if wantsFoundLyrics(cloud, []lyrics.Line{{Text: "x"}}) {

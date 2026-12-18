@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // A download folder whose setting cannot be written is not switched to:
@@ -52,7 +52,7 @@ func TestDownloadsWaitForFolder(t *testing.T) {
 	if _, running := dlRunning(a); running || len(dlWaiting(a)) != 0 || len(dlFailed(a)) != 3 {
 		t.Fatalf("running %v, waiting %v, failed %v", running, dlWaiting(a), dlFailed(a))
 	}
-	if kept, ok := readQueueFile[netease.Track, failedDownload](a.downloadQueuePath()); !ok || len(kept.Failed) != 3 {
+	if kept, ok := readQueueFile[legacy.Track, failedDownload](a.downloadQueuePath()); !ok || len(kept.Failed) != 3 {
 		t.Fatalf("kept %+v", kept)
 	}
 
@@ -77,7 +77,7 @@ func TestDownloadFinishesInEarlierFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.finishDownload(download.Item{Track: qsong(1, "x"), Path: path}, nil)
-	if len(a.dl.items) != 0 || a.downloadedFile(1) != "" {
+	if len(a.dl.items) != 0 || a.downloadedFile(neteaseRef(1)) != "" {
 		t.Fatalf("listed %+v", a.dl.items)
 	}
 	if _, err := os.Stat(path); err != nil {

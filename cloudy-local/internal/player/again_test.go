@@ -18,13 +18,13 @@ func TestAgainPlaysOnceMore(t *testing.T) {
 		t.Fatal("the next song preloads though this one plays again")
 	}
 	p.ended()
-	if p.Current().ID != 1 || p.Again() || !p.Playing() {
-		t.Fatalf("after its end: id=%d again=%v playing=%v", p.Current().ID, p.Again(), p.Playing())
+	if p.Current().ID != "1" || p.Again() || !p.Playing() {
+		t.Fatalf("after its end: id=%v again=%v playing=%v", p.Current().ID, p.Again(), p.Playing())
 	}
 	p.ended()
 	finishNavigation(t, p, ch)
-	if p.Current().ID != 2 {
-		t.Fatalf("the second time round went on to %d", p.Current().ID)
+	if p.Current().ID != "2" {
+		t.Fatalf("the second time round went on to %v", p.Current().ID)
 	}
 }
 

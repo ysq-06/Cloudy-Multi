@@ -3,7 +3,6 @@ package app
 import (
 	"crypto/sha1"
 	"encoding/hex"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -11,7 +10,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
@@ -20,15 +19,16 @@ import (
 // everywhere lyrics show. A copy is kept beside the settings, so the file
 // chosen may move or go.
 
-// ownLyricsKey is what a song's own lyrics are kept under: its NetEase id,
-// or a file of the listener's own music by its path.
-func ownLyricsKey(t netease.Track) string {
+// ownLyricsKey is what a song's own lyrics are kept under: "song:" and its
+// NetEase id, or a file of the listener's own music by its path, as 1.4.0
+// named them. Another source's songs have none yet.
+func ownLyricsKey(t music.Track) string {
 	switch {
-	case t.ProgramID != 0:
+	case t.IsEpisode():
 		return ""
-	case t.ID > 0:
-		return fmt.Sprintf("song:%d", t.ID)
-	case t.LocalPath != "":
+	case t.Source == music.NetEase:
+		return "song:" + t.ID
+	case t.Source == music.Local && t.LocalPath != "":
 		return ownSongKey(t.LocalPath)
 	}
 	return ""
@@ -44,7 +44,7 @@ func (a *app) ownLyricsDir() string {
 }
 
 // ownLyricsPath is the copy of t's own lyrics in dir, there or not.
-func ownLyricsPath(dir string, t netease.Track) string {
+func ownLyricsPath(dir string, t music.Track) string {
 	key := ownLyricsKey(t)
 	if dir == "" || key == "" {
 		return ""
@@ -54,7 +54,7 @@ func ownLyricsPath(dir string, t netease.Track) string {
 }
 
 // readOwnLyrics returns the own lyrics of t kept in dir, if any.
-func readOwnLyrics(dir string, t netease.Track) []lyrics.Line {
+func readOwnLyrics(dir string, t music.Track) []lyrics.Line {
 	path := ownLyricsPath(dir, t)
 	if path == "" {
 		return nil
@@ -69,11 +69,11 @@ func readOwnLyrics(dir string, t netease.Track) []lyrics.Line {
 // useOwnLyrics has the player take a song's own lyrics before any other.
 func (a *app) useOwnLyrics() {
 	dir := a.ownLyricsDir()
-	player.OwnLyrics = func(t netease.Track) []lyrics.Line { return readOwnLyrics(dir, t) }
+	player.OwnLyrics = func(t music.Track) []lyrics.Line { return readOwnLyrics(dir, t) }
 }
 
 // hasOwnLyrics reports whether lyrics of the listener's own are kept for t.
-func (a *app) hasOwnLyrics(t netease.Track) bool {
+func (a *app) hasOwnLyrics(t music.Track) bool {
 	path := ownLyricsPath(a.ownLyricsDir(), t)
 	if path == "" {
 		return false
@@ -94,14 +94,14 @@ var chooseLyricsFile = func(parent *mygo.Window) ([]string, error) {
 
 // ownLyricsActions are the song menu's rows for t's own lyrics: choosing a
 // file, and once chosen, going back to the lyrics it had.
-func (a *app) ownLyricsActions(t netease.Track) []menuAction {
+func (a *app) ownLyricsActions(t music.Track) []menuAction {
 	if ownLyricsKey(t) == "" || a.ownLyricsDir() == "" {
 		return nil
 	}
 	acts := []menuAction{{label: "使用本地歌词文件", icon: iconLyrics, do: func() { a.pickOwnLyrics(t) }}}
 	if a.hasOwnLyrics(t) {
 		back := "恢复在线歌词"
-		if t.ID <= 0 {
+		if t.Source == music.Local {
 			back = "移除自选歌词"
 		}
 		acts = append(acts, menuAction{label: back, icon: iconBack, do: func() { a.dropOwnLyrics(t) }})
@@ -111,7 +111,7 @@ func (a *app) ownLyricsActions(t netease.Track) []menuAction {
 
 // pickOwnLyrics asks for an .lrc file and keeps it as t's lyrics. The
 // dialog waits for the main thread, which shows it: it is asked off it.
-func (a *app) pickOwnLyrics(t netease.Track) {
+func (a *app) pickOwnLyrics(t music.Track) {
 	win, dir := a.win, a.ownLyricsDir()
 	go func() {
 		paths, err := chooseLyricsFile(win)
@@ -131,7 +131,7 @@ func (a *app) pickOwnLyrics(t netease.Track) {
 
 // keepOwnLyrics copies the lyrics at from into dir as t's, and says how
 // that went.
-func keepOwnLyrics(dir string, t netease.Track, from string) (string, bool) {
+func keepOwnLyrics(dir string, t music.Track, from string) (string, bool) {
 	b, err := os.ReadFile(from)
 	if err != nil {
 		return "读取歌词文件失败：" + err.Error(), false
@@ -150,7 +150,7 @@ func keepOwnLyrics(dir string, t netease.Track, from string) (string, bool) {
 }
 
 // dropOwnLyrics puts t's own lyrics away: it shows its own again.
-func (a *app) dropOwnLyrics(t netease.Track) {
+func (a *app) dropOwnLyrics(t music.Track) {
 	if path := ownLyricsPath(a.ownLyricsDir(), t); path != "" {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			log.Printf("own lyrics: %v", err)
@@ -162,10 +162,10 @@ func (a *app) dropOwnLyrics(t netease.Track) {
 
 // lyricsChanged loads the lyrics of t again if it is what plays, or plays
 // next.
-func (a *app) lyricsChanged(t netease.Track) {
+func (a *app) lyricsChanged(t music.Track) {
 	key := ownLyricsKey(t)
 	if key == "" {
 		return
 	}
-	a.pl.ReloadLyrics(func(o netease.Track) bool { return ownLyricsKey(o) == key })
+	a.pl.ReloadLyrics(func(o music.Track) bool { return ownLyricsKey(o) == key })
 }

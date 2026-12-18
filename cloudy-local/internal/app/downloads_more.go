@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // downloadLevels are the levels the listener may download at, in the
@@ -43,35 +45,45 @@ func (a *app) downloadLevel() string {
 // off the main thread; what it cannot fetch it leaves out. Tests replace it.
 var tagDownload = func(item download.Item) bool {
 	tr := item.Track
-	tags := download.Tags{Title: tr.Name, Artist: tr.ArtistNames(), Album: tr.Album.Name, ID: tr.ID, Track: int(tr.No), Disc: int(tr.Cd)}
-	if pic := tr.Album.PicURL; pic != "" && strings.HasPrefix(pic, "http") {
-		if b, err := netease.Fetch(netease.Sized(pic, 800)); err == nil {
+	tags := download.Tags{Title: tr.Name, Artist: tr.ArtistNames(), Album: tr.Album.Name, Track: tr.No, Disc: tr.Disc}
+	if tr.Source != music.Local {
+		tags.Ref = tr.Ref()
+	}
+	if tr.Source == music.NetEase {
+		// And NETEASE_ID, which Cloudy before sources reads.
+		tags.Also = map[string]string{"NETEASE_ID": tags.Ref.ID}
+	}
+	if pic := tr.Album.ImageURL; pic != "" && strings.HasPrefix(pic, "http") {
+		if b, err := fetchPicture(sizedImage(pic, 800)); err == nil {
 			tags.Cover = b
 		}
 	}
-	if tr.ID > 0 {
-		if lrc, _, _, err := netease.Lyrics(tr.ID); err == nil && lrc != "" {
-			tags.Lyrics = lrc
-			os.WriteFile(download.LyricsPath(item.Path), []byte(lrc), 0o644)
+	if tr.Source != music.Local {
+		if l, err := sourceLyrics(tr.Ref()); err == nil && l.LRC != "" {
+			tags.Lyrics = l.LRC
+			os.WriteFile(download.LyricsPath(item.Path), []byte(l.LRC), 0o644)
 		}
 	}
 	return download.WriteTags(item.Path, tags) == nil
 }
 
-// searchSongs finds songs on NetEase; tests replace it.
-var searchSongs = netease.Search
+// searchSongs finds songs at the account's source; tests replace it.
+var searchSongs = func(query string, limit int) ([]music.Track, error) {
+	res, err := sourceSearch(route{ref: accountRef(""), query: query, kind: music.SearchTracks}, limit, 0)
+	return res.Tracks, err
+}
 
 // matchDownload finds the NetEase song a file put in the folder, or
 // downloaded before its tags were written, is: one of the same title, an
 // artist in common, and as long, within a few seconds.
-func matchDownload(tr netease.Track) (netease.Track, bool) {
+func matchDownload(tr music.Track) (music.Track, bool) {
 	artist := strings.TrimSpace(tr.ArtistNames())
 	if tr.Name == "" || artist == "" || artist == "未知歌手" {
-		return netease.Track{}, false
+		return music.Track{}, false
 	}
 	found, err := searchSongs(artist+" "+tr.Name, 10)
 	if err != nil {
-		return netease.Track{}, false
+		return music.Track{}, false
 	}
 	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
 	for _, f := range found {
@@ -87,13 +99,13 @@ func matchDownload(tr netease.Track) (netease.Track, bool) {
 			}
 		}
 	}
-	return netease.Track{}, false
+	return music.Track{}, false
 }
 
 // matchedFile is the listener's file as the NetEase song m it was found to
 // be: m's ID, for its lyrics, comments and menu, with what the file says of
 // itself kept, its cover first.
-func matchedFile(file, m netease.Track) netease.Track {
+func matchedFile(file, m music.Track) music.Track {
 	out := m
 	out.LocalPath = ""
 	if file.Name != "" {
@@ -105,11 +117,11 @@ func matchedFile(file, m netease.Track) netease.Track {
 	if file.Album.Name != "" && file.Album.Name != "未知专辑" {
 		out.Album.Name = file.Album.Name
 	}
-	if file.Album.PicURL != "" {
-		out.Album.PicURL = file.Album.PicURL
+	if file.Album.ImageURL != "" {
+		out.Album.ImageURL = file.Album.ImageURL
 	}
 	if file.No > 0 {
-		out.No, out.Cd = file.No, file.Cd
+		out.No, out.Disc = file.No, file.Disc
 	}
 	if file.Duration > 0 {
 		out.Duration = file.Duration
@@ -122,11 +134,11 @@ func matchedFile(file, m netease.Track) netease.Track {
 // changed anything.
 func fixDownload(it download.Item) (download.Item, bool) {
 	switch {
-	case it.Track.ID > 0 && it.Level != "":
+	case it.Track.Source != music.Local && it.Level != "":
 		// Downloaded by Cloudy: its file is Cloudy's to tag.
 		it.Tagged = tagDownload(it)
 		return it, true
-	case it.Track.ID > 0:
+	case it.Track.Source != music.Local:
 		return it, false
 	}
 	m, ok := matchDownload(it.Track)
@@ -181,8 +193,8 @@ func (a *app) fixDownloads() {
 // failedDownload is a song whose download failed, and why, as the queue's
 // file keeps it.
 type failedDownload struct {
-	Track  netease.Track `json:"track"`
-	Reason string        `json:"reason"`
+	Track  legacy.Saved `json:"track"`
+	Reason string       `json:"reason"`
 }
 
 // downloadQueuePath is where the queue is kept, beside the settings: none
@@ -199,9 +211,33 @@ func (a *app) downloadQueuePath() string {
 func (a *app) saveDownloadQueue() {
 	var failed []failedDownload
 	for _, f := range a.dl.queue.failed {
-		failed = append(failed, failedDownload{f.item, f.reason})
+		failed = append(failed, failedDownload{legacy.Saved{Track: f.item}, f.reason})
 	}
-	saveQueueFile(a.downloadQueuePath(), a.dl.queue.kept(), failed)
+	kept := a.dl.queue.kept()
+	queue := make([]legacy.Saved, len(kept))
+	for i, t := range kept {
+		queue[i].Track = t
+	}
+	path := a.downloadQueuePath()
+	if store.Path(path) == path {
+		saveQueueFile(path, queue, failed)
+		return
+	}
+	var current store.DownloadQueue
+	var old queueFile[legacy.Saved, failedDownload]
+	for _, t := range queue {
+		current.Queue = append(current.Queue, store.StoredTrack(t))
+		if legacy.Storable(t.Track) {
+			old.Queue = append(old.Queue, t)
+		}
+	}
+	for _, f := range failed {
+		current.Failed = append(current.Failed, store.FailedDownload{Track: store.StoredTrack(f.Track), Reason: f.Reason})
+		if legacy.Storable(f.Track.Track) {
+			old.Failed = append(old.Failed, f)
+		}
+	}
+	store.Save(path, current, old)
 }
 
 // restoreDownloadQueue picks the queue up where the app left it, once the
@@ -212,39 +248,54 @@ func (a *app) restoreDownloadQueue() {
 		return
 	}
 	q.restored = true
-	kept, ok := readQueueFile[netease.Track, failedDownload](a.downloadQueuePath())
-	if !ok {
-		return
+	path := a.downloadQueuePath()
+	var queue []music.Track
+	var failed []failedJob[music.Track]
+	if dest := store.Path(path); dest != path {
+		var kept store.DownloadQueue
+		if store.ReadJSON(dest, &kept) != nil {
+			return
+		}
+		paused := kept.Imported
+		for _, t := range kept.Queue {
+			if paused {
+				failed = append(failed, failedJob[music.Track]{t.Track, "已暂停"})
+			} else {
+				queue = append(queue, t.Track)
+			}
+		}
+		for _, f := range kept.Failed {
+			failed = append(failed, failedJob[music.Track]{f.Track.Track, f.Reason})
+		}
+	} else {
+		kept, ok := readQueueFile[legacy.Saved, failedDownload](path)
+		if !ok {
+			return
+		}
+		for _, t := range kept.Queue {
+			queue = append(queue, t.Track)
+		}
+		for _, f := range kept.Failed {
+			failed = append(failed, failedJob[music.Track]{f.Track.Track, f.Reason})
+		}
 	}
-	var failed []failedJob[netease.Track]
-	for _, f := range kept.Failed {
-		failed = append(failed, failedJob[netease.Track]{f.Track, f.Reason})
-	}
-	q.restore(kept.Queue, failed)
-	if len(kept.Queue) > 0 {
+	q.restore(queue, failed)
+	if len(queue) > 0 {
 		a.toast = "继续下载上次没完成的歌曲"
 	}
 	a.pumpDownload()
 	a.redraw()
 }
 
-// retryDownloads queues again the failed songs of ids, or all of them for
-// none.
-func (a *app) retryDownloads(ids ...int64) {
-	if n := a.dl.queue.retry(songKeys(ids)...); n > 0 {
+// retryDownloads queues again the failed songs of keys (songKey), or all
+// of them for none.
+func (a *app) retryDownloads(keys ...string) {
+	if n := a.dl.queue.retry(keys...); n > 0 {
 		a.toast = fmt.Sprintf("重新下载 %d 首", n)
 	}
 	a.pumpDownload()
 	a.saveDownloadQueue()
 	a.redraw()
-}
-
-func songKeys(ids []int64) []string {
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = songKey{}.key(netease.Track{ID: id})
-	}
-	return keys
 }
 
 // removeDownload deletes a downloaded song, and once it is gone what was

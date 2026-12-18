@@ -4,13 +4,12 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func TestPresenceOf(t *testing.T) {
 	now := time.Now()
-	tr := &netease.Track{ID: 1, Name: "歌", Duration: 240000, Artists: []netease.Artist{{Name: "甲"}, {Name: "乙"}},
-		Album: netease.Album{Name: "专辑", PicURL: "http://p1.music.126.net/a.jpg"}}
+	tr := new(fixtureTrack(1, music.Track{Name: "歌", Duration: 240000, Artists: []music.Artist{{Name: "甲"}, {Name: "乙"}}, Album: music.Album{Name: "专辑", ImageURL: "http://p1.music.126.net/a.jpg"}}))
 	a := presenceOf(tr, time.Minute, 1, now)
 	if a.Title != "歌" || a.Artists != tr.ArtistNames() || a.Album != "专辑" || a.Cover != "https://p1.music.126.net/a.jpg?param=512y512" {
 		t.Errorf("%+v", a)
@@ -29,7 +28,7 @@ func TestPresenceOf(t *testing.T) {
 		t.Errorf("at 1.5 times ends in %v", a.End.Sub(now))
 	}
 	// A cover on this computer is not shown.
-	tr.Album.PicURL = `C:\music\cover.jpg`
+	tr.Album.ImageURL = `C:\music\cover.jpg`
 	if a := presenceOf(tr, 0, 1, now); a.Cover != "" {
 		t.Errorf("cover %q", a.Cover)
 	}

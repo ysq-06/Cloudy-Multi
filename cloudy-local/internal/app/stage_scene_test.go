@@ -151,7 +151,7 @@ func TestSceneMenu(t *testing.T) {
 	a, tt, _ := playingApp()
 	a.nowPlaying, a.npPane = true, paneStage
 	a.settings.StageStyle = "scene"
-	a.more.wiki = wikiState{track: 7} // none to fetch
+	a.more.wiki = wikiState{track: neteaseRef(7)} // none to fetch
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -162,7 +162,7 @@ func TestSceneMenu(t *testing.T) {
 	if err := chooseItem(tt, "这首用", "复古纸感"); err != nil {
 		t.Fatalf("%v; the menu shows %q", err, tt.Texts())
 	}
-	if g, ok := a.settings.SceneSong[7]; !ok || g != 1 {
+	if g, ok := a.settings.SceneSong[neteaseRef(7)]; !ok || g != 1 {
 		t.Errorf("chose 复古纸感 for the song: %v", a.settings.SceneSong)
 	}
 	tr := a.pl.Current()
@@ -178,7 +178,7 @@ func TestSceneMenu(t *testing.T) {
 	if err := chooseItem(tt, "这首用", auto); err != nil {
 		t.Fatalf("%v; no 自动 in %q", err, tt.Texts())
 	}
-	if _, ok := a.settings.SceneSong[7]; ok {
+	if _, ok := a.settings.SceneSong[neteaseRef(7)]; ok {
 		t.Errorf("chose 自动: the song keeps %v", a.settings.SceneSong)
 	}
 }
@@ -194,7 +194,7 @@ func TestSceneOpenGroups(t *testing.T) {
 		}
 	}
 	a, _, _ := playingApp()
-	a.settings.SceneSong = map[int64]int{7: 0}
+	a.settings.SceneSong = savedMap[int]{neteaseRef(7): 0}
 	if g, ok := a.sceneOwnGroup(a.pl.Current()); ok {
 		t.Errorf("安静 saved for the song while closed: its own group is %d", g)
 	}
@@ -215,7 +215,7 @@ func BenchmarkSceneFrame(b *testing.B) {
 			a, tt, _ := playingApp()
 			a.nowPlaying, a.npPane = true, paneStage
 			a.settings.StageStyle = style
-			a.more.wiki = wikiState{track: 7} // none to fetch
+			a.more.wiki = wikiState{track: neteaseRef(7)} // none to fetch
 			a.pl.Seek(12 * time.Second)
 			tt.Frame()
 			tt.Advance(time.Second)
@@ -261,8 +261,8 @@ func TestSceneEdges(t *testing.T) {
 		}
 	}
 	a, _, _ := playingApp()
-	a.settings.SceneSong = map[int64]int{7: 4}
-	a.settings.SceneArtist = map[int64]int{}
+	a.settings.SceneSong = savedMap[int]{neteaseRef(7): 4}
+	a.settings.SceneArtist = savedMap[int]{}
 	if g, ok := a.sceneOwnGroup(a.pl.Current()); ok {
 		t.Errorf("group 4 saved for the song: its own group is %d", g)
 	}

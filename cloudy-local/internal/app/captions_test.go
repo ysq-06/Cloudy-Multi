@@ -8,7 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/speech"
 )
 
@@ -86,7 +86,7 @@ func captionsTestApp(t *testing.T, installed bool) *app {
 	modelInstalled = func(string) bool { return installed }
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 7, Name: "510 泰国侨批沉浮录", ProgramID: 42, Duration: 600000, Description: "下南洋"}})
+	a.pl.Cue([]music.Track{fixtureTrack(7, music.Track{Name: "510 泰国侨批沉浮录", Duration: 600000, Description: "下南洋", EpisodeID: "42"})})
 	a.nowPlaying = true
 	return a
 }
@@ -138,7 +138,7 @@ func TestCaptionClickSeeks(t *testing.T) {
 		{Start: 12 * sec, End: 16 * sec, Text: "有些话题是绕不开的。"},
 		{Start: 17 * sec, End: 20 * sec, Text: "比如说，我的婚姻结束了。"},
 	}
-	a.captions.program = 42
+	a.captions.program = neteaseRef(42)
 	a.captions.tr = &transcript{Model: speech.ModelName, Segments: segs, Spans: []span{{0, 20 * sec}}}
 	a.captions.lines = speech.Lines(segs)
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -168,8 +168,8 @@ func TestCaptionsOnTheirWay(t *testing.T) {
 		state captionState
 	}{
 		{"after a song", captionState{}},
-		{"after another episode", captionState{program: 41, tr: &transcript{Spans: []span{{0, 600 * sec}}}, lines: speech.Lines([]speech.Segment{{Start: 0, End: sec, Text: "上一期"}})}},
-		{"loaded, the audio not yet", captionState{program: 42, tr: &transcript{Model: speech.ModelName}}},
+		{"after another episode", captionState{program: neteaseRef(41), tr: &transcript{Spans: []span{{0, 600 * sec}}}, lines: speech.Lines([]speech.Segment{{Start: 0, End: sec, Text: "上一期"}})}},
+		{"loaded, the audio not yet", captionState{program: neteaseRef(42), tr: &transcript{Model: speech.ModelName}}},
 	} {
 		a.captions = c.state
 		a.captions.model = modelState{checked: true, installed: true}
@@ -180,7 +180,7 @@ func TestCaptionsOnTheirWay(t *testing.T) {
 		}
 	}
 	// Written down whole, with nothing said, there is no speech.
-	a.captions = captionState{program: 42, tr: &transcript{Spans: []span{{0, 600 * sec}}}, model: modelState{checked: true, installed: true}}
+	a.captions = captionState{program: neteaseRef(42), tr: &transcript{Spans: []span{{0, 600 * sec}}}, model: modelState{checked: true, installed: true}}
 	tt.Frame()
 	if !tt.HasText("这期节目没有识别到语音") {
 		t.Errorf("written down whole: %q", tt.Texts())

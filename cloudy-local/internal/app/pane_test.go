@@ -10,7 +10,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // The glass of the panes is on by default, for settings kept before it was
@@ -78,7 +79,7 @@ func TestMenuStaysInTheWindow(t *testing.T) {
 func TestMenuClosesOnPressOutside(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -105,7 +106,7 @@ func TestMenuClosesOnPressOutside(t *testing.T) {
 func TestNowPlayingGrowsFromTheBar(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000})})
 	a.pl.SetLyrics(nil)
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -142,11 +143,11 @@ func TestNowPlayingGrowsFromTheBar(t *testing.T) {
 func TestCoverFlight(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.playlists[7] = &netease.Playlist{ID: 7, Name: "钢琴曲", CoverURL: "https://example.com/7.jpg"}
+	a.playlists[neteaseRef(7)] = new(fixtureList(music.Playlist{ID: "7", Name: "钢琴曲", ImageURL: "https://example.com/7.jpg"}))
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
-	a.flight = coverFlight{url: a.playlists[7].Cover(), from: ui.Rect{X: 300, Y: 300, W: 200, H: 200}, asked: tt.Now()}
-	a.route = route{page: pagePlaylist, id: 7}
+	a.flight = coverFlight{url: a.playlists[neteaseRef(7)].ImageURL, from: ui.Rect{X: 300, Y: 300, W: 200, H: 200}, asked: tt.Now()}
+	a.route = route{page: pagePlaylist, ref: neteaseRef(7)}
 	tt.Frame()
 	tt.Frame()
 	if a.flight.to.W == 0 {
@@ -177,7 +178,7 @@ func TestPageDirections(t *testing.T) {
 	if a.pageDir != 0 {
 		t.Errorf("across the sidebar's pages, the way is %d", a.pageDir)
 	}
-	a.open(route{page: pagePlaylist, id: 1})
+	a.open(route{page: pagePlaylist, ref: neteaseRef(1)})
 	if a.pageDir != 1 {
 		t.Errorf("into a playlist, the way is %d", a.pageDir)
 	}
@@ -202,10 +203,10 @@ func TestOpenMotionFrames(t *testing.T) {
 	a.settings.Smoke = false
 	url := "https://example.com/album.jpg"
 	markArt(a, url, 120)
-	a.art.add(netease.Sized(url, 600)+"#backdrop", a.art.peek(netease.Sized(url, 120)))
-	tr := netease.Track{ID: 1, Name: "被神明写的歌", Duration: 180000}
-	tr.Album.PicURL = url
-	a.pl.Cue([]netease.Track{tr})
+	a.art.add(picture.Sized(url, 600)+"#backdrop", a.art.peek(picture.Sized(url, 120)))
+	tr := fixtureTrack(1, music.Track{Name: "被神明写的歌", Duration: 180000})
+	tr.Album.ImageURL = url
+	a.pl.Cue([]music.Track{tr})
 	a.pl.SetLyrics(nil)
 	a.pl.Seek(60 * time.Second)
 	tt := ui.NewTester(a.view, 1100, 760)

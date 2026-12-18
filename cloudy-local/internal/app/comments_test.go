@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The count over the comments' drawer holds the last song's while the
@@ -16,12 +16,12 @@ import (
 func TestCommentCountHoldsWhileLoading(t *testing.T) {
 	a, tt, _ := coverApp(t)
 	a.npComments = true
-	a.comments = commentState{track: 2, loaded: true, total: 128}
+	a.comments = commentState{track: neteaseKey(2), loaded: true, total: 128}
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
 	a.pl.Next()
-	a.comments = commentState{track: 3, loading: true}
+	a.comments = commentState{track: neteaseKey(3), loading: true}
 	tt.Frame()
 	if _, ok := tt.Find("评论 128"); !ok {
 		t.Fatal("the count went as the next song's loads")
@@ -32,7 +32,7 @@ func TestCommentCountHoldsWhileLoading(t *testing.T) {
 		t.Error("the count did not change once loaded")
 	}
 	a.pl.Next()
-	a.comments = commentState{track: 1, loaded: true}
+	a.comments = commentState{track: neteaseKey(1), loaded: true}
 	tt.Advance(time.Second)
 	tt.Frame()
 	if _, ok := tt.Find("评论"); !ok {
@@ -45,14 +45,14 @@ func TestCommentCountHoldsWhileLoading(t *testing.T) {
 // chosen as the frames go.
 func TestEpisodeComments(t *testing.T) {
 	asked := make(chan string, 4)
-	threadComments = func(thread string, offset, limit int) (*netease.Comments, error) {
+	threadComments = func(_, thread string, offset, limit int) (*music.CommentPage, error) {
 		asked <- thread
-		return &netease.Comments{}, nil
+		return &music.CommentPage{}, nil
 	}
-	defer func() { threadComments = netease.ThreadComments }()
+	defer func() { threadComments = realThreadComments }()
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.pl.Cue([]netease.Track{{ID: 13, Name: "第一期", ProgramID: 3, PodcastID: 5, Duration: 600000}})
+	a.pl.Cue([]music.Track{fixtureTrack(13, music.Track{Name: "第一期", Duration: 600000, EpisodeID: "3", ShowID: "5"})})
 	a.pl.SetLyrics(nil)
 	a.nowPlaying = true
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -79,16 +79,16 @@ func TestEpisodeComments(t *testing.T) {
 func TestLikeComment(t *testing.T) {
 	type call struct {
 		thread string
-		id     int64
+		id     string
 		like   bool
 	}
 	calls := make(chan call, 4)
-	likeComment = func(thread string, id int64, like bool) error { calls <- call{thread, id, like}; return nil }
-	defer func() { likeComment = netease.LikeComment }()
+	likeComment = func(_, thread, id string, like bool) error { calls <- call{thread, id, like}; return nil }
+	defer func() { likeComment = realLikeComment }()
 	a, tt, _ := coverApp(t)
-	a.profile = &netease.Profile{UserID: 1}
-	cm := netease.Comment{ID: 9, Content: "好听", LikedCount: 41}
-	a.comments = commentState{track: 2, thread: "R_SO_4_2", loaded: true, total: 1, hot: []netease.Comment{cm}, latest: []netease.Comment{cm}}
+	a.profile = &music.Account{ID: "1"}
+	cm := music.Comment{ID: "9", Text: "好听", Likes: 41}
+	a.comments = commentState{track: neteaseKey(2), source: music.NetEase, thread: "R_SO_4_2", loaded: true, total: 1, hot: []music.Comment{cm}, latest: []music.Comment{cm}}
 	a.npComments = true
 	tt.Frame()
 	tt.Advance(time.Second)
@@ -96,12 +96,12 @@ func TestLikeComment(t *testing.T) {
 	if err := tt.Click("赞"); err != nil {
 		t.Fatal(err)
 	}
-	if c := wait(t, calls, "the like"); c != (call{"R_SO_4_2", 9, true}) {
+	if c := wait(t, calls, "the like"); c != (call{"R_SO_4_2", "9", true}) {
 		t.Errorf("asked NetEase for %+v", c)
 	}
-	for _, cm := range []netease.Comment{a.comments.hot[0], a.comments.latest[0]} {
-		if !cm.Liked || cm.LikedCount != 42 {
-			t.Fatalf("liked %v by %d", cm.Liked, cm.LikedCount)
+	for _, cm := range []music.Comment{a.comments.hot[0], a.comments.latest[0]} {
+		if !cm.Liked || cm.Likes != 42 {
+			t.Fatalf("liked %v by %d", cm.Liked, cm.Likes)
 		}
 	}
 	tt.Frame()
@@ -111,9 +111,9 @@ func TestLikeComment(t *testing.T) {
 	if c := wait(t, calls, "the unlike"); c.like {
 		t.Error("liked again")
 	}
-	for _, cm := range []netease.Comment{a.comments.hot[0], a.comments.latest[0]} {
-		if cm.Liked || cm.LikedCount != 41 {
-			t.Errorf("unliked: liked %v by %d", cm.Liked, cm.LikedCount)
+	for _, cm := range []music.Comment{a.comments.hot[0], a.comments.latest[0]} {
+		if cm.Liked || cm.Likes != 41 {
+			t.Errorf("unliked: liked %v by %d", cm.Liked, cm.Likes)
 		}
 	}
 }
@@ -123,7 +123,7 @@ func TestLikeComment(t *testing.T) {
 // lyrics with it (the owner, 2026-12-01: it stayed out over the queue).
 func TestCommentsDrawerOnlyOverLyrics(t *testing.T) {
 	a, tt, _ := coverApp(t)
-	a.comments = commentState{track: 2, loaded: true, total: 3}
+	a.comments = commentState{track: neteaseKey(2), loaded: true, total: 3}
 	a.npComments, a.npPane = true, paneLyrics
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -155,12 +155,12 @@ func TestCommentsDrawerOnlyOverLyrics(t *testing.T) {
 // written shows among the latest.
 func TestCommentsBestOrLatest(t *testing.T) {
 	a, tt, _ := coverApp(t)
-	best := netease.Comment{ID: 8, Content: "精彩的一条"}
-	best.User.Nickname = "甲"
-	late := netease.Comment{ID: 9, Content: "刚写的一条"}
-	late.User.Nickname = "乙"
-	a.comments = commentState{track: 2, thread: "R_SO_4_2", loaded: true, total: 2,
-		hot: []netease.Comment{best}, latest: []netease.Comment{late}}
+	best := music.Comment{ID: "8", Text: "精彩的一条"}
+	best.Author = "甲"
+	late := music.Comment{ID: "9", Text: "刚写的一条"}
+	late.Author = "乙"
+	a.comments = commentState{track: neteaseKey(2), source: music.NetEase, thread: "R_SO_4_2", loaded: true, total: 2,
+		hot: []music.Comment{best}, latest: []music.Comment{late}}
 	a.npComments = true
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -182,7 +182,7 @@ func TestCommentsBestOrLatest(t *testing.T) {
 		t.Error("the best show among the latest")
 	}
 
-	none := commentState{loaded: true, latest: []netease.Comment{late}}
+	none := commentState{loaded: true, latest: []music.Comment{late}}
 	if !none.showsNewest() || none.choosable() {
 		t.Error("a thread without best comments offers a choice")
 	}
@@ -196,14 +196,14 @@ func TestCommentSelectCopy(t *testing.T) {
 	copyText = func(s string) error { copied = s; return nil }
 	defer func() { copyText = old }()
 	a, tt, _ := coverApp(t)
-	cm := netease.Comment{ID: 9, Content: "这首歌陪我走过了整个夏天", LikedCount: 41}
-	cm.User.Nickname = "听歌的人"
-	a.comments = commentState{track: 2, thread: "R_SO_4_2", loaded: true, total: 1, hot: []netease.Comment{cm}, latest: []netease.Comment{cm}}
+	cm := music.Comment{ID: "9", Text: "这首歌陪我走过了整个夏天", Likes: 41}
+	cm.Author = "听歌的人"
+	a.comments = commentState{track: neteaseKey(2), source: music.NetEase, thread: "R_SO_4_2", loaded: true, total: 1, hot: []music.Comment{cm}, latest: []music.Comment{cm}}
 	a.npComments = true
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
-	r, ok := tt.Find(cm.Content)
+	r, ok := tt.Find(cm.Text)
 	if !ok {
 		t.Fatal("no comment")
 	}
@@ -225,7 +225,7 @@ func TestCommentSelectCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if copied != cm.Content {
+	if copied != cm.Text {
 		t.Fatalf("copied %q", copied)
 	}
 	// The selection is still the words dragged over, not the row's.

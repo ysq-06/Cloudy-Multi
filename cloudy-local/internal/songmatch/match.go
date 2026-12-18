@@ -1,4 +1,5 @@
-// Package songmatch matches a title and artist credit to a NetEase track.
+// Package songmatch matches a title and artist credit to a track of a
+// source, by what the source's search finds.
 package songmatch
 
 import (
@@ -7,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Query describes the track to find. Artist and Duration may be left empty.
@@ -30,16 +31,16 @@ const (
 // starting with the selected track. Track is nil for NotFound.
 type Match struct {
 	Query      Query
-	Track      *netease.Track
+	Track      *music.Track
 	Confidence Confidence
-	Candidates []netease.Track
+	Candidates []music.Track
 }
 
-// Search returns up to limit NetEase tracks for the given search terms.
-type Search func(query string, limit int) ([]netease.Track, error)
+// Search returns up to limit tracks for the given search terms.
+type Search func(query string, limit int) ([]music.Track, error)
 
-// Details looks up NetEase tracks by ID.
-type Details func(ids []int64) ([]netease.Track, error)
+// Details looks up tracks by ID.
+type Details func(ids []string) ([]music.Track, error)
 
 const (
 	searchLimit    = 30
@@ -64,7 +65,7 @@ const (
 	closeScoreGap = 2 * durationScore
 )
 
-// Find searches NetEase and ranks plausible tracks. Details may be nil to
+// Find searches the source and ranks plausible tracks. Details may be nil to
 // skip looking up an original missing from search. Each callback controls
 // its own request lifetime.
 func Find(ctx context.Context, q Query, search Search, details Details) (Match, error) {
@@ -120,43 +121,43 @@ func Find(ctx context.Context, q Query, search Search, details Details) (Match, 
 }
 
 type candidate struct {
-	track       netease.Track
+	track       music.Track
 	artists     []string
 	score       int
 	exactTitle  bool
 	artistMatch bool
 }
 
-func rank(ctx context.Context, tracks []netease.Track, title string, versions version, artists []string, duration time.Duration, details Details) []candidate {
+func rank(ctx context.Context, tracks []music.Track, title string, versions version, artists []string, duration time.Duration, details Details) []candidate {
 	var ranked []candidate
-	seen := make(map[int64]bool)
-	votes := make(map[int64]int)
+	seen := make(map[music.Ref]bool)
+	votes := make(map[music.Ref]int)
 	for _, track := range tracks {
-		if seen[track.ID] {
+		if seen[track.Ref()] {
 			continue
 		}
-		seen[track.ID] = true
+		seen[track.Ref()] = true
 		c, ok := scoreTrack(track, title, versions, artists, duration)
 		if !ok {
 			continue
 		}
 		ranked = append(ranked, c)
-		if origin := track.Origin; origin != nil && origin.ID > 0 && origin.ID != track.ID {
-			votes[origin.ID]++
+		if origin := track.CoverOf; origin != nil && !origin.IsZero() && *origin != track.Ref() {
+			votes[*origin]++
 		}
 	}
 	// In a tie, prefer the original whose cover appeared first in search.
-	var originalID int64
+	var originalID music.Ref
 	for _, c := range ranked {
-		if origin := c.track.Origin; origin != nil && votes[origin.ID] > votes[originalID] {
-			originalID = origin.ID
+		if origin := c.track.CoverOf; origin != nil && votes[*origin] > votes[originalID] {
+			originalID = *origin
 		}
 	}
-	if originalID != 0 && !seen[originalID] && details != nil && ctx.Err() == nil {
-		originals, err := details([]int64{originalID})
+	if !originalID.IsZero() && !seen[originalID] && details != nil && ctx.Err() == nil {
+		originals, err := details([]string{originalID.ID})
 		if err == nil {
 			for _, track := range originals {
-				if track.ID != originalID {
+				if track.ID != originalID.ID {
 					continue
 				}
 				if c, ok := scoreTrack(track, title, versions, artists, duration); ok {
@@ -167,16 +168,16 @@ func rank(ctx context.Context, tracks []netease.Track, title string, versions ve
 		}
 	}
 	for i := range ranked {
-		ranked[i].score += originalVote * min(votes[ranked[i].track.ID], originalVoteCap)
+		ranked[i].score += originalVote * min(votes[ranked[i].track.Ref()], originalVoteCap)
 	}
 	slices.SortStableFunc(ranked, func(a, b candidate) int {
 		if a.score != b.score {
 			return b.score - a.score
 		}
-		if a.track.Playable() == b.track.Playable() {
+		if a.track.Unavailable == b.track.Unavailable {
 			return 0
 		}
-		if a.track.Playable() {
+		if !a.track.Unavailable {
 			return -1
 		}
 		return 1
@@ -184,7 +185,7 @@ func rank(ctx context.Context, tracks []netease.Track, title string, versions ve
 	return ranked
 }
 
-func scoreTrack(track netease.Track, title string, versions version, artists []string, duration time.Duration) (candidate, bool) {
+func scoreTrack(track music.Track, title string, versions version, artists []string, duration time.Duration) (candidate, bool) {
 	name, trackVersions := titleParts(track.Name)
 	titleScore := compareTitles(title, name)
 	if titleScore == 0 {
@@ -199,7 +200,7 @@ func scoreTrack(track netease.Track, title string, versions version, artists []s
 	score := titleScore
 	if artistMatch {
 		score += artistBonus
-	} else if len(artists) > 0 && track.Origin != nil {
+	} else if len(artists) > 0 && track.CoverOf != nil {
 		score -= coverPenalty
 	}
 	if trackVersions&versions != 0 {

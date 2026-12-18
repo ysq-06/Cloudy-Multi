@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,7 +12,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // A partial snapshot used to leave the contact row blank despite a known chat avatar.
@@ -21,29 +22,29 @@ func TestPrivateContactInheritsKnownChatAvatar(t *testing.T) {
 	for _, existing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
 			a, _ := privateTestApp(t)
-			known := netease.MessageUser{UserID: 90002, Nickname: "已知昵称", AvatarURL: "known-avatar"}
+			known := music.User{ID: "90002", Name: "已知昵称", ImageURL: "known-avatar"}
 			chat := a.privateChatFor(known)
 			a.dm.contacts = nil
-			partial := netease.PrivateConversation{User: netease.MessageUser{UserID: known.UserID, Nickname: "快照昵称"}, Time: 2}
+			partial := music.Conversation{User: music.User{ID: known.ID, Name: "快照昵称"}, Time: 2}
 			if existing {
-				a.dm.contacts = []netease.PrivateConversation{partial}
+				a.dm.contacts = []music.Conversation{partial}
 			}
-			other := netease.PrivateConversation{User: netease.MessageUser{UserID: 90003, Nickname: "另一联系人"}, Time: 1}
-			a.mergePrivateContacts([]netease.PrivateConversation{partial, other}, false)
+			other := music.Conversation{User: music.User{ID: "90003", Name: "另一联系人"}, Time: 1}
+			a.mergePrivateContacts([]music.Conversation{partial, other}, false)
 			want := partial.User
-			want.AvatarURL = known.AvatarURL
+			want.ImageURL = known.ImageURL
 			if len(a.dm.contacts) != 2 || a.dm.contacts[0].User != want || chat.user != want || a.dm.contacts[1].User != other.User {
 				t.Fatal("missing avatar was not filled from the matching chat")
 			}
 			updated := partial
-			updated.User.AvatarURL, updated.User.Nickname = "new-avatar", "更新昵称"
-			a.mergePrivateContacts([]netease.PrivateConversation{updated}, false)
+			updated.User.ImageURL, updated.User.Name = "new-avatar", "更新昵称"
+			a.mergePrivateContacts([]music.Conversation{updated}, false)
 			if a.dm.contacts[0].User != updated.User || chat.user != updated.User {
 				t.Fatal("a new avatar or nickname did not replace the prior value")
 			}
 			a.accountGen++
 			a.resetPrivateMessages()
-			a.mergePrivateContacts([]netease.PrivateConversation{partial}, false)
+			a.mergePrivateContacts([]music.Conversation{partial}, false)
 			if a.dm.contacts[0].User != partial.User {
 				t.Fatal("a new account inherited the old account's chat avatar")
 			}
@@ -63,20 +64,20 @@ func TestPrivateAvatarSurvivesPartialUsers(t *testing.T) {
 	cacheAvatar("avatar-original", red)
 	cacheAvatar("avatar-changed", blue)
 	for i := range a.dm.contacts {
-		a.dm.contacts[i].User.AvatarURL = "avatar-original"
+		a.dm.contacts[i].User.ImageURL = "avatar-original"
 	}
 	first, second := a.dm.contacts[0], a.dm.contacts[1]
 	a.openPrivateMessages(&first.User)
-	chat := a.dm.chats[first.User.UserID]
+	chat := a.dm.chats[first.User.ID]
 	a.dm.loaded = true
 	defer a.stopPrivateInbox()
 	in, now := a.dm.inbox, time.Unix(100, 0)
-	reply := func(request privateInboxChange, contacts []netease.PrivateConversation, messages []netease.PrivateMessage) {
+	reply := func(request privateInboxChange, contacts []music.Conversation, messages []music.PrivateMessage) {
 		in.busy = true
-		a.privateInboxAnswered(in, a.accountGen, in.gen, request, netease.PrivateConversationPage{Items: contacts}, netease.PrivateHistoryPage{Items: messages}, nil, now)
+		a.privateInboxAnswered(in, a.accountGen, in.gen, request, music.ConversationsPage{Items: contacts}, music.HistoryPage{Items: messages}, nil, now)
 	}
-	reply(privateInboxChange{}, []netease.PrivateConversation{first, second}, nil)
-	chat.user.Nickname = "头像回归聊天头部"
+	reply(privateInboxChange{}, []music.Conversation{first, second}, nil)
+	chat.user.Name = "头像回归聊天头部"
 	tt := ui.NewTester(a.view, 1180, 780)
 	privateShowContents(tt)
 	tt.Advance(time.Second)
@@ -89,9 +90,9 @@ func TestPrivateAvatarSurvivesPartialUsers(t *testing.T) {
 		return image.Pt(int(r.X+dx), int(r.Y+r.H/2))
 	}
 	points := []image.Point{
-		locate("会话："+first.User.Nickname, 28),
-		locate("会话："+second.User.Nickname, 28),
-		locate(chat.user.Nickname, -28),
+		locate("会话："+first.User.Name, 28),
+		locate("会话："+second.User.Name, 28),
+		locate(chat.user.Name, -28),
 	}
 	pixels := func() [3]color.RGBA {
 		img := tt.Image()
@@ -107,16 +108,16 @@ func TestPrivateAvatarSurvivesPartialUsers(t *testing.T) {
 			t.Fatalf("avatar test fixture is not visible: %v", before)
 		}
 	}
-	message := netease.PrivateMessage{
-		ID: 42, From: netease.MessageUser{UserID: first.User.UserID, Nickname: "历史昵称"},
-		Time: first.Time, Raw: `{"msg":"合成消息"}`,
+	message := music.PrivateMessage{
+		ID: "42", To: music.User{System: true}, Key: "42", From: music.User{ID: first.User.ID, Name: "历史昵称"},
+		Time: first.Time, Text: "合成消息", EchoText: "合成消息",
 	}
-	reply(privateInboxChange{id: first.User.UserID, after: -1}, nil, []netease.PrivateMessage{message})
+	reply(privateInboxChange{id: first.User.ID, after: -1}, nil, []music.PrivateMessage{message})
 	tt.Frame()
 	during := pixels()
-	historyKeptAvatar := chat.user.AvatarURL == first.User.AvatarURL && a.dm.contacts[0].User.AvatarURL == first.User.AvatarURL
+	historyKeptAvatar := chat.user.ImageURL == first.User.ImageURL && a.dm.contacts[0].User.ImageURL == first.User.ImageURL
 	first.Time++
-	reply(privateInboxChange{}, []netease.PrivateConversation{first, second}, nil)
+	reply(privateInboxChange{}, []music.Conversation{first, second}, nil)
 	tt.Frame()
 	tt.Advance(artFade.Duration)
 	tt.Frame()
@@ -125,15 +126,15 @@ func TestPrivateAvatarSurvivesPartialUsers(t *testing.T) {
 		t.Fatalf("history changed visible avatars, before/during/after = %v / %v / %v", before, during, after)
 	}
 	firstPartial, secondPartial := first, second
-	firstPartial.User.AvatarURL, secondPartial.User.AvatarURL = "", ""
-	firstPartial.User.Nickname, secondPartial.User.Nickname = "第一位更新", "第二位更新"
-	reply(privateInboxChange{}, []netease.PrivateConversation{firstPartial, secondPartial}, nil)
+	firstPartial.User.ImageURL, secondPartial.User.ImageURL = "", ""
+	firstPartial.User.Name, secondPartial.User.Name = "第一位更新", "第二位更新"
+	reply(privateInboxChange{}, []music.Conversation{firstPartial, secondPartial}, nil)
 	tt.Frame()
-	if pixels() != before || a.dm.contacts[1].User.AvatarURL != second.User.AvatarURL || chat.user.Nickname != firstPartial.User.Nickname {
+	if pixels() != before || a.dm.contacts[1].User.ImageURL != second.User.ImageURL || chat.user.Name != firstPartial.User.Name {
 		t.Fatal("a partial multi-contact snapshot lost a visible avatar or suppressed a nickname")
 	}
-	first.User.AvatarURL, first.User.Nickname = "avatar-changed", "真实头像与昵称更新"
-	reply(privateInboxChange{}, []netease.PrivateConversation{first}, nil)
+	first.User.ImageURL, first.User.Name = "avatar-changed", "真实头像与昵称更新"
+	reply(privateInboxChange{}, []music.Conversation{first}, nil)
 	tt.Frame()
 	got := pixels()
 	if got[0].B < 200 || got[2].B < 200 || got[0].R > 32 || got[2].R > 32 || got[1] != before[1] ||
@@ -155,12 +156,12 @@ func TestPrivateAvatarsStayVisibleDuringStickerFrames(t *testing.T) {
 			draw.Draw(avatar, avatar.Bounds(), &image.Uniform{C: color.RGBA{G: 255, A: 255}}, image.Point{}, draw.Src)
 			a.art.add("synthetic-avatar", &artwork{bmp: ui.NewBitmap(avatar), used: time.Now()})
 			for i := range a.dm.contacts {
-				a.dm.contacts[i].User.AvatarURL = "synthetic-avatar"
+				a.dm.contacts[i].User.ImageURL = "synthetic-avatar"
 			}
 			user := a.dm.contacts[0].User
 			a.openPrivateMessages(&user)
-			chat := a.dm.chats[user.UserID]
-			chat.user.Nickname = "动图旁的头像"
+			chat := a.dm.chats[user.ID]
+			chat.user.Name = "动图旁的头像"
 			for i := range count {
 				art, err := decodeStickerArt(data)
 				if err != nil || art.sticker == nil {
@@ -170,12 +171,8 @@ func TestPrivateAvatarsStayVisibleDuringStickerFrames(t *testing.T) {
 				url := fmt.Sprintf("https://p1.music.126.net/sticker-motion-fixture-%d.webp", i)
 				art.used = time.Now()
 				a.art.add(url+"#sticker", art)
-				sticker := netease.PrivateSticker{ID: json.Number(fmt.Sprint(i + 1)), Group: "10", Name: name, URL: url}
-				raw, err := json.Marshal(map[string]any{"msgType": 1, "body": sticker})
-				if err != nil {
-					t.Fatal(err)
-				}
-				chat.messages = append(chat.messages, netease.PrivateMessage{ID: int64(i + 1), From: user, Raw: string(raw)})
+				sticker := music.Sticker{ID: fmt.Sprint(i + 1), Group: "10", Name: name, URL: url}
+				chat.messages = append(chat.messages, music.PrivateMessage{ID: sid(int64(i + 1)), To: music.User{System: true}, Key: sid(int64(i + 1)), From: user, Text: "[表情]", Sticker: &sticker})
 			}
 			tt := ui.NewTester(a.view, 1180, 780)
 			privateShowContents(tt)
@@ -189,9 +186,9 @@ func TestPrivateAvatarsStayVisibleDuringStickerFrames(t *testing.T) {
 				return image.Pt(int(r.X+dx), int(r.Y+r.H/2))
 			}
 			points := []image.Point{
-				locate("会话："+user.Nickname, 28),
-				locate("会话："+a.dm.contacts[1].User.Nickname, 28),
-				locate(chat.user.Nickname, -28),
+				locate("会话："+user.Name, 28),
+				locate("会话："+a.dm.contacts[1].User.Name, 28),
+				locate(chat.user.Name, -28),
 			}
 			checkAvatars := func() {
 				t.Helper()
@@ -244,18 +241,18 @@ func TestPrivateAvatarFirstOpenReusesContactImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user.AvatarURL = path
-	key := netease.Sized(path, 114)
+	user.ImageURL = path
+	key := picture.Sized(path, 114)
 	cached := &artwork{bmp: bmp, used: time.Now()}
 	a.art.add(key, cached)
-	delete(a.dm.chats, user.UserID)
+	delete(a.dm.chats, user.ID)
 	a.openPrivateMessages(nil)
 	tt := ui.NewTester(a.view, 1180, 780)
 	tt.Frame()
 
-	label := "会话：" + user.Nickname
+	label := "会话：" + user.Name
 	row, ok := tt.Find(label)
-	if !ok || a.dm.selected != 0 {
+	if !ok || a.dm.selected != "" {
 		t.Fatal("the contact was not visible before opening its chat")
 	}
 	left := tt.Image().RGBAAt(int(row.X+28), int(row.Y+row.H/2))
@@ -267,7 +264,7 @@ func TestPrivateAvatarFirstOpenReusesContactImage(t *testing.T) {
 	}
 	list, hasList := tt.Find("私信消息列表")
 	profile, hasProfile := tt.Find("查看主页")
-	if !hasList || !hasProfile || a.dm.selected != user.UserID {
+	if !hasList || !hasProfile || a.dm.selected != user.ID {
 		t.Fatal("the contact's chat header did not mount")
 	}
 	right := tt.Image().RGBAAt(int(list.X+18), int(profile.Y+profile.H/2))
@@ -312,34 +309,34 @@ func TestPrivateVisibleAvatarsSurviveCachePressure(t *testing.T) {
 				if err := os.WriteFile(path, data, 0600); err != nil {
 					t.Fatal(err)
 				}
-				key := netease.Sized(path, 114)
+				key := picture.Sized(path, 114)
 				keys = append(keys, key)
 				addArt(key)
 				return path
 			}
 			if tc.contacts {
-				a.dm.contacts[0].User.AvatarURL = avatar("first")
-				a.dm.contacts[1].User.AvatarURL = avatar("second")
+				a.dm.contacts[0].User.ImageURL = avatar("first")
+				a.dm.contacts[1].User.ImageURL = avatar("second")
 			}
 			user := a.dm.contacts[0].User
 			a.openPrivateMessages(&user)
-			chat := a.dm.chats[user.UserID]
-			chat.user.Nickname = "聊天头像测试"
-			chat.user.AvatarURL = avatar("header")
+			chat := a.dm.chats[user.ID]
+			chat.user.Name = "聊天头像测试"
+			chat.user.ImageURL = avatar("header")
 			tt := ui.NewTester(a.view, 1180, 780)
 			privateShowContents(tt)
 			tt.Advance(time.Second)
 			points := make([]image.Point, 0, len(keys))
 			if tc.contacts {
 				for _, contact := range a.dm.contacts {
-					r, ok := tt.Find("会话：" + contact.User.Nickname)
+					r, ok := tt.Find("会话：" + contact.User.Name)
 					if !ok {
 						t.Fatal("missing contact row")
 					}
 					points = append(points, image.Pt(int(r.X+28), int(r.Y+r.H/2)))
 				}
 			}
-			header, ok := tt.Find(chat.user.Nickname)
+			header, ok := tt.Find(chat.user.Name)
 			if !ok {
 				t.Fatal("missing chat header")
 			}
@@ -362,8 +359,8 @@ func TestPrivateVisibleAvatarsSurviveCachePressure(t *testing.T) {
 				a.art.peek(key).bmp.ReleasePixels()
 			}
 			snapshot := a.dm.contacts[1]
-			snapshot.User.Nickname += "更新"
-			if !a.mergePrivateContacts([]netease.PrivateConversation{snapshot}, false) {
+			snapshot.User.Name += "更新"
+			if !a.mergePrivateContacts([]music.Conversation{snapshot}, false) {
 				t.Fatal("snapshot did not exercise a real redraw")
 			}
 			tt.Frame()
@@ -432,23 +429,23 @@ func TestPrivateAvatarsKeepDisplayedImageUntilReplacementLoads(t *testing.T) {
 			draw.Draw(old, old.Bounds(), &image.Uniform{C: green}, image.Point{}, draw.Src)
 			a.art.add("old-avatar", &artwork{bmp: ui.NewBitmap(old), used: time.Now()})
 			for i := range a.dm.contacts {
-				a.dm.contacts[i].User.AvatarURL = "old-avatar"
+				a.dm.contacts[i].User.ImageURL = "old-avatar"
 			}
 			a.openPrivateMessages(&a.dm.contacts[0].User)
 			chat := a.dm.chats[a.dm.selected]
-			chat.user.Nickname = "替换头像的聊天头部"
+			chat.user.Name = "替换头像的聊天头部"
 			tt := ui.NewTester(a.view, 1180, 780)
 			privateShowContents(tt)
 			tt.Advance(time.Second)
 			var points []image.Point
 			for _, contact := range a.dm.contacts {
-				r, ok := tt.Find("会话：" + contact.User.Nickname)
+				r, ok := tt.Find("会话：" + contact.User.Name)
 				if !ok {
 					t.Fatal("contact row did not mount")
 				}
 				points = append(points, image.Pt(int(r.X+28), int(r.Y+r.H/2)))
 			}
-			header, ok := tt.Find(chat.user.Nickname)
+			header, ok := tt.Find(chat.user.Name)
 			if !ok {
 				t.Fatal("chat header did not mount")
 			}
@@ -468,12 +465,12 @@ func TestPrivateAvatarsKeepDisplayedImageUntilReplacementLoads(t *testing.T) {
 				}
 			}
 			check(false)
-			var updates []netease.PrivateConversation
+			var updates []music.Conversation
 			dir := t.TempDir()
 			for i := range count {
 				item := a.dm.contacts[i]
-				item.User.AvatarURL = filepath.Join(dir, fmt.Sprintf("avatar-%d.webp", i))
-				if err := os.WriteFile(item.User.AvatarURL, data, 0600); err != nil {
+				item.User.ImageURL = filepath.Join(dir, fmt.Sprintf("avatar-%d.webp", i))
+				if err := os.WriteFile(item.User.ImageURL, data, 0600); err != nil {
 					t.Fatal(err)
 				}
 				updates = append(updates, item)
@@ -502,11 +499,11 @@ func TestPrivateAvatarKeepsImageOnlyForSameIdentity(t *testing.T) {
 	for _, changeAccount := range []bool{false, true} {
 		t.Run(fmt.Sprintf("change account=%t", changeAccount), func(t *testing.T) {
 			a, _ := privateTestApp(t)
-			user := netease.MessageUser{UserID: 42, AvatarURL: "loaded-avatar"}
+			user := music.User{ID: "42", ImageURL: "loaded-avatar"}
 			green := color.RGBA{G: 255, A: 255}
 			old := image.NewRGBA(image.Rect(0, 0, 40, 40))
 			draw.Draw(old, old.Bounds(), &image.Uniform{C: green}, image.Point{}, draw.Src)
-			a.art.add(user.AvatarURL, &artwork{bmp: ui.NewBitmap(old), used: time.Now()})
+			a.art.add(user.ImageURL, &artwork{bmp: ui.NewBitmap(old), used: time.Now()})
 			a.art.add("waiting-avatar", &artwork{failed: true, retryAt: time.Now().Add(time.Hour)})
 			tt := ui.NewTester(func(c *ui.Context) {
 				ui.Row(c).Children(func() {
@@ -516,11 +513,11 @@ func TestPrivateAvatarKeepsImageOnlyForSameIdentity(t *testing.T) {
 			if got := tt.Image().RGBAAt(20, 20); got != green {
 				t.Fatalf("first avatar pixel = %v, want %v", got, green)
 			}
-			user.AvatarURL = "waiting-avatar"
+			user.ImageURL = "waiting-avatar"
 			if changeAccount {
 				a.accountGen++
 			} else {
-				user.UserID++
+				user.ID = sid(nid(user.ID) + 1)
 			}
 			tt.Frame()
 			if got := tt.Image().RGBAAt(20, 20); got == green {

@@ -8,7 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/picture"
 )
 
 // mostOf is the color showing most of all in the box.
@@ -57,7 +58,7 @@ func TestTheCommentsDrawerIsThePane(t *testing.T) {
 	a, tt, _ := coverApp(t)
 	a.settings.GlassPanels, a.settings.LiquidGlass = false, false
 	a.settings.SidebarGlass, a.settings.MainGlass = false, false
-	a.comments = commentState{track: 2, loaded: true, total: 3}
+	a.comments = commentState{track: neteaseKey(2), loaded: true, total: 3}
 	a.npComments, a.npPane = true, paneLyrics
 	box := ui.Rect{X: 600, Y: 90, W: 230, H: 420} // in the drawer, past its head
 	tt.SetDark(true)
@@ -77,13 +78,13 @@ func TestTheCommentsDrawerIsThePane(t *testing.T) {
 func TestFollowingTheCoverLeavesTheSurfaces(t *testing.T) {
 	a, tt, _ := coverApp(t)
 	url := "http://cover/2.jpg"
-	a.pl.Cue([]netease.Track{
-		{ID: 1, Name: "一"},
-		{ID: 2, Name: "二", Album: netease.Album{PicURL: url}},
+	a.pl.Cue([]music.Track{
+		namedSong(1, "一"),
+		fixtureTrack(2, music.Track{Name: "二", Album: music.Album{ImageURL: url}}),
 	})
 	a.pl.Next()
 	warm := ui.Hex("#E0A526")
-	a.art.add(netease.Sized(url, 600)+"#backdrop", &artwork{tint: warm})
+	a.art.add(picture.Sized(url, 600)+"#backdrop", &artwork{tint: warm})
 	a.settings.Accent, a.settings.AccentCover = "#3D7BD9", true
 	tt.SetDark(true)
 	tt.Advance(400 * time.Millisecond)

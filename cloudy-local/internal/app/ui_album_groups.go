@@ -22,10 +22,10 @@ func (a *app) albumTitle(c *ui.Context, g albumGroup, first bool) {
 			title := ui.RichText(c).FontSize(15).FontWeight(700).TextColor(p.text).SingleLine()
 			title.Children(func() {
 				switch {
-				case g.id > 0:
-					a.link(c.Key("album"), g.name, p.text, p.accent, route{page: pageAlbum, id: g.id})
-				case g.artistID > 0:
-					a.link(c.Key("artist"), g.name, p.text, p.accent, route{page: pageArtist, id: g.artistID})
+				case !g.album.IsZero():
+					a.link(c.Key("album"), g.name, p.text, p.accent, route{page: pageAlbum, ref: g.album})
+				case !g.artistRef.IsZero():
+					a.link(c.Key("artist"), g.name, p.text, p.accent, route{page: pageArtist, ref: g.artistRef})
 				default:
 					ui.Text(c, g.name)
 				}

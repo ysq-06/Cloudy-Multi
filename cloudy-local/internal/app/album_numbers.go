@@ -1,7 +1,7 @@
 package app
 
 import (
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // Songs kept on disk before 1.2.13, as those played lately, the queue and
@@ -11,30 +11,31 @@ import (
 // once, and the list sorts again as they come.
 
 // trackDetails asks NetEase for songs' details; tests replace it.
-var trackDetails = netease.SongDetails
+var trackDetails = sourceDetails
 
 // numberCache is what is known of songs' places in their albums, and which
 // are being asked for.
 type numberCache struct {
-	known  map[int64][2]netease.Num // no, cd
-	asking map[int64]bool
+	known  map[music.Ref][2]int // no, disc
+	asking map[music.Ref]bool
 }
 
 // numberTracks gives the songs of tracks that lack their place in their
-// album the one known, and asks for those not known yet.
-func (a *app) numberTracks(tracks []netease.Track) {
+// album the one known, and asks NetEase for those of its songs not known
+// yet.
+func (a *app) numberTracks(tracks []music.Track) {
 	n := &a.more.numbers
-	var ask []int64
+	var ask []string
 	for i := range tracks {
 		t := &tracks[i]
-		if t.No != 0 || t.ID <= 0 || t.ProgramID != 0 {
+		if t.No != 0 || t.Source != music.NetEase || t.IsEpisode() {
 			continue
 		}
-		if k, ok := n.known[t.ID]; ok {
-			t.No, t.Cd = k[0], k[1]
+		if k, ok := n.known[t.Ref()]; ok {
+			t.No, t.Disc = k[0], k[1]
 			continue
 		}
-		if !n.asking[t.ID] && len(ask) < 1000 {
+		if !n.asking[t.Ref()] && len(ask) < 1000 {
 			ask = append(ask, t.ID)
 		}
 	}
@@ -42,24 +43,24 @@ func (a *app) numberTracks(tracks []netease.Track) {
 		return
 	}
 	if n.asking == nil {
-		n.asking = map[int64]bool{}
+		n.asking = map[music.Ref]bool{}
 	}
 	for _, id := range ask {
-		n.asking[id] = true
+		n.asking[music.Ref{Source: music.NetEase, ID: id}] = true
 	}
 	go func() {
-		got, _ := trackDetails(ask)
+		got, _ := trackDetails(music.NetEase, ask)
 		a.post(func() {
 			if n.known == nil {
-				n.known = map[int64][2]netease.Num{}
+				n.known = map[music.Ref][2]int{}
 			}
 			for _, t := range got {
-				n.known[t.ID] = [2]netease.Num{t.No, t.Cd}
+				n.known[t.Ref()] = [2]int{t.No, t.Disc}
 			}
 			// Asked for, known or not, they are not asked for again.
 			for _, id := range ask {
-				if _, ok := n.known[id]; !ok {
-					n.known[id] = [2]netease.Num{}
+				if _, ok := n.known[music.Ref{Source: music.NetEase, ID: id}]; !ok {
+					n.known[music.Ref{Source: music.NetEase, ID: id}] = [2]int{}
 				}
 			}
 			// The list sorts again with them.

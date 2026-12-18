@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The account menu grows out of the account row: its pane starts as the
@@ -49,7 +49,7 @@ func TestAccountShapeGrowsFromRow(t *testing.T) {
 func TestAccountMenuMorphs(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
-	a.profile = &netease.Profile{UserID: 1, Nickname: "小明"}
+	a.profile = &music.Account{ID: "1", Name: "小明"}
 	tt := ui.NewTester(a.view, 1000, 700)
 	tt.Frame()
 	row, ok := tt.Find("小明")
@@ -106,7 +106,7 @@ func TestAccountMenuWithoutMotion(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.Motion = "off"
-	a.profile = &netease.Profile{UserID: 1, Nickname: "小明"}
+	a.profile = &music.Account{ID: "1", Name: "小明"}
 	tt := ui.NewTester(a.view, 1000, 700)
 	tt.Frame()
 	tt.Click("小明")

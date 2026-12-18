@@ -29,7 +29,7 @@ func (chat *privateChat) privateUnreadHistoryReady() bool {
 }
 
 func (a *app) privateChatReadReady(chat *privateChat) bool {
-	return chat.privateUnreadHistoryReady() && !a.privateHasPendingTarget(chat.user.UserID)
+	return chat.privateUnreadHistoryReady() && !a.privateHasPendingTarget(chat.user.ID)
 }
 
 func (chat *privateChat) clearPrivateUnread() {
@@ -46,7 +46,7 @@ func (chat *privateChat) clearPrivateUnread() {
 func (a *app) markPrivateRead(chat *privateChat) {
 	d := &a.dm
 	if a.profile == nil || d.client == nil || d.ctx == nil || !chat.loaded || chat.loading || chat.err != "" ||
-		!a.privateReading(chat.user.UserID) || !chat.history.AtEnd() || !a.privateChatReadReady(chat) || chat.read.busy {
+		!a.privateReading(chat.user.ID) || !chat.history.AtEnd() || !a.privateChatReadReady(chat) || chat.read.busy {
 		return
 	}
 	if chat.historyRows == nil || chat.historyCount != len(chat.messages) {
@@ -58,7 +58,7 @@ func (a *app) markPrivateRead(chat *privateChat) {
 	found := false
 	for i := len(chat.messages) - 1; i >= 0; i-- {
 		msg := chat.messages[i]
-		if msg.From.UserID != chat.user.UserID {
+		if msg.From.ID != chat.user.ID {
 			continue
 		}
 		if !found {
@@ -102,7 +102,7 @@ func (a *app) markPrivateRead(chat *privateChat) {
 		return // Failure retries on reopening/loading, not on every UI frame.
 	}
 	chat.read.attempt, chat.read.attemptIDs, chat.read.busy = &key, atTime, true
-	account, id, client := a.accountGen, chat.user.UserID, d.client
+	account, id, client := a.accountGen, chat.user.ID, d.client
 	ctx, cancel := context.WithTimeout(d.ctx, 12*time.Second)
 	go func() {
 		defer cancel()
@@ -111,7 +111,7 @@ func (a *app) markPrivateRead(chat *privateChat) {
 	}()
 }
 
-func (a *app) privateReadAnswered(account int, id int64, key privateReadKey, err error) {
+func (a *app) privateReadAnswered(account int, id string, key privateReadKey, err error) {
 	if !a.privateRequestCurrent(account, key.epoch) {
 		return
 	}

@@ -7,19 +7,19 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 func gaplessPlayer(t *testing.T) (*Player, chan func()) {
 	t.Helper()
 	quietNavigation(t)
 	oldCover := fetchCover
-	fetchCover = func(netease.Track) ([]byte, error) { return nil, errors.New("no cover") }
+	fetchCover = func(music.Track) ([]byte, error) { return nil, errors.New("no cover") }
 	t.Cleanup(func() { fetchCover = oldCover })
-	songURL = func(context.Context, int64, string) (*netease.Stream, error) {
+	songURL = func(context.Context, int64, string) (*Stream, error) {
 		return nil, errors.New("songs come from the cache")
 	}
-	p, ch := navigationPlayer(t, []netease.Track{{ID: 1, Duration: 60000}, {ID: 2, Duration: 60000}})
+	p, ch := navigationPlayer(t, []music.Track{{Source: "netease", ID: "1", Duration: 60000}, {Source: "netease", ID: "2", Duration: 60000}})
 	cacheNavigationTrack(t, p, 1)
 	cacheNavigationTrack(t, p, 2)
 	// What closes later — a preload, a tail — closes before the cache goes.
@@ -68,8 +68,8 @@ func TestGaplessNextStartsAtOnce(t *testing.T) {
 	p.nearEnd(10 * time.Second)
 	waitPreload(t, p, ch)
 	p.Next()
-	if p.Current().ID != 2 || p.out == nil || p.Loading() {
-		t.Fatalf("next did not start at once: id=%d out=%v loading=%v", p.Current().ID, p.out != nil, p.Loading())
+	if p.Current().ID != "2" || p.out == nil || p.Loading() {
+		t.Fatalf("next did not start at once: id=%v out=%v loading=%v", p.Current().ID, p.out != nil, p.Loading())
 	}
 	if p.pre != nil {
 		t.Fatal("the preload was not taken")
@@ -86,8 +86,8 @@ func TestGaplessStalePreloadDropped(t *testing.T) {
 		t.Fatal("a preload of another track was kept")
 	}
 	finishNavigation(t, p, ch)
-	if p.Current().ID != 1 || p.out == nil {
-		t.Fatalf("jump played %d", p.Current().ID)
+	if p.Current().ID != "1" || p.out == nil {
+		t.Fatalf("jump played %v", p.Current().ID)
 	}
 }
 
@@ -99,8 +99,8 @@ func TestCrossfadeOverlaps(t *testing.T) {
 	p.nearEnd(10 * time.Second)
 	waitPreload(t, p, ch)
 	p.nearEnd(2 * time.Second)
-	if p.Current().ID != 2 || p.out == nil {
-		t.Fatalf("crossfade did not move on: id=%d", p.Current().ID)
+	if p.Current().ID != "2" || p.out == nil {
+		t.Fatalf("crossfade did not move on: id=%v", p.Current().ID)
 	}
 	if p.tail == nil || p.tail.out == nil {
 		t.Fatal("the song before does not fade out under the next")
@@ -121,8 +121,8 @@ func TestCrossfadeFallbackAndSeekBack(t *testing.T) {
 	p, _ := gaplessPlayer(t)
 	p.Crossfade = func() time.Duration { return 3 * time.Second }
 	p.nearEnd(2 * time.Second)
-	if p.Current().ID != 1 || p.fadeInNext != 3*time.Second || p.endFade != p.gen {
-		t.Fatalf("no fade out: id=%d fadeInNext=%v", p.Current().ID, p.fadeInNext)
+	if p.Current().ID != "1" || p.fadeInNext != 3*time.Second || p.endFade != p.gen {
+		t.Fatalf("no fade out: id=%v fadeInNext=%v", p.Current().ID, p.fadeInNext)
 	}
 	p.Seek(5 * time.Second)
 	if p.fadeInNext != 0 || p.endFade == p.gen {
@@ -204,8 +204,8 @@ func TestSkipFades(t *testing.T) {
 		}
 		was := p.out
 		p.Next()
-		if p.Current().ID != 2 || p.out == nil {
-			t.Fatalf("on %v: next played %d", on, p.Current().ID)
+		if p.Current().ID != "2" || p.out == nil {
+			t.Fatalf("on %v: next played %v", on, p.Current().ID)
 		}
 		if !on {
 			if p.tail != nil {

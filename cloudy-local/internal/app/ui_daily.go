@@ -8,21 +8,16 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
 // dailyArt is the cover of the day's songs: their first cover, blurred,
 // with the date set large over it.
 func (a *app) dailyArt(c *ui.Context, now time.Time, size float32) {
-	a.dailyArtFor(c, now, size, a.daily)
-}
-
-// dailyArtFor renders the blurred first cover of songs with the day's date over it.
-func (a *app) dailyArtFor(c *ui.Context, now time.Time, size float32, songs []netease.Track) {
 	var art *artwork
-	if len(songs) > 0 {
-		art = a.art.get(netease.Sized(songs[0].Album.PicURL, 600), true)
+	if len(a.daily) > 0 {
+		art = a.art.get(sizedImage(a.daily[0].Album.ImageURL, 600), true)
 	}
 	radius := size * 0.07
 	box := ui.Box(c).Size(size, size).Radius(radius).Background(ui.Hex("#3a3a40")).
@@ -52,30 +47,18 @@ func (a *app) dailyArtFor(c *ui.Context, now time.Time, size float32, songs []ne
 // Lying under another page of the home page's calendar (back), it keeps
 // still and takes no pointer.
 func (a *app) dailyCard(c *ui.Context, now time.Time, back bool) {
-	a.dailySourceCard(c, now, back, deckDaily, "daily", "每日推荐", a.dailyNote(), a.daily, &a.dailySpin, &a.dailyBars, a.profile == nil, func() {
-		a.open(route{page: pageDaily})
-	})
-}
-
-// qqDailyCard renders QQ Music's daily recommended songs page in the home calendar.
-func (a *app) qqDailyCard(c *ui.Context, now time.Time, back bool) {
-	a.dailySourceCard(c, now, back, deckQQDaily, "qq-daily", "QQ 每日推荐", a.qqDailyNote(), a.qqDaily, &a.qqDailySpin, &a.qqDailyBars, false, func() {
-		a.open(route{page: pageQQDaily})
-	})
-}
-
-func (a *app) dailySourceCard(c *ui.Context, now time.Time, back bool, pg deckPage, key, title, note string, songs []netease.Track, spin *spinState, bars *barState, showLogin bool, open func()) {
+	songs := a.daily
 	if len(songs) == 0 {
 		return
 	}
 	w, _ := c.Size()
 	inner := w - a.sideWidth(w) - 2*pagePad
 	still := c.Preferences().ReduceMotion
-	art := a.art.get(netease.Sized(songs[0].Album.PicURL, 600), true)
-	card := ui.ButtonBase(c.Key(key)).Height(dailyHeight).Radius(dailyRadius).FocusRing(false).Label(title).TextColor(white)
+	art := a.art.get(sizedImage(songs[0].Album.ImageURL, 600), true)
+	card := ui.ButtonBase(c.Key("daily")).Height(dailyHeight).Radius(dailyRadius).FocusRing(false).Label("每日推荐").TextColor(white)
 	hovered := card.Hovered() && !back
-	a.deckGrip(card, pg)
-	ours, playing := a.dailyPlayingOf(songs)
+	a.deckGrip(card, deckDaily)
+	ours, playing := a.dailyPlaying()
 
 	// The cover's colors, eased in as it loads.
 	deep, rich, glow := deckColors(art, a.pageTone())
@@ -83,7 +66,7 @@ func (a *app) dailySourceCard(c *ui.Context, now time.Time, back bool, pg deckPa
 	deep, rich, glow = card.AnimateColor("deep", deep, fade), card.AnimateColor("rich", rich, fade), card.AnimateColor("glow", glow, fade)
 	card.Background(deep)
 	lift := card.AnimateTo("lift", b2f(hovered), ui.Snappy)
-	if a.deckFlat(pg) {
+	if a.deckFlat(deckDaily) {
 		a.deckCardShadow(card, lift)
 	}
 	// A sheen sweeps across once as the pointer comes in.
@@ -117,6 +100,7 @@ func (a *app) dailySourceCard(c *ui.Context, now time.Time, back bool, pg deckPa
 
 	card.Children(func() {
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+			spin := &a.dailySpin
 			// At the display's rate: paced to dailyRate, the frames that only
 			// paint came unevenly on Windows once the pointer rested, the
 			// refreshes between skipped by more than they should be.
@@ -139,12 +123,12 @@ func (a *app) dailySourceCard(c *ui.Context, now time.Time, back bool, pg deckPa
 		})
 		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(0, dailyPadX).Gap(28).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
-				ui.Textf(c, "%d月%d日 %s · %s", now.Month(), now.Day(), weekday(now), note).FontSize(12).FontWeight(600).LetterSpacing(0.3).TextColor(white.Alpha(0.66)).MaxLines(1)
-				ui.Text(c, title).FontSize(32).FontWeight(800).LetterSpacing(-0.8).LineHeight(1.15)
+				ui.Textf(c, "%d月%d日 %s · %s", now.Month(), now.Day(), weekday(now), a.dailyNote()).FontSize(12).FontWeight(600).LetterSpacing(0.3).TextColor(white.Alpha(0.66)).MaxLines(1)
+				ui.Text(c, "每日推荐").FontSize(32).FontWeight(800).LetterSpacing(-0.8).LineHeight(1.15)
 				ui.Text(c, dailyArtists(songs)).FontSize(13).TextColor(white.Alpha(0.8)).MaxLines(1)
 				ui.Row(c).Gap(10).Margin(12, 0, 0, 0).Children(func() {
-					a.dailyPlayButtonWithBars(c.Key("play"), songs, bars, ours, playing)
-					if showLogin && pillButton(c.Key("login"), iconUser, "登录", white.Alpha(0.16), white).Clicked() {
+					a.dailyPlayButton(c.Key("play"), songs, ours, playing)
+					if a.profile == nil && pillButton(c.Key("login"), iconUser, "登录", white.Alpha(0.16), white).Clicked() {
 						a.openLogin()
 					}
 				})
@@ -154,14 +138,14 @@ func (a *app) dailySourceCard(c *ui.Context, now time.Time, back bool, pg deckPa
 			}
 			switch {
 			case showStack:
-				a.dailyStack(c, songs, spin, hovered && !still, out)
+				a.dailyStack(c, songs, hovered && !still, out)
 			case inner >= deckSmallMin:
-				a.deckCoverArt(c, "small", songs[0].Album.PicURL, iconNote, hovered && !still, deckSmallCover)
+				a.deckCoverArt(c, "small", songs[0].Album.ImageURL, iconNote, hovered && !still, deckSmallCover)
 			}
 		})
 	})
 	if a.deckClicked(card.Clicked()) {
-		open()
+		a.open(route{page: pageDaily})
 	}
 }
 
@@ -189,20 +173,16 @@ func recordOut(out float32) float32 { return 30 + 46*out }
 // dailyPlaying reports whether the day's songs are what plays, and whether
 // they play now rather than paused.
 func (a *app) dailyPlaying() (ours, playing bool) {
-	return a.dailyPlayingOf(a.daily)
-}
-
-func (a *app) dailyPlayingOf(songs []netease.Track) (ours, playing bool) {
-	if !a.queueIs(songs) {
+	if !a.queueIs(a.daily) {
 		return false, false
 	}
 	return true, a.pl.Playing()
 }
 
 // queueIs reports whether songs are what the player plays from.
-func (a *app) queueIs(songs []netease.Track) bool {
+func (a *app) queueIs(songs []music.Track) bool {
 	q, cur := a.pl.Queue(), a.pl.Current()
-	return cur != nil && len(q) == len(songs) && len(q) > 0 && q[0].ID == songs[0].ID && q[len(q)-1].ID == songs[len(q)-1].ID
+	return cur != nil && len(q) == len(songs) && len(q) > 0 && q[0].Key() == songs[0].Key() && q[len(q)-1].Key() == songs[len(q)-1].Key()
 }
 
 // pickMark is what a song's row on the daily and style cards shows before
@@ -343,7 +323,7 @@ func (s *spinState) step(now time.Time, to float64) bool {
 }
 
 // dailyArtists names the first few singers of songs, and how many songs.
-func dailyArtists(songs []netease.Track) string {
+func dailyArtists(songs []music.Track) string {
 	var names []string
 	seen := map[string]bool{}
 	for i := range songs {
@@ -368,12 +348,7 @@ func dailyArtists(songs []netease.Track) string {
 
 // dailyPlayButton plays the day's songs; while they play it says so, its
 // bars dancing, and pauses them; paused, it goes on.
-func (a *app) dailyPlayButton(c *ui.Context, songs []netease.Track, ours, playing bool) {
-	a.dailyPlayButtonWithBars(c, songs, &a.dailyBars, ours, playing)
-}
-
-// dailyPlayButtonWithBars plays the given daily/deck songs using the caller's bar animator.
-func (a *app) dailyPlayButtonWithBars(c *ui.Context, songs []netease.Track, bars *barState, ours, playing bool) {
+func (a *app) dailyPlayButton(c *ui.Context, songs []music.Track, ours, playing bool) {
 	ink := ui.Hex("#1d1d1f")
 	b := ui.ButtonBase(c).Height(38).PaddingX(20).Gap(8).Radius(999).AlignItems(ui.Center).TextColor(ink).
 		Shadow(0, 6, 16, -6, ui.RGBA(0, 0, 0, 0.35))
@@ -404,9 +379,9 @@ func (a *app) dailyPlayButtonWithBars(c *ui.Context, songs []netease.Track, bars
 			accent := a.pal.accent
 			ui.Box(c).Size(14, 13).Draw(func(p *ui.Painter, r ui.Rect) {
 				lv, live := a.pl.Levels()
-				bars.step(p.Now(), lv, live)
-				drawBars(p, r, bars, 4, accent, 2.5)
-				if live || bars.group(0, player.Bands) > 0.01 {
+				a.dailyBars.step(p.Now(), lv, live)
+				drawBars(p, r, &a.dailyBars, 4, accent, 2.5)
+				if live || a.dailyBars.group(0, player.Bands) > 0.01 {
 					p.AnimationFrameRate(dailyRate)
 				}
 			})
@@ -430,20 +405,20 @@ func (a *app) dailyPlayButtonWithBars(c *ui.Context, songs []netease.Track, bars
 
 // dailyPicks lists the day's first songs, numbered, the one playing with
 // its bars; each plays the day's songs from it.
-func (a *app) dailyPicks(c *ui.Context, songs []netease.Track, ours bool) {
+func (a *app) dailyPicks(c *ui.Context, songs []music.Track, ours bool) {
 	cur := a.pl.Current()
 	playing := a.pl.Playing()
 	ui.Column(c.Key("picks")).Width(236).Shrink(0).Gap(2).Children(func() {
 		for i := range min(3, len(songs)) {
 			tr := &songs[i]
-			row := ui.ButtonBase(c.Key(tr.ID)).Row().Gap(12).Padding(7, 12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
-			a.songContext(row, tr, 0)
+			row := ui.ButtonBase(c.Key(tr.Key())).Row().Gap(12).Padding(7, 12).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+			a.songContext(row, tr, music.Ref{})
 			bg := white.Alpha(0)
 			if row.Hovered() || a.menuHeld(row) {
 				bg = white.Alpha(0.1)
 			}
 			row.Background(row.AnimateColor("bg", bg, motionHover))
-			current := ours && cur != nil && cur.ID == tr.ID
+			current := ours && cur != nil && cur.Ref() == tr.Ref()
 			if current && playing {
 				row.Label("暂停 " + tr.Name)
 			}
@@ -467,7 +442,7 @@ func (a *app) dailyPicks(c *ui.Context, songs []netease.Track, ours bool) {
 
 // dailyStack is the day's first cover, as a sleeve with its record out as
 // far as out, the two covers after it behind; fanned, they spread.
-func (a *app) dailyStack(c *ui.Context, songs []netease.Track, spin *spinState, fanned bool, out float32) {
+func (a *app) dailyStack(c *ui.Context, songs []music.Track, fanned bool, out float32) {
 	spring := ui.Animation{Spring: ui.SpringOptions{Duration: 600 * time.Millisecond, Bounce: 0.3}}
 	ui.Box(c.Key("stack")).Size(stackWidth, sleeveSize).Shrink(0).Children(func() {
 		// The covers behind, the farthest first.
@@ -480,7 +455,7 @@ func (a *app) dailyStack(c *ui.Context, songs []netease.Track, spin *spinState, 
 			cov := ui.Box(c.Key(i)).Absolute().Left(sleeveLeft-30*float32(i)).Top((sleeveSize-size)/2).Size(size, size).Radius(14).
 				Opacity(1-0.12*float32(i)).Shadow(0, 10, 22, -6, ui.RGBA(0, 0, 0, 0.45))
 			cov.AnimatePose(pose, spring)
-			cov.Children(func() { a.coverFill(c, songs[i].Album.PicURL, 240, 14) })
+			cov.Children(func() { a.coverFill(c, songs[i].Album.ImageURL, 240, 14) })
 		}
 		// The record, behind its sleeve.
 		mid := float32(sleeveLeft + sleeveSize/2)
@@ -490,17 +465,18 @@ func (a *app) dailyStack(c *ui.Context, songs []netease.Track, spin *spinState, 
 				// It turns in its own frames too: those of the backdrop alone
 				// left it as it was painted once the pointer rested, and it
 				// stepped on as the view built again (a viewer, 1.3.1).
+				spin := &a.dailySpin
 				if spin.step(p.Now(), spin.to) {
 					p.AnimationFrame()
 				}
-				drawRecord(p, r, bitmap(a.art.get(netease.Sized(songs[0].Album.PicURL, 240), false)), float32(spin.angle))
+				drawRecord(p, r, bitmap(a.art.get(sizedImage(songs[0].Album.ImageURL, 240), false)), float32(spin.angle))
 			})
 		// The sleeve.
 		sleeve := ui.Box(c.Key("sleeve")).Absolute().Left(sleeveLeft).Top(0).Size(sleeveSize, sleeveSize).Radius(14).
 			Shadow(0, 16, 30, -8, ui.RGBA(0, 0, 0, 0.5))
 		sleeve.AnimatePose(ui.Pose{Rotate: -2 * b2f(fanned), Y: -3 * b2f(fanned)}, spring)
 		sleeve.Children(func() {
-			a.coverFill(c, songs[0].Album.PicURL, 400, 14)
+			a.coverFill(c, songs[0].Album.ImageURL, 400, 14)
 			// Light on its gloss, and its edge.
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(14).PassThrough().Border(1, white.Alpha(0.14)).
 				LinearGradient(ui.LinearGradient{Angle: 145, Stops: []ui.GradientStop{
@@ -562,33 +538,22 @@ func (a *app) dailyBlurb() string {
 	return "根据你的音乐口味生成，每天 6:00 更新"
 }
 
-func (a *app) qqDailyNote() string {
-	return "QQ 音乐 · 每日推荐"
-}
-
 func (a *app) dailyPage(c *ui.Context) {
-	a.dailyTracksPage(c, "每日推荐", "每日歌曲推荐", a.dailyBlurb(), a.daily, true, func() { a.loadHome() })
-}
-
-func (a *app) qqDailyPage(c *ui.Context) {
-	a.dailyTracksPage(c, "QQ 音乐 · 每日推荐", "QQ 每日歌曲推荐", "根据你的 QQ 音乐口味每日生成 30 首", a.qqDaily, false, func() { a.loadHome(); a.loadQQHome() })
-}
-
-func (a *app) dailyTracksPage(c *ui.Context, kicker, title, blurb string, songs []netease.Track, showHistory bool, retry func()) {
-	loading := len(songs) == 0
+	loading := len(a.daily) == 0
 	if loading && !a.homeLoading {
-		a.centered(c, "暂时没有推荐", retry)
+		a.centered(c, "暂时没有推荐", a.loadHome)
 		return
 	}
 	now := c.Now()
+	songs := a.daily
 	s := a.pageShimmer(c)
 	header := func(c *ui.Context) {
 		p := a.pal
 		ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 26, 0).Children(func() {
-			a.dailyArtFor(c, now, 212, songs)
+			a.dailyArt(c, now, 212)
 			ui.Column(c).Gap(8).Children(func() {
-				ui.Text(c, kicker).FontSize(12).FontWeight(600).TextColor(p.accent)
-				ui.Text(c, title).FontSize(30).FontWeight(800).LetterSpacing(-0.6)
+				ui.Text(c, "每日推荐").FontSize(12).FontWeight(600).TextColor(p.accent)
+				ui.Text(c, "每日歌曲推荐").FontSize(30).FontWeight(800).LetterSpacing(-0.6)
 				if loading {
 					s.text(c, 13, 1.3).Width(240)
 					ui.Row(c).Gap(10).Margin(8, 0, 0, 0).Children(func() {
@@ -597,7 +562,7 @@ func (a *app) dailyTracksPage(c *ui.Context, kicker, title, blurb string, songs 
 					})
 					return
 				}
-				a.loadedIn(ui.Text(c, fmt.Sprintf("%d 首 · %s", len(songs), blurb)).FontSize(13).TextColor(p.muted), 1)
+				a.loadedIn(ui.Text(c, fmt.Sprintf("%d 首 · %s", len(songs), a.dailyBlurb())).FontSize(13).TextColor(p.muted), 1)
 				buttons := ui.Row(c).Gap(10).Margin(8, 0, 0, 0)
 				a.loadedIn(buttons, 2)
 				buttons.Children(func() {
@@ -607,7 +572,7 @@ func (a *app) dailyTracksPage(c *ui.Context, kicker, title, blurb string, songs 
 					if pillButton(c.Key("shuffle"), iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).Clicked() {
 						a.playList(songs, true)
 					}
-					if showHistory && pillButton(c.Key("history"), iconHistory, "历史日推", p.hover.Over(p.bg), p.text).Clicked() {
+					if pillButton(c.Key("history"), iconHistory, "历史日推", p.hover.Over(p.bg), p.text).Clicked() {
 						a.open(route{page: pageHistoryDaily})
 					}
 					a.batchEntry(c)

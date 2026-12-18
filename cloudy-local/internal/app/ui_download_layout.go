@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/download"
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // The download layout's presets as the settings name them, in the order of
@@ -25,8 +25,8 @@ type downloadLayoutView struct {
 }
 
 // downloadLayoutSample is the song the settings show a path of.
-var downloadLayoutSample = netease.Track{
-	Name: "晴天", Artists: []netease.Artist{{Name: "周杰伦"}}, Album: netease.Album{Name: "叶惠美"}, No: 3, Cd: 1,
+var downloadLayoutSample = music.Track{
+	Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Album: music.Album{Name: "叶惠美"}, No: 3, Disc: 1,
 }
 
 // downloadLayoutRows are the settings of how downloads go in the download

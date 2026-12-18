@@ -1,28 +1,28 @@
 package app
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/netease"
+
+	"netease-music-mygo/internal/music"
 )
 
-// IDs are authoritative; ID-less messages use the merge's time/from/raw identity.
-// Hashing raw keeps UI keys bounded without putting message text in diagnostics.
+// IDs are authoritative; ID-less messages use the merge's time/from/key
+// identity, the key being the source's (a hash of the message for NetEase),
+// which keeps UI keys bounded without putting message text in diagnostics.
 type privateMessageIdentity struct {
-	id, time, from int64
-	local          uint64
-	raw            [32]byte
+	id, from, key string
+	time          int64
+	local         uint64
 }
 
-func privateMessageID(msg netease.PrivateMessage) privateMessageIdentity {
-	if msg.ID != 0 {
+func privateMessageID(msg music.PrivateMessage) privateMessageIdentity {
+	if msg.ID != "" {
 		return privateMessageIdentity{id: msg.ID}
 	}
-	return privateMessageIdentity{time: msg.Time, from: msg.From.UserID, raw: sha256.Sum256([]byte(msg.Raw))}
+	return privateMessageIdentity{time: msg.Time, from: msg.From.ID, key: msg.Key}
 }
 
 type privateSendReveal struct {
@@ -48,20 +48,17 @@ func newPrivateSendReveal(chat *privateChat, text string) *privateSendReveal {
 	return r
 }
 
-func (r *privateSendReveal) confirmed(messages []netease.PrivateMessage, self int64, claimed map[privateMessageIdentity]bool) *privateMessageIdentity {
+func (r *privateSendReveal) confirmed(messages []music.PrivateMessage, self string, claimed map[privateMessageIdentity]bool) *privateMessageIdentity {
 	if r == nil {
 		return nil
 	}
 	var found *privateMessageIdentity
 	for _, msg := range messages {
 		key := privateMessageID(msg)
-		if msg.From.UserID != self || r.before[key] || claimed[key] || msg.Content().Media != nil {
+		if msg.From.ID != self || r.before[key] || claimed[key] || msg.Media != nil || msg.Sticker != nil {
 			continue
 		}
-		var body struct {
-			Text string `json:"msg"`
-		}
-		if json.Unmarshal([]byte(msg.Raw), &body) != nil || strings.TrimSpace(body.Text) != strings.TrimSpace(r.text) {
+		if text := strings.TrimSpace(msg.EchoText); text == "" || text != strings.TrimSpace(r.text) {
 			continue
 		}
 		if found != nil && *found != key {
@@ -196,7 +193,7 @@ func (a *app) privateEntranceStyle(e ui.Element, shown, rise float32) {
 	e.Opacity(shown)
 }
 
-func (a *app) privateMessageMotion(c *ui.Context, e ui.Element, chat *privateChat, msg netease.PrivateMessage) {
+func (a *app) privateMessageMotion(c *ui.Context, e ui.Element, chat *privateChat, msg music.PrivateMessage) {
 	key := privateMessageID(msg)
 	if in := chat.arriving[key]; in != nil {
 		a.privateBubbleMotion(c, e, in, &chat.history)

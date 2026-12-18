@@ -15,19 +15,19 @@ import (
 
 func addRuntimeTools(server *mcp.Server, r *liveRuntime) {
 	type object = map[string]any
-	mcp.AddTool(server, &mcp.Tool{Name: "app_session", Description: "Connect to Cloudy. start connects to your own Cloudy, signed in to your account, launching it if it is not running (installed, or built from the worktree; hidden in the tray with background), or with profile isolated runs a fresh signed-out copy built from the worktree, hidden in the tray and muted unless visible or audible is set. Other tools connect to your Cloudy by themselves when no session was started. stop disconnects (and quits an isolated copy); status reports the connection."},
+	mcp.AddTool(server, &mcp.Tool{Name: "app_session", Description: "Connect to Cloudy. start connects to your own Cloudy, with its existing accounts, launching it if it is not running (installed, or built from the worktree; hidden in the tray with background), or with profile isolated runs a fresh signed-out copy built from the worktree, hidden in the tray and muted unless visible or audible is set. Other tools connect to your Cloudy by themselves when no session was started. stop disconnects (and quits an isolated copy); status refreshes the automation protocol, app.sources, actions and pages."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in sessionInput) (*mcp.CallToolResult, object, error) {
 			report, err := r.session(ctx, in)
 			return nil, report, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "app_state", Description: "Read the running Cloudy's actual page, windows, Now Playing, current track, queue, playback position and status."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, object, error) {
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			return runtimeState(ctx, r, runtimeCommand("state"))
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "app_action", Description: "Run one of the connected Cloudy’s own commands. Which there are, with what each takes and does outside the window (sound, windows on the desktop, recording, the user’s listening history), comes from Cloudy itself: app_session(status) lists them as app.actions, and an unknown one is refused with the list. A newer Cloudy’s commands work here without updating this server; what they take beyond the fields below goes in args. play_sample, of this server, plays a short generated tone (sound). show and restore show a window without focus unless focus is true. Returns live app state. After playing or seeking, poll app_state for the asynchronous result."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in appAction) (*mcp.CallToolResult, object, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "app_action", Description: "Run one of the connected Cloudy’s own commands. Which there are, with what each takes and does outside the window (sound, windows on the desktop, recording, the user’s listening history), comes from Cloudy itself: app_session(status) lists them as app.actions, and an unknown one is refused with the list. Use an allowed source from the action’s sources or a source listing the page. Copy source and id as strings unchanged. Commands can also change accounts or write the clipboard; what they take beyond the fields below goes in args. play_sample, of this server, plays a short generated tone (sound). show and restore show a window without focus unless focus is true. Returns live app state. After playing or seeking, poll app_state for the asynchronous result."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in appAction) (*mcp.CallToolResult, any, error) {
 			switch in.Action {
-			case "", "hello", "state", "shutdown", "ui", "capture":
+			case "", "hello", "state", "shutdown", "quit", "ui", "capture":
 				return nil, nil, errors.New("use a documented app_action")
 			}
 			return runtimeState(ctx, r, runtimeRequest{appAction: in})
@@ -82,7 +82,7 @@ func addRuntimeTools(server *mcp.Server, r *liveRuntime) {
 			return nil, out, nil
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "ui_input", Description: "Send pointer, keyboard, text, or accessibility actions to a Cloudy window, as the mouse and keyboard would, without moving yours; it works while the window is hidden or minimized. Controls do what they do for a person: play buttons make sound, 复制 menu items write the clipboard, 打开文件夹 opens Explorer, and on your own Cloudy likes, playlists, comments and messages change the account. tap, long_press and swipe are a finger on a touchscreen, through the window's touch gesture: a swipe scrolls what is under it, but drags a slider or a title bar as the mouse does; a tap clicks and a long press right-clicks. Use ui_inspect to get element IDs and points."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in uiInput) (*mcp.CallToolResult, object, error) {
+		func(ctx context.Context, _ *mcp.CallToolRequest, in uiInput) (*mcp.CallToolResult, any, error) {
 			if in.Action == "inspect" {
 				return nil, nil, errors.New("use ui_inspect")
 			}
@@ -137,13 +137,11 @@ func addRuntimeTools(server *mcp.Server, r *liveRuntime) {
 		})
 }
 
-func runtimeState(ctx context.Context, r *liveRuntime, req runtimeRequest) (*mcp.CallToolResult, map[string]any, error) {
+// Use any so the SDK passes the raw state through without rounding large numbers
+// when it validates an inferred output schema.
+func runtimeState(ctx context.Context, r *liveRuntime, req runtimeRequest) (*mcp.CallToolResult, any, error) {
 	reply, err := r.invoke(ctx, req)
-	if err != nil {
-		return nil, nil, err
-	}
-	out, err := decodeObject(reply.State)
-	return nil, out, err
+	return nil, reply.State, err
 }
 
 func decodeObject(data json.RawMessage) (map[string]any, error) {

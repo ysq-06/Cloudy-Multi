@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/music"
 )
 
 // A week's length is NetEase's only when it was told of every play Cloudy
@@ -19,7 +19,7 @@ func TestWeekHeardTakesNetEaseWhenToldOfAll(t *testing.T) {
 	// before the folder is taken away.
 	t.Cleanup(ledgerWrites.pending.Wait)
 	a := newTestApp()
-	a.profile = &netease.Profile{UserID: 42}
+	a.profile = &music.Account{ID: "42"}
 	sun := time.Date(2026, 11, 29, 0, 0, 0, 0, beijing)
 	phone := playAt(song(1, "phone"), sun.Add(time.Hour), 100, "phone")
 	here := playAt(song(2, "here"), sun.Add(25*time.Hour), 200, "")
@@ -47,7 +47,7 @@ func TestWeekHeardTakesNetEaseWhenToldOfAll(t *testing.T) {
 	// A play NetEase was not told of puts the week back on the ledger.
 	withPlays(a, phone, here)
 	a.listen.netWeeks = readNetWeeks(42)
-	a.untold(2)
+	a.untold(neteaseRef(2))
 	if secs, _, ne := a.weekHeard(a.report(sun)); ne || secs != 300 {
 		t.Fatalf("after a failed telling: %d %v", secs, ne)
 	}
