@@ -97,3 +97,6 @@
   - 修复英文/译名副标题同名曲目未聚合及关闭「VIP 置灰」开关后仍被置灰的问题：
     - 跨源曲目去重新增 `aggBaseTitle` 与 `aggIsVersionTag`：对 `晴天 (Sunny Day)` 等非版本类括号副标题可与 `晴天` 自动归并优选可播版本，同时严格保留 `(Live)` / `(伴奏)` / `(Remix)` 等真实版本后缀不误并；`originalFirst` 反查 `CoverOf` 原唱后亦同步参与去重并将最优版本置顶，避免搜歌重复出现两首相同原唱（[search_aggregate.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/search_aggregate.go)、[ui_search.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_search.go)）。
     - 抽离 `trackDimmed` 与 `trackUnavailable`：行透明置灰严格仅受 `DimVIPTracks` 开关控制（关闭时任何 VIP / 不可播 / 下架曲目均保持正常亮度显示），可点击试听/换源则由 `CrossSourceFallback` 独立控制（[ui_pages.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_pages.go)）。
+  - 修复访问 QQ 歌手 / 专辑详情页提示「还没有可用音源，装一个插件才能查看歌手」：
+    - `missingPage` 在检查 `search` / `playlist` / `artist` / `album` 能力时接入 `qqFallbackSource(id)` 原生兜底：即使旧版外置 `qq` 插件未声明 `artist` / `album` 能力，仍可正常进入详情页并通过内置 `qq.RefSource` 加载（[source_ui.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/source_ui.go)）。
+    - 修复 `convertLegacyTracksToRef` 未映射 `artist_mids` 与 `album_mid` 的问题，QQ 搜歌/曲目行上的歌手名与专辑名链接现已携带真实 `Artist.ID` 与 `Album.ID`，可直接点击跳转（[ref_source.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/source/qq/ref_source.go)）。

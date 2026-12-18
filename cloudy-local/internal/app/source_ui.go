@@ -20,6 +20,13 @@ func installedSource(id string) bool {
 	return err == nil
 }
 
+func qqFallbackSource(id string) music.Source {
+	if id == "qq" && nativeQQRef != nil {
+		return nativeQQRef()
+	}
+	return nil
+}
+
 func (a *app) missingPage(r route) string {
 	if a.plugins.installed == nil {
 		return ""
@@ -33,8 +40,10 @@ func (a *app) missingPage(r route) string {
 			action, ok = "搜索", len(searchableSources()) > 0
 			break
 		}
-		src, err := sources.Of(music.Ref{Source: r.searchSource()})
-		action, ok = "搜索", err == nil && src.Can("search")
+		target := r.searchSource()
+		src, err := sources.Of(music.Ref{Source: target})
+		nat := qqFallbackSource(target)
+		action, ok = "搜索", (err == nil && src.Can("search")) || (nat != nil && nat.Can("search"))
 	case pageFM:
 		action, ok = "收听私人 FM", ext.Radio != nil
 	case pageCharts:
@@ -50,16 +59,23 @@ func (a *app) missingPage(r route) string {
 			return ""
 		}
 		src, err := sources.Of(r.ref)
+		nat := qqFallbackSource(r.ref.Source)
 		if err != nil {
-			return "此内容来自" + sourceName(r.ref.Source) + "，它的插件还没有安装"
+			if nat == nil {
+				return "此内容来自" + sourceName(r.ref.Source) + "，它的插件还没有安装"
+			}
+			src = nat
+		}
+		hasCap := func(cap string) bool {
+			return src.Can(cap) || (nat != nil && nat.Can(cap))
 		}
 		switch r.page {
 		case pagePlaylist:
-			action, ok = "查看歌单", src.Can("playlist")
+			action, ok = "查看歌单", hasCap("playlist")
 		case pageArtist:
-			action, ok = "查看歌手", src.Can("artist")
+			action, ok = "查看歌手", hasCap("artist")
 		case pageAlbum:
-			action, ok = "查看专辑", src.Can("album")
+			action, ok = "查看专辑", hasCap("album")
 		case pagePodcast:
 			action, ok = "收听播客", src.Can("show") || sourceExtensions(r.ref).Podcasts != nil
 		case pageUser:

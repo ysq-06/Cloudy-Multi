@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/qq"
 	plugin "netease-music-mygo/internal/sourceplugin"
 	"netease-music-mygo/internal/testmusic"
 )
@@ -485,5 +486,38 @@ func TestSearchDedupSubtitleOriginalFirstAndDimVIPTracks(t *testing.T) {
 	a.settings.DimVIPTracks = true
 	if !a.trackDimmed(vipDown) {
 		t.Fatal("expected trackDimmed=true when DimVIPTracks is enabled")
+	}
+}
+
+func TestMissingPageQQFallbackAllowsArtistAndAlbum(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+	oldNative := nativeQQRef
+	defer func() { nativeQQRef = oldNative }()
+
+	// Simulate an installed qq plugin that only advertises "search" (missing "artist"/"album").
+	sources.Set(&aggSearchStub{
+		id:   "qq",
+		name: "QQ 音乐",
+		searchFn: func(context.Context, string, music.SearchKind, int, int) (*music.SearchResult, error) {
+			return &music.SearchResult{}, nil
+		},
+	})
+	nativeQQRef = func() music.Source {
+		return qq.NewRefSource(qq.New(""))
+	}
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.plugins.installed = map[string]*plugin.Plugin{}
+
+	for _, r := range []route{
+		{page: pageArtist, ref: music.Ref{Source: "qq", ID: "0025NhlN2yWrP4"}},
+		{page: pageAlbum, ref: music.Ref{Source: "qq", ID: "0024bjiL2aocxT"}},
+	} {
+		if msg := a.missingPage(r); msg != "" {
+			t.Fatalf("missingPage(%v) = %q, want empty with nativeQQRef fallback", r, msg)
+		}
 	}
 }

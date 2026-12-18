@@ -82,6 +82,9 @@ func TestRefSourceAnonymousSearchAndKinds(t *testing.T) {
 	if len(res.Tracks) != 1 || res.Tracks[0].Name != "晴天" || res.Total == 0 {
 		t.Fatalf("unexpected track search result: %+v", res)
 	}
+	if len(res.Tracks[0].Artists) == 0 || res.Tracks[0].Artists[0].ID != "0025NhlN2yWrP4" || res.Tracks[0].Album.ID != "0024bjiL2aocxT" {
+		t.Fatalf("expected artist_mid and album_mid on QQ search track, got artists=%+v album=%+v", res.Tracks[0].Artists, res.Tracks[0].Album)
+	}
 	if len(seenMethods) < 2 || seenMethods[0] != "DoSearchForQQMusicLite" || seenMethods[1] != "DoSearchForQQMusicDesktop" {
 		t.Fatalf("expected Lite -> Desktop fallback, got methods %v", seenMethods)
 	}

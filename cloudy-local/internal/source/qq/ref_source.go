@@ -548,18 +548,27 @@ func mapQQRefError(err error) error {
 func convertLegacyTracksToRef(sourceID string, items []legacymusic.Track) []refmusic.Track {
 	out := make([]refmusic.Track, 0, len(items))
 	for _, t := range items {
+		var mids []string
+		if raw := t.Extra["artist_mids"]; raw != "" {
+			mids = strings.Split(raw, "\x1f")
+		}
 		artists := make([]refmusic.Artist, 0, len(t.Artists))
-		for _, a := range t.Artists {
-			if strings.TrimSpace(a) != "" {
-				artists = append(artists, refmusic.Artist{Name: a})
+		for i, a := range t.Artists {
+			if strings.TrimSpace(a) == "" {
+				continue
 			}
+			var id string
+			if i < len(mids) {
+				id = strings.TrimSpace(mids[i])
+			}
+			artists = append(artists, refmusic.Artist{ID: id, Name: a})
 		}
 		out = append(out, refmusic.Track{
 			Source:   sourceID,
 			ID:       t.ID,
 			Name:     t.Name,
 			Artists:  artists,
-			Album:    refmusic.Album{Name: t.Album, ImageURL: t.Cover},
+			Album:    refmusic.Album{ID: strings.TrimSpace(t.Extra["album_mid"]), Name: t.Album, ImageURL: t.Cover},
 			Duration: t.Duration.Milliseconds(),
 			Thread:   t.ID,
 		})
