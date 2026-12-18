@@ -251,6 +251,29 @@ func qrTarget(raw, expected string) (*url.URL, error) {
 	return u, nil
 }
 
+func qrGraphCookies(res *http.Response, now time.Time) map[string]string {
+	values := make(map[string]string)
+	hasExplicit := make(map[string]bool)
+	for _, c := range res.Cookies() {
+		domain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c.Domain)), ".")
+		expired := c.MaxAge < 0 || (!c.Expires.IsZero() && !c.Expires.After(now))
+		switch domain {
+		case "graph.qq.com":
+			hasExplicit[c.Name] = true
+			if expired || strings.TrimSpace(c.Value) == "" {
+				delete(values, c.Name)
+			} else {
+				values[c.Name] = c.Value
+			}
+		case "":
+			if !expired && strings.TrimSpace(c.Value) != "" && !hasExplicit[c.Name] {
+				values[c.Name] = c.Value
+			}
+		}
+	}
+	return values
+}
+
 func qrAuthorize(ctx context.Context, sig string) (string, error) {
 	pt, err := url.Parse(qrPtloginHost)
 	if err != nil {
@@ -267,13 +290,16 @@ func qrAuthorize(ctx context.Context, sig string) (string, error) {
 	if err != nil {
 		return "", errors.New("qq: 登录跳转地址无效 (login_jump)")
 	}
-	values := make(map[string]string)
-	for _, c := range res.Cookies() {
-		values[c.Name] = c.Value
-	}
+	values := qrGraphCookies(res, time.Now())
 	uin, key, token := values["p_uin"], values["p_skey"], values["pt_oauth_token"]
 	if uin == "" || key == "" || token == "" {
-		return "", errors.New("qq: QQ 授权缺少登录凭据")
+		var missing []string
+		for _, name := range []string{"p_uin", "p_skey", "pt_oauth_token"} {
+			if values[name] == "" {
+				missing = append(missing, name)
+			}
+		}
+		return "", fmt.Errorf("qq: QQ 授权缺少登录凭据 (%s)", strings.Join(missing, ","))
 	}
 	cookie := fmt.Sprintf("p_uin=%s; p_skey=%s; pt_oauth_token=%s", uin, key, token)
 	if _, _, err := qrRequest(ctx, jump.String(), "", cookie, nil, 200); err != nil {

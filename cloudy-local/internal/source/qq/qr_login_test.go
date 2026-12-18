@@ -275,3 +275,43 @@ func TestQRPollCancellation(t *testing.T) {
 		t.Fatalf("poll error = %v", err)
 	}
 }
+
+func TestQRLoginQQIgnoresOtherDomainClearingCookies(t *testing.T) {
+	const wantCookie = "p_uin=o42; p_skey=key; pt_oauth_token=token"
+	qrTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ssl/ptqrlogin":
+			fmt.Fprintf(w, "ptuiCB('0','0','%s/check_sig?ticket=xyz','0','ok','name');", qrPtloginHost)
+		case "/check_sig":
+			// Valid graph.qq.com credentials followed by trailing clearing Set-Cookies on sibling domains.
+			w.Header().Add("Set-Cookie", "p_uin=o42; Path=/; Domain=.graph.qq.com; HttpOnly")
+			w.Header().Add("Set-Cookie", "p_skey=key; Path=/; Domain=graph.qq.com; HttpOnly")
+			w.Header().Add("Set-Cookie", "pt_oauth_token=token; Path=/; Domain=graph.qq.com; HttpOnly")
+			w.Header().Add("Set-Cookie", "p_uin=; Path=/; Domain=qq.com; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+			w.Header().Add("Set-Cookie", "p_skey=; Path=/; Domain=ptlogin2.graph.qq.com; Max-Age=-1")
+			w.Header().Add("Set-Cookie", "pt_oauth_token=; Path=/; Domain=qq.com")
+			http.Redirect(w, r, qrLoginJumpURL+"?from=qq", 302)
+		case "/jump":
+			if got := r.Header.Get("Cookie"); got != wantCookie {
+				t.Errorf("jump cookie = %q, want %q", got, wantCookie)
+			}
+		case "/authorize":
+			if got := r.Header.Get("Cookie"); got != wantCookie {
+				t.Errorf("authorize cookie = %q, want %q", got, wantCookie)
+			}
+			state := r.PostFormValue("state")
+			http.Redirect(w, r, qrRedirectURL+"?code="+testQRCode+"&state="+state, 302)
+		case "/music":
+			fmt.Fprint(w, `{"code":0,"req":{"code":0,"data":{"musicid":123456,"musickey":"qmkey","nick":"Alice","expiredAt":1900000000}}}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	res, err := PollQRLogin(t.Context(), &QRSession{Channel: QRChannelQQ, Token: "abc"})
+	if err != nil {
+		t.Fatalf("PollQRLogin failed: %v", err)
+	}
+	if res == nil || res.Status != QRConfirmed || !strings.Contains(res.Session.Cookie, "qm_keyst=qmkey") {
+		t.Fatalf("unexpected PollQRLogin result: %+v", res)
+	}
+}
