@@ -52,7 +52,7 @@ func TestRefSourceAnonymousSearchAndKinds(t *testing.T) {
 					{"singerMID":"0025NhlN2yWrP4","singerName":"周杰伦","songNum":420}
 				]}}}}
 			}`))
-		case 8:
+		case 2:
 			_, _ = w.Write([]byte(`{
 				"req":{"code":0,"data":{"body":{"album":{"list":[
 					{"albumMID":"0024bjiL2aocxT","albumName":"叶惠美","singerName":"周杰伦","singerMID":"0025NhlN2yWrP4","publicTime":"2003-07-31"}
@@ -102,5 +102,70 @@ func TestRefSourceAnonymousSearchAndKinds(t *testing.T) {
 	plRes, err := ref.Search(context.Background(), "周杰伦", music.SearchPlaylists, 20, 0)
 	if err != nil || len(plRes.Playlists) != 1 || plRes.Playlists[0].Name != "周杰伦精选" || plRes.Total == 0 {
 		t.Fatalf("unexpected playlist search result: err=%v res=%+v", err, plRes)
+	}
+}
+
+func TestRefSourceQQArtistAlbumDetailsAndLiteFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Req struct {
+				Method string `json:"method"`
+				Param  struct {
+					SearchType int `json:"search_type"`
+				} `json:"param"`
+			} `json:"req"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		switch body.Req.Method {
+		case "GetSingerSongList":
+			_, _ = w.Write([]byte(`{"req":{"code":0,"data":{"totalNum":1,"songList":[{"songInfo":{"mid":"0039MnYb0qxYhV","name":"晴天","interval":269,"singer":[{"name":"周杰伦","mid":"0025NhlN2yWrP4"}],"album":{"name":"叶惠美","mid":"0024bjiL2aocxT"}}}]}}}`))
+		case "GetAlbumSongList":
+			_, _ = w.Write([]byte(`{"req":{"code":0,"data":{"albumMid":"0024bjiL2aocxT","songList":[{"songInfo":{"mid":"0039MnYb0qxYhV","name":"晴天","interval":269,"singer":[{"name":"周杰伦","mid":"0025NhlN2yWrP4"}],"album":{"name":"叶惠美","mid":"0024bjiL2aocxT"}}}]}}}`))
+		case "DoSearchForQQMusicDesktop":
+			// Return empty on Desktop to verify Lite fallback triggers for artists/albums/playlists.
+			_, _ = w.Write([]byte(`{"req":{"code":0,"data":{"body":{}}}}`))
+		case "DoSearchForQQMusicLite":
+			switch body.Req.Param.SearchType {
+			case 1:
+				_, _ = w.Write([]byte(`{"req":{"code":0,"data":{"body":{"singer":[{"singerMID":"0025NhlN2yWrP4","singerName":"周杰伦","songNum":100}]}}}}`))
+			case 2:
+				_, _ = w.Write([]byte(`{"req":{"code":0,"data":{"body":{"item_album":[{"album_mid":"0024bjiL2aocxT","album_name":"叶惠美","singer_name":"周杰伦","singer_mid":"0025NhlN2yWrP4"}]}}}}`))
+			case 3:
+				_, _ = w.Write([]byte(`{"req":{"code":0,"data":{"body":{"item_songlist":[{"dissid":"9988","dissname":"周杰伦合集","songnum":12}]}}}}`))
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	oldURL := searchURL
+	searchURL = srv.URL
+	t.Cleanup(func() { searchURL = oldURL })
+
+	ref := NewRefSource(New(""))
+	if !ref.Can("artist") || !ref.Can("album") {
+		t.Fatal("expected RefSource to advertise artist and album support")
+	}
+	ar, err := ref.Search(context.Background(), "周杰伦", music.SearchArtists, 10, 0)
+	if err != nil || len(ar.Artists) != 1 || ar.Artists[0].Name != "周杰伦" {
+		t.Fatalf("artist Lite fallback failed: err=%v res=%+v", err, ar)
+	}
+	al, err := ref.Search(context.Background(), "叶惠美", music.SearchAlbums, 10, 0)
+	if err != nil || len(al.Albums) != 1 || al.Albums[0].Name != "叶惠美" {
+		t.Fatalf("album Lite fallback failed: err=%v res=%+v", err, al)
+	}
+	pl, err := ref.Search(context.Background(), "周杰伦", music.SearchPlaylists, 10, 0)
+	if err != nil || len(pl.Playlists) != 1 || pl.Playlists[0].Name != "周杰伦合集" {
+		t.Fatalf("playlist Lite fallback failed: err=%v res=%+v", err, pl)
+	}
+
+	ap, err := ref.Artist(context.Background(), "0025NhlN2yWrP4")
+	if err != nil || ap.Artist.Name != "周杰伦" || len(ap.Tracks) != 1 {
+		t.Fatalf("Artist detail failed: err=%v page=%+v", err, ap)
+	}
+	alp, err := ref.Album(context.Background(), "0024bjiL2aocxT")
+	if err != nil || alp.Album.Name != "叶惠美" || len(alp.Tracks) != 1 {
+		t.Fatalf("Album detail failed: err=%v page=%+v", err, alp)
 	}
 }

@@ -10,7 +10,52 @@ import (
 	"netease-music-mygo/internal/music"
 )
 
-const searchSourceAll = "all"
+const (
+	searchSourceAll          = "all"
+	aggSearchCacheTTL        = 5 * time.Minute
+	aggCommentConcurrency    = 4
+	aggCommentTimeout        = 2 * time.Second
+	aggCommentRequestTimeout = 650 * time.Millisecond
+)
+
+type aggSearchCacheKey struct {
+	kind  music.SearchKind
+	query string
+	limit int
+	order string
+}
+
+type aggSearchCacheEntry struct {
+	at         time.Time
+	sourcesPtr *music.Sources
+	res        music.SearchResult
+	itemSrcs   searchItemSources
+}
+
+type aggSeenKey struct {
+	kind  music.SearchKind
+	query string
+	limit int
+	order string
+}
+
+type aggSeenState struct {
+	sourcesPtr *music.Sources
+	trackKeys  map[string]bool
+}
+
+var (
+	aggCacheMu sync.Mutex
+	aggCache   = make(map[aggSearchCacheKey]aggSearchCacheEntry)
+	aggSeen    = make(map[aggSeenKey]*aggSeenState)
+)
+
+func clearAggSearchCache() {
+	aggCacheMu.Lock()
+	clear(aggCache)
+	clear(aggSeen)
+	aggCacheMu.Unlock()
+}
 
 type searchItemSources struct {
 	artists   []string
@@ -115,9 +160,101 @@ func sameTrackAcrossSources(a, b music.Track) bool {
 	return false
 }
 
-// roundRobinBatches flattens source batches in alternating round-robin order so
-// top-ranked matches from every queried source surface together.
-func roundRobinIndices(batches [][]music.Track) [][2]int {
+type aggCommentTotal struct {
+	value int
+	known bool
+}
+
+type aggPartResult struct {
+	sourceID string
+	src      music.Source
+	res      *music.SearchResult
+	err      error
+}
+
+func trackCommentCount(ctx context.Context, src music.Source, tr music.Track) (int, bool) {
+	if src == nil || tr.Thread == "" {
+		return 0, false
+	}
+	ext := src.Ext()
+	if ext == nil || ext.Threads == nil {
+		return 0, false
+	}
+	if counts, err := ext.Threads.Counts(ctx, tr.Thread); err == nil && counts != nil && counts.Comments >= 0 {
+		return counts.Comments, true
+	}
+	page, err := ext.Threads.Comments(ctx, tr.Thread, 0, 1)
+	if err != nil || page == nil || page.Total < 0 {
+		return 0, false
+	}
+	return page.Total, true
+}
+
+// pairedCommentTotals fetches comment counts in parallel (v1.11 rankSearch parity)
+// for paired NetEase & QQ search rows so rows with higher engagement surface first.
+func pairedCommentTotals(leftSrc, rightSrc music.Source, leftTracks, rightTracks []music.Track) [][2]aggCommentTotal {
+	pairs := min(len(leftTracks), len(rightTracks))
+	if pairs == 0 || leftSrc == nil || rightSrc == nil {
+		return nil
+	}
+	lext, rext := leftSrc.Ext(), rightSrc.Ext()
+	if lext == nil || lext.Threads == nil || rext == nil || rext.Threads == nil {
+		return nil
+	}
+	type job struct{ row, side int }
+	type reply struct {
+		job
+		total aggCommentTotal
+	}
+	totals := make([][2]aggCommentTotal, pairs)
+	jobs := make(chan job, pairs*2)
+	for r := range pairs {
+		if leftTracks[r].Thread != "" && rightTracks[r].Thread != "" {
+			jobs <- job{row: r, side: 0}
+			jobs <- job{row: r, side: 1}
+		}
+	}
+	close(jobs)
+	pending := len(jobs)
+	if pending == 0 {
+		return totals
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), aggCommentTimeout)
+	defer cancel()
+	replies := make(chan reply, pending)
+	var wg sync.WaitGroup
+	for range min(aggCommentConcurrency, pending) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				rctx, rcancel := context.WithTimeout(ctx, aggCommentRequestTimeout)
+				src, tr := leftSrc, leftTracks[j.row]
+				if j.side == 1 {
+					src, tr = rightSrc, rightTracks[j.row]
+				}
+				n, ok := trackCommentCount(rctx, src, tr)
+				rcancel()
+				replies <- reply{job: j, total: aggCommentTotal{value: n, known: ok}}
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(replies)
+	}()
+	for rep := range replies {
+		totals[rep.row][rep.side] = rep.total
+	}
+	return totals
+}
+
+// roundRobinIndicesWithSwap flattens batches row by row, optionally swapping
+// pairLeft and pairRight on a row when pairRight's comment count is strictly greater.
+func roundRobinIndicesWithSwap(batches [][]music.Track, pairLeft, pairRight int, totals [][2]aggCommentTotal) [][2]int {
 	maxLen := 0
 	for _, b := range batches {
 		if len(b) > maxLen {
@@ -126,18 +263,48 @@ func roundRobinIndices(batches [][]music.Track) [][2]int {
 	}
 	out := make([][2]int, 0, maxLen*len(batches))
 	for row := 0; row < maxLen; row++ {
+		swap := false
+		if pairLeft >= 0 && pairRight >= 0 && row < len(totals) {
+			a, c := totals[row][0], totals[row][1]
+			swap = a.known && c.known && c.value > a.value
+		}
 		for sIdx := range batches {
-			if row < len(batches[sIdx]) {
-				out = append(out, [2]int{sIdx, row})
+			pick := sIdx
+			if swap {
+				switch sIdx {
+				case pairLeft:
+					pick = pairRight
+				case pairRight:
+					pick = pairLeft
+				}
+			}
+			if row < len(batches[pick]) {
+				out = append(out, [2]int{pick, row})
 			}
 		}
 	}
 	return out
 }
 
+func preferAggTrack(existing, cand music.Track) bool {
+	if existing.Unavailable != cand.Unavailable {
+		return !cand.Unavailable
+	}
+	aHasAlbum := aggSongAlbum(existing) != ""
+	bHasAlbum := aggSongAlbum(cand) != ""
+	if aHasAlbum != bHasAlbum {
+		return bHasAlbum
+	}
+	return false
+}
+
 func mergeAggregatedTracks(existing []music.Track, batches [][]music.Track) []music.Track {
+	return mergeAggregatedTracksRanked(existing, batches, -1, -1, nil)
+}
+
+func mergeAggregatedTracksRanked(existing []music.Track, batches [][]music.Track, pairLeft, pairRight int, totals [][2]aggCommentTotal) []music.Track {
 	out := slices.Clone(existing)
-	for _, pair := range roundRobinIndices(batches) {
+	for _, pair := range roundRobinIndicesWithSwap(batches, pairLeft, pairRight, totals) {
 		cand := batches[pair[0]][pair[1]]
 		if cand.ID == "" {
 			continue
@@ -153,8 +320,8 @@ func mergeAggregatedTracks(existing []music.Track, batches [][]music.Track) []mu
 			out = append(out, cand)
 			continue
 		}
-		// Upgrade an unavailable duplicate in-place when another source offers a playable copy.
-		if out[dupIdx].Unavailable && !cand.Unavailable {
+		// Upgrade an unavailable or metadata-sparse duplicate in-place when another source offers a better copy.
+		if preferAggTrack(out[dupIdx], cand) {
 			out[dupIdx] = cand
 		}
 	}
@@ -186,9 +353,39 @@ type showBatch struct {
 	items    []music.Show
 }
 
+// filterNeteaseArtists drops zero-work NetEase accounts when real artist entries
+// (TrackCount > 0 || AlbumCount > 0) are present, matching v1.11's artist filter.
+func filterNeteaseArtists(list []music.Artist) []music.Artist {
+	hasWork := false
+	for _, ar := range list {
+		if ar.TrackCount > 0 || ar.AlbumCount > 0 {
+			hasWork = true
+			break
+		}
+	}
+	if !hasWork {
+		return list
+	}
+	out := make([]music.Artist, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, ar := range list {
+		if ar.ID == "" || strings.TrimSpace(ar.Name) == "" || (ar.TrackCount == 0 && ar.AlbumCount == 0) || seen[ar.ID] {
+			continue
+		}
+		seen[ar.ID] = true
+		out = append(out, ar)
+	}
+	return out
+}
+
 func mergeAggregatedArtists(existing []music.Artist, existingSrcs []string, batches []artistBatch) ([]music.Artist, []string) {
 	out := slices.Clone(existing)
 	srcs := slices.Clone(existingSrcs)
+	for i := range batches {
+		if batches[i].sourceID == accountSource {
+			batches[i].items = filterNeteaseArtists(batches[i].items)
+		}
+	}
 	indexByKey := make(map[string]int, len(out))
 	for i, ar := range out {
 		if k := aggCompactText(ar.Name); k != "" {
@@ -413,16 +610,38 @@ func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string
 	if len(srcs) == 0 {
 		return music.SearchResult{}, searchItemSources{}, music.ErrNoSource
 	}
+	// Users and shows remain primary-source tabs as in v1.11.
+	if r.kind == music.SearchUsers || r.kind == music.SearchShows {
+		if i := slices.IndexFunc(srcs, func(s music.Source) bool { return s.Info().ID == accountSource }); i >= 0 {
+			srcs = srcs[i : i+1]
+		}
+	}
+
+	curSources := sources
+	orderKey := strings.Join(sourceOrder, ",")
+	cacheKey := aggSearchCacheKey{kind: r.kind, query: r.query, limit: limit, order: orderKey}
+	seenKey := aggSeenKey{kind: r.kind, query: r.query, limit: limit, order: orderKey}
+
+	if offset == 0 {
+		aggCacheMu.Lock()
+		cached, hit := aggCache[cacheKey]
+		aggCacheMu.Unlock()
+		if hit && cached.sourcesPtr == curSources && time.Since(cached.at) < aggSearchCacheTTL {
+			out := cached.res
+			out.Tracks = slices.Clone(out.Tracks)
+			out.Artists = slices.Clone(out.Artists)
+			out.Albums = slices.Clone(out.Albums)
+			out.Playlists = slices.Clone(out.Playlists)
+			out.Users = slices.Clone(out.Users)
+			out.Shows = slices.Clone(out.Shows)
+			return out, cached.itemSrcs, nil
+		}
+	}
 
 	perLimit := max(20, limit/len(srcs)+15)
 	perOffset := offset / len(srcs)
 
-	type partResult struct {
-		sourceID string
-		res      *music.SearchResult
-		err      error
-	}
-	parts := make([]partResult, len(srcs))
+	parts := make([]aggPartResult, len(srcs))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -432,11 +651,12 @@ func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res, err := s.Search(ctx, r.query, r.kind, perLimit, perOffset)
+			id := s.Info().ID
+			res, err := sourceSearchWithFallback(ctx, s, id, r.query, r.kind, perLimit, perOffset)
 			if err == nil && res != nil {
-				music.FromSource(s.Info().ID, res.Tracks)
+				music.FromSource(id, res.Tracks)
 			}
-			parts[i] = partResult{sourceID: s.Info().ID, res: res, err: err}
+			parts[i] = aggPartResult{sourceID: id, src: s, res: res, err: err}
 		}()
 	}
 	wg.Wait()
@@ -448,6 +668,8 @@ func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string
 		anyMore   bool
 	)
 	trackBatches := make([][]music.Track, 0, len(parts))
+	trackSrcs := make([]music.Source, 0, len(parts))
+	trackSrcIDs := make([]string, 0, len(parts))
 	artistBatches := make([]artistBatch, 0, len(parts))
 	albumBatches := make([]albumBatch, 0, len(parts))
 	playlistBatches := make([]playlistBatch, 0, len(parts))
@@ -472,6 +694,8 @@ func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string
 		}
 		if len(p.res.Tracks) > 0 {
 			trackBatches = append(trackBatches, p.res.Tracks)
+			trackSrcs = append(trackSrcs, p.src)
+			trackSrcIDs = append(trackSrcIDs, p.sourceID)
 		}
 		if len(p.res.Artists) > 0 {
 			artistBatches = append(artistBatches, artistBatch{sourceID: p.sourceID, items: p.res.Artists})
@@ -497,16 +721,70 @@ func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string
 		return music.SearchResult{}, searchItemSources{}, firstErr
 	}
 
+	pairLeft, pairRight := -1, -1
+	var totals [][2]aggCommentTotal
+	if r.kind == music.SearchTracks && offset == 0 && len(trackBatches) >= 2 {
+		for i, id := range trackSrcIDs {
+			if id == accountSource || id == "qq" {
+				if pairLeft < 0 {
+					pairLeft = i
+				} else if pairRight < 0 && id != trackSrcIDs[pairLeft] {
+					pairRight = i
+					break
+				}
+			}
+		}
+		if pairLeft >= 0 && pairRight >= 0 {
+			totals = pairedCommentTotals(trackSrcs[pairLeft], trackSrcs[pairRight], trackBatches[pairLeft], trackBatches[pairRight])
+		}
+	}
+
 	var out music.SearchResult
 	var itemSrcs searchItemSources
-	out.Tracks = mergeAggregatedTracks(nil, trackBatches)
+	out.Tracks = mergeAggregatedTracksRanked(nil, trackBatches, pairLeft, pairRight, totals)
 	out.Artists, itemSrcs.artists = mergeAggregatedArtists(nil, nil, artistBatches)
 	out.Albums, itemSrcs.albums = mergeAggregatedAlbums(nil, nil, albumBatches)
 	out.Playlists, itemSrcs.playlists = mergeAggregatedPlaylists(nil, nil, playlistBatches)
 	out.Users, itemSrcs.users = mergeAggregatedUsers(nil, nil, userBatches)
 	out.Shows, itemSrcs.shows = mergeAggregatedShows(nil, nil, showBatches)
+
+	// Cross-page seen suppression (v1.11 finalizeSearchPage parity) so next
+	// pages never re-emit already displayed tracks.
+	if r.kind == music.SearchTracks {
+		aggCacheMu.Lock()
+		st := aggSeen[seenKey]
+		if offset == 0 || st == nil || st.sourcesPtr != curSources {
+			st = &aggSeenState{sourcesPtr: curSources, trackKeys: make(map[string]bool)}
+			aggSeen[seenKey] = st
+		} else if len(out.Tracks) > 0 {
+			filtered := out.Tracks[:0]
+			for _, tr := range out.Tracks {
+				if !st.trackKeys[tr.Source+"\x00"+tr.ID] {
+					filtered = append(filtered, tr)
+				}
+			}
+			out.Tracks = filtered
+		}
+		for _, tr := range out.Tracks {
+			st.trackKeys[tr.Source+"\x00"+tr.ID] = true
+		}
+		aggCacheMu.Unlock()
+	}
+
 	out.Total = max(sumTotal, out.Len())
-	out.More = anyMore
+	out.More = anyMore && (r.kind != music.SearchTracks || len(out.Tracks) > 0)
+
+	// Cache first page only when all queried sources succeeded (never cache degraded results).
+	if offset == 0 && succeeded == len(parts) {
+		aggCacheMu.Lock()
+		aggCache[cacheKey] = aggSearchCacheEntry{
+			at:         time.Now(),
+			sourcesPtr: curSources,
+			res:        out,
+			itemSrcs:   itemSrcs,
+		}
+		aggCacheMu.Unlock()
+	}
 	return out, itemSrcs, nil
 }
 

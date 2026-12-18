@@ -242,11 +242,23 @@ func listRef(pl *music.Playlist) music.Ref { return accountRef(pl.ID) }
 func sourceAlbum(ref music.Ref) (*music.AlbumPage, error) {
 	src, err := sources.Of(ref)
 	if err != nil {
-		return nil, err
+		if ref.Source == "qq" && nativeQQRef != nil {
+			if nat := nativeQQRef(); nat != nil {
+				src, err = nat, nil
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	page, err := src.Album(ctx, ref.ID)
+	if err != nil && ref.Source == "qq" && nativeQQRef != nil {
+		if nat := nativeQQRef(); nat != nil && nat != src {
+			page, err = nat.Album(ctx, ref.ID)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +287,13 @@ func sourceArtist(ref music.Ref) (*music.ArtistPage, error) {
 	var page *music.ArtistPage
 	err := sourceCall(ref, func(ctx context.Context, src music.Source) (err error) {
 		page, err = src.Artist(ctx, ref.ID)
+		if err != nil && ref.Source == "qq" && nativeQQRef != nil {
+			if nat := nativeQQRef(); nat != nil && nat != src {
+				if p2, err2 := nat.Artist(ctx, ref.ID); err2 == nil {
+					page, err = p2, nil
+				}
+			}
+		}
 		return err
 	})
 	if err != nil {

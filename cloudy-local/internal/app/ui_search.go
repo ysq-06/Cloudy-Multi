@@ -23,15 +23,39 @@ func (r route) searchSource() string {
 	return accountSource
 }
 
+func sourceSearchWithFallback(ctx context.Context, src music.Source, id, query string, kind music.SearchKind, limit, offset int) (*music.SearchResult, error) {
+	res, err := src.Search(ctx, query, kind, limit, offset)
+	needQQFallback := id == "qq" && nativeQQRef != nil && (err != nil || res == nil ||
+		(kind == music.SearchArtists && len(res.Artists) == 0) ||
+		(kind == music.SearchAlbums && len(res.Albums) == 0) ||
+		(kind == music.SearchPlaylists && len(res.Playlists) == 0))
+	if needQQFallback {
+		if nat := nativeQQRef(); nat != nil && nat != src {
+			if natRes, natErr := nat.Search(ctx, query, kind, limit, offset); natErr == nil && natRes != nil &&
+				(natRes.Len() > 0 || err != nil || res == nil) {
+				res, err = natRes, nil
+			}
+		}
+	}
+	return res, err
+}
+
 func sourceSearch(r route, limit, offset int) (music.SearchResult, error) {
 	id := r.searchSource()
 	src, err := sources.Of(music.Ref{Source: id})
 	if err != nil {
-		return music.SearchResult{}, err
+		if id == "qq" && nativeQQRef != nil {
+			if nat := nativeQQRef(); nat != nil {
+				src, err = nat, nil
+			}
+		}
+		if err != nil {
+			return music.SearchResult{}, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := src.Search(ctx, r.query, r.kind, limit, offset)
+	res, err := sourceSearchWithFallback(ctx, src, id, r.query, r.kind, limit, offset)
 	if err != nil {
 		return music.SearchResult{}, err
 	}

@@ -262,12 +262,37 @@ export async function search({ query, kind, limit, offset, signal }) {
   const cookie = await getCookie();
   const haveLogin = Boolean(parseCookieField(cookie, "uin") && (parseCookieField(cookie, "qqmusic_key") || parseCookieField(cookie, "qm_keyst")));
 
-  const isTracks = !kind || kind === "tracks" || kind === "song";
-  if (isTracks && !haveLogin) {
-    // 匿名 Lite 搜索单页不超过 30 条，失败或空结果时回退桌面搜索
-    const liteLimit = Math.min(rawLimit, 30);
-    const litePage = Math.floor(off / liteLimit) + 1;
-    try {
+  const isArtist = kind === "artist" || kind === "artists";
+  const isAlbum = kind === "album" || kind === "albums";
+  const isPlaylist = kind === "playlist" || kind === "playlists";
+  const isTracks = !isArtist && !isAlbum && !isPlaylist;
+  const searchType = isArtist ? 1 : isAlbum ? 2 : isPlaylist ? 3 : 0;
+
+  async function queryMode(useDesktop) {
+    const num = useDesktop ? (isTracks ? rawLimit : Math.min(rawLimit, 30)) : Math.min(rawLimit, 30);
+    const pageNum = Math.floor(off / num) + 1;
+    const reqType = !useDesktop && isTracks ? 7 : searchType;
+    let body = null;
+    let meta = null;
+    if (useDesktop) {
+      const data = await musicu({
+        "music.search.SearchCgiService": {
+          module: "music.search.SearchCgiService",
+          method: "DoSearchForQQMusicDesktop",
+          param: {
+            search_type: reqType,
+            query: q,
+            page_num: pageNum,
+            num_per_page: num,
+            grp: 1
+          }
+        }
+      }, signal);
+      const node = data && data["music.search.SearchCgiService"];
+      if (!node || (node.code !== undefined && node.code !== 0)) return null;
+      body = node.data && node.data.body;
+      meta = node.data && node.data.meta;
+    } else {
       const liteRes = await fetch(MUSICU_URL, {
         method: "POST",
         headers: {
@@ -292,9 +317,9 @@ export async function search({ query, kind, limit, offset, signal }) {
               search_id: searchId(),
               remoteplace: "search.android.keyboard",
               query: q,
-              search_type: 7,
-              num_per_page: liteLimit,
-              page_num: litePage,
+              search_type: reqType,
+              num_per_page: num,
+              page_num: pageNum,
               highlight: 0,
               nqc_flag: 0,
               page_id: 1,
@@ -304,97 +329,97 @@ export async function search({ query, kind, limit, offset, signal }) {
         }),
         signal
       });
-      if (liteRes.ok) {
-        const liteData = await liteRes.json();
-        const body = liteData && liteData.req && liteData.req.data && liteData.req.data.body;
-        const list = (body && ((body.song && body.song.list) || body.item_song)) || [];
-        if (Array.isArray(list) && list.length > 0) {
-          const tracks = [];
-          for (let i = 0; i < list.length; i++) {
-            const t = mapTrack(list[i]);
-            if (t) tracks.push(t);
-          }
-          if (tracks.length > 0) {
-            return { tracks, total: off + tracks.length, more: list.length >= liteLimit };
-          }
-        }
-      }
-    } catch (_) {}
-  }
-
-  const num = kind === "tracks" || !kind ? rawLimit : Math.min(rawLimit, 30);
-  const pageNum = Math.floor(off / num) + 1;
-  const searchType = kind === "artist" || kind === "artists" ? 1 : kind === "album" || kind === "albums" ? 8 : kind === "playlist" || kind === "playlists" ? 3 : 0;
-
-  const data = await musicu({
-    "music.search.SearchCgiService": {
-      module: "music.search.SearchCgiService",
-      method: "DoSearchForQQMusicDesktop",
-      param: {
-        search_type: searchType,
-        query: q,
-        page_num: pageNum,
-        num_per_page: num,
-        grp: 1
-      }
+      if (!liteRes.ok) return null;
+      const liteData = await liteRes.json();
+      const node = liteData && liteData.req;
+      if (!node || (node.code !== undefined && node.code !== 0)) return null;
+      body = node.data && node.data.body;
+      meta = node.data && node.data.meta;
     }
-  }, signal);
+    if (!body) return null;
 
-  const body = data && data["music.search.SearchCgiService"] && data["music.search.SearchCgiService"].data && data["music.search.SearchCgiService"].data.body;
-  const meta = data && data["music.search.SearchCgiService"] && data["music.search.SearchCgiService"].data && data["music.search.SearchCgiService"].data.meta;
+    if (isArtist) {
+      const raw = body.singer && Array.isArray(body.singer.list) ? body.singer.list : (Array.isArray(body.singer) ? body.singer : []);
+      const artists = raw
+        .filter((s) => s && (s.singerMID || s.singer_mid || s.mid) && (s.singerName || s.singer_name || s.name))
+        .map((s) => {
+          const mid = String(s.singerMID || s.singer_mid || s.mid);
+          return {
+            id: mid,
+            name: String(s.singerName || s.singer_name || s.name),
+            imageUrl: String(s.singerPic || s.singer_pic || artistCoverUrl(mid)),
+            trackCount: Number(s.songNum || s.song_num || 0)
+          };
+        });
+      const total = Number((meta && meta.sum) || (off + artists.length));
+      return { artists, total, more: raw.length >= num };
+    }
+    if (isAlbum) {
+      const raw = body.album && Array.isArray(body.album.list) ? body.album.list : (Array.isArray(body.item_album) ? body.item_album : []);
+      const albums = raw
+        .filter((al) => al && (al.albumMID || al.album_mid || al.mid) && (al.albumName || al.album_name || al.name))
+        .map((al) => {
+          const mid = String(al.albumMID || al.album_mid || al.mid);
+          const sName = String(al.singerName || al.singer_name || (Array.isArray(al.singer_list) && al.singer_list[0] && al.singer_list[0].name) || "");
+          const sMid = String(al.singerMID || al.singer_mid || (Array.isArray(al.singer_list) && al.singer_list[0] && al.singer_list[0].mid) || "");
+          return {
+            id: mid,
+            name: String(al.albumName || al.album_name || al.name),
+            imageUrl: String(al.albumPic || al.album_pic || coverUrl(mid)),
+            artists: sName ? [{ id: sMid, name: sName }] : [],
+            released: String(al.publicTime || al.public_time || "")
+          };
+        });
+      const total = Number((meta && meta.sum) || (off + albums.length));
+      return { albums, total, more: raw.length >= num };
+    }
+    if (isPlaylist) {
+      const raw = body.songlist && Array.isArray(body.songlist.list) ? body.songlist.list : (Array.isArray(body.item_songlist) ? body.item_songlist : []);
+      const playlists = raw
+        .filter((pl) => pl && (pl.dissid || pl.id) && (pl.dissname || pl.name))
+        .map((pl) => ({
+          id: String(pl.dissid || pl.id),
+          name: String(pl.dissname || pl.name),
+          imageUrl: String(pl.imgurl || pl.picurl || ""),
+          owner: String((pl.creator && (pl.creator.name || pl.creator.nick)) || ""),
+          trackCount: Number(pl.song_count || pl.songnum || 0)
+        }));
+      const total = Number((meta && meta.sum) || (off + playlists.length));
+      return { playlists, total, more: raw.length >= num };
+    }
 
-  if (searchType === 1) {
-    const raw = (body && body.singer && Array.isArray(body.singer.list)) ? body.singer.list : [];
-    const artists = raw
-      .filter((s) => s && (s.singerMID || s.mid) && (s.singerName || s.name))
-      .map((s) => {
-        const mid = String(s.singerMID || s.mid);
-        return { id: mid, name: String(s.singerName || s.name), imageUrl: String(s.singerPic || artistCoverUrl(mid)) };
-      });
-    const total = Number((meta && meta.sum) || (off + artists.length));
-    return { artists, total, more: raw.length >= num };
-  }
-  if (searchType === 8) {
-    const raw = (body && body.album && Array.isArray(body.album.list)) ? body.album.list : [];
-    const albums = raw
-      .filter((al) => al && al.albumMID && al.albumName)
-      .map((al) => ({
-        id: String(al.albumMID),
-        name: String(al.albumName),
-        imageUrl: String(al.albumPic || coverUrl(al.albumMID)),
-        artists: al.singerName ? [{ id: String(al.singerMID || ""), name: String(al.singerName) }] : [],
-        released: String(al.publicTime || "")
-      }));
-    const total = Number((meta && meta.sum) || (off + albums.length));
-    return { albums, total, more: raw.length >= num };
-  }
-  if (searchType === 3) {
-    const raw = (body && body.songlist && Array.isArray(body.songlist.list)) ? body.songlist.list : [];
-    const playlists = raw
-      .filter((pl) => pl && pl.dissid && pl.dissname)
-      .map((pl) => ({
-        id: String(pl.dissid),
-        name: String(pl.dissname),
-        imageUrl: String(pl.imgurl || ""),
-        owner: String((pl.creator && pl.creator.name) || ""),
-        trackCount: Number(pl.song_count || 0)
-      }));
-    const total = Number((meta && meta.sum) || (off + playlists.length));
-    return { playlists, total, more: raw.length >= num };
+    const list = body.song && Array.isArray(body.song.list) ? body.song.list : (Array.isArray(body.item_song) ? body.item_song : []);
+    const tracks = [];
+    for (let i = 0; i < list.length; i++) {
+      const t = mapTrack(list[i]);
+      if (t) tracks.push(t);
+    }
+    const total = Number((meta && meta.sum) || (off + tracks.length));
+    return {
+      tracks,
+      total,
+      more: off + tracks.length < total || list.length >= num
+    };
   }
 
-  const list = body && body.song && Array.isArray(body.song.list) ? body.song.list : (body && Array.isArray(body.item_song) ? body.item_song : []);
-  const tracks = [];
-  for (let i = 0; i < list.length; i++) {
-    const t = mapTrack(list[i]);
-    if (t) tracks.push(t);
+  function hasItems(res) {
+    if (!res) return false;
+    return (res.tracks && res.tracks.length > 0) ||
+      (res.artists && res.artists.length > 0) ||
+      (res.albums && res.albums.length > 0) ||
+      (res.playlists && res.playlists.length > 0);
   }
-  const total = Number((meta && meta.sum) || (off + tracks.length));
-  return {
-    tracks,
-    total,
-    more: off + tracks.length < total
-  };
+
+  const primaryDesktop = haveLogin || !isTracks;
+  try {
+    const first = await queryMode(primaryDesktop);
+    if (hasItems(first)) return first;
+  } catch (_) {}
+  try {
+    const second = await queryMode(!primaryDesktop);
+    if (second) return second;
+  } catch (_) {}
+  return { tracks: [], artists: [], albums: [], playlists: [], total: 0, more: false };
 }
 
 export async function suggest({ query, signal }) {
@@ -549,6 +574,83 @@ export async function playlist({ id, signal }) {
     name: String(cd.dissname || ""),
     imageUrl: String(cd.logo || ""),
     owner: String(cd.nickname || ""),
+    tracks
+  };
+}
+
+export async function artist({ id, signal }) {
+  const mid = String(id || "").trim();
+  if (!mid) throw new Error("歌手 ID 无效");
+  const data = await musicu({
+    req: {
+      module: "musichall.song_list_server",
+      method: "GetSingerSongList",
+      param: {
+        singerMid: mid,
+        order: 1,
+        num: 50,
+        begin: 0
+      }
+    }
+  }, signal);
+  const node = data && data.req && data.req.data;
+  const raw = (node && Array.isArray(node.songList)) ? node.songList : [];
+  const tracks = [];
+  let name = "";
+  for (let i = 0; i < raw.length; i++) {
+    const t = mapTrack(raw[i] && raw[i].songInfo);
+    if (t) {
+      if (!name && t.artists && t.artists[0] && t.artists[0].name) name = t.artists[0].name;
+      tracks.push(t);
+    }
+  }
+  return {
+    artist: {
+      id: mid,
+      name: name || mid,
+      imageUrl: artistCoverUrl(mid),
+      trackCount: Number((node && node.totalNum) || tracks.length)
+    },
+    tracks
+  };
+}
+
+export async function album({ id, signal }) {
+  const mid = String(id || "").trim();
+  if (!mid) throw new Error("专辑 ID 无效");
+  const data = await musicu({
+    req: {
+      module: "music.musichallAlbum.AlbumSongList",
+      method: "GetAlbumSongList",
+      param: {
+        albumMid: mid,
+        begin: 0,
+        num: 100,
+        order: 2
+      }
+    }
+  }, signal);
+  const node = data && data.req && data.req.data;
+  const raw = (node && Array.isArray(node.songList)) ? node.songList : [];
+  const tracks = [];
+  let albumName = "";
+  let singerName = "";
+  for (let i = 0; i < raw.length; i++) {
+    const t = mapTrack(raw[i] && raw[i].songInfo);
+    if (t) {
+      if (!albumName && t.album && t.album.name) albumName = t.album.name;
+      if (!singerName && t.artists && t.artists[0] && t.artists[0].name) singerName = t.artists[0].name;
+      tracks.push(t);
+    }
+  }
+  return {
+    album: {
+      id: mid,
+      name: albumName || mid,
+      imageUrl: coverUrl(mid),
+      artists: singerName ? [{ name: singerName }] : [],
+      trackCount: tracks.length
+    },
     tracks
   };
 }

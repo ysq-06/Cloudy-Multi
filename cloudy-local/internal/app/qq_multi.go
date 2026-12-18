@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/diag"
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/source/qq"
 )
 
@@ -30,6 +31,9 @@ type qqQRState struct {
 	cancel   context.CancelFunc
 }
 
+// nativeQQRef returns the active built-in QQ Music RefSource, if initialized.
+var nativeQQRef func() music.Source
+
 // initQQSource mounts Cloudy Multi's native QQ Music RefSource into the global
 // music.Sources registry so search, streaming, lyrics, and playlists resolve QQ refs.
 func (a *app) initQQSource() {
@@ -39,6 +43,7 @@ func (a *app) initQQSource() {
 		a.qqClient.SetCookie(a.settings.QQCookie)
 	}
 	a.qqRef = a.qqClient.AsMusicSource()
+	nativeQQRef = func() music.Source { return a.qqRef }
 	sources.Set(a.qqRef)
 }
 
@@ -70,6 +75,8 @@ func (a *app) setQQSession(sess qq.Session) {
 		})
 	}
 	a.changed()
+	clearAggSearchCache()
+	a.searches = map[route]*searchData{}
 	a.loadHome()
 	a.redraw()
 }
@@ -88,6 +95,8 @@ func (a *app) signOutQQ() {
 		a.signOutUpstreamPlugin("qq")
 	}
 	a.changed()
+	clearAggSearchCache()
+	a.searches = map[route]*searchData{}
 	a.redraw()
 }
 

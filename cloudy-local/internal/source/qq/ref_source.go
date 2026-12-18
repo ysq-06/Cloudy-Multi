@@ -18,15 +18,19 @@ type RefSource struct {
 	refmusic.Unsupported
 	client *Client
 
-	mu     sync.RWMutex
-	tracks map[string]legacymusic.Track
+	mu      sync.RWMutex
+	tracks  map[string]legacymusic.Track
+	artists map[string]Artist
+	albums  map[string]SearchAlbumItem
 }
 
 // NewRefSource wraps client as a native refmusic.Source.
 func NewRefSource(client *Client) *RefSource {
 	return &RefSource{
-		client: client,
-		tracks: make(map[string]legacymusic.Track),
+		client:  client,
+		tracks:  make(map[string]legacymusic.Track),
+		artists: make(map[string]Artist),
+		albums:  make(map[string]SearchAlbumItem),
 	}
 }
 
@@ -50,7 +54,7 @@ func (r *RefSource) Info() refmusic.Info {
 
 func (r *RefSource) Can(what string) bool {
 	switch what {
-	case "search", "stream", "lyrics", "playlists", "playlist", "account", "signOut":
+	case "search", "stream", "lyrics", "playlists", "playlist", "artist", "album", "account", "signOut":
 		return true
 	default:
 		return false
@@ -209,12 +213,14 @@ func (r *RefSource) Search(ctx context.Context, query string, kind refmusic.Sear
 		if err != nil {
 			return nil, mapQQRefError(err)
 		}
+		r.rememberArtists(items)
 		artists := make([]refmusic.Artist, 0, len(items))
 		for _, a := range items {
 			artists = append(artists, refmusic.Artist{
-				ID:       a.Mid,
-				Name:     a.Name,
-				ImageURL: a.PicURL,
+				ID:         a.Mid,
+				Name:       a.Name,
+				ImageURL:   a.PicURL,
+				TrackCount: a.SongNum,
 			})
 		}
 		return &refmusic.SearchResult{
@@ -228,6 +234,7 @@ func (r *RefSource) Search(ctx context.Context, query string, kind refmusic.Sear
 		if err != nil {
 			return nil, mapQQRefError(err)
 		}
+		r.rememberAlbums(items)
 		albums := make([]refmusic.Album, 0, len(items))
 		for _, al := range items {
 			var artists []refmusic.Artist
@@ -341,6 +348,114 @@ func (r *RefSource) Playlist(ctx context.Context, id string) (*refmusic.Playlist
 		}
 	}
 	return out, nil
+}
+
+func (r *RefSource) rememberArtists(items []Artist) {
+	if len(items) == 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.artists == nil {
+		r.artists = make(map[string]Artist)
+	}
+	if len(r.artists)+len(items) > maxCachedRefTracks {
+		clear(r.artists)
+	}
+	for _, ar := range items {
+		if ar.Mid != "" {
+			r.artists[ar.Mid] = ar
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (r *RefSource) rememberAlbums(items []SearchAlbumItem) {
+	if len(items) == 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.albums == nil {
+		r.albums = make(map[string]SearchAlbumItem)
+	}
+	if len(r.albums)+len(items) > maxCachedRefTracks {
+		clear(r.albums)
+	}
+	for _, al := range items {
+		if al.Mid != "" {
+			r.albums[al.Mid] = al
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (r *RefSource) Artist(ctx context.Context, id string) (*refmusic.ArtistPage, error) {
+	mid := strings.TrimSpace(id)
+	if mid == "" {
+		return nil, refmusic.ErrUnavailable
+	}
+	tracks, total, err := r.client.ArtistSongs(ctx, mid, 50, 0, false)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	r.rememberTracks(tracks)
+	r.mu.RLock()
+	cached, hasCached := r.artists[mid]
+	r.mu.RUnlock()
+	ar := refmusic.Artist{
+		ID:         mid,
+		Name:       cached.Name,
+		ImageURL:   cached.PicURL,
+		TrackCount: total,
+	}
+	if ar.ImageURL == "" {
+		ar.ImageURL = artistCover(mid)
+	}
+	if ar.Name == "" && len(tracks) > 0 && len(tracks[0].Artists) > 0 {
+		ar.Name = tracks[0].Artists[0]
+	}
+	if !hasCached && ar.Name == "" {
+		ar.Name = mid
+	}
+	return &refmusic.ArtistPage{
+		Artist: ar,
+		Tracks: convertLegacyTracksToRef("qq", tracks),
+	}, nil
+}
+
+func (r *RefSource) Album(ctx context.Context, id string) (*refmusic.AlbumPage, error) {
+	mid := strings.TrimSpace(id)
+	if mid == "" {
+		return nil, refmusic.ErrUnavailable
+	}
+	info, tracks, err := r.client.AlbumSongs(ctx, mid)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	r.rememberTracks(tracks)
+	r.mu.RLock()
+	cached, hasCached := r.albums[mid]
+	r.mu.RUnlock()
+	name := firstNonEmpty(cached.Name, info.Name)
+	if name == "" && !hasCached {
+		name = mid
+	}
+	cover := firstNonEmpty(cached.Cover, info.Cover, albumCover(mid))
+	sName := firstNonEmpty(cached.SingerName, info.SingerName)
+	var artists []refmusic.Artist
+	if sName != "" {
+		artists = []refmusic.Artist{{ID: cached.SingerMid, Name: sName}}
+	}
+	return &refmusic.AlbumPage{
+		Album: refmusic.Album{
+			ID:         mid,
+			Name:       name,
+			ImageURL:   cover,
+			Artists:    artists,
+			Released:   cached.PublicTime,
+			TrackCount: len(tracks),
+		},
+		Tracks: convertLegacyTracksToRef("qq", tracks),
+	}, nil
 }
 
 func (r *RefSource) Account(context.Context) (*refmusic.Account, error) {

@@ -267,7 +267,106 @@ type SearchAlbumItem struct {
 	PublicTime string
 }
 
-// SearchAlbums searches QQ Music albums (search_type=8).
+func (c *Client) postSearchRaw(ctx context.Context, useDesktop bool, query string, searchType, limit, page int, out any) error {
+	var comm, reqParam map[string]any
+	method := "DoSearchForQQMusicLite"
+	if useDesktop {
+		method = "DoSearchForQQMusicDesktop"
+		comm = map[string]any{"ct": "19", "cv": "1859", "uin": "0"}
+		if uin, key, ok := c.credentials(); ok {
+			comm["uin"] = uin
+			comm["authst"] = key
+		}
+		reqParam = map[string]any{
+			"grp": 1, "num_per_page": limit, "page_num": page,
+			"query": query, "search_type": searchType,
+		}
+	} else {
+		comm = map[string]any{
+			"ct": 11, "cv": "1003006", "v": "1003006",
+			"tmeAppID": "qqmusiclight", "nettype": "NETWORK_WIFI",
+			"udid": "0", "uid": "0",
+		}
+		reqParam = map[string]any{
+			"search_id": searchID(), "remoteplace": "search.android.keyboard",
+			"query": query, "search_type": searchType,
+			"num_per_page": limit, "page_num": page,
+			"highlight": 0, "nqc_flag": 0, "page_id": 1, "grp": 1,
+		}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"comm": comm,
+		"req": map[string]any{
+			"module": "music.search.SearchCgiService",
+			"method": method,
+			"param":  reqParam,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, strings.NewReader(string(raw)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if useDesktop {
+		req.Header.Set("Referer", "https://y.qq.com/n/ryqq/search")
+		req.Header.Set("User-Agent", userAgent)
+		if cookie := c.requestCookie(); cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+	} else {
+		req.Header.Set("User-Agent", "okhttp/3.14.9")
+		req.Header.Set("Cookie", "tmeLoginType=-1")
+	}
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("qq: 搜索返回 HTTP %d", resp.StatusCode)
+	}
+	return json.Unmarshal(data, out)
+}
+
+type rawAlbumEntry struct {
+	AlbumMID   string `json:"albumMID"`
+	AlbumMidL  string `json:"album_mid"`
+	Mid        string `json:"mid"`
+	AlbumName  string `json:"albumName"`
+	AlbumNameL string `json:"album_name"`
+	Name       string `json:"name"`
+	AlbumPic   string `json:"albumPic"`
+	AlbumPicL  string `json:"album_pic"`
+	PublicTime string `json:"publicTime"`
+	PubTimeL   string `json:"public_time"`
+	SingerName string `json:"singerName"`
+	SingerN_L  string `json:"singer_name"`
+	SingerMID  string `json:"singerMID"`
+	SingerM_L  string `json:"singer_mid"`
+	SingerList []struct {
+		Name string `json:"name"`
+		Mid  string `json:"mid"`
+	} `json:"singer_list"`
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// SearchAlbums searches QQ Music albums (search_type=2), trying Desktop first
+// (or Lite when anonymous/empty) and parsing both album.list and item_album.
 func (c *Client) SearchAlbums(ctx context.Context, query string, limit, offset int) ([]SearchAlbumItem, error) {
 	if limit <= 0 {
 		limit = 20
@@ -278,69 +377,77 @@ func (c *Client) SearchAlbums(ctx context.Context, query string, limit, offset i
 		offset = 0
 	}
 	page := offset/limit + 1
-	comm := map[string]any{"ct": "19", "cv": "1859", "uin": "0"}
-	if uin, key, ok := c.credentials(); ok {
-		comm["uin"] = uin
-		comm["authst"] = key
+	queryMode := func(useDesktop bool) ([]SearchAlbumItem, int, error) {
+		var reply struct {
+			Req struct {
+				Code int `json:"code"`
+				Data struct {
+					Body struct {
+						Album struct {
+							List []rawAlbumEntry `json:"list"`
+						} `json:"album"`
+						ItemAlbum []rawAlbumEntry `json:"item_album"`
+					} `json:"body"`
+				} `json:"data"`
+			} `json:"req"`
+		}
+		if err := c.postSearchRaw(ctx, useDesktop, query, 2, limit, page, &reply); err != nil {
+			return nil, 0, err
+		}
+		if reply.Req.Code != 0 {
+			return nil, reply.Req.Code, nil
+		}
+		list := reply.Req.Data.Body.Album.List
+		if len(list) == 0 {
+			list = reply.Req.Data.Body.ItemAlbum
+		}
+		out := make([]SearchAlbumItem, 0, len(list))
+		for _, a := range list {
+			mid := firstNonEmpty(a.AlbumMID, a.AlbumMidL, a.Mid)
+			name := firstNonEmpty(a.AlbumName, a.AlbumNameL, a.Name)
+			if mid == "" || name == "" {
+				continue
+			}
+			pic := firstNonEmpty(a.AlbumPic, a.AlbumPicL)
+			if pic == "" {
+				pic = albumCover(mid)
+			}
+			sName := firstNonEmpty(a.SingerName, a.SingerN_L)
+			sMid := firstNonEmpty(a.SingerMID, a.SingerM_L)
+			if sName == "" && len(a.SingerList) > 0 {
+				sName = strings.TrimSpace(a.SingerList[0].Name)
+				sMid = strings.TrimSpace(a.SingerList[0].Mid)
+			}
+			out = append(out, SearchAlbumItem{
+				Mid:        mid,
+				Name:       name,
+				Cover:      pic,
+				SingerName: sName,
+				SingerMid:  sMid,
+				PublicTime: firstNonEmpty(a.PublicTime, a.PubTimeL),
+			})
+		}
+		return out, 0, nil
 	}
-	body := map[string]any{
-		"comm": comm,
-		"req": map[string]any{
-			"module": "music.search.SearchCgiService",
-			"method": "DoSearchForQQMusicDesktop",
-			"param": map[string]any{
-				"grp": 1, "num_per_page": limit, "page_num": page,
-				"query": query, "search_type": 8,
-			},
-		},
+
+	items, code, err := queryMode(true)
+	if err == nil && code == 0 && len(items) > 0 {
+		return items, nil
 	}
-	var reply struct {
-		Req struct {
-			Code int `json:"code"`
-			Data struct {
-				Body struct {
-					Album struct {
-						List []struct {
-							AlbumMID   string `json:"albumMID"`
-							AlbumName  string `json:"albumName"`
-							AlbumPic   string `json:"albumPic"`
-							PublicTime string `json:"publicTime"`
-							SingerName string `json:"singerName"`
-							SingerMID  string `json:"singerMID"`
-						} `json:"list"`
-					} `json:"album"`
-				} `json:"body"`
-			} `json:"data"`
-		} `json:"req"`
+	alt, altCode, altErr := queryMode(false)
+	if altErr == nil && altCode == 0 && len(alt) > 0 {
+		return alt, nil
 	}
-	if err := c.postJSON(ctx, searchURL, body, &reply); err != nil {
+	if err == nil && code == 0 {
+		return items, nil
+	}
+	if altErr == nil && altCode == 0 {
+		return alt, nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	if reply.Req.Code != 0 {
-		return nil, fmt.Errorf("qq: 专辑搜索返回 code %d", reply.Req.Code)
-	}
-	list := reply.Req.Data.Body.Album.List
-	out := make([]SearchAlbumItem, 0, len(list))
-	for _, a := range list {
-		mid := strings.TrimSpace(a.AlbumMID)
-		name := strings.TrimSpace(a.AlbumName)
-		if mid == "" || name == "" {
-			continue
-		}
-		pic := strings.TrimSpace(a.AlbumPic)
-		if pic == "" {
-			pic = albumCover(mid)
-		}
-		out = append(out, SearchAlbumItem{
-			Mid:        mid,
-			Name:       name,
-			Cover:      pic,
-			SingerName: strings.TrimSpace(a.SingerName),
-			SingerMid:  strings.TrimSpace(a.SingerMID),
-			PublicTime: strings.TrimSpace(a.PublicTime),
-		})
-	}
-	return out, nil
+	return nil, fmt.Errorf("qq: 专辑搜索返回 code %d", code)
 }
 
 // SearchPlaylistItem represents one QQ playlist match returned by SearchPlaylists.
@@ -352,7 +459,23 @@ type SearchPlaylistItem struct {
 	Owner string
 }
 
-// SearchPlaylists searches QQ Music playlists (search_type=3).
+type rawPlaylistEntry struct {
+	DissID   string   `json:"dissid"`
+	ID       string   `json:"id"`
+	DissName string   `json:"dissname"`
+	Name     string   `json:"name"`
+	ImgURL   string   `json:"imgurl"`
+	PicURL   string   `json:"picurl"`
+	SongNum  looseInt `json:"song_count"`
+	SongCnt  looseInt `json:"songnum"`
+	Creator  struct {
+		Name string `json:"name"`
+		Nick string `json:"nick"`
+	} `json:"creator"`
+}
+
+// SearchPlaylists searches QQ Music playlists (search_type=3), trying Desktop
+// and Lite so both signed-in and anonymous sessions work reliably.
 func (c *Client) SearchPlaylists(ctx context.Context, query string, limit, offset int) ([]SearchPlaylistItem, error) {
 	if limit <= 0 {
 		limit = 20
@@ -363,7 +486,79 @@ func (c *Client) SearchPlaylists(ctx context.Context, query string, limit, offse
 		offset = 0
 	}
 	page := offset/limit + 1
-	comm := map[string]any{"ct": "19", "cv": "1859", "uin": "0"}
+	queryMode := func(useDesktop bool) ([]SearchPlaylistItem, int, error) {
+		var reply struct {
+			Req struct {
+				Code int `json:"code"`
+				Data struct {
+					Body struct {
+						SongList struct {
+							List []rawPlaylistEntry `json:"list"`
+						} `json:"songlist"`
+						ItemSongList []rawPlaylistEntry `json:"item_songlist"`
+					} `json:"body"`
+				} `json:"data"`
+			} `json:"req"`
+		}
+		if err := c.postSearchRaw(ctx, useDesktop, query, 3, limit, page, &reply); err != nil {
+			return nil, 0, err
+		}
+		if reply.Req.Code != 0 {
+			return nil, reply.Req.Code, nil
+		}
+		list := reply.Req.Data.Body.SongList.List
+		if len(list) == 0 {
+			list = reply.Req.Data.Body.ItemSongList
+		}
+		out := make([]SearchPlaylistItem, 0, len(list))
+		for _, s := range list {
+			id := firstNonEmpty(s.DissID, s.ID)
+			name := firstNonEmpty(s.DissName, s.Name)
+			if id == "" || name == "" {
+				continue
+			}
+			cnt := int(s.SongNum)
+			if cnt == 0 {
+				cnt = int(s.SongCnt)
+			}
+			out = append(out, SearchPlaylistItem{
+				ID:    id,
+				Name:  name,
+				Cover: firstNonEmpty(s.ImgURL, s.PicURL),
+				Count: cnt,
+				Owner: firstNonEmpty(s.Creator.Name, s.Creator.Nick),
+			})
+		}
+		return out, 0, nil
+	}
+
+	items, code, err := queryMode(true)
+	if err == nil && code == 0 && len(items) > 0 {
+		return items, nil
+	}
+	alt, altCode, altErr := queryMode(false)
+	if altErr == nil && altCode == 0 && len(alt) > 0 {
+		return alt, nil
+	}
+	if err == nil && code == 0 {
+		return items, nil
+	}
+	if altErr == nil && altCode == 0 {
+		return alt, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("qq: 歌单搜索返回 code %d", code)
+}
+
+// AlbumSongs fetches an album's tracks and basic metadata by albumMid.
+func (c *Client) AlbumSongs(ctx context.Context, albumMid string) (SearchAlbumItem, []music.Track, error) {
+	mid := strings.TrimSpace(albumMid)
+	if mid == "" {
+		return SearchAlbumItem{}, nil, fmt.Errorf("qq: 专辑 mid 为空")
+	}
+	comm := map[string]any{"ct": 24, "cv": 0}
 	if uin, key, ok := c.credentials(); ok {
 		comm["uin"] = uin
 		comm["authst"] = key
@@ -371,11 +566,13 @@ func (c *Client) SearchPlaylists(ctx context.Context, query string, limit, offse
 	body := map[string]any{
 		"comm": comm,
 		"req": map[string]any{
-			"module": "music.search.SearchCgiService",
-			"method": "DoSearchForQQMusicDesktop",
+			"module": "music.musichallAlbum.AlbumSongList",
+			"method": "GetAlbumSongList",
 			"param": map[string]any{
-				"grp": 1, "num_per_page": limit, "page_num": page,
-				"query": query, "search_type": 3,
+				"albumMid": mid,
+				"begin":    0,
+				"num":      100,
+				"order":    2,
 			},
 		},
 	}
@@ -383,45 +580,35 @@ func (c *Client) SearchPlaylists(ctx context.Context, query string, limit, offse
 		Req struct {
 			Code int `json:"code"`
 			Data struct {
-				Body struct {
-					SongList struct {
-						List []struct {
-							DissID   string   `json:"dissid"`
-							DissName string   `json:"dissname"`
-							ImgURL   string   `json:"imgurl"`
-							SongNum  looseInt `json:"song_count"`
-							Creator  struct {
-								Name string `json:"name"`
-							} `json:"creator"`
-						} `json:"list"`
-					} `json:"songlist"`
-				} `json:"body"`
+				AlbumMid string `json:"albumMid"`
+				SongList []struct {
+					SongInfo qqSong `json:"songInfo"`
+				} `json:"songList"`
 			} `json:"data"`
 		} `json:"req"`
 	}
 	if err := c.postJSON(ctx, searchURL, body, &reply); err != nil {
-		return nil, err
+		return SearchAlbumItem{}, nil, err
 	}
 	if reply.Req.Code != 0 {
-		return nil, fmt.Errorf("qq: 歌单搜索返回 code %d", reply.Req.Code)
+		return SearchAlbumItem{}, nil, fmt.Errorf("qq: 专辑详情返回 code %d", reply.Req.Code)
 	}
-	list := reply.Req.Data.Body.SongList.List
-	out := make([]SearchPlaylistItem, 0, len(list))
-	for _, s := range list {
-		id := strings.TrimSpace(s.DissID)
-		name := strings.TrimSpace(s.DissName)
-		if id == "" || name == "" {
+	tracks := make([]music.Track, 0, len(reply.Req.Data.SongList))
+	info := SearchAlbumItem{Mid: mid, Cover: albumCover(mid)}
+	for _, entry := range reply.Req.Data.SongList {
+		t := entry.SongInfo.track()
+		if t.ID == "" {
 			continue
 		}
-		out = append(out, SearchPlaylistItem{
-			ID:    id,
-			Name:  name,
-			Cover: strings.TrimSpace(s.ImgURL),
-			Count: int(s.SongNum),
-			Owner: strings.TrimSpace(s.Creator.Name),
-		})
+		if info.Name == "" {
+			info.Name = t.Album
+		}
+		if info.SingerName == "" && len(t.Artists) > 0 {
+			info.SingerName = t.Artists[0]
+		}
+		tracks = append(tracks, t)
 	}
-	return out, nil
+	return info, tracks, nil
 }
 
 func (c *Client) Stream(ctx context.Context, t music.Track, q music.Quality) (*music.Stream, error) {

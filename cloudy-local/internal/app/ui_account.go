@@ -128,6 +128,7 @@ func (a *app) signedIn(prof *music.Account) {
 	a.artists, a.albums, a.users, a.podcasts = map[music.Ref]*artistData{}, map[music.Ref]*albumData{}, map[music.Ref]*userData{}, map[music.Ref]*podcastData{}
 	a.podcastTab = &podcastTab{}
 	a.searches = map[route]*searchData{}
+	clearAggSearchCache()
 	a.load(a.route)
 	a.loadHome()
 	if prof == nil {

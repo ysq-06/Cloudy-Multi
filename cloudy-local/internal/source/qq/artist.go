@@ -2,6 +2,7 @@ package qq
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -21,7 +22,20 @@ type Artist struct {
 // Server requests with num_per_page >= 50 silently return an empty singer list.
 const maxSearchArtistsPerPage = 30
 
-// SearchArtists 按关键字搜索 QQ 音乐歌手（DoSearchForQQMusicDesktop, search_type=1）。
+type rawSingerEntry struct {
+	SingerMID  string   `json:"singerMID"`
+	SingerMidL string   `json:"singer_mid"`
+	Mid        string   `json:"mid"`
+	SingerName string   `json:"singerName"`
+	SingerN_L  string   `json:"singer_name"`
+	Name       string   `json:"name"`
+	SingerPic  string   `json:"singerPic"`
+	SingerP_L  string   `json:"singer_pic"`
+	SongNum    looseInt `json:"songNum"`
+	SongNumL   looseInt `json:"song_num"`
+}
+
+// SearchArtists 按关键字搜索 QQ 音乐歌手（search_type=1），兼容桌面端与 Lite 端返回并自动回退。
 // offset 为零基结果下标，内部换算为 1 起算的 page_num。
 func (c *Client) SearchArtists(ctx context.Context, query string, limit, offset int) ([]Artist, error) {
 	if limit <= 0 {
@@ -34,70 +48,75 @@ func (c *Client) SearchArtists(ctx context.Context, query string, limit, offset 
 	}
 	page := offset/limit + 1
 
-	comm := map[string]any{"ct": "19", "cv": "1859", "uin": "0"}
-	if uin, key, ok := c.credentials(); ok {
-		comm["uin"] = uin
-		comm["authst"] = key
-	}
-	body := map[string]any{
-		"comm": comm,
-		"req": map[string]any{
-			"module": "music.search.SearchCgiService",
-			"method": "DoSearchForQQMusicDesktop",
-			"param": map[string]any{
-				"grp":          1,
-				"num_per_page": limit,
-				"page_num":     page,
-				"query":        query,
-				"search_type":  1,
-			},
-		},
+	queryMode := func(useDesktop bool) ([]Artist, int, error) {
+		var reply struct {
+			Req struct {
+				Code int `json:"code"`
+				Data struct {
+					Body struct {
+						Singer json.RawMessage `json:"singer"`
+					} `json:"body"`
+				} `json:"data"`
+			} `json:"req"`
+		}
+		if err := c.postSearchRaw(ctx, useDesktop, query, 1, limit, page, &reply); err != nil {
+			return nil, 0, err
+		}
+		if reply.Req.Code != 0 {
+			return nil, reply.Req.Code, nil
+		}
+		var list []rawSingerEntry
+		var obj struct {
+			List []rawSingerEntry `json:"list"`
+		}
+		if json.Unmarshal(reply.Req.Data.Body.Singer, &obj) == nil && len(obj.List) > 0 {
+			list = obj.List
+		} else {
+			_ = json.Unmarshal(reply.Req.Data.Body.Singer, &list)
+		}
+		out := make([]Artist, 0, len(list))
+		for _, s := range list {
+			mid := firstNonEmpty(s.SingerMID, s.SingerMidL, s.Mid)
+			name := firstNonEmpty(s.SingerName, s.SingerN_L, s.Name)
+			if mid == "" || name == "" {
+				continue
+			}
+			pic := firstNonEmpty(s.SingerPic, s.SingerP_L)
+			if pic == "" {
+				pic = artistCover(mid)
+			}
+			n := int(s.SongNum)
+			if n == 0 {
+				n = int(s.SongNumL)
+			}
+			out = append(out, Artist{
+				Mid:     mid,
+				Name:    name,
+				PicURL:  pic,
+				SongNum: n,
+			})
+		}
+		return out, 0, nil
 	}
 
-	var reply struct {
-		Req struct {
-			Code int `json:"code"`
-			Data struct {
-				Body struct {
-					Singer struct {
-						List []struct {
-							SingerMID  string   `json:"singerMID"`
-							SingerName string   `json:"singerName"`
-							SingerPic  string   `json:"singerPic"`
-							SongNum    looseInt `json:"songNum"`
-						} `json:"list"`
-					} `json:"singer"`
-				} `json:"body"`
-			} `json:"data"`
-		} `json:"req"`
+	items, code, err := queryMode(true)
+	if err == nil && code == 0 && len(items) > 0 {
+		return items, nil
 	}
-	if err := c.postJSON(ctx, searchURL, body, &reply); err != nil {
+	alt, altCode, altErr := queryMode(false)
+	if altErr == nil && altCode == 0 && len(alt) > 0 {
+		return alt, nil
+	}
+	if err == nil && code == 0 {
+		return items, nil
+	}
+	if altErr == nil && altCode == 0 {
+		return alt, nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	if reply.Req.Code != 0 {
-		return nil, fmt.Errorf("qq: 歌手搜索返回 code %d", reply.Req.Code)
-	}
-
-	list := reply.Req.Data.Body.Singer.List
-	out := make([]Artist, 0, len(list))
-	for _, s := range list {
-		mid := strings.TrimSpace(s.SingerMID)
-		name := strings.TrimSpace(s.SingerName)
-		if mid == "" || name == "" {
-			continue
-		}
-		pic := strings.TrimSpace(s.SingerPic)
-		if pic == "" {
-			pic = artistCover(mid)
-		}
-		out = append(out, Artist{
-			Mid:     mid,
-			Name:    name,
-			PicURL:  pic,
-			SongNum: int(s.SongNum),
-		})
-	}
-	return out, nil
+	return nil, fmt.Errorf("qq: 歌手搜索返回 code %d", code)
 }
 
 // ArtistSongs 取一位歌手的歌曲分页，latest 为 true 时按最新排序，否则按热门排序。

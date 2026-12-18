@@ -255,3 +255,127 @@ func TestAggregateSearchPartialFailureResilience(t *testing.T) {
 		t.Fatalf("unexpected tracks after partial failure: %+v", res.Tracks)
 	}
 }
+
+type aggThreadsHandler struct {
+	counts map[string]int
+}
+
+func (h *aggThreadsHandler) Comments(context.Context, string, int, int) (*music.CommentPage, error) {
+	return &music.CommentPage{}, nil
+}
+func (h *aggThreadsHandler) Post(context.Context, string, string) (*music.Comment, error) {
+	return nil, nil
+}
+func (h *aggThreadsHandler) Delete(context.Context, string, string) error     { return nil }
+func (h *aggThreadsHandler) Like(context.Context, string, string, bool) error { return nil }
+func (h *aggThreadsHandler) Counts(_ context.Context, thread string) (*music.Counts, error) {
+	return &music.Counts{Comments: h.counts[thread]}, nil
+}
+
+type aggThreadStub struct {
+	aggSearchStub
+	counts map[string]int
+}
+
+func (s *aggThreadStub) Ext() *music.Ext {
+	return &music.Ext{Threads: &aggThreadsHandler{counts: s.counts}}
+}
+
+func TestAggregateSearchV11CommentSwapArtistFilterAndQQFallback(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+	oldNative := nativeQQRef
+	defer func() { nativeQQRef = oldNative }()
+
+	sources.Set(&aggThreadStub{
+		aggSearchStub: aggSearchStub{
+			id:   music.NetEase,
+			name: "网易云音乐",
+			searchFn: func(_ context.Context, _ string, kind music.SearchKind, _, offset int) (*music.SearchResult, error) {
+				if kind == music.SearchArtists {
+					return &music.SearchResult{
+						Artists: []music.Artist{
+							{ID: "user-0", Name: "普通用户A", TrackCount: 0, AlbumCount: 0},
+							{ID: "ne-real", Name: "真实歌手", TrackCount: 50, AlbumCount: 8, ImageURL: "https://ne/real.jpg"},
+						},
+						Total: 2,
+					}, nil
+				}
+				if offset > 0 {
+					return &music.SearchResult{
+						Tracks: []music.Track{
+							{Source: music.NetEase, ID: "ne-1", Name: "歌A", Thread: "t-ne-1", Artists: []music.Artist{{Name: "甲"}}},
+							{Source: music.NetEase, ID: "ne-2", Name: "歌B", Thread: "t-ne-2", Artists: []music.Artist{{Name: "甲"}}},
+						},
+						Total: 2,
+					}, nil
+				}
+				return &music.SearchResult{
+					Tracks: []music.Track{
+						{Source: music.NetEase, ID: "ne-1", Name: "歌A", Thread: "t-ne-1", Artists: []music.Artist{{Name: "甲"}}},
+					},
+					Total: 1,
+					More:  true,
+				}, nil
+			},
+		},
+		counts: map[string]int{"t-ne-1": 100},
+	})
+	sources.Set(&aggThreadStub{
+		aggSearchStub: aggSearchStub{
+			id:   "qq",
+			name: "QQ 音乐",
+			searchFn: func(_ context.Context, _ string, kind music.SearchKind, _, _ int) (*music.SearchResult, error) {
+				if kind == music.SearchArtists {
+					return &music.SearchResult{}, nil // simulate stale plugin missing artists
+				}
+				return &music.SearchResult{
+					Tracks: []music.Track{
+						{Source: "qq", ID: "qq-1", Name: "歌Q", Thread: "t-qq-1", Artists: []music.Artist{{Name: "乙"}}},
+					},
+					Total: 1,
+				}, nil
+			},
+		},
+		counts: map[string]int{"t-qq-1": 5000}, // strictly more comments -> swaps before ne-1
+	})
+	nativeQQRef = func() music.Source {
+		return &aggSearchStub{
+			id:   "qq",
+			name: "QQ 音乐",
+			searchFn: func(_ context.Context, _ string, kind music.SearchKind, _, _ int) (*music.SearchResult, error) {
+				if kind == music.SearchArtists {
+					return &music.SearchResult{
+						Artists: []music.Artist{{ID: "qq-real", Name: "QQ 歌手", ImageURL: "https://qq/art.jpg"}},
+						Total:   1,
+					}, nil
+				}
+				return &music.SearchResult{}, nil
+			},
+		}
+	}
+
+	// 1. Comment-count swap puts qq-1 before ne-1.
+	trRoute := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "test", kind: music.SearchTracks}
+	res0, _, err := aggregateSearchWithSources(trRoute, searchLimit, 0, []string{music.NetEase, "qq"})
+	if err != nil || len(res0.Tracks) != 2 || res0.Tracks[0].ID != "qq-1" {
+		t.Fatalf("expected QQ track swapped ahead on higher comment count, got err=%v tracks=%+v", err, res0.Tracks)
+	}
+
+	// 2. Cross-page seen suppression drops already-seen ne-1 & qq-1 on offset > 0, leaving only ne-2.
+	res1, _, err := aggregateSearchWithSources(trRoute, searchLimit, 60, []string{music.NetEase, "qq"})
+	if err != nil || len(res1.Tracks) != 1 || res1.Tracks[0].ID != "ne-2" {
+		t.Fatalf("expected cross-page dedup to emit only unseen ne-2, got err=%v tracks=%+v", err, res1.Tracks)
+	}
+
+	// 3. filterNeteaseArtists drops zero-work user account AND nativeQQRef supplies QQ artist fallback.
+	artRoute := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "歌手", kind: music.SearchArtists}
+	artRes, _, err := aggregateSearchWithSources(artRoute, searchLimit, 0, []string{music.NetEase, "qq"})
+	if err != nil || len(artRes.Artists) != 2 {
+		t.Fatalf("expected 2 filtered+merged artists, got err=%v artists=%+v", err, artRes.Artists)
+	}
+	if artRes.Artists[0].ID != "ne-real" || artRes.Artists[1].ID != "qq-real" {
+		t.Fatalf("unexpected merged artists: %+v", artRes.Artists)
+	}
+}
