@@ -12,14 +12,16 @@
       "c.y.qq.com",
       "y.qq.com",
       "y.gtimg.cn",
-      "*.stream.qqmusic.qq.com"
+      "*.stream.qqmusic.qq.com",
+      "*.tc.qq.com"
     ]
   },
   "requestHeaders": [
     {
       "hosts": [
         "y.gtimg.cn",
-        "*.stream.qqmusic.qq.com"
+        "*.stream.qqmusic.qq.com",
+        "*.tc.qq.com"
       ],
       "kinds": ["image", "audio"],
       "headers": {

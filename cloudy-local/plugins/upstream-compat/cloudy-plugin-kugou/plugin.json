@@ -23,7 +23,7 @@
       ],
       "kinds": ["image", "audio"],
       "headers": {
-        "User-Agent": "Android12-AndroidPhone-11440-18-0-NetMusic-wifi",
+        "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
         "Referer": "https://www.kugou.com/"
       }
     }

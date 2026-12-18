@@ -110,15 +110,19 @@ async function saveSession(sess) {
 
 async function apiRequest(endpoint, params, opts, signal) {
   const options = opts || {};
-  const method = options.method || "GET";
+  const method = options.method || (options.body ? "POST" : "GET");
   const bodyText = options.body ? JSON.stringify(options.body) : "";
   const devid = await ensureDevId();
-  const reqParams = Object.assign({
-    timestamp: Date.now()
-  }, params || {});
-  reqParams.sign = signQuery(endpoint, reqParams, bodyText);
-
   const sess = await getSession();
+  const reqParams = Object.assign({
+    uid: sess.uid && sess.token ? sess.uid : "-1",
+    token: sess.uid && sess.token ? sess.token : ""
+  }, params || {});
+  if (options.signed) {
+    reqParams.timestamp = Date.now();
+    reqParams.sign = signQuery(endpoint, reqParams, bodyText);
+  }
+
   const headers = {
     "User-Agent": UA,
     "plat": "win",
@@ -155,19 +159,28 @@ async function apiRequest(endpoint, params, opts, signal) {
 
 function normalizeImageUrl(raw) {
   const u = String(raw || "").trim();
-  if (u.startsWith("http://")) return "https://" + u.slice(7);
-  return u;
+  if (!u) return "";
+  const secure = u.startsWith("http://") ? "https://" + u.slice(7) : u;
+  return secure.replace(/\.webp(?=$|[?#])/i, ".jpg");
 }
 
 function mapTrack(item) {
   if (!item) return null;
-  const rid = item.id || item.musicrid || item.rid || "";
+  const rid = item.id || item.musicrid || item.rid || item.musicRid || "";
   if (!rid) return null;
   const cleanId = String(rid).replace(/^MUSIC_/, "");
-  const artistStr = String(item.artist || item.artists || "").trim();
-  const artists = artistStr
-    ? artistStr.split(/[&/,、]/).map((s) => s.trim()).filter(Boolean).map((name) => ({ name }))
-    : [];
+  let artists = [];
+  if (Array.isArray(item.artists) && item.artists.length > 0) {
+    artists = item.artists
+      .map((a) => String((a && a.name) || "").trim())
+      .filter(Boolean)
+      .map((name) => ({ name }));
+  } else {
+    const artistStr = String(item.artist || "").trim();
+    if (artistStr) {
+      artists = artistStr.split(/[&/,、]/).map((s) => s.trim()).filter(Boolean).map((name) => ({ name }));
+    }
+  }
   const durationSec = Number(item.duration || 0);
   return {
     id: cleanId,
@@ -176,7 +189,7 @@ function mapTrack(item) {
     album: {
       id: item.albumid ? String(item.albumid) : undefined,
       name: String(item.album || ""),
-      imageUrl: normalizeImageUrl(item.pic || item.albumpic || "")
+      imageUrl: normalizeImageUrl(item.albumPic || item.albumPic120 || item.pic || item.albumpic || "")
     },
     duration: durationSec > 0 ? Math.round(durationSec * 1000) : 0
   };
@@ -188,7 +201,7 @@ export async function account() {
     return {
       id: sess.uid,
       name: sess.nickname || ("波点用户 " + sess.uid),
-      avatar: sess.avatar || undefined
+      imageUrl: sess.avatar || undefined
     };
   }
   if (sess.cookie) {
@@ -198,7 +211,7 @@ export async function account() {
 }
 
 export async function signIn() {
-  const data = await apiRequest("ucenter/login/qrCode", {}, null);
+  const data = await apiRequest("ucenter/login/qrCode", {}, { signed: true });
   const qrCode = String((data && data.qrCode) || "").trim();
   if (!qrCode) {
     throw new Error("波点音乐没有返回登录二维码");
@@ -211,7 +224,7 @@ export async function signIn() {
     await sleep(1500);
     let stData;
     try {
-      stData = await apiRequest("ucenter/login/qrCodeStatus", { qrCode }, null);
+      stData = await apiRequest("ucenter/login/qrCodeStatus", { qrCode }, { signed: true });
     } catch (_) {
       continue;
     }
@@ -222,6 +235,7 @@ export async function signIn() {
     if (status === 3) {
       const loginData = await apiRequest("ucenter/users/login", {}, {
         method: "POST",
+        signed: true,
         body: { authType: 10, qrCode }
       });
       const user = (loginData && loginData.userInfo) || {};
@@ -240,7 +254,7 @@ export async function signIn() {
       return {
         id: sess.uid,
         name: sess.nickname,
-        avatar: sess.avatar || undefined
+        imageUrl: sess.avatar || undefined
       };
     }
   }
@@ -290,10 +304,13 @@ export async function setSetting({ key, value }) {
   }
 }
 
-export async function search({ query, limit, offset, signal }) {
+export async function search({ query, kind, limit, offset, signal }) {
   const q = String(query || "").trim();
   if (!q) return { tracks: [], total: 0, more: false };
-  const rn = Math.max(1, Math.min(Number(limit) || 20, 40));
+  if (kind && kind !== "tracks" && kind !== "song") {
+    return { artists: [], albums: [], playlists: [], total: 0, more: false };
+  }
+  const rn = Math.min(Math.max(Number(limit) || 20, 1), 30);
   const off = Math.max(0, Number(offset) || 0);
   const pn = Math.floor(off / rn);
 
@@ -301,8 +318,7 @@ export async function search({ query, limit, offset, signal }) {
     keyword: q,
     pn,
     rn,
-    uid: "-1",
-    devId: "0"
+    correct: 1
   }, null, signal);
 
   const list = data && Array.isArray(data.resultList)
@@ -329,31 +345,51 @@ export async function stream({ id, quality, signal }) {
     try { targetQ = String((await host.setting("defaultQuality")) || "high").toLowerCase(); } catch (_) { targetQ = "high"; }
   }
   const brOrder = targetQ === "lossless"
-    ? [{ br: "2000kflac", q: "lossless", type: "flac" }, { br: "320kmp3", q: "high", type: "mp3" }, { br: "128kmp3", q: "standard", type: "mp3" }]
+    ? [{ br: "2000", format: "flac", q: "lossless" }, { br: "320", format: "mp3", q: "high" }, { br: "128", format: "mp3", q: "standard" }]
     : targetQ === "standard"
-      ? [{ br: "128kmp3", q: "standard", type: "mp3" }, { br: "320kmp3", q: "high", type: "mp3" }]
-      : [{ br: "320kmp3", q: "high", type: "mp3" }, { br: "128kmp3", q: "standard", type: "mp3" }];
+      ? [{ br: "128", format: "mp3", q: "standard" }, { br: "320", format: "mp3", q: "high" }]
+      : [{ br: "320", format: "mp3", q: "high" }, { br: "128", format: "mp3", q: "standard" }];
 
+  const devid = await ensureDevId();
   for (let i = 0; i < brOrder.length; i++) {
     const spec = brOrder[i];
     try {
       const data = await apiRequest("play/music/v2/audioUrl", {
+        devId: devid,
         musicId,
+        format: spec.format,
         br: spec.br,
-        uid: "-1",
-        devId: "0"
+        freeSign: ""
       }, null, signal);
-      const url = data && (data.audioUrl || data.url);
+      const url = data && (data.audioHttpsUrl || data.audioUrl || data.url);
       if (url && String(url).startsWith("http")) {
+        const fmt = String((data && data.format) || spec.format || "mp3").toLowerCase();
         return {
           url: String(url),
-          type: spec.type,
-          quality: spec.q,
+          type: fmt === "flac" ? "flac" : "mp3",
+          quality: fmt === "flac" ? "lossless" : (Number(data.bitrate) >= 320 ? "high" : spec.q),
           headers: { "User-Agent": UA }
         };
       }
     } catch (_) {}
   }
+
+  try {
+    const check = await apiRequest("play/music/v2/checkRight", {
+      musicId,
+      freeSign: ""
+    }, { signed: true }, signal);
+    const audition = (check && check.audition) || {};
+    const trialUrl = normalizeImageUrl(audition.https || audition.url || audition.car_url_https || "");
+    if (trialUrl && trialUrl.startsWith("http")) {
+      return {
+        url: trialUrl,
+        type: "mp3",
+        quality: "standard",
+        headers: { "User-Agent": UA }
+      };
+    }
+  } catch (_) {}
   throw new Error("波点音乐未能获取到可播放音频流");
 }
 

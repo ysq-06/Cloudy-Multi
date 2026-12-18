@@ -2,7 +2,10 @@ package plugin
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"netease-music-mygo/internal/music"
 )
 
 func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
@@ -12,7 +15,7 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 		needCaps []string
 		webLogin bool
 	}{
-		{dir: "cloudy-plugin-qq", id: "qq", needCaps: []string{"stream", "search", "lyrics", "playlist", "suggest", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
+		{dir: "cloudy-plugin-qq", id: "qq", needCaps: []string{"stream", "search", "lyrics", "playlist", "artist", "album", "suggest", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
 		{dir: "cloudy-plugin-kugou", id: "kugou", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
 		{dir: "cloudy-plugin-bodian", id: "bodian", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
 		{dir: "cloudy-plugin-bilibili", id: "bilibili", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
@@ -74,6 +77,40 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 			}
 			if sp.id == "lx" && (!hasScriptFile || !hasSourceURL) {
 				t.Fatalf("lx plugin must declare scriptFile (file) and sourceUrl (text) settings")
+			}
+			if sp.id == "qq" {
+				if !slices.Contains(m.Permissions.Network, "*.tc.qq.com") {
+					t.Errorf("qq manifest missing *.tc.qq.com network permission")
+				}
+				hasTCHeaders := false
+				for _, rh := range m.RequestHeaders {
+					if slices.Contains(rh.Hosts, "*.tc.qq.com") {
+						hasTCHeaders = true
+					}
+				}
+				if !hasTCHeaders {
+					t.Errorf("qq manifest missing *.tc.qq.com requestHeaders rule")
+				}
+			}
+			if sp.id == "kugou" {
+				hasAndroidUA := false
+				for _, rh := range m.RequestHeaders {
+					if rh.Headers["User-Agent"] == "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi" {
+						hasAndroidUA = true
+					}
+				}
+				if !hasAndroidUA {
+					t.Errorf("kugou manifest missing updated Android User-Agent in requestHeaders")
+				}
+			}
+			if sp.id != "qq" {
+				res, err := p.Search(t.Context(), "test", music.SearchArtists, 5, 0)
+				if err != nil {
+					t.Fatalf("%s: offline non-track Search(artists) failed: %v", sp.id, err)
+				}
+				if res == nil || res.Len() != 0 || res.Total != 0 || res.More {
+					t.Fatalf("%s: expected empty SearchResult for unsupported kind=artists, got %+v", sp.id, res)
+				}
 			}
 		})
 	}

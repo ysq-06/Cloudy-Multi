@@ -7,8 +7,9 @@ const ANDROID_SALT = "OIlwieks28dk2k092lksi2UIkp";
 const WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
 const APP_ID = "1005";
 const SRC_APP_ID = "2919";
-const CLIENT_VER = "12020";
-const UA = "Android12-AndroidPhone-11440-18-0-NetMusic-wifi";
+const CLIENT_VER = "20489";
+const STREAM_CLIENT_VER = "11430";
+const UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
 const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const B64_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -47,14 +48,13 @@ function signatureWeb(params, body) {
 }
 
 function signStreamKey(hash, mid, userid, appid) {
-  const pidver = appid === "3116" ? "1005" : "200";
   return md5Hex(
     String(hash || "").toLowerCase() +
       "57ae12eb6890223e355ccfcb74edf70d" +
       appid +
       mid +
       (userid || "0")
-  ) + ":" + pidver;
+  );
 }
 
 function toQuery(params) {
@@ -157,25 +157,27 @@ async function saveKugouSession(sess) {
   }
 }
 
-async function requestGateway(path, extraParams, auth, signal) {
+async function requestGateway(path, extraParams, auth, signal, extraHeaders, clientVer) {
   const clienttime = String(Math.floor(Date.now() / 1000));
   const params = Object.assign({
     appid: APP_ID,
-    clientver: CLIENT_VER,
+    clientver: clientVer || CLIENT_VER,
     mid: auth.mid,
-    uuid: auth.mid,
+    uuid: auth.uuid || "-",
     dfid: auth.dfid,
-    clienttime,
-    userid: auth.userid,
-    token: auth.token || ""
+    clienttime
   }, extraParams || {});
+  if (auth.token && auth.userid && auth.userid !== "0") {
+    params.userid = auth.userid;
+    params.token = auth.token;
+  }
   params.signature = signatureAndroid(params, "");
-  const headers = {
+  const headers = Object.assign({
     "User-Agent": UA,
     "dfid": auth.dfid,
     "mid": auth.mid,
     "clienttime": clienttime
-  };
+  }, extraHeaders || {});
   if (auth.token) {
     headers["Cookie"] = "token=" + auth.token + "; userid=" + auth.userid;
   }
@@ -190,28 +192,31 @@ async function requestGateway(path, extraParams, auth, signal) {
 
 function normalizeImageUrl(raw) {
   if (!raw) return "";
-  return String(raw).replace(/\{size\}/g, "400").replace(/^http:\/\//, "https://");
+  return String(raw).replace(/\{size\}/gi, "400").replace(/^http:\/\//, "https://");
 }
 
 function mapSong(item) {
   if (!item) return null;
-  const hash = String(item.FileHash || item.hash || "").trim();
-  if (!hash) return null;
-  const albumId = item.AlbumID || item.album_id || "";
-  const title = String(item.SongName || item.OriSongName || item.FileName || "").trim();
-  const singerRaw = String(item.SingerName || "").trim();
+  const stdHash = String(item.FileHash || item.hash || "").trim();
+  const hqHash = String(item.HQFileHash || "").trim();
+  const sqHash = String(item.SQFileHash || item.ResFileHash || "").trim();
+  const primaryHash = stdHash || hqHash || sqHash;
+  if (!primaryHash) return null;
+  const albumId = String(item.AlbumID || item.album_id || "").trim();
+  const title = String(item.SongName || item.OriSongName || item.FileName || "").replace(/<[^>]+>/g, "").trim();
+  const singerRaw = String(item.SingerName || "").replace(/<[^>]+>/g, "").trim();
   const singers = singerRaw
     ? singerRaw.split(/[、/,&]/).map((s) => s.trim()).filter(Boolean).map((name) => ({ name }))
     : [];
   const durationSec = Number(item.Duration || item.duration || 0);
-  const trackId = albumId ? hash + ":" + String(albumId) : hash;
+  const trackId = [primaryHash, albumId || "0", hqHash, sqHash].join(":");
   return {
     id: trackId,
     name: title || "未知曲目",
     artists: singers,
     album: {
-      id: albumId ? String(albumId) : undefined,
-      name: String(item.AlbumName || ""),
+      id: albumId || undefined,
+      name: String(item.AlbumName || "").replace(/<[^>]+>/g, ""),
       imageUrl: normalizeImageUrl(item.Image || item.album_img || "")
     },
     duration: durationSec > 0 ? Math.round(durationSec * 1000) : 0
@@ -219,12 +224,12 @@ function mapSong(item) {
 }
 
 function parseTrackId(id) {
-  const raw = String(id || "").trim();
-  const idx = raw.indexOf(":");
-  if (idx >= 0) {
-    return { hash: raw.slice(0, idx), albumId: raw.slice(idx + 1) };
-  }
-  return { hash: raw, albumId: "" };
+  const parts = String(id || "").trim().split(":");
+  const hash = (parts[0] || "").trim();
+  const albumId = (parts[1] && parts[1] !== "0") ? parts[1].trim() : "";
+  const hqHash = (parts[2] || "").trim();
+  const sqHash = (parts[3] || "").trim();
+  return { hash, albumId, hqHash, sqHash };
 }
 
 export async function account() {
@@ -234,7 +239,7 @@ export async function account() {
   return {
     id: auth.userid || "kugou",
     name: label,
-    avatar: auth.avatar || undefined
+    imageUrl: auth.avatar || undefined
   };
 }
 
@@ -315,7 +320,7 @@ export async function signIn() {
       return {
         id: sess.userid,
         name: sess.nickname,
-        avatar: sess.avatar || undefined
+        imageUrl: sess.avatar || undefined
       };
     }
   }
@@ -384,10 +389,13 @@ export async function setSetting({ key, value }) {
   }
 }
 
-export async function search({ query, limit, offset, signal }) {
+export async function search({ query, kind, limit, offset, signal }) {
   const q = String(query || "").trim();
   if (!q) return { tracks: [], total: 0, more: false };
-  const pagesize = Math.max(1, Math.min(Number(limit) || 20, 40));
+  if (kind && kind !== "tracks" && kind !== "song") {
+    return { artists: [], albums: [], playlists: [], total: 0, more: false };
+  }
+  const pagesize = Math.max(1, Math.min(Number(limit) || 20, 30));
   const off = Math.max(0, Number(offset) || 0);
   const page = Math.floor(off / pagesize) + 1;
   const auth = await getAuthConfig();
@@ -396,10 +404,18 @@ export async function search({ query, limit, offset, signal }) {
     keyword: q,
     page,
     pagesize,
-    platform: "WebFilter",
+    platform: "AndroidFilter",
     iscorrection: 1,
-    privilege_filter: 0
-  }, auth, signal);
+    privilegefilter: 0,
+    area_code: 1,
+    dopicfull: 1
+  }, auth, signal, {
+    "x-router": "complexsearch.kugou.com",
+    "kg-rc": "1",
+    "kg-thash": "5d816a0",
+    "kg-rec": "1",
+    "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+  }, CLIENT_VER);
 
   const lists = data && data.data && Array.isArray(data.data.lists) ? data.data.lists : [];
   const tracks = [];
@@ -416,41 +432,62 @@ export async function search({ query, limit, offset, signal }) {
 }
 
 export async function stream({ id, quality, signal }) {
-  const { hash, albumId } = parseTrackId(id);
+  const { hash, albumId, hqHash, sqHash } = parseTrackId(id);
   if (!hash) throw new Error("缺少酷狗歌曲 Hash");
   let targetQ = String(quality || "").toLowerCase();
   if (!targetQ) {
     try { targetQ = String((await host.setting("defaultQuality")) || "high").toLowerCase(); } catch (_) { targetQ = "high"; }
   }
-  const qualityOrder = targetQ === "lossless" ? ["flac", "320", "128"] : targetQ === "standard" ? ["128", "320"] : ["320", "128"];
+  const specs = [];
+  if (targetQ === "lossless" || targetQ === "hires") {
+    specs.push({ q: "flac", h: sqHash || hash, label: "lossless" });
+    specs.push({ q: "320", h: hqHash || hash, label: "high" });
+    specs.push({ q: "128", h: hash, label: "standard" });
+  } else if (targetQ === "standard") {
+    specs.push({ q: "128", h: hash, label: "standard" });
+    specs.push({ q: "320", h: hqHash || hash, label: "high" });
+  } else {
+    specs.push({ q: "320", h: hqHash || hash, label: "high" });
+    specs.push({ q: "128", h: hash, label: "standard" });
+  }
   const auth = await getAuthConfig();
 
-  for (let i = 0; i < qualityOrder.length; i++) {
-    const q = qualityOrder[i];
-    const keyParts = signStreamKey(hash, auth.mid, auth.userid, APP_ID).split(":");
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    const hLower = String(spec.h || hash).toLowerCase();
+    const key = signStreamKey(hLower, auth.mid, auth.userid, APP_ID);
     const res = await requestGateway("/v5/url", {
-      hash: hash.toLowerCase(),
+      hash: hLower,
       album_id: albumId || "0",
       album_audio_id: "0",
+      area_code: "1",
+      ssa_flag: "is_fromtrack",
+      page_id: "151369488",
+      ppage_id: "463467626,350369493,788954147",
+      cdnBackup: "1",
       behavior: "play",
       cmd: "26",
-      key: keyParts[0],
-      pidversion: keyParts[1] || "200",
+      key,
+      pidversion: "3001",
       pid: "2",
-      quality: q,
-      version: CLIENT_VER,
+      quality: spec.q,
+      version: STREAM_CLIENT_VER,
       vipType: auth.token ? "6" : "0",
       IsFreePart: "0"
-    }, auth, signal);
+    }, auth, signal, {
+      "x-router": "trackercdn.kugou.com",
+      "kg-rc": "1",
+      "kg-thash": "5d816a0"
+    }, STREAM_CLIENT_VER);
 
     const urls = res && Array.isArray(res.url) ? res.url : [];
     const picked = urls.find((u) => typeof u === "string" && u.startsWith("http"));
     if (picked) {
-      const isFlac = q === "flac" || picked.indexOf(".flac") >= 0;
+      const isFlac = spec.q === "flac" || picked.indexOf(".flac") >= 0;
       return {
         url: picked,
         type: isFlac ? "flac" : "mp3",
-        quality: isFlac ? "lossless" : q === "320" ? "high" : "standard",
+        quality: isFlac ? "lossless" : spec.label,
         headers: { "User-Agent": UA }
       };
     }

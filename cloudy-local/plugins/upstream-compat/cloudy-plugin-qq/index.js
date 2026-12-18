@@ -123,19 +123,23 @@ function buildHeaders(cookie, extra) {
   return h;
 }
 
-async function musicu(payload, signal, url) {
+async function musicu(payload, signal, url, extraComm) {
   const cookie = await getCookie();
-  const uin = parseCookieField(cookie, "uin") || parseCookieField(cookie, "wxuin") || "0";
-  const body = Object.assign({
-    comm: {
-      ct: "19",
-      cv: "1859",
-      uin: uin,
-      format: "json",
-      inCharset: "utf-8",
-      outCharset: "utf-8"
-    }
-  }, payload);
+  const rawUin = parseCookieField(cookie, "uin") || parseCookieField(cookie, "wxuin") || "0";
+  const uin = rawUin.replace(/^o0*/i, "") || "0";
+  const authst = parseCookieField(cookie, "qqmusic_key") || parseCookieField(cookie, "qm_keyst");
+  const comm = Object.assign({
+    ct: "19",
+    cv: "1859",
+    uin: uin,
+    format: "json",
+    inCharset: "utf-8",
+    outCharset: "utf-8"
+  }, extraComm || {});
+  if (authst && !comm.authst) {
+    comm.authst = authst;
+  }
+  const body = Object.assign({ comm }, payload);
   const res = await fetch(url || MUSICU_URL, {
     method: "POST",
     headers: buildHeaders(cookie, { "Content-Type": "application/json" }),
@@ -155,8 +159,10 @@ function coverUrl(albumMid) {
 
 function mapTrack(item) {
   if (!item) return null;
-  const mid = item.mid || item.songmid || "";
+  const mid = String(item.mid || item.songmid || "").trim();
   if (!mid) return null;
+  const mediaMid = String((item.file && (item.file.media_mid || item.file.mediaMid)) || item.strMediaMid || "").trim();
+  const compositeId = mediaMid && mediaMid !== mid ? mid + "|" + mediaMid : mid;
   const singerList = Array.isArray(item.singer) ? item.singer : [];
   const artists = singerList
     .filter((s) => s && s.name)
@@ -166,7 +172,7 @@ function mapTrack(item) {
   const albumName = albumObj.name || item.albumname || "";
   const intervalSec = Number(item.interval || 0);
   return {
-    id: String(mid),
+    id: compositeId,
     name: String(item.name || item.title || item.songname || ""),
     artists,
     album: {
@@ -471,11 +477,12 @@ export async function stream({ id, quality, signal }) {
   const profile = QUALITY_PROFILES[targetQ] || QUALITY_PROFILES.high;
   const cookie = await getCookie();
   const guid = String(Math.floor(Math.random() * 9000000000) + 1000000000);
-  const uin = parseCookieField(cookie, "uin") || "0";
+  const rawUin = parseCookieField(cookie, "uin") || "0";
+  const uin = rawUin.replace(/^o0*/i, "") || "0";
 
   for (let i = 0; i < profile.length; i++) {
     const spec = profile[i];
-    const filename = spec.prefix + mediaMid + "." + spec.ext;
+    const filename = spec.prefix + songmid + mediaMid + "." + spec.ext;
     const data = await musicu({
       req_0: {
         module: "vkey.GetVkeyServer",
@@ -490,16 +497,18 @@ export async function stream({ id, quality, signal }) {
           platform: "20"
         }
       }
-    }, signal, STREAM_URL);
+    }, signal, STREAM_URL, { ct: 24, cv: 0 });
 
     const info = data && data.req_0 && data.req_0.data && Array.isArray(data.req_0.data.midurlinfo) ? data.req_0.data.midurlinfo[0] : null;
     const sip = data && data.req_0 && data.req_0.data && Array.isArray(data.req_0.data.sip) && data.req_0.data.sip[0]
       ? data.req_0.data.sip[0]
       : "https://isure.stream.qqmusic.qq.com/";
-    if (info && info.purl) {
+    const purl = info && info.purl ? String(info.purl) : "";
+    const upperPurl = purl.toUpperCase();
+    if (purl && !upperPurl.includes("RS01") && !upperPurl.includes("RS02")) {
       const base = sip.endsWith("/") ? sip : sip + "/";
       return {
-        url: base + String(info.purl).replace(/^\/+/, ""),
+        url: base + purl.replace(/^\/+/, ""),
         type: spec.type,
         quality: spec.q,
         headers: {

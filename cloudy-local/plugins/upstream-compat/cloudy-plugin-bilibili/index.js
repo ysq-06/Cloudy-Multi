@@ -16,6 +16,7 @@ const MIXIN_KEY_ENC_TAB = [
 ];
 
 let wbiCache = { mixinKey: "", expiresAt: 0 };
+let buvidCache = { cookie: "", expiresAt: 0 };
 
 function stripHtmlTags(s) {
   return String(s || "").replace(/<[^>]+>/g, "").trim();
@@ -123,13 +124,40 @@ function extractWbiKey(u) {
   return dot >= 0 ? file.slice(0, dot) : file;
 }
 
-async function getMixinKey(cookie, signal) {
-  if (wbiCache.mixinKey && Date.now() < wbiCache.expiresAt) {
+async function ensureBuvid(signal) {
+  if (buvidCache.cookie && Date.now() < buvidCache.expiresAt) {
+    return buvidCache.cookie;
+  }
+  try {
+    const res = await fetch(BILI_API + "/x/frontend/finger/spi", {
+      method: "GET",
+      headers: buildHeaders(""),
+      signal
+    });
+    if (!res.ok) return "";
+    const json = await res.json();
+    const d = (json && json.data) || {};
+    const parts = [];
+    if (d.b_3) parts.push("buvid3=" + String(d.b_3));
+    if (d.b_4) parts.push("buvid4=" + String(d.b_4));
+    const ck = parts.join("; ");
+    if (ck) {
+      buvidCache = { cookie: ck, expiresAt: Date.now() + 30 * 60 * 1000 };
+    }
+    return ck;
+  } catch (_) {
+    return "";
+  }
+}
+
+async function getMixinKey(cookie, signal, forceRefresh) {
+  if (!forceRefresh && wbiCache.mixinKey && Date.now() < wbiCache.expiresAt) {
     return wbiCache.mixinKey;
   }
+  const effectiveCookie = cookie || (await ensureBuvid(signal));
   const res = await fetch(BILI_API + "/x/web-interface/nav", {
     method: "GET",
-    headers: buildHeaders(cookie),
+    headers: buildHeaders(effectiveCookie),
     signal
   });
   if (!res.ok) throw new Error("获取 B 站 WBI 密钥失败: HTTP " + res.status);
@@ -149,8 +177,8 @@ async function getMixinKey(cookie, signal) {
   return mixinKey;
 }
 
-async function signWbiQuery(params, cookie, signal) {
-  const mixinKey = await getMixinKey(cookie, signal);
+async function signWbiQuery(params, cookie, signal, forceRefresh) {
+  const mixinKey = await getMixinKey(cookie, signal, forceRefresh);
   const signed = Object.assign({}, params, {
     wts: Math.floor(Date.now() / 1000)
   });
@@ -167,15 +195,36 @@ async function signWbiQuery(params, cookie, signal) {
 }
 
 async function biliGet(path, params, useWbi, signal) {
-  const cookie = await getCookie();
-  const qs = useWbi ? await signWbiQuery(params, cookie, signal) : toQuery(params);
-  const res = await fetch(BILI_API + path + (qs ? "?" + qs : ""), {
+  const userCookie = await getCookie();
+  let effectiveCookie = userCookie || (await ensureBuvid(signal));
+  let qs = useWbi ? await signWbiQuery(params, effectiveCookie, signal, false) : toQuery(params);
+  let res = await fetch(BILI_API + path + (qs ? "?" + qs : ""), {
     method: "GET",
-    headers: buildHeaders(cookie),
+    headers: buildHeaders(effectiveCookie),
     signal
   });
+  let parsed = null;
+  if (res.ok) {
+    parsed = await res.json();
+  }
+  const blocked = res.status === 412 || (parsed && (Number(parsed.code) === -352 || Number(parsed.code) === -412 || Number(parsed.code) === -403));
+  if (useWbi && blocked) {
+    wbiCache = { mixinKey: "", expiresAt: 0 };
+    if (!userCookie) {
+      buvidCache = { cookie: "", expiresAt: 0 };
+      effectiveCookie = await ensureBuvid(signal);
+    }
+    qs = await signWbiQuery(params, effectiveCookie, signal, true);
+    res = await fetch(BILI_API + path + (qs ? "?" + qs : ""), {
+      method: "GET",
+      headers: buildHeaders(effectiveCookie),
+      signal
+    });
+    if (!res.ok) throw new Error("B 站接口 HTTP " + res.status);
+    return await res.json();
+  }
   if (!res.ok) throw new Error("B 站接口 HTTP " + res.status);
-  return await res.json();
+  return parsed;
 }
 
 function parseTrackId(id) {
@@ -200,11 +249,41 @@ export async function account() {
     if (!data || !data.data || !data.data.isLogin) return null;
     return {
       id: String(data.data.mid || "bili"),
-      name: String(data.data.uname || "B 站用户")
+      name: String(data.data.uname || "B 站用户"),
+      imageUrl: normalizeImageUrl((data.data && data.data.face) || "")
     };
   } catch (_) {
     return { id: "bili", name: "已配置 B 站 Cookie" };
   }
+}
+
+function extractBiliCookiesFromHeaders(headers) {
+  if (!headers) return "";
+  let rawList = [];
+  if (typeof headers.getSetCookie === "function") {
+    try { rawList = headers.getSetCookie() || []; } catch (_) {}
+  }
+  if ((!rawList || rawList.length === 0) && typeof headers.get === "function") {
+    try {
+      const single = headers.get("set-cookie");
+      if (single) rawList = [String(single)];
+    } catch (_) {}
+  }
+  if (!rawList || rawList.length === 0) return "";
+  const joined = rawList.join("\n");
+  const wanted = ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid", "buvid3", "buvid4"];
+  const pairs = [];
+  const seen = {};
+  for (let i = 0; i < wanted.length; i++) {
+    const key = wanted[i];
+    const re = new RegExp("(?:^|[;\\s,])" + key + "=([^;\\s,]+)");
+    const m = joined.match(re);
+    if (m && m[1] && !seen[key]) {
+      seen[key] = true;
+      pairs.push(key + "=" + m[1]);
+    }
+  }
+  return pairs.join("; ");
 }
 
 export async function signIn() {
@@ -247,7 +326,13 @@ export async function signIn() {
       continue;
     }
     if (code === 0) {
-      const cookieStr = extractBiliCookiesFromUrl(data.url || "");
+      let cookieStr = extractBiliCookiesFromUrl(data.url || "");
+      if (!cookieStr || cookieStr.indexOf("SESSDATA=") < 0) {
+        const headerCookie = extractBiliCookiesFromHeaders(pollRes.headers);
+        if (headerCookie) {
+          cookieStr = cookieStr ? cookieStr + "; " + headerCookie : headerCookie;
+        }
+      }
       if (!cookieStr) {
         throw new Error("登录成功但未解析到 B 站凭据，请重扫码或手动填 SESSDATA");
       }
@@ -296,7 +381,11 @@ export async function setSetting({ key, value }) {
   }
 }
 
-export async function search({ query, limit, offset, signal }) {
+export async function search({ query, kind, limit, offset, signal }) {
+  const k = String(kind || "").toLowerCase();
+  if (k && k !== "tracks" && k !== "song") {
+    return { tracks: [], artists: [], albums: [], playlists: [], total: 0, more: false };
+  }
   const q = String(query || "").trim();
   if (!q) return { tracks: [], total: 0, more: false };
   const pageSize = Math.max(1, Math.min(Number(limit) || 20, 40));
@@ -356,7 +445,7 @@ export async function stream({ id, quality, signal }) {
   const data = await biliGet("/x/player/wbi/playurl", {
     bvid: parsed.bvid,
     cid,
-    fnval: 16,
+    fnval: 4048,
     fnver: 0,
     fourk: 1,
     qn: 80
@@ -405,7 +494,7 @@ export async function stream({ id, quality, signal }) {
   if (durl && durl.url) {
     return {
       url: String(durl.url),
-      type: "mp4",
+      type: "m4a",
       quality: "standard",
       headers: { "Referer": "https://www.bilibili.com/", "User-Agent": UA }
     };

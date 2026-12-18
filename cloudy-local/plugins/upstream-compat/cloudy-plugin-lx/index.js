@@ -319,7 +319,11 @@ export async function setSetting({ key, value }) {
   }
 }
 
-export async function search({ query, limit, offset, signal }) {
+export async function search({ query, kind, limit, offset, signal }) {
+  const k = String(kind || "").toLowerCase();
+  if (k && k !== "tracks" && k !== "song") {
+    return { tracks: [], artists: [], albums: [], playlists: [], total: 0, more: false };
+  }
   const cfg = await getConfig();
   const q = String(query || "").trim();
   if (cfg.endpoints.length === 0 || !q) return { tracks: [], total: 0, more: false };
@@ -389,15 +393,24 @@ export async function stream({ id, quality, signal }) {
   for (let i = 0; i < cfg.endpoints.length; i++) {
     const ep = cfg.endpoints[i];
     try {
-      const endpoint = ep.baseUrl + "/url/" + encodeURIComponent(cfg.platform) + "/" + encodeURIComponent(songId) + "/" + encodeURIComponent(lxQ);
-      const res = await fetch(endpoint, {
+      const pathEndpoint = ep.baseUrl + "/url/" + encodeURIComponent(cfg.platform) + "/" + encodeURIComponent(songId) + "/" + encodeURIComponent(lxQ);
+      let res = await fetch(pathEndpoint, {
         method: "GET",
         headers: buildHeaders(ep.apiKey),
         signal
       });
       if (!res.ok) {
-        lastErr = "洛雪接口 HTTP " + res.status;
-        continue;
+        const queryEndpoint = ep.baseUrl + "/url?" + toQuery({ source: cfg.platform, songId, quality: lxQ });
+        const fallbackRes = await fetch(queryEndpoint, {
+          method: "GET",
+          headers: buildHeaders(ep.apiKey),
+          signal
+        });
+        if (!fallbackRes.ok) {
+          lastErr = "洛雪接口 HTTP " + res.status;
+          continue;
+        }
+        res = fallbackRes;
       }
       const data = await res.json();
       const playUrl = typeof data === "string"
