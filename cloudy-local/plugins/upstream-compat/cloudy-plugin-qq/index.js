@@ -220,7 +220,9 @@ export async function account() {
   };
 }
 
-async function signInByWeChatQR(signal) {
+let bgLoginGen = 0;
+
+async function fetchWeChatUUID(signal) {
   const connectQs = toQuery({
     appid: WX_APPID,
     redirect_uri: WX_REDIRECT_URI,
@@ -243,15 +245,14 @@ async function signInByWeChatQR(signal) {
   if (!uuid) {
     throw new Error("未能从微信登录页解析二维码 uuid");
   }
-  host.signInPrompt({
-    qr: "https://open.weixin.qq.com/connect/confirm?uuid=" + uuid,
-    text: "请使用微信扫码登录 QQ 音乐（如需 QQ 号扫码请在插件设置中切至网页窗口登录）"
-  });
+  return uuid;
+}
 
+async function pollWeChatQR(uuid, signal, gen) {
   let last = "";
   const deadline = Date.now() + 180 * 1000;
   while (Date.now() < deadline) {
-    if (signal && signal.aborted) {
+    if (gen !== bgLoginGen || (signal && signal.aborted)) {
       throw new Error("登录已取消");
     }
     const pollParams = { uuid, _: String(Date.now()) };
@@ -266,16 +267,28 @@ async function signInByWeChatQR(signal) {
         },
         signal
       });
+      if (gen !== bgLoginGen || (signal && signal.aborted)) {
+        throw new Error("登录已取消");
+      }
       if (!pollRes.ok) {
         await sleep(500);
+        if (gen !== bgLoginGen || (signal && signal.aborted)) {
+          throw new Error("登录已取消");
+        }
         continue;
       }
       pollText = await pollRes.text();
+      if (gen !== bgLoginGen || (signal && signal.aborted)) {
+        throw new Error("登录已取消");
+      }
     } catch (e) {
-      if ((signal && signal.aborted) || (e && e.name === "AbortError")) {
+      if (gen !== bgLoginGen || (signal && signal.aborted) || (e && e.name === "AbortError")) {
         throw e;
       }
       await sleep(500);
+      if (gen !== bgLoginGen || (signal && signal.aborted)) {
+        throw new Error("登录已取消");
+      }
       continue;
     }
 
@@ -323,10 +336,16 @@ async function signInByWeChatQR(signal) {
         }),
         signal
       });
+      if (gen !== bgLoginGen || (signal && signal.aborted)) {
+        throw new Error("登录已取消");
+      }
       if (!exRes.ok) {
         throw new Error("QQ 音乐登录交换凭据失败: HTTP " + exRes.status);
       }
       const out = await exRes.json();
+      if (gen !== bgLoginGen || (signal && signal.aborted)) {
+        throw new Error("登录已取消");
+      }
       if (!out || Number(out.code) !== 0 || !out.req || Number(out.req.code) !== 0) {
         const c1 = out && out.code !== undefined ? out.code : "?";
         const c2 = out && out.req && out.req.code !== undefined ? out.req.code : "?";
@@ -341,6 +360,9 @@ async function signInByWeChatQR(signal) {
         throw new Error("QQ 音乐登录未返回有效密钥");
       }
       const cookieStr = "uin=" + id + "; qm_keyst=" + musickey + "; qqmusic_key=" + musickey + "; tmeLoginType=" + loginType;
+      if (gen !== bgLoginGen || (signal && signal.aborted)) {
+        throw new Error("登录已取消");
+      }
       await saveCookie(cookieStr);
       if (nick && host.storage && typeof host.storage.set === "function") {
         try { await host.storage.set("qq_nick", nick); } catch (_) {}
@@ -358,7 +380,7 @@ async function signInByWeb() {
   const res = await host.webSignIn({
     url: "https://y.qq.com/",
     cookiesOf: "https://u.y.qq.com/",
-    until: ["qqmusic_key"],
+    until: ["qqmusic_key", "uin"],
     userAgent: UA
   });
   if (!res || !res.cookie) {
@@ -371,6 +393,7 @@ async function signInByWeb() {
 
 export async function signIn(arg) {
   const signal = arg && arg.signal;
+  const gen = ++bgLoginGen;
   let mode = "";
   try {
     mode = String((await host.setting("loginMode")) || "wechat").trim().toLowerCase();
@@ -380,7 +403,12 @@ export async function signIn(arg) {
   if (mode === "web") {
     return await signInByWeb();
   }
-  return await signInByWeChatQR(signal);
+  const uuid = await fetchWeChatUUID(signal);
+  host.signInPrompt({
+    qr: "https://open.weixin.qq.com/connect/confirm?uuid=" + uuid,
+    text: "请使用微信扫码登录 QQ 音乐"
+  });
+  return await pollWeChatQR(uuid, signal, gen);
 }
 
 export async function signOut() {
@@ -396,8 +424,22 @@ export async function signOut() {
 export async function setSetting({ key, value }) {
   if (key === "webLogin") {
     if (String(value) === "true") {
-      await signIn();
+      const gen = ++bgLoginGen;
+      let mode = "";
+      try {
+        mode = String((await host.setting("loginMode")) || "wechat").trim().toLowerCase();
+      } catch (_) {
+        mode = "wechat";
+      }
+      if (mode === "web") {
+        signInByWeb().catch((e) => console.warn("qq webSignIn:", e && e.message ? e.message : e));
+        return;
+      }
+      const uuid = await fetchWeChatUUID(null);
+      host.openURL("https://open.weixin.qq.com/connect/qrcode/" + uuid);
+      pollWeChatQR(uuid, null, gen).catch((e) => console.warn("qq qr login:", e && e.message ? e.message : e));
     } else {
+      ++bgLoginGen;
       await signOut();
     }
     return;
