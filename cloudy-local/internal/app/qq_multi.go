@@ -46,6 +46,10 @@ func (a *app) setQQCookie(cookie string) {
 	if a.qqClient != nil {
 		a.qqClient.SetCookie(trimmed)
 	}
+	if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
+		_ = a.setPluginSetting("qq", "cookie", trimmed)
+		a.invalidateUpstreamPluginAccountCache("qq")
+	}
 	a.changed()
 	a.redraw()
 }
@@ -56,6 +60,10 @@ func (a *app) signOutQQ() {
 	}
 	a.settings.QQCookie = ""
 	a.v12UI.qqCookieDraft = ""
+	if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
+		_ = a.setPluginSetting("qq", "cookie", "")
+		a.signOutUpstreamPlugin("qq")
+	}
 	a.changed()
 	a.redraw()
 }

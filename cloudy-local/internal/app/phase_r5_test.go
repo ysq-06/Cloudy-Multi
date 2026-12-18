@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/source/lx"
@@ -133,13 +136,111 @@ func TestPhaseR5MultiMediaOverrideAndQualitySubGroups(t *testing.T) {
 	sub, _ := a.qualitySubGroups(&tr)
 	foundMulti := false
 	for _, row := range sub[0] {
-		if row.note == "2个源" && len(row.sub) == 1 && len(row.sub[0]) == 2 {
+		if row.note == "2个源" && len(row.flyoutLeft) == 2 {
 			foundMulti = true
 			break
 		}
 	}
 	if !foundMulti {
-		t.Fatalf("expected multi-source tier note '2个源' in quality submenu, got %+v", sub[0])
+		t.Fatalf("expected multi-source tier note '2个源' with flyoutLeft=2 in quality submenu, got %+v", sub[0])
 	}
 	_ = lx.SourceQQ
+}
+
+type tierCapStubSource struct {
+	testmusic.Source
+	id        string
+	name      string
+	qualities []music.Quality
+	streamFn  func(id, quality string) (*music.Stream, error)
+}
+
+func (s *tierCapStubSource) Info() music.Info {
+	return music.Info{ID: s.id, Name: s.name, Qualities: s.qualities}
+}
+func (s *tierCapStubSource) Can(what string) bool { return what == "stream" }
+func (s *tierCapStubSource) Stream(_ context.Context, id, quality string) (*music.Stream, error) {
+	return s.streamFn(id, quality)
+}
+
+func TestProbeSourceTiersAndActualQualityDetection(t *testing.T) {
+	if got := actualTierFromStream(&music.Stream{URL: "https://ex/a.mp3", Type: "mp3"}, "hires"); got != "exhigh" {
+		t.Fatalf("mp3 requested as hires should cap at exhigh, got %q", got)
+	}
+	if got := actualTierFromStream(&music.Stream{URL: "https://ex/a.flac", Type: "flac", Quality: "standard"}, "lossless"); got != "lossless" {
+		t.Fatalf("flac stream should promote to lossless, got %q", got)
+	}
+
+	capped := &tierCapStubSource{
+		id:   "lx.demo",
+		name: "LX 测试源",
+		qualities: []music.Quality{
+			{ID: "standard", Label: "标准"},
+			{ID: "high", Label: "极高"},
+			{ID: "lossless", Label: "无损"},
+		},
+		streamFn: func(_, q string) (*music.Stream, error) {
+			if q == "lossless" || q == "hires" {
+				return nil, errors.New("no lossless")
+			}
+			return &music.Stream{URL: "https://ex/320.mp3", Type: "mp3", Quality: "high"}, nil
+		},
+	}
+
+	opts := probeSourceTiers(context.Background(), capped, "1001")
+	var levels []string
+	for _, o := range opts {
+		levels = append(levels, o.Level)
+	}
+	if slices.Contains(levels, "lossless") {
+		t.Fatalf("probeSourceTiers must NOT include failed lossless tier, got %v", levels)
+	}
+	if !slices.Contains(levels, "exhigh") || !slices.Contains(levels, "standard") {
+		t.Fatalf("probeSourceTiers should include exhigh and standard, got %v", levels)
+	}
+
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+	sources.Set(&tierCapStubSource{
+		id:   music.NetEase,
+		name: "网易云音乐",
+		streamFn: func(_, q string) (*music.Stream, error) {
+			return &music.Stream{URL: "https://ne/std.mp3", Type: "mp3", Quality: "standard"}, nil
+		},
+	})
+	sources.Set(capped)
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.LXSourceEnabled = true
+	a.settings.LXQualityBestMatch = true
+	a.settings.LXSources = []lx.Entry{{
+		ID:        "demo",
+		Name:      "LX 测试源",
+		Platforms: []string{music.NetEase},
+		Enabled:   true,
+	}}
+	tr := music.Track{Source: music.NetEase, ID: "1001", Name: "晴天"}
+	a.ensureTrackQualityProbe(&tr)
+
+	deadline := time.Now().Add(3 * time.Second)
+	m := a.ensureMediaBridge()
+	for time.Now().Before(deadline) {
+		if !m.isProbingFor(tr.Ref()) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	probed := m.probeOptionsFor(tr.Ref())
+	foundLX := false
+	for _, o := range probed {
+		if o.SourceID == "lx.demo" && o.Level == "exhigh" {
+			foundLX = true
+			break
+		}
+	}
+	if !foundLX {
+		t.Fatalf("expected lx.demo (without search capability) to be probed for exhigh, got %+v", probed)
+	}
 }

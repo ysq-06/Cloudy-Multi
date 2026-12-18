@@ -421,25 +421,34 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 			}
 		}
 
-		if tr != nil && a.settings.LXQualityBestMatch && (len(tierOpts) > 1 || (len(tierOpts) == 1 && tierOpts[0].SourceID != tr.Source)) {
+		if tr != nil && a.settings.LXQualityBestMatch && len(tierOpts) > 0 {
 			trCopy := *tr
-			subRows := make([]menuAction, 0, len(tierOpts))
+			flyRows := make([]menuAction, 0, len(tierOpts))
 			for _, opt := range tierOpts {
 				opt := opt
-				subRows = append(subRows, menuAction{
+				flyRows = append(flyRows, menuAction{
 					label:   opt.SourceName,
 					note:    formatLevelBadge(opt.Level, opt.Format),
 					checked: on && activeSrc == opt.SourceID,
 					do:      func() { a.selectTrackSourceOption(trCopy, opt) },
 				})
 			}
+			firstOpt := tierOpts[0]
+			rowNote := fmt.Sprintf("%d个源", len(tierOpts))
 			levels = append(levels, menuAction{
-				label:   q.label,
-				checked: on,
-				tag:     tag,
-				note:    fmt.Sprintf("%d个源", len(tierOpts)),
-				sub:     [][]menuAction{subRows},
-				do:      func() { a.setQuality(q.level) },
+				label:       q.label,
+				checked:     on,
+				tag:         tag,
+				note:        rowNote,
+				flyoutLeft:  flyRows,
+				flyoutTitle: qualityShort(q.label) + " · 可用音源",
+				do: func() {
+					if locked != "" {
+						a.selectTrackSourceOption(trCopy, firstOpt)
+					} else {
+						a.setQuality(q.level)
+					}
+				},
 			})
 			continue
 		}
@@ -450,10 +459,19 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 }
 
 func (a *app) qualityAction(tr *music.Track) menuAction {
+	probing := false
 	if tr != nil && a.settings.LXQualityBestMatch {
 		a.ensureTrackQualityProbe(tr)
+		probing = a.ensureMediaBridge().isProbingFor(tr.Ref())
 	}
 	sub, note := a.qualitySubGroups(tr)
+	if probing {
+		if note != "" {
+			note += " · 检测中"
+		} else {
+			note = "检测中"
+		}
+	}
 	return menuAction{
 		label: "音质",
 		icon:  iconHeadset,

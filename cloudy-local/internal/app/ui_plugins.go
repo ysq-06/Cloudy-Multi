@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/internal/sourceplugin"
 )
 
@@ -355,9 +356,23 @@ func (a *app) pluginDetails(k *settingsKit, id string) {
 				}
 			}
 			k.rowOf(settingRow{label: "账号状态", desc: acctDesc, badge: acctBadge}, func() {
-				lbl := "登录"
+				if id == "qq" {
+					if k.button(id+"-qq-qr", "QQ 扫码", nil, false, false).Clicked() {
+						a.openQQQRLogin(qq.QRChannelQQ)
+					}
+					if k.button(id+"-wx-qr", "微信扫码", nil, false, false).Clicked() {
+						a.openQQQRLogin(qq.QRChannelWeChat)
+					}
+					if st.loggedIn && p.Can("signOut") {
+						if k.button(id+"-upstream-signout", "退出登录", nil, false, true).Clicked() {
+							a.signOutQQ()
+						}
+					}
+					return
+				}
+				lbl := "扫码登录"
 				if st.loggedIn {
-					lbl = "重新登录"
+					lbl = "重新扫码"
 				}
 				if k.button(id+"-upstream-signin", lbl, nil, false, false).Clicked() {
 					a.openUpstreamPluginLogin(id)
@@ -442,6 +457,9 @@ func (a *app) pluginSettingsOn(k *settingsKit, page settingsCategory) {
 func (a *app) pluginSettingGroup(k *settingsKit, p *plugin.Plugin, title string, keep func(plugin.Setting) bool) {
 	var settings []plugin.Setting
 	for _, st := range p.Manifest().Settings {
+		if st.Key == "webLogin" {
+			continue
+		}
 		if keep(st) {
 			settings = append(settings, st)
 		}

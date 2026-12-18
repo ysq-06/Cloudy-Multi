@@ -942,11 +942,6 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				})
 			})
 		}
-		for _, src := range sources.All() {
-			if info := src.Info(); info.ID != accountSource && len(info.Qualities) > 0 && src.Can("stream") {
-				a.sourceQualityRow(k, info)
-			}
-		}
 		k.row("音量均衡", "按音源提供的响度调整音量，让每首歌听起来一样响", func() {
 			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
 		})

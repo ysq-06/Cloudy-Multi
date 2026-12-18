@@ -1229,18 +1229,15 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		k.rowOf(settingRow{label: "QQ 音乐", desc: qqDesc, badge: qqBadge}, func() {
 			if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
 				upSt := a.sourcesUI.upstreamAuthCache["qq"]
-				if p.Can("signIn") {
-					lbl := "登录"
-					if upSt.loggedIn {
-						lbl = "重新登录"
-					}
-					if k.button("overview-qq-signin", lbl, nil, false, false).Clicked() {
-						a.openUpstreamPluginLogin("qq")
-					}
-					if upSt.loggedIn && p.Can("signOut") {
-						if k.button("overview-qq-upsignout", "退出", nil, false, true).Clicked() {
-							a.signOutUpstreamPlugin("qq")
-						}
+				if k.button("overview-qq-qr", "QQ 扫码", nil, false, false).Clicked() {
+					a.openQQQRLogin(qq.QRChannelQQ)
+				}
+				if k.button("overview-wx-qr", "微信扫码", nil, false, false).Clicked() {
+					a.openQQQRLogin(qq.QRChannelWeChat)
+				}
+				if upSt.loggedIn {
+					if k.button("overview-qq-upsignout", "退出", nil, false, true).Clicked() {
+						a.signOutQQ()
 					}
 				}
 				if k.button("overview-qq-plugin", "插件设置", nil, false, false).Clicked() {
@@ -1303,9 +1300,15 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			k.rowOf(settingRow{label: title, desc: desc, badge: badge}, func() {
 				if isUpstream {
 					if upstreamPl.Can("signIn") {
-						lbl := "登录"
+						lbl := "扫码登录"
+						if pid == "lx" {
+							lbl = "校验登录"
+						}
 						if upAuthSt.loggedIn {
-							lbl = "重新登录"
+							lbl = "重新扫码"
+							if pid == "lx" {
+								lbl = "重新校验"
+							}
 						}
 						if k.button("ov-in-"+pid, lbl, nil, false, false).Clicked() {
 							a.openUpstreamPluginLogin(pid)
@@ -1763,12 +1766,22 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 									ui.Text(c, "上游插件").FontSize(11.5).FontWeight(600).TextColor(k.ink.muted).Shrink(0)
 								}
 								if pl.Can("signIn") {
-									inLbl := "登录"
+									inLbl := "扫码登录"
+									if sid == "lx" {
+										inLbl = "校验"
+									}
 									if upSt.loggedIn {
-										inLbl = "重登"
+										inLbl = "重扫"
+										if sid == "lx" {
+											inLbl = "重验"
+										}
 									}
 									if settingButton(c.Key("pllogin"), k.ink, inLbl, nil, false, false).Height(28).PaddingX(12).Clicked() {
-										a.openUpstreamPluginLogin(sid)
+										if sid == "qq" {
+											a.openQQQRLogin(qq.QRChannelQQ)
+										} else {
+											a.openUpstreamPluginLogin(sid)
+										}
 									}
 								}
 								if settingButton(c.Key("plset"), k.ink, "插件设置", nil, false, false).Height(28).PaddingX(12).Clicked() {

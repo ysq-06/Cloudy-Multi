@@ -96,11 +96,13 @@ type menuAction struct {
 	tag         string // the membership it needs, marked as NetEase marks it: "VIP" or "SVIP"
 	// locked, if set, says why it cannot be chosen: it shows dimmed, and a
 	// press says so, keeping the menu open.
-	locked  string
-	danger  bool // it deletes: red under the pointer
-	do      func()
-	sub     [][]menuAction
-	liveSub func() [][]menuAction
+	locked      string
+	danger      bool // it deletes: red under the pointer
+	do          func()
+	sub         [][]menuAction
+	liveSub     func() [][]menuAction
+	flyoutLeft  []menuAction
+	flyoutTitle string
 	// key tells the row apart from others of the same label, as two of the
 	// listener's playlists of one name (#365); nil, its label does.
 	key any
@@ -114,27 +116,31 @@ type menuAction struct {
 // paneMenu is the menu open, one at a time, in a pane of its own over all:
 // behind a button, or where the pointer pressed.
 type paneMenu struct {
-	open     bool
-	x, y     float32
-	up       float32 // what it rises from, where there is no room below y
-	onDark   bool
-	groups   [][]menuAction
-	head     func(c *ui.Context, ink paneInk)
-	sub      *menuAction // what shows in place of groups, if anything
-	anchor   ui.Handle   // the control it opens under, for a window that changes size
-	anchored bool
-	closedAt time.Time // when a press outside closed it
-	query    string    // what a long list in it is searched for
-	at       ui.Rect   // where it showed, which it goes from as it closes
-	from     ui.Rect   // what it grows out of: its button, or a little of itself round the pointer
-	fromR    float32   // the corner radius of from
-	source   uint64    // the element pressed for it with the secondary button, which keeps its hover
-	src      ui.Handle // that element, to close the menu once it moves, as its list scrolls
-	srcAt    ui.Rect   // where it was laid out as the menu opened
-	natural  float32   // how tall the page showing is, laid out, for the pane to ease to as pages change
-	rise     bool      // it opened upward from up, chosen as it opened
-	page     string    // the page showing: "" the menu, else the label of its sub
-	pageAt   time.Time // when page came, for the page coming in to wait for the one going
+	open        bool
+	x, y        float32
+	up          float32 // what it rises from, where there is no room below y
+	onDark      bool
+	groups      [][]menuAction
+	head        func(c *ui.Context, ink paneInk)
+	sub         *menuAction // what shows in place of groups, if anything
+	anchor      ui.Handle   // the control it opens under, for a window that changes size
+	anchored    bool
+	closedAt    time.Time // when a press outside closed it
+	query       string    // what a long list in it is searched for
+	at          ui.Rect   // where it showed, which it goes from as it closes
+	from        ui.Rect   // what it grows out of: its button, or a little of itself round the pointer
+	fromR       float32   // the corner radius of from
+	source      uint64    // the element pressed for it with the secondary button, which keeps its hover
+	src         ui.Handle // that element, to close the menu once it moves, as its list scrolls
+	srcAt       ui.Rect   // where it was laid out as the menu opened
+	natural     float32   // how tall the page showing is, laid out, for the pane to ease to as pages change
+	rise        bool      // it opened upward from up, chosen as it opened
+	page        string    // the page showing: "" the menu, else the label of its sub
+	pageAt      time.Time // when page came, for the page coming in to wait for the one going
+	flyoutKey   string
+	flyoutTitle string
+	flyoutItems []menuAction
+	flyoutRowY  float32
 }
 
 // menuSearchFrom is how many rows a menu's list has for a search over it:
@@ -398,6 +404,7 @@ func (a *app) menuOverlay(c *ui.Context) {
 						slot := menuSlot(sub.sub)
 						if a.menuRowIn(c.Key("back"), menuAction{label: "返回", title: sub.label, icon: iconBack}, false, max(slot, menuIcon), ink).Clicked() {
 							m.sub, m.query = nil, ""
+							m.flyoutKey, m.flyoutItems = "", nil
 						}
 						menuLine(c.Key("back-line"), ink)
 						a.menuSearch(c, ink)
@@ -423,11 +430,56 @@ func (a *app) menuOverlay(c *ui.Context) {
 				})
 			})
 		})
-		if m.open && (shape.PressedOutside() || shape.OverlayShortcut(0, ui.KeyEscape)) {
+		flyKeep := false
+		if m.open && m.flyoutKey != "" && len(m.flyoutItems) > 0 && k > 0.5 {
+			flyW := float32(228)
+			flyX := x - flyW - 6
+			if flyX < 8 {
+				flyX = x + menuWidth + 6
+			}
+			flyH := float32(len(m.flyoutItems))*38 + 38
+			anchorY := m.flyoutRowY
+			if anchorY <= 0 {
+				anchorY = y + 40
+			}
+			flyY := max(8, min(anchorY-8, h-flyH-8))
+			flyPanel := ui.Column(c.Key("menu-flyout-"+m.flyoutKey)).Absolute().Left(flyX).Top(flyY).
+				Width(flyW).Padding(6).Gap(1).Radius(16).TextColor(ink.text).
+				Shadow(0, 14, 32, -8, ui.RGBA(0, 0, 0, 0.35)).Role(ui.RoleMenu)
+			a.frostPane(flyPanel, m.onDark, 14)
+			flyPanel.Children(func() {
+				if m.flyoutTitle != "" {
+					ui.Text(c, m.flyoutTitle).FontSize(11.5).FontWeight(600).TextColor(ink.muted).Padding(4, 10, 4, 10).SingleLine()
+					menuLine(c.Key("flyout-line"), ink)
+				}
+				slot := menuSlot([][]menuAction{m.flyoutItems})
+				for fi, fItem := range m.flyoutItems {
+					fItem := fItem
+					if fItem.key == nil {
+						fItem.key = menuRepeat{"fly-" + fItem.label, fi}
+					}
+					if fRow := a.menuRowIn(c, fItem, false, slot, ink); fRow.Clicked() {
+						if fItem.locked != "" {
+							a.toast = fItem.locked
+							continue
+						}
+						a.menu.open, a.menu.closedAt = false, time.Now()
+						a.menu.flyoutKey, a.menu.flyoutItems = "", nil
+						a.pressedFrom(fRow, 14)
+						if fItem.do != nil {
+							fItem.do()
+						}
+					}
+				}
+			})
+			flyKeep = flyPanel.Hovered() || flyPanel.Pressed()
+		}
+		if m.open && ((shape.PressedOutside() && !flyKeep) || shape.OverlayShortcut(0, ui.KeyEscape)) {
 			// The page showing stays as it goes: put back to the menu's first
 			// page now, it would change pages and height while it shrank.
 			// It opens next at its first page (openMenu).
 			m.open, m.closedAt = false, time.Now()
+			m.flyoutKey, m.flyoutItems = "", nil
 		}
 	})
 }
@@ -476,7 +528,23 @@ func (a *app) menuGroups(c *ui.Context, groups [][]menuAction, slot float32, ink
 				}
 				seen[act.label]++
 			}
-			if row := a.menuRowIn(c, act, act.sub != nil, slot, ink); row.Clicked() {
+			row := a.menuRowIn(c, act, act.sub != nil, slot, ink)
+			if row.Hovered() {
+				if len(act.flyoutLeft) > 0 {
+					a.menu.flyoutKey = act.label
+					a.menu.flyoutTitle = act.flyoutTitle
+					a.menu.flyoutItems = act.flyoutLeft
+					if lb := row.LayoutBounds(); lb.H > 0 {
+						a.menu.flyoutRowY = lb.Y
+					}
+				} else {
+					a.menu.flyoutKey, a.menu.flyoutItems = "", nil
+				}
+			} else if a.menu.flyoutKey == act.label && len(act.flyoutLeft) > 0 {
+				a.menu.flyoutItems = act.flyoutLeft
+				a.menu.flyoutTitle = act.flyoutTitle
+			}
+			if row.Clicked() {
 				if act.locked != "" {
 					a.toast = act.locked
 					continue
