@@ -29,6 +29,10 @@ func (a *app) missingPage(r route) string {
 	var ok bool
 	switch r.page {
 	case pageSearch:
+		if r.searchSource() == searchSourceAll {
+			action, ok = "搜索", len(searchableSources()) > 0
+			break
+		}
 		src, err := sources.Of(music.Ref{Source: r.searchSource()})
 		action, ok = "搜索", err == nil && src.Can("search")
 	case pageFM:

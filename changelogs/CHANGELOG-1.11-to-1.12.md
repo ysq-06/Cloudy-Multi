@@ -78,3 +78,6 @@
   - 音质探测升级为 v1.11 增量式快检机制 & 日语分词词典对齐完全体模型交互：
     - 移除菜单主行上粘滞的“检测中”文字，采用 `lx.WithSkipVerify` 跳过冗余音频下载字节验证、6 并发限流与逐源即时增量发布（`publishOpts`），并共享 QQ/网易云对端 ID 解析以支持单平台洛雪源，彻底解决长时间卡在“检测中”的问题（[multi_media.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_media.go)、[ui_songmenu.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_songmenu.go)）。
     - 「日语分词词典」设置行对齐「完全体模型」状态机与按钮展示：下载前持久显示 `未下载，约 11.2 MB` 与「下载」，下载中显示 `正在下载 X / Y（pct%）` 与「取消」，完成后显示 `已下载，占用 Z` 与二次确认「删除」按键（[lyric_furigana.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/lyric_furigana.go)）。
+  - 恢复多源 **「聚合」搜索与跨源去重归并**（覆盖单曲 / 歌手 / 专辑 / 歌单 / 用户 / 播客）：
+    - 多源搜索页默认在头部展示 **「聚合」** 标签（排在最左侧并默认选中），并发请求所有可搜索源按优先级轮询交错合并；个别音源失败或不支持特定类型时不影响其他音源展示（[search_aggregate.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/search_aggregate.go)、[ui_search.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_search.go)、[source_ui.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/source_ui.go)）。
+    - **跨源去重与信息补全**：单曲按曲名/专辑/时长（±3 秒）与歌手交集去重并自动将不可播曲目原地替换为可播音源版本；歌手/专辑按标准化名称与首曲歌手去重并优先保留有封面的项；歌单按 `(source, id)` 及歌名+创建者去重；所有非单曲条目保留真实来源 `Ref`，点击可准确跳入对应平台详情页。

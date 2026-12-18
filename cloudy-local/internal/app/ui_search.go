@@ -57,8 +57,9 @@ var searchKinds = []struct {
 
 // searchData is what a search found, as far as its pages have loaded.
 type searchData struct {
-	res  music.SearchResult
-	page paged
+	res         music.SearchResult
+	itemSources searchItemSources
+	page        paged
 	// extra is how many more results res holds than the search's pages
 	// brought, which the next page starts after: the original, added,
 	// is one more, and left out of a later page as already shown, one fewer.
@@ -78,15 +79,23 @@ func (a *app) search(q string) {
 	if kind == "" {
 		kind = music.SearchTracks
 	}
+	srcs := searchableSourcesOrdered(a.settings.SourceOrder)
 	ref := a.searched.ref
-	if ref.Source == "" || !installedSource(ref.Source) {
-		if saved := strings.TrimSpace(a.settings.SearchSource); saved != "" && installedSource(saved) {
+	validRef := (ref.Source == searchSourceAll && len(srcs) > 1) || (ref.Source != "" && installedSource(ref.Source))
+	if !validRef {
+		saved := strings.TrimSpace(a.settings.SearchSource)
+		switch {
+		case len(srcs) > 1 && (saved == "" || saved == searchSourceAll):
+			ref = music.Ref{Source: searchSourceAll}
+		case saved != "" && installedSource(saved):
 			if saved == accountSource {
 				ref = music.Ref{}
 			} else {
 				ref = music.Ref{Source: saved}
 			}
-		} else {
+		case len(srcs) > 1:
+			ref = music.Ref{Source: searchSourceAll}
+		default:
 			ref = music.Ref{}
 			if id := publicSource("search"); id != accountSource {
 				ref.Source = id
@@ -127,8 +136,19 @@ func (a *app) moreResults(r route, d *searchData) {
 	}
 	d.page.loading, d.page.err = true, ""
 	offset := d.res.Len() - d.extra
+	isAgg := r.searchSource() == searchSourceAll
+	orderCopy := slices.Clone(a.settings.SourceOrder)
 	go func() {
-		res, err := searchResults(r, searchLimit, offset)
+		var (
+			res     music.SearchResult
+			srcMeta searchItemSources
+			err     error
+		)
+		if isAgg {
+			res, srcMeta, err = aggregateSearchWithSources(r, searchLimit, offset, orderCopy)
+		} else {
+			res, err = searchResults(r, searchLimit, offset)
+		}
 		n := res.Len()
 		var original music.Ref
 		if err == nil && offset == 0 && r.kind == music.SearchTracks {
@@ -148,6 +168,9 @@ func (a *app) moreResults(r route, d *searchData) {
 			d.extra += res.Len() - n
 			if offset == 0 {
 				d.res = res
+				d.itemSources = srcMeta
+			} else if isAgg {
+				d.res, d.itemSources = mergeAggregatedPage(d.res, d.itemSources, res, srcMeta)
 			} else {
 				d.res.Tracks = append(d.res.Tracks, res.Tracks...)
 				d.res.Artists = append(d.res.Artists, res.Artists...)
@@ -249,37 +272,45 @@ func (a *app) searchPage(c *ui.Context) {
 	a.scrollPage(c, func() {
 		header(c)
 		res := &d.res
-		ref := func(id string) music.Ref { return music.Ref{Source: r.searchSource(), ID: id} }
+		baseSrc := r.searchSource()
+		refAt := func(idx int, id string) music.Ref {
+			return music.Ref{Source: d.sourceAt(r.kind, idx, baseSrc), ID: id}
+		}
 		switch r.kind {
 		case music.SearchArtists:
 			ui.Grid(c).Columns(a.columns(c, 132)).GapX(20).GapY(28).Children(func() {
 				for i := range res.Artists {
 					ar := &res.Artists[i]
-					a.artistTile(c.Key(ar.ID), ref(ar.ID), ar.Name, ar.ImageURL)
+					rf := refAt(i, ar.ID)
+					a.artistTile(c.Key(rf), rf, ar.Name, ar.ImageURL)
 				}
 			})
 		case music.SearchAlbums:
 			ui.Grid(c).Columns(a.columns(c, 156)).GapX(20).GapY(28).Children(func() {
 				for i := range res.Albums {
 					al := &res.Albums[i]
-					a.albumTile(c.Key(al.ID), ref(al.ID), al.Name, al.ImageURL, music.Track{Artists: al.Artists}.ArtistNames(), al.ReleasedAt, al.Explicit)
+					rf := refAt(i, al.ID)
+					a.albumTile(c.Key(rf), rf, al.Name, al.ImageURL, music.Track{Artists: al.Artists}.ArtistNames(), al.ReleasedAt, al.Explicit)
 				}
 			})
 		case music.SearchPlaylists:
 			ui.Grid(c).Columns(a.columns(c, 156)).GapX(20).GapY(28).Children(func() {
 				for i := range res.Playlists {
-					a.foundPlaylistCard(c.Key(res.Playlists[i].ID), ref(res.Playlists[i].ID), &res.Playlists[i])
+					rf := refAt(i, res.Playlists[i].ID)
+					a.foundPlaylistCard(c.Key(rf), rf, &res.Playlists[i])
 				}
 			})
 		case music.SearchUsers:
 			for i := range res.Users {
 				u := &res.Users[i]
-				a.userTile(c.Key(u.ID), ref(u.ID), u.Name, u.ImageURL, u.Signature)
+				rf := refAt(i, u.ID)
+				a.userTile(c.Key(rf), rf, u.Name, u.ImageURL, u.Signature)
 			}
 		case music.SearchShows:
 			for i := range res.Shows {
 				p := &res.Shows[i]
-				a.showTile(c.Key(p.ID), ref(p.ID), p.Name, p.ImageURL, p.Publisher, p.Description, p.EpisodeCount)
+				rf := refAt(i, p.ID)
+				a.showTile(c.Key(rf), rf, p.Name, p.ImageURL, p.Publisher, p.Description, p.EpisodeCount)
 			}
 		}
 		if !d.page.loaded && d.page.loading {
@@ -355,31 +386,39 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 	}
 	a.heading(c, "“"+r.query+"”", sub)
 	if srcs := searchableSourcesOrdered(a.settings.SourceOrder); len(srcs) > 1 {
-		srcLabels := make([]string, len(srcs))
+		srcLabels := make([]string, 0, 1+len(srcs))
+		srcIDs := make([]string, 0, 1+len(srcs))
+		srcLabels = append(srcLabels, "聚合")
+		srcIDs = append(srcIDs, searchSourceAll)
 		srcAt := 0
 		cur := r.searchSource()
-		for i, s := range srcs {
+		for _, s := range srcs {
+			id := s.Info().ID
 			name := s.Info().Name
 			if name == "" {
-				name = s.Info().ID
+				name = id
 			}
-			srcLabels[i] = name
-			if s.Info().ID == cur {
-				srcAt = i
+			srcLabels = append(srcLabels, name)
+			srcIDs = append(srcIDs, id)
+			if id == cur {
+				srcAt = len(srcIDs) - 1
 			}
 		}
 		ui.Row(c).Margin(0, 0, 10, 0).AlignItems(ui.Center).Children(func() {
 			if a.segmented(c.Key("search-source"), &srcAt, srcLabels...) {
-				picked := srcs[srcAt]
-				nextID := picked.Info().ID
+				nextID := srcIDs[srcAt]
 				a.settings.SearchSource = nextID
 				a.changed()
-				r.ref = music.Ref{Source: nextID}
 				if nextID == accountSource {
 					r.ref = music.Ref{}
+				} else {
+					r.ref = music.Ref{Source: nextID}
 				}
-				if !picked.Info().Official && r.kind != music.SearchTracks {
-					r.kind = music.SearchTracks
+				if nextID != searchSourceAll && nextID != accountSource && nextID != "qq" && r.kind != music.SearchTracks {
+					picked := srcs[srcAt-1]
+					if !picked.Info().Official {
+						r.kind = music.SearchTracks
+					}
 				}
 				a.show(r)
 			}
