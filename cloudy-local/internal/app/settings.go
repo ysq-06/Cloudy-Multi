@@ -486,7 +486,7 @@ type settings struct {
 	QQCookie                string                    `json:"qqCookie,omitempty"`
 	SearchSource            string                    `json:"searchSource,omitempty"`
 	SourceOrder             []string                  `json:"sourceOrder,omitempty"`
-	DisabledV12Plugins      []string                  `json:"disabledV12Plugins,omitempty"`
+	DisabledV12Plugins      []string                  `json:"disabledV12Plugins"`
 	V12PluginConfigs        map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
 	V12PluginRegistries     []string                  `json:"v12PluginRegistries,omitempty"`
 	LXSourceEnabled         bool                      `json:"lxSourceEnabled,omitempty"`
