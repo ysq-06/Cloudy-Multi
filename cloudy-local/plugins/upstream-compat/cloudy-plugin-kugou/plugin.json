@@ -8,6 +8,7 @@
   "permissions": {
     "network": [
       "gateway.kugou.com",
+      "login-user.kugou.com",
       "complexsearch.kugou.com",
       "lyrics.kugou.com",
       "songsearch.kugou.com",

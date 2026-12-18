@@ -77,7 +77,23 @@ async function getCookie() {
       if (sec && String(sec).trim()) return String(sec).trim();
     }
   } catch (_) {}
+  try {
+    if (host.storage && typeof host.storage.get === "function") {
+      const st = await host.storage.get("cookie");
+      if (st && String(st).trim()) return String(st).trim();
+    }
+  } catch (_) {}
   return "";
+}
+
+async function saveCookie(cookie) {
+  const val = String(cookie || "").trim();
+  if (host.secrets && typeof host.secrets.set === "function") {
+    try { await host.secrets.set("cookie", val); } catch (_) {}
+  }
+  if (host.storage && typeof host.storage.set === "function") {
+    try { await host.storage.set("cookie", val); } catch (_) {}
+  }
 }
 
 function parseCookieField(cookie, key) {
@@ -183,9 +199,30 @@ export async function account() {
   };
 }
 
+export async function signIn() {
+  host.signInPrompt({
+    text: "请在弹出的 QQ 音乐网页窗口中扫码登录（支持 QQ / 微信扫码）"
+  });
+  const res = await host.webSignIn({
+    url: "https://y.qq.com/",
+    cookiesOf: "https://u.y.qq.com/",
+    until: ["qqmusic_key"],
+    userAgent: UA
+  });
+  if (!res || !res.cookie) {
+    throw new Error("未获取到 QQ 音乐登录 Cookie");
+  }
+  await saveCookie(res.cookie);
+  const acct = await account();
+  return acct || { id: "qq", name: "QQ 音乐已登录" };
+}
+
 export async function signOut() {
   if (host.secrets && typeof host.secrets.remove === "function") {
-    await host.secrets.remove("cookie");
+    try { await host.secrets.remove("cookie"); } catch (_) {}
+  }
+  if (host.storage && typeof host.storage.remove === "function") {
+    try { await host.storage.remove("cookie"); } catch (_) {}
   }
 }
 

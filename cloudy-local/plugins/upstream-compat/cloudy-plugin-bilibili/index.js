@@ -1,7 +1,12 @@
 // Cloudy 1.5.5 upstream-compatible Bilibili Music plugin
 
 const BILI_API = "https://api.bilibili.com";
+const PASSPORT_API = "https://passport.bilibili.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 const MIXIN_KEY_ENC_TAB = [
   46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
@@ -59,7 +64,45 @@ async function getCookie() {
       if (sec && String(sec).trim()) return String(sec).trim();
     }
   } catch (_) {}
+  try {
+    if (host.storage && typeof host.storage.get === "function") {
+      const st = await host.storage.get("bili_cookie");
+      if (st && String(st).trim()) return String(st).trim();
+    }
+  } catch (_) {}
   return "";
+}
+
+async function saveBiliCookie(cookie) {
+  const val = String(cookie || "").trim();
+  if (host.secrets && typeof host.secrets.set === "function") {
+    try { await host.secrets.set("cookie", val); } catch (_) {}
+  }
+  if (host.storage && typeof host.storage.set === "function") {
+    try { await host.storage.set("bili_cookie", val); } catch (_) {}
+  }
+}
+
+function extractBiliCookiesFromUrl(urlStr) {
+  const u = String(urlStr || "");
+  const qIdx = u.indexOf("?");
+  if (qIdx < 0) return "";
+  const query = u.slice(qIdx + 1).split("#")[0];
+  const wanted = { SESSDATA: true, bili_jct: true, DedeUserID: true, DedeUserID__ckMd5: true, sid: true };
+  const pairs = [];
+  const segs = query.split("&");
+  for (let i = 0; i < segs.length; i++) {
+    const eq = segs[i].indexOf("=");
+    if (eq <= 0) continue;
+    let k = segs[i].slice(0, eq);
+    let v = segs[i].slice(eq + 1);
+    try { k = decodeURIComponent(k); } catch (_) {}
+    try { v = decodeURIComponent(v); } catch (_) {}
+    if (wanted[k] && v) {
+      pairs.push(k + "=" + v);
+    }
+  }
+  return pairs.join("; ");
 }
 
 function buildHeaders(cookie) {
@@ -164,9 +207,64 @@ export async function account() {
   }
 }
 
+export async function signIn() {
+  const genRes = await fetch(PASSPORT_API + "/x/passport-login/web/qrcode/generate", {
+    method: "GET",
+    headers: buildHeaders("")
+  });
+  if (!genRes.ok) {
+    throw new Error("获取 B 站登录二维码失败 (" + genRes.status + ")");
+  }
+  const genJson = await genRes.json();
+  const key = (genJson && genJson.data && genJson.data.qrcode_key) || "";
+  const url = (genJson && genJson.data && genJson.data.url) || "";
+  if (!key || !url) {
+    throw new Error("B 站接口未返回有效二维码");
+  }
+  host.signInPrompt({ qr: String(url) });
+
+  for (let i = 0; i < 90; i++) {
+    await sleep(2000);
+    let pollRes;
+    try {
+      const qs = toQuery({ qrcode_key: String(key), source: "main-fe-header" });
+      pollRes = await fetch(PASSPORT_API + "/x/passport-login/web/qrcode/poll?" + qs, {
+        method: "GET",
+        headers: buildHeaders("")
+      });
+    } catch (_) {
+      continue;
+    }
+    if (!pollRes.ok) continue;
+    const pollJson = await pollRes.json();
+    const data = (pollJson && pollJson.data) || {};
+    const code = Number(data.code);
+    if (code === 86038 || code === 86039) {
+      throw new Error("B 站二维码已过期，请刷新重试");
+    }
+    if (code === 86090) {
+      host.signInPrompt({ name: "已扫码，请在手机确认" });
+      continue;
+    }
+    if (code === 0) {
+      const cookieStr = extractBiliCookiesFromUrl(data.url || "");
+      if (!cookieStr) {
+        throw new Error("登录成功但未解析到 B 站凭据，请重扫码或手动填 SESSDATA");
+      }
+      await saveBiliCookie(cookieStr);
+      const acct = await account();
+      return acct || { id: "bili", name: "B 站已登录" };
+    }
+  }
+  throw new Error("B 站二维码登录超时");
+}
+
 export async function signOut() {
   if (host.secrets && typeof host.secrets.remove === "function") {
-    await host.secrets.remove("cookie");
+    try { await host.secrets.remove("cookie"); } catch (_) {}
+  }
+  if (host.storage && typeof host.storage.remove === "function") {
+    try { await host.storage.remove("bili_cookie"); } catch (_) {}
   }
 }
 

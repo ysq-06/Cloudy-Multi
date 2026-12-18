@@ -1,12 +1,20 @@
 // Cloudy 1.5.5 upstream-compatible Kugou Music plugin
 
 const GATEWAY = "https://gateway.kugou.com";
+const LOGIN_ORIGIN = "https://login-user.kugou.com";
 const LYRICS_HOST = "https://lyrics.kugou.com";
 const ANDROID_SALT = "OIlwieks28dk2k092lksi2UIkp";
+const WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
 const APP_ID = "1005";
+const SRC_APP_ID = "2919";
 const CLIENT_VER = "12020";
 const UA = "Android12-AndroidPhone-11440-18-0-NetMusic-wifi";
+const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const B64_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function md5Hex(text) {
   return String(host.crypto.md5(String(text || "")) || "").toLowerCase();
@@ -23,6 +31,19 @@ function signatureAndroid(params, body) {
     joined += k + "=" + (typeof v === "object" ? JSON.stringify(v) : String(v));
   }
   return md5Hex(ANDROID_SALT + joined + (body || "") + ANDROID_SALT);
+}
+
+function signatureWeb(params, body) {
+  const keys = Object.keys(params).sort();
+  let joined = "";
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k === "signature") continue;
+    const v = params[k];
+    if (v === undefined || v === null) continue;
+    joined += k + "=" + (typeof v === "object" ? JSON.stringify(v) : String(v));
+  }
+  return md5Hex(WEB_SALT + joined + (body || "") + WEB_SALT);
 }
 
 function signStreamKey(hash, mid, userid, appid) {
@@ -81,6 +102,8 @@ function decodeBase64Utf8(input) {
 async function getAuthConfig() {
   let token = "";
   let userid = "";
+  let nickname = "";
+  let avatar = "";
   let dfid = "";
   try { token = String((await host.setting("token")) || "").trim(); } catch (_) {}
   try { userid = String((await host.setting("userid")) || "").trim(); } catch (_) {}
@@ -91,13 +114,47 @@ async function getAuthConfig() {
   if (!userid && host.secrets && typeof host.secrets.get === "function") {
     try { userid = String((await host.secrets.get("userid")) || "").trim(); } catch (_) {}
   }
-  const mid = md5Hex(dfid || "cloudy-kugou-mid");
+  if (!token && host.storage && typeof host.storage.get === "function") {
+    try {
+      const sess = await host.storage.get("kugou_session");
+      if (sess && typeof sess === "object") {
+        if (sess.token) token = String(sess.token).trim();
+        if (!userid && sess.userid) userid = String(sess.userid).trim();
+        if (sess.nickname) nickname = String(sess.nickname).trim();
+        if (sess.avatar) avatar = String(sess.avatar).trim();
+      }
+    } catch (_) {}
+  }
+  let mid = "";
+  if (host.storage && typeof host.storage.get === "function") {
+    try { mid = String((await host.storage.get("kugou_mid")) || "").trim(); } catch (_) {}
+  }
+  if (!mid) {
+    mid = md5Hex((dfid || "cloudy-kugou-mid") + ":" + Date.now());
+    if (host.storage && typeof host.storage.set === "function") {
+      try { await host.storage.set("kugou_mid", mid); } catch (_) {}
+    }
+  }
   return {
     token,
     userid: userid || "0",
+    nickname,
+    avatar,
     dfid: dfid || "-",
     mid
   };
+}
+
+async function saveKugouSession(sess) {
+  if (host.storage && typeof host.storage.set === "function") {
+    await host.storage.set("kugou_session", sess);
+  }
+  if (host.secrets && typeof host.secrets.set === "function") {
+    try {
+      if (sess.token) await host.secrets.set("token", String(sess.token));
+      if (sess.userid) await host.secrets.set("userid", String(sess.userid));
+    } catch (_) {}
+  }
 }
 
 async function requestGateway(path, extraParams, auth, signal) {
@@ -173,16 +230,105 @@ function parseTrackId(id) {
 export async function account() {
   const auth = await getAuthConfig();
   if (!auth.token) return null;
+  const label = auth.nickname || (auth.userid && auth.userid !== "0" ? "酷狗 UID " + auth.userid : "已配置 Token");
   return {
     id: auth.userid || "kugou",
-    name: auth.userid && auth.userid !== "0" ? "酷狗 UID " + auth.userid : "已配置 Token"
+    name: label,
+    avatar: auth.avatar || undefined
   };
+}
+
+function buildWebLoginParams(auth, extra) {
+  const params = Object.assign({
+    appid: APP_ID,
+    clientver: "20000",
+    clienttime: String(Date.now()),
+    mid: auth.mid,
+    uuid: auth.mid,
+    dfid: auth.dfid
+  }, extra || {});
+  params.signature = signatureWeb(params, "");
+  return params;
+}
+
+export async function signIn() {
+  const auth = await getAuthConfig();
+  const startParams = buildWebLoginParams(auth, {
+    type: "1",
+    plat: "4",
+    srcappid: SRC_APP_ID,
+    qrcode_txt: "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=" + APP_ID + "&"
+  });
+  const startRes = await fetch(LOGIN_ORIGIN + "/v2/qrcode?" + toQuery(startParams), {
+    method: "GET",
+    headers: { "User-Agent": WEB_UA }
+  });
+  if (!startRes.ok) {
+    throw new Error("获取酷狗登录二维码失败 (" + startRes.status + ")");
+  }
+  const startBody = await startRes.json();
+  const key = (startBody && startBody.data && (startBody.data.qrcode || startBody.data.unikey)) || "";
+  if (!key) {
+    throw new Error("酷狗接口未返回登录二维码");
+  }
+  const qrUrl = "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=" + encodeURIComponent(String(key));
+  host.signInPrompt({ qr: qrUrl });
+
+  for (let i = 0; i < 90; i++) {
+    await sleep(1500);
+    const pollParams = buildWebLoginParams(auth, {
+      plat: "4",
+      srcappid: SRC_APP_ID,
+      qrcode: String(key)
+    });
+    let res;
+    try {
+      res = await fetch(LOGIN_ORIGIN + "/v2/get_userinfo_qrcode?" + toQuery(pollParams), {
+        method: "GET",
+        headers: { "User-Agent": WEB_UA }
+      });
+    } catch (_) {
+      continue;
+    }
+    if (!res.ok) continue;
+    const body = await res.json();
+    const data = (body && body.data) || {};
+    const st = Number(data.status);
+    if (st === 0) {
+      throw new Error("酷狗登录二维码已过期，请刷新重试");
+    }
+    if (st === 2) {
+      host.signInPrompt({
+        name: String(data.nickname || "已扫码"),
+        avatar: String(data.pic || "")
+      });
+      continue;
+    }
+    if (st === 4 && data.userid && data.token) {
+      const sess = {
+        userid: String(data.userid),
+        token: String(data.token),
+        nickname: String(data.nickname || ("酷狗用户 " + data.userid)),
+        avatar: String(data.pic || "").replace(/^http:\/\//, "https://")
+      };
+      await saveKugouSession(sess);
+      return {
+        id: sess.userid,
+        name: sess.nickname,
+        avatar: sess.avatar || undefined
+      };
+    }
+  }
+  throw new Error("酷狗二维码登录超时");
 }
 
 export async function signOut() {
   if (host.secrets && typeof host.secrets.remove === "function") {
-    await host.secrets.remove("token");
-    await host.secrets.remove("userid");
+    try { await host.secrets.remove("token"); } catch (_) {}
+    try { await host.secrets.remove("userid"); } catch (_) {}
+  }
+  if (host.storage && typeof host.storage.remove === "function") {
+    try { await host.storage.remove("kugou_session"); } catch (_) {}
   }
 }
 

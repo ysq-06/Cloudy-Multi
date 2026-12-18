@@ -8,6 +8,7 @@
   "permissions": {
     "network": [
       "api.bilibili.com",
+      "passport.bilibili.com",
       "www.bilibili.com",
       "aisubtitle.hdslb.com",
       "*.hdslb.com",

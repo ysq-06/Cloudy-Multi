@@ -1,9 +1,11 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -337,6 +339,36 @@ func (a *app) pluginDetails(k *settingsKit, id string) {
 	k.group(info.Name, func() {
 		k.stateRow("版本", info.Version, func() {})
 		k.stateRow("来源仓库", repo, func() {})
+		if pluginActive(p) && p.Can("signIn") {
+			a.refreshUpstreamPluginAccount(id)
+			st := a.sourcesUI.upstreamAuthCache[id]
+			acctDesc := "未登录"
+			acctBadge := "未登录"
+			if st.checking && !st.loaded {
+				acctDesc = "正在检查登录状态…"
+			} else if st.loggedIn {
+				acctBadge = "已登录"
+				if st.accountName != "" {
+					acctDesc = "已登录：" + st.accountName
+				} else {
+					acctDesc = "已登录"
+				}
+			}
+			k.rowOf(settingRow{label: "账号状态", desc: acctDesc, badge: acctBadge}, func() {
+				lbl := "登录"
+				if st.loggedIn {
+					lbl = "重新登录"
+				}
+				if k.button(id+"-upstream-signin", lbl, nil, false, false).Clicked() {
+					a.openUpstreamPluginLogin(id)
+				}
+				if st.loggedIn && p.Can("signOut") {
+					if k.button(id+"-upstream-signout", "退出登录", nil, false, true).Clicked() {
+						a.signOutUpstreamPlugin(id)
+					}
+				}
+			})
+		}
 		action := func(title, label string, danger bool, run func() error) {
 			k.row(title, "", func() {
 				if k.button(id+label, label, nil, false, danger).Clicked() {
@@ -445,6 +477,8 @@ func (a *app) pluginSettingGroup(k *settingsKit, p *plugin.Plugin, title string,
 						}
 					}
 					k.choose(key, st.Label, chosen, labels, func(i int) { set(st.Key, st.Options[i].Value) })
+				case "file":
+					a.pluginFileSetting(k, key, st, value, set)
 				default: // text, password, and types this Cloudy doesn't know
 					a.pluginTextSetting(k, key, st, value, set)
 				}
@@ -480,6 +514,121 @@ func (a *app) pluginTextSetting(k *settingsKit, key string, st plugin.Setting, v
 			v.drafts[key] = draft
 		}
 	})
+}
+
+type pluginFileSettingPayload struct {
+	Name    string `json:"name"`
+	Content string `json:"content"`
+}
+
+func formatPluginFileSetting(name, content string) string {
+	b, err := json.Marshal(pluginFileSettingPayload{
+		Name:    strings.TrimSpace(name),
+		Content: content,
+	})
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func parsePluginFileSetting(raw string) (name, content string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	var p pluginFileSettingPayload
+	if strings.HasPrefix(trimmed, "{") && json.Unmarshal([]byte(trimmed), &p) == nil && p.Content != "" {
+		n := strings.TrimSpace(p.Name)
+		if n == "" {
+			n = "已导入文件"
+		}
+		return n, p.Content, true
+	}
+	return "已导入内容", raw, true
+}
+
+func (a *app) pluginFileSetting(k *settingsKit, key string, st plugin.Setting, value string, set func(key, value string)) {
+	fileName, _, hasFile := parsePluginFileSetting(value)
+	ui.Row(k.c.Key(key)).Gap(8).AlignItems(ui.Center).Children(func() {
+		if hasFile {
+			ui.Text(k.c, fileName).FontSize(12.5).FontWeight(500).TextColor(k.ink.text).SingleLine()
+		} else {
+			ui.Text(k.c, "未导入文件").FontSize(12.5).TextColor(k.ink.muted).SingleLine()
+		}
+		if k.button(key+"-pick", "选择文件…", iconFolder, false, false).Clicked() {
+			exts := make([]string, 0, len(st.Options))
+			for _, o := range st.Options {
+				v := strings.TrimPrefix(strings.TrimSpace(o.Value), ".")
+				if v != "" {
+					exts = append(exts, v)
+				}
+			}
+			if len(exts) == 0 {
+				exts = []string{"js", "json"}
+			}
+			win := a.win
+			label := st.Label
+			if label == "" {
+				label = "选择文件"
+			}
+			go func() {
+				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+					Parent:   win,
+					Title:    label,
+					Multiple: false,
+					Filters:  []mygo.FileFilter{{Name: "支持的脚本或配置文件", Extensions: exts}},
+				})
+				if err != nil || len(paths) == 0 {
+					return
+				}
+				const maxPluginFileBytes = 2 << 20
+				info, statErr := os.Stat(paths[0])
+				if statErr != nil {
+					a.post(func() {
+						a.toast = "读取文件失败：" + statErr.Error()
+						a.redraw()
+					})
+					return
+				}
+				if info.Size() > maxPluginFileBytes {
+					a.post(func() {
+						a.toast = "文件过大（超过 2MB 限制）"
+						a.redraw()
+					})
+					return
+				}
+				data, rErr := os.ReadFile(paths[0])
+				if rErr != nil {
+					a.post(func() {
+						a.toast = "读取文件失败：" + rErr.Error()
+						a.redraw()
+					})
+					return
+				}
+				base := filepath.Base(paths[0])
+				payload := formatPluginFileSetting(base, string(data))
+				a.post(func() {
+					if err := a.setPluginSetting(a.pluginSettingOwnerID(st.Key, key), st.Key, payload); err != nil {
+						a.say("plugin", pluginError(err))
+						return
+					}
+					a.toast = "已导入：" + base
+					a.redraw()
+				})
+			}()
+		}
+		if hasFile && k.button(key+"-clear", "清除", nil, false, true).Clicked() {
+			set(st.Key, "")
+		}
+	})
+}
+
+func (a *app) pluginSettingOwnerID(stKey, fullKey string) string {
+	const prefix = "plugin-setting-"
+	rest := strings.TrimPrefix(fullKey, prefix)
+	suffix := "-" + stKey
+	return strings.TrimSuffix(rest, suffix)
 }
 
 // pluginSummary is what a plugin's row says as the pointer rests on its

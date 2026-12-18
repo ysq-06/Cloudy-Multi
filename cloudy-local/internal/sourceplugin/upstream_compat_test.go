@@ -11,11 +11,11 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 		id       string
 		needCaps []string
 	}{
-		{dir: "cloudy-plugin-qq", id: "qq", needCaps: []string{"stream", "search", "lyrics", "playlist", "suggest", "account", "signOut"}},
-		{dir: "cloudy-plugin-kugou", id: "kugou", needCaps: []string{"stream", "search", "lyrics", "account", "signOut"}},
-		{dir: "cloudy-plugin-bodian", id: "bodian", needCaps: []string{"stream", "search", "lyrics", "account", "signOut"}},
-		{dir: "cloudy-plugin-bilibili", id: "bilibili", needCaps: []string{"stream", "search", "lyrics", "account", "signOut"}},
-		{dir: "cloudy-plugin-lx", id: "lx", needCaps: []string{"stream", "search", "account", "signOut"}},
+		{dir: "cloudy-plugin-qq", id: "qq", needCaps: []string{"stream", "search", "lyrics", "playlist", "suggest", "account", "signIn", "signOut"}},
+		{dir: "cloudy-plugin-kugou", id: "kugou", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut"}},
+		{dir: "cloudy-plugin-bodian", id: "bodian", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut"}},
+		{dir: "cloudy-plugin-bilibili", id: "bilibili", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut"}},
+		{dir: "cloudy-plugin-lx", id: "lx", needCaps: []string{"stream", "search", "account", "signIn", "signOut"}},
 	}
 
 	root := filepath.Join("..", "..", "plugins", "upstream-compat")
@@ -46,11 +46,37 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 			if len(m.Settings) == 0 {
 				t.Fatalf("%s: expected non-empty settings", sp.id)
 			}
+			hasScriptFile := false
 			for _, st := range m.Settings {
 				if st.Page != "sources" {
 					t.Errorf("%s: setting %q has Page=%q, want \"sources\"", sp.id, st.Key, st.Page)
 				}
+				if sp.id == "lx" && st.Key == "scriptFile" && st.Type == "file" {
+					hasScriptFile = true
+				}
+			}
+			if sp.id == "lx" && !hasScriptFile {
+				t.Fatalf("lx plugin must declare a scriptFile setting with type=\"file\"")
 			}
 		})
 	}
+
+	t.Run("lx_file_import_roundtrip", func(t *testing.T) {
+		p, err := Load(filepath.Join(root, "cloudy-plugin-lx"), t.TempDir(), Host{})
+		if err != nil {
+			t.Fatalf("Load(lx) failed: %v", err)
+		}
+		t.Cleanup(func() { p.Close() })
+
+		if err := p.SetSetting("scriptFile", `{"name":"demo.js","content":"// @name DemoLX\nconst API_URL = 'https://lx.example.com/api';\nconst API_KEY = 'secret123';"}`); err != nil {
+			t.Fatalf("SetSetting(scriptFile): %v", err)
+		}
+		acct, err := p.SignIn(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("SignIn(lx) after importing scriptFile failed: %v", err)
+		}
+		if acct == nil || acct.Name == "" {
+			t.Fatalf("expected non-empty account after lx file import, got %+v", acct)
+		}
+	})
 }

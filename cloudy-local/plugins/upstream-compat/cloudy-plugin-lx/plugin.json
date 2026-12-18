@@ -22,6 +22,17 @@
   },
   "settings": [
     {
+      "key": "scriptFile",
+      "label": "导入洛雪音源文件 (.js / .json)",
+      "help": "选择本地洛雪 .js 音源脚本或 .json 音源配置文件（自动提取接口地址与密钥）",
+      "type": "file",
+      "page": "sources",
+      "options": [
+        { "value": "js", "label": ".js 洛雪脚本" },
+        { "value": "json", "label": ".json 音源配置" }
+      ]
+    },
+    {
       "key": "baseUrl",
       "label": "洛雪接口地址 (BaseURL)",
       "help": "填写兼容 LX Music OpenAPI 的服务根地址，例如 https://lx.example.com/api",

@@ -41,6 +41,7 @@ type pluginAuthCacheEntry struct {
 
 type pluginQRState struct {
 	open        bool
+	isUpstream  bool
 	gen         int
 	sourceID    string
 	sourceName  string
@@ -48,6 +49,7 @@ type pluginQRState struct {
 	qrURL       string
 	code        *qr.Code
 	status      string
+	waitHint    string
 	accountName string
 	errMsg      string
 	finished    bool
@@ -71,6 +73,7 @@ type sourcesUIState struct {
 	sourceListCollapsed bool
 	sort                sideSort
 	authCache           map[string]pluginAuthCacheEntry
+	upstreamAuthCache   map[string]pluginAuthCacheEntry
 	pluginQR            pluginQRState
 }
 
@@ -700,6 +703,184 @@ func (a *app) logoutPluginAuth(sourceID string) {
 	}()
 }
 
+func (a *app) invalidateUpstreamPluginAccountCache(id string) {
+	if a.sourcesUI.upstreamAuthCache != nil {
+		delete(a.sourcesUI.upstreamAuthCache, id)
+	}
+	a.refreshUpstreamPluginAccount(id)
+}
+
+func (a *app) refreshUpstreamPluginAccount(id string) {
+	p := a.plugins.installed[id]
+	if p == nil || !pluginActive(p) || !p.Can("account") {
+		return
+	}
+	if a.sourcesUI.upstreamAuthCache == nil {
+		a.sourcesUI.upstreamAuthCache = make(map[string]pluginAuthCacheEntry)
+	}
+	cur := a.sourcesUI.upstreamAuthCache[id]
+	if cur.checking || (cur.loaded && time.Since(cur.checkedAt) < 10*time.Second) {
+		return
+	}
+	cur.checking = true
+	a.sourcesUI.upstreamAuthCache[id] = cur
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		acct, err := p.Account(ctx)
+		a.post(func() {
+			if a.sourcesUI.upstreamAuthCache == nil {
+				a.sourcesUI.upstreamAuthCache = make(map[string]pluginAuthCacheEntry)
+			}
+			entry := pluginAuthCacheEntry{
+				checking:  false,
+				loaded:    true,
+				checkedAt: time.Now(),
+			}
+			if err == nil && acct != nil {
+				entry.loggedIn = true
+				entry.accountName = strings.TrimSpace(acct.Name)
+				if entry.accountName == "" {
+					entry.accountName = strings.TrimSpace(acct.ID)
+				}
+			}
+			a.sourcesUI.upstreamAuthCache[id] = entry
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) openUpstreamPluginLogin(id string) {
+	p := a.plugins.installed[id]
+	if p == nil || !pluginActive(p) || !p.Can("signIn") {
+		a.toast = "该插件未启用或未实现登录接口"
+		a.redraw()
+		return
+	}
+	displayName := strings.TrimSpace(p.Info().Name)
+	if displayName == "" {
+		displayName = id
+	}
+	q := &a.sourcesUI.pluginQR
+	if q.cancel != nil {
+		q.cancel()
+	}
+	q.gen++
+	gen := q.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	*q = pluginQRState{
+		open:       true,
+		isUpstream: true,
+		gen:        gen,
+		sourceID:   id,
+		sourceName: displayName,
+		waitHint:   "正在连接登录服务…（如弹出网页窗口请在窗口内完成登录）",
+		cancel:     cancel,
+	}
+	a.redraw()
+
+	go func() {
+		defer cancel()
+		signCtx, signCancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer signCancel()
+		acct, err := p.SignIn(signCtx, func(pr music.SignInPrompt) {
+			var code *qr.Code
+			if strings.TrimSpace(pr.QR) != "" {
+				code, _ = qr.Encode(strings.TrimSpace(pr.QR), qr.M)
+			}
+			a.post(func() {
+				q := &a.sourcesUI.pluginQR
+				if gen != q.gen || !q.open {
+					return
+				}
+				if code != nil {
+					q.code = code
+					q.status = "waiting"
+					q.waitHint = ""
+				} else if strings.TrimSpace(pr.Text) != "" {
+					q.waitHint = strings.TrimSpace(pr.Text)
+				} else if strings.TrimSpace(pr.Name) != "" {
+					q.status = "scanned"
+					q.accountName = strings.TrimSpace(pr.Name)
+				}
+				a.redraw()
+			})
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		a.post(func() {
+			q := &a.sourcesUI.pluginQR
+			if gen != q.gen || !q.open {
+				return
+			}
+			if err != nil {
+				q.errMsg = err.Error()
+				a.redraw()
+				return
+			}
+			q.finished = true
+			if acct != nil {
+				q.accountName = strings.TrimSpace(acct.Name)
+				if q.accountName == "" {
+					q.accountName = strings.TrimSpace(acct.ID)
+				}
+			}
+			if a.sourcesUI.upstreamAuthCache == nil {
+				a.sourcesUI.upstreamAuthCache = make(map[string]pluginAuthCacheEntry)
+			}
+			a.sourcesUI.upstreamAuthCache[id] = pluginAuthCacheEntry{
+				loaded:      true,
+				loggedIn:    true,
+				accountName: q.accountName,
+				checkedAt:   time.Now(),
+			}
+			a.toast = displayName + " 登录成功"
+			a.redraw()
+			go func() {
+				time.Sleep(1100 * time.Millisecond)
+				a.post(func() {
+					if a.sourcesUI.pluginQR.gen == gen {
+						a.closePluginQRLogin()
+					}
+				})
+			}()
+		})
+	}()
+}
+
+func (a *app) signOutUpstreamPlugin(id string) {
+	p := a.plugins.installed[id]
+	if p == nil || !pluginActive(p) || !p.Can("signOut") {
+		return
+	}
+	displayName := strings.TrimSpace(p.Info().Name)
+	if displayName == "" {
+		displayName = id
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		err := p.SignOut(ctx)
+		a.post(func() {
+			if err != nil {
+				a.say("plugin", "退出登录失败："+err.Error())
+				return
+			}
+			a.toast = "已退出 " + displayName + " 登录"
+			if a.sourcesUI.upstreamAuthCache == nil {
+				a.sourcesUI.upstreamAuthCache = make(map[string]pluginAuthCacheEntry)
+			}
+			a.sourcesUI.upstreamAuthCache[id] = pluginAuthCacheEntry{
+				loaded:    true,
+				loggedIn:  false,
+				checkedAt: time.Now(),
+			}
+			a.redraw()
+		})
+	}()
+}
+
 func (a *app) closePluginQRLogin() {
 	q := &a.sourcesUI.pluginQR
 	q.gen++
@@ -837,7 +1018,28 @@ func (a *app) pollPluginQR(parent context.Context, gen int, sourceID, ticket str
 func (a *app) submitPluginQRCookie() {
 	q := &a.sourcesUI.pluginQR
 	cookie := strings.TrimSpace(q.cookieDraft)
-	if cookie == "" || q.cookieBusy || a.v12Plugins == nil {
+	if cookie == "" || q.cookieBusy {
+		return
+	}
+	if q.isUpstream {
+		srcID := q.sourceID
+		settingKey := "cookie"
+		if srcID == "kugou" {
+			settingKey = "token"
+		}
+		if err := a.setPluginSetting(srcID, settingKey, cookie); err != nil {
+			q.cookieErr = pluginError(err)
+			a.redraw()
+			return
+		}
+		q.finished = true
+		a.toast = q.sourceName + " 登录凭据已保存"
+		a.invalidateUpstreamPluginAccountCache(srcID)
+		a.closePluginQRLogin()
+		a.redraw()
+		return
+	}
+	if a.v12Plugins == nil {
 		return
 	}
 	q.cookieBusy = true
@@ -891,7 +1093,11 @@ func (a *app) pluginQRDialog(c *ui.Context) {
 				if textLink(c.Key("plugin-to-qr"), "返回扫码登录", p.muted).Clicked() {
 					q.cookieMode, q.cookieErr = false, ""
 					if q.code == nil && q.ticket == "" {
-						a.openPluginQRLogin(q.sourceID, q.sourceName)
+						if q.isUpstream {
+							a.openUpstreamPluginLogin(q.sourceID)
+						} else {
+							a.openPluginQRLogin(q.sourceID, q.sourceName)
+						}
 					}
 				}
 				ui.Box(c).Grow(1)
@@ -941,16 +1147,26 @@ func (a *app) pluginQRDialog(c *ui.Context) {
 				s := shimmer{base: ui.RGBA(0, 0, 0, 0.08), sheen: ui.RGBA(0, 0, 0, 0.03)}.in(c)
 				qrSkeleton(c, s, 14).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 			}
-			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(16, 16, 16, 16).Gap(10).Children(func() {
 				switch {
 				case q.finished:
 					ui.Text(c, "登录成功").FontSize(15).FontWeight(700).TextColor(ui.Hex("#1d1d1f"))
 				case q.status == "scanned":
 					ui.Text(c, "已扫码，请在手机确认").FontSize(13).FontWeight(600).TextColor(ui.Hex("#1d1d1f"))
 				case q.status == "expired" || q.errMsg != "":
-					if pillButton(c.Key("plugin-qr-refresh"), iconRefresh, "刷新二维码", p.accent, p.onAccent).Clicked() {
-						a.openPluginQRLogin(q.sourceID, q.sourceName)
+					lbl := "刷新二维码"
+					if q.isUpstream && q.code == nil {
+						lbl = "重试登录"
 					}
+					if pillButton(c.Key("plugin-qr-refresh"), iconRefresh, lbl, p.accent, p.onAccent).Clicked() {
+						if q.isUpstream {
+							a.openUpstreamPluginLogin(q.sourceID)
+						} else {
+							a.openPluginQRLogin(q.sourceID, q.sourceName)
+						}
+					}
+				case q.isUpstream && q.code == nil && q.waitHint != "":
+					ui.Text(c, q.waitHint).FontSize(12.5).TextColor(ui.Hex("#1d1d1f")).TextAlign(ui.Center).LineHeight(1.45)
 				}
 			})
 		})
@@ -997,11 +1213,36 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			qqDesc, qqBadge = "已登录 QQ 账号："+uin, "已登录"
 		}
 		if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
+			a.refreshUpstreamPluginAccount("qq")
+			upSt := a.sourcesUI.upstreamAuthCache["qq"]
 			qqBadge = "上游插件"
 			qqDesc = "已由上游适配插件接管（支持独立配置与音源管理协同）"
+			if upSt.loggedIn {
+				qqBadge = "已登录"
+				if upSt.accountName != "" {
+					qqDesc = "上游插件 · 已登录：" + upSt.accountName
+				} else {
+					qqDesc = "上游插件 · 已登录"
+				}
+			}
 		}
 		k.rowOf(settingRow{label: "QQ 音乐", desc: qqDesc, badge: qqBadge}, func() {
 			if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
+				upSt := a.sourcesUI.upstreamAuthCache["qq"]
+				if p.Can("signIn") {
+					lbl := "登录"
+					if upSt.loggedIn {
+						lbl = "重新登录"
+					}
+					if k.button("overview-qq-signin", lbl, nil, false, false).Clicked() {
+						a.openUpstreamPluginLogin("qq")
+					}
+					if upSt.loggedIn && p.Can("signOut") {
+						if k.button("overview-qq-upsignout", "退出", nil, false, true).Clicked() {
+							a.signOutUpstreamPlugin("qq")
+						}
+					}
+				}
 				if k.button("overview-qq-plugin", "插件设置", nil, false, false).Clicked() {
 					a.showPlugin("qq")
 				}
@@ -1024,11 +1265,26 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			upstreamPl := a.plugins.installed[pid]
 			isUpstream := upstreamPl != nil && pluginActive(upstreamPl)
 			badge := "已挂载"
+			var upAuthSt pluginAuthCacheEntry
 			if isUpstream {
 				badge = "上游插件"
 				desc = "上游插件规范 · 可在本页直接配置并参与多源换源"
+				if upstreamPl.Can("account") {
+					a.refreshUpstreamPluginAccount(pid)
+					upAuthSt = a.sourcesUI.upstreamAuthCache[pid]
+					if upAuthSt.loggedIn {
+						badge = "已登录"
+						if upAuthSt.accountName != "" {
+							desc = "上游插件 · 已登录：" + upAuthSt.accountName
+						} else {
+							desc = "上游插件 · 已登录"
+						}
+					} else if upstreamPl.Can("signIn") {
+						badge = "未登录"
+					}
+				}
 			}
-			hasAuth := a.v12Plugins != nil && a.v12Plugins.HasAuth(pid)
+			hasAuth := !isUpstream && a.v12Plugins != nil && a.v12Plugins.HasAuth(pid)
 			var authSt pluginAuthCacheEntry
 			if hasAuth {
 				a.refreshPluginAuthStatus(pid)
@@ -1046,14 +1302,27 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			}
 			k.rowOf(settingRow{label: title, desc: desc, badge: badge}, func() {
 				if isUpstream {
+					if upstreamPl.Can("signIn") {
+						lbl := "登录"
+						if upAuthSt.loggedIn {
+							lbl = "重新登录"
+						}
+						if k.button("ov-in-"+pid, lbl, nil, false, false).Clicked() {
+							a.openUpstreamPluginLogin(pid)
+						}
+						if upAuthSt.loggedIn && upstreamPl.Can("signOut") {
+							if k.button("ov-upout-"+pid, "退出", nil, false, true).Clicked() {
+								a.signOutUpstreamPlugin(pid)
+							}
+						}
+					}
 					if k.button("ov-pl-"+pid, "插件设置", nil, false, false).Clicked() {
 						a.showPlugin(pid)
 					}
+					return
 				}
 				if !hasAuth {
-					if !isUpstream {
-						ui.Text(c, "已启用").FontSize(12.5).TextColor(k.ink.muted)
-					}
+					ui.Text(c, "已启用").FontSize(12.5).TextColor(k.ink.muted)
 					return
 				}
 				if authSt.loggedIn {
@@ -1373,8 +1642,10 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 						desc = lxSourceSubtitle(ent)
 					}
 					isPlugin := slices.Contains(pluginIDs, sid)
-					if isPlugin && !isLX {
-						if pl := a.plugins.installed[sid]; pl != nil && pluginActive(pl) {
+					activeUpstream := a.plugins.installed[sid]
+					isUpstreamPl := activeUpstream != nil && pluginActive(activeUpstream)
+					if (isPlugin || isUpstreamPl) && !isLX {
+						if isUpstreamPl {
 							desc = "上游插件 · 可在本页或插件页配置"
 						}
 					}
@@ -1477,9 +1748,29 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 							if iconButton(c.Key("del"), iconTrash, 15, k.ink.muted, "删除 "+title).Clicked() {
 								a.removeLXSource(sid)
 							}
-						} else if isPlugin {
-							if pl := a.plugins.installed[sid]; pl != nil && pluginActive(pl) {
-								ui.Text(c, "上游插件").FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#34c759")).Shrink(0)
+						} else if isPlugin || isUpstreamPl {
+							if isUpstreamPl {
+								pl := activeUpstream
+								a.refreshUpstreamPluginAccount(sid)
+								upSt := a.sourcesUI.upstreamAuthCache[sid]
+								if upSt.loggedIn {
+									lbl := "已登录"
+									if upSt.accountName != "" {
+										lbl = upSt.accountName
+									}
+									ui.Text(c, lbl).FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#34c759")).Shrink(0).SingleLine()
+								} else {
+									ui.Text(c, "上游插件").FontSize(11.5).FontWeight(600).TextColor(k.ink.muted).Shrink(0)
+								}
+								if pl.Can("signIn") {
+									inLbl := "登录"
+									if upSt.loggedIn {
+										inLbl = "重登"
+									}
+									if settingButton(c.Key("pllogin"), k.ink, inLbl, nil, false, false).Height(28).PaddingX(12).Clicked() {
+										a.openUpstreamPluginLogin(sid)
+									}
+								}
 								if settingButton(c.Key("plset"), k.ink, "插件设置", nil, false, false).Height(28).PaddingX(12).Clicked() {
 									a.showPlugin(sid)
 								}

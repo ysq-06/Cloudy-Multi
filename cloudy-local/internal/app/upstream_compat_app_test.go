@@ -88,3 +88,14 @@ func TestSourceOrderAndFilterHelpers(t *testing.T) {
 		t.Fatal("lx-1 healthy QQ should not match unclassified filter")
 	}
 }
+
+func TestPluginFileSettingRoundTrip(t *testing.T) {
+	raw := formatPluginFileSetting("test-source.js", "// @name TestSource\nconst API_URL = 'https://example.com';")
+	name, content, ok := parsePluginFileSetting(raw)
+	if !ok || name != "test-source.js" || content == "" {
+		t.Fatalf("parsePluginFileSetting(%q) = (%q, %q, %v)", raw, name, content, ok)
+	}
+	if _, _, ok := parsePluginFileSetting("   "); ok {
+		t.Fatal("blank file setting should return ok=false")
+	}
+}

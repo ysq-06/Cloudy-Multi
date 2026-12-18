@@ -2,11 +2,16 @@
 
 const BD_API = "https://bd-api.kuwo.cn/api/";
 const LYRIC_API = "https://mlyric.kuwo.cn/mobi.s";
-const SECRET = "c662697f3664c6943f59907d502b60c7";
-const UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36";
+const QR_CONTENT_PREFIX = "https://bodian-oia.kuwo.cn/bodian/download.html?pageName=login_pc&pt=3";
+const SIGN_SEED = "kuwotest";
+const UA = "Dart/3.3 (dart:io)";
 
-function md5Upper(s) {
-  return String(host.crypto.md5(String(s || "")) || "").toUpperCase();
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function md5Lower(s) {
+  return String(host.crypto.md5(String(s || "")) || "").toLowerCase();
 }
 
 function toQuery(params) {
@@ -22,50 +27,131 @@ function toQuery(params) {
   return parts.join("&");
 }
 
-function signQuery(params) {
+function signQuery(apiPath, params, bodyText) {
+  const qStr = toQuery(params || {});
+  const chars = [];
+  for (let i = 0; i < qStr.length; i++) {
+    const ch = qStr.charAt(i);
+    if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9")) {
+      chars.push(ch);
+    }
+  }
+  chars.sort();
+  const bodyDigest = bodyText ? md5Lower(bodyText + SIGN_SEED) : "";
+  const seed = SIGN_SEED + chars.join("") + bodyDigest;
+  const signedPath = "/api/" + String(apiPath || "").replace(/^\/+/, "");
+  return md5Lower(seed + signedPath);
+}
+
+async function ensureDevId() {
+  if (host.storage && typeof host.storage.get === "function") {
+    try {
+      const saved = await host.storage.get("bodian_devid");
+      if (typeof saved === "string" && saved.length >= 16) return saved;
+    } catch (_) {}
+  }
+  const created = md5Lower("bd-dev-" + Date.now() + "-" + Math.random());
+  if (host.storage && typeof host.storage.set === "function") {
+    try { await host.storage.set("bodian_devid", created); } catch (_) {}
+  }
+  return created;
+}
+
+async function getSession() {
+  let sess = { uid: "", token: "", nickname: "", avatar: "", cookie: "" };
+  try {
+    const c = await host.setting("cookie");
+    if (c && String(c).trim()) sess.cookie = String(c).trim();
+  } catch (_) {}
+  if (!sess.cookie && host.secrets && typeof host.secrets.get === "function") {
+    try {
+      const sc = await host.secrets.get("cookie");
+      if (sc && String(sc).trim()) sess.cookie = String(sc).trim();
+    } catch (_) {}
+  }
+  if (host.storage && typeof host.storage.get === "function") {
+    try {
+      const st = await host.storage.get("bodian_session");
+      if (st && typeof st === "object") {
+        if (st.uid) sess.uid = String(st.uid).trim();
+        if (st.token) sess.token = String(st.token).trim();
+        if (st.nickname) sess.nickname = String(st.nickname).trim();
+        if (st.avatar) sess.avatar = String(st.avatar).trim();
+      }
+    } catch (_) {}
+  }
+  if ((!sess.uid || !sess.token) && sess.cookie) {
+    const mUid = sess.cookie.match(/(?:^|;\s*)bodian_uid=([^;]+)/);
+    const mTok = sess.cookie.match(/(?:^|;\s*)bodian_token=([^;]+)/);
+    if (mUid && mTok) {
+      sess.uid = mUid[1].trim();
+      sess.token = mTok[1].trim();
+      if (!sess.nickname) sess.nickname = "波点用户 " + sess.uid;
+    }
+  }
+  return sess;
+}
+
+async function saveSession(sess) {
+  if (host.storage && typeof host.storage.set === "function") {
+    await host.storage.set("bodian_session", sess);
+  }
+  if (host.secrets && typeof host.secrets.set === "function" && sess.uid && sess.token) {
+    try {
+      await host.secrets.set("cookie", "bodian_uid=" + sess.uid + "; bodian_token=" + sess.token);
+    } catch (_) {}
+  }
+}
+
+async function apiRequest(endpoint, params, opts, signal) {
+  const options = opts || {};
+  const method = options.method || "GET";
+  const bodyText = options.body ? JSON.stringify(options.body) : "";
+  const devid = await ensureDevId();
   const reqParams = Object.assign({
     timestamp: Date.now()
   }, params || {});
-  const keys = Object.keys(reqParams).sort();
-  let joined = "";
-  for (let i = 0; i < keys.length; i++) {
-    joined += keys[i] + String(reqParams[keys[i]]);
-  }
-  reqParams.sign = md5Upper(SECRET + joined);
-  return toQuery(reqParams);
-}
+  reqParams.sign = signQuery(endpoint, reqParams, bodyText);
 
-async function getCookie() {
-  try {
-    const s = await host.setting("cookie");
-    if (s && String(s).trim()) return String(s).trim();
-  } catch (_) {}
-  try {
-    if (host.secrets && typeof host.secrets.get === "function") {
-      const sec = await host.secrets.get("cookie");
-      if (sec && String(sec).trim()) return String(sec).trim();
-    }
-  } catch (_) {}
-  return "";
-}
-
-async function bdGet(endpoint, params, signal) {
-  const cookie = await getCookie();
+  const sess = await getSession();
   const headers = {
     "User-Agent": UA,
-    "plat": "ar",
-    "channel": "xiaomi",
-    "ver": "4.2.5"
+    "plat": "win",
+    "channel": "W1",
+    "ver": "1.1.7",
+    "svrver": "13",
+    "api-ver": "application/json",
+    "brand": "Windows",
+    "net": "wifi",
+    "devid": devid,
+    "qimei36": devid
   };
-  if (cookie) headers["Cookie"] = cookie;
-  const qs = signQuery(params);
-  const res = await fetch(BD_API + endpoint + "?" + qs, {
-    method: "GET",
-    headers,
-    signal
-  });
+  if (sess.uid && sess.token) {
+    headers["uid"] = sess.uid;
+    headers["token"] = sess.token;
+  } else if (sess.cookie) {
+    headers["Cookie"] = sess.cookie;
+  }
+  if (bodyText) {
+    headers["Content-Type"] = "application/json";
+  }
+  const fetchOpts = { method, headers, signal };
+  if (bodyText) fetchOpts.body = bodyText;
+
+  const qs = toQuery(reqParams);
+  const res = await fetch(BD_API + endpoint + (qs ? "?" + qs : ""), fetchOpts);
   if (!res.ok) throw new Error("波点接口 HTTP " + res.status);
-  return await res.json();
+  const json = await res.json();
+  if (json && typeof json.code === "number" && json.code !== 200 && json.code !== 0) {
+    throw new Error(json.msg || json.message || ("波点接口错误 " + json.code));
+  }
+  return json && json.data !== undefined ? json.data : json;
+}
+
+function normalizeImageUrl(raw) {
+  const u = String(raw || "").trim();
+  if (u.startsWith("http://")) return "https://" + u.slice(7);
+  return u;
 }
 
 function mapTrack(item) {
@@ -85,24 +171,83 @@ function mapTrack(item) {
     album: {
       id: item.albumid ? String(item.albumid) : undefined,
       name: String(item.album || ""),
-      imageUrl: String(item.pic || item.albumpic || "")
+      imageUrl: normalizeImageUrl(item.pic || item.albumpic || "")
     },
     duration: durationSec > 0 ? Math.round(durationSec * 1000) : 0
   };
 }
 
 export async function account() {
-  const cookie = await getCookie();
-  if (!cookie) return null;
-  return {
-    id: "bodian",
-    name: "已配置波点 Cookie"
-  };
+  const sess = await getSession();
+  if (sess.uid && sess.token) {
+    return {
+      id: sess.uid,
+      name: sess.nickname || ("波点用户 " + sess.uid),
+      avatar: sess.avatar || undefined
+    };
+  }
+  if (sess.cookie) {
+    return { id: "bodian", name: "已配置波点 Cookie" };
+  }
+  return null;
+}
+
+export async function signIn() {
+  const data = await apiRequest("ucenter/login/qrCode", {}, null);
+  const qrCode = String((data && data.qrCode) || "").trim();
+  if (!qrCode) {
+    throw new Error("波点音乐没有返回登录二维码");
+  }
+  host.signInPrompt({
+    qr: QR_CONTENT_PREFIX + "&id=" + encodeURIComponent(qrCode)
+  });
+
+  for (let i = 0; i < 90; i++) {
+    await sleep(1500);
+    let stData;
+    try {
+      stData = await apiRequest("ucenter/login/qrCodeStatus", { qrCode }, null);
+    } catch (_) {
+      continue;
+    }
+    const status = Number(stData && stData.status);
+    if (status === 2) {
+      throw new Error("波点二维码已失效，请刷新重试");
+    }
+    if (status === 3) {
+      const loginData = await apiRequest("ucenter/users/login", {}, {
+        method: "POST",
+        body: { authType: 10, qrCode }
+      });
+      const user = (loginData && loginData.userInfo) || {};
+      const uid = String((loginData && loginData.id) || user.id || "");
+      const token = String((loginData && loginData.token) || "");
+      if (!uid || !token) {
+        throw new Error("波点音乐登录失败，未返回会话凭据");
+      }
+      const sess = {
+        uid,
+        token,
+        nickname: String(user.nickname || user.name || ("波点用户 " + uid)),
+        avatar: normalizeImageUrl(user.headImg || user.avatar || "")
+      };
+      await saveSession(sess);
+      return {
+        id: sess.uid,
+        name: sess.nickname,
+        avatar: sess.avatar || undefined
+      };
+    }
+  }
+  throw new Error("波点二维码登录超时");
 }
 
 export async function signOut() {
   if (host.secrets && typeof host.secrets.remove === "function") {
-    await host.secrets.remove("cookie");
+    try { await host.secrets.remove("cookie"); } catch (_) {}
+  }
+  if (host.storage && typeof host.storage.remove === "function") {
+    try { await host.storage.remove("bodian_session"); } catch (_) {}
   }
 }
 
@@ -113,23 +258,23 @@ export async function search({ query, limit, offset, signal }) {
   const off = Math.max(0, Number(offset) || 0);
   const pn = Math.floor(off / rn);
 
-  const data = await bdGet("search/music/list", {
+  const data = await apiRequest("search/music/list", {
     keyword: q,
     pn,
     rn,
     uid: "-1",
     devId: "0"
-  }, signal);
+  }, null, signal);
 
-  const list = data && data.data && Array.isArray(data.data.resultList)
-    ? data.data.resultList
-    : (data && data.data && Array.isArray(data.data.list) ? data.data.list : []);
+  const list = data && Array.isArray(data.resultList)
+    ? data.resultList
+    : (data && Array.isArray(data.list) ? data.list : []);
   const tracks = [];
   for (let i = 0; i < list.length; i++) {
     const t = mapTrack(list[i]);
     if (t) tracks.push(t);
   }
-  const total = Number((data && data.data && data.data.total) || tracks.length);
+  const total = Number((data && data.total) || tracks.length);
   return {
     tracks,
     total,
@@ -153,13 +298,13 @@ export async function stream({ id, quality, signal }) {
   for (let i = 0; i < brOrder.length; i++) {
     const spec = brOrder[i];
     try {
-      const data = await bdGet("play/music/v2/audioUrl", {
+      const data = await apiRequest("play/music/v2/audioUrl", {
         musicId,
         br: spec.br,
         uid: "-1",
         devId: "0"
-      }, signal);
-      const url = data && data.data && (data.data.audioUrl || data.data.url);
+      }, null, signal);
+      const url = data && (data.audioUrl || data.url);
       if (url && String(url).startsWith("http")) {
         return {
           url: String(url),
