@@ -54,18 +54,25 @@
     {
       "key": "loginMode",
       "label": "扫码登录方式",
-      "help": "默认微信扫码（将在浏览器直接打开微信二维码，扫码后自动保存登录）；如需 QQ 号扫码请切换为网页窗口登录",
+      "help": "默认微信扫码（将在浏览器直接打开全新微信二维码，扫码后自动保存登录）；注意上游「网页窗口」模式会复用系统 WebView 已有 QQ 登录态并自动登录（如需换号请用微信扫码或手动填 Cookie）",
       "type": "select",
       "page": "sources",
       "options": [
         { "value": "wechat", "label": "微信扫码（推荐，自动在浏览器打开二维码）" },
-        { "value": "web", "label": "网页窗口登录（支持 QQ / 微信扫码）" }
+        { "value": "web", "label": "网页窗口登录（复用 WebView 会话 / 自动登录）" }
       ]
     },
     {
       "key": "webLogin",
       "label": "触发扫码登录（兼容原版 Cloudy）",
       "help": "开启将在浏览器打开微信登录二维码并自动保存登录状态（如需刷新二维码可关闭后再开启）；关闭则退出登录",
+      "type": "boolean",
+      "page": "sources"
+    },
+    {
+      "key": "clearLogin",
+      "label": "退出登录 / 清除 Cookie",
+      "help": "点击开关将立即退出当前 QQ 音乐账号并清除已保存的 Cookie 与登录状态（开关会自动回弹）",
       "type": "boolean",
       "page": "sources"
     },

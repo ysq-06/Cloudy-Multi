@@ -95,10 +95,14 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 					t.Errorf("qq manifest missing *.tc.qq.com requestHeaders rule")
 				}
 				var hasCheckStatus bool
+				var hasClearLogin bool
 				var hasLoginMode bool
 				for _, st := range m.Settings {
-					if st.Key == "checkStatus" && st.Type == "boolean" {
+					if st.Key == "checkStatus" && st.Type == "boolean" && st.Page == "sources" {
 						hasCheckStatus = true
+					}
+					if st.Key == "clearLogin" && st.Type == "boolean" && st.Page == "sources" {
+						hasClearLogin = true
 					}
 					if st.Key == "loginMode" && st.Type == "select" {
 						var hasWechat, hasWeb bool
@@ -115,6 +119,9 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 				}
 				if !hasCheckStatus {
 					t.Errorf("qq manifest missing checkStatus boolean setting")
+				}
+				if !hasClearLogin {
+					t.Errorf("qq manifest missing clearLogin boolean setting")
 				}
 				if !hasLoginMode {
 					t.Errorf("qq manifest missing loginMode select setting with wechat and web options")
@@ -195,6 +202,29 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 		err = p.SetSetting("checkStatus", "true")
 		if err == nil || !strings.Contains(err.Error(), "已登录") || !strings.Contains(err.Error(), "123456") {
 			t.Fatalf("expected signed-in checkStatus error containing 已登录 and 123456, got %v", err)
+		}
+
+		err = p.SetSetting("clearLogin", "true")
+		if err == nil || !strings.Contains(err.Error(), "已退出") {
+			t.Fatalf("expected clearLogin confirmation error containing 已退出, got %v", err)
+		}
+		acct, err := p.Account(t.Context())
+		if err != nil {
+			t.Fatalf("Account() after clearLogin returned error: %v", err)
+		}
+		if acct != nil {
+			t.Fatalf("expected nil Account() after clearLogin, got %+v", acct)
+		}
+		err = p.SetSetting("checkStatus", "true")
+		if err == nil || !strings.Contains(err.Error(), "未登录") {
+			t.Fatalf("expected signed-out checkStatus error containing 未登录 after clearLogin, got %v", err)
+		}
+		if err := p.SetSetting("cookie", "uin=654321; qqmusic_key=newkey"); err != nil {
+			t.Fatalf("SetSetting(new cookie) failed: %v", err)
+		}
+		acct2, err := p.Account(t.Context())
+		if err != nil || acct2 == nil || acct2.ID != "654321" {
+			t.Fatalf("expected Account().ID == 654321 after setting new cookie, got acct=%+v err=%v", acct2, err)
 		}
 	})
 }

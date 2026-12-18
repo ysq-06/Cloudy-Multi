@@ -74,11 +74,9 @@ function toQuery(params) {
   return parts.join("&");
 }
 
+let ignoredSettingCookie = "";
+
 async function getCookie() {
-  try {
-    const s = await host.setting("cookie");
-    if (s && String(s).trim()) return String(s).trim();
-  } catch (_) {}
   try {
     if (host.secrets && typeof host.secrets.get === "function") {
       const sec = await host.secrets.get("cookie");
@@ -91,11 +89,36 @@ async function getCookie() {
       if (st && String(st).trim()) return String(st).trim();
     }
   } catch (_) {}
+  try {
+    const s = await host.setting("cookie");
+    const settingVal = s ? String(s).trim() : "";
+    if (settingVal) {
+      let ignored = ignoredSettingCookie;
+      if (!ignored && host.storage && typeof host.storage.get === "function") {
+        try {
+          const storedIgnored = await host.storage.get("qq_ignored_cookie");
+          if (storedIgnored) {
+            ignored = String(storedIgnored).trim();
+            ignoredSettingCookie = ignored;
+          }
+        } catch (_) {}
+      }
+      if (!ignored || settingVal !== ignored) {
+        return settingVal;
+      }
+    }
+  } catch (_) {}
   return "";
 }
 
 async function saveCookie(cookie) {
   const val = String(cookie || "").trim();
+  if (val) {
+    ignoredSettingCookie = "";
+    if (host.storage && typeof host.storage.remove === "function") {
+      try { await host.storage.remove("qq_ignored_cookie"); } catch (_) {}
+    }
+  }
   if (host.secrets && typeof host.secrets.set === "function") {
     try { await host.secrets.set("cookie", val); } catch (_) {}
   }
@@ -466,6 +489,7 @@ export async function signIn(arg) {
 }
 
 export async function signOut() {
+  ++bgLoginGen;
   if (host.secrets && typeof host.secrets.remove === "function") {
     try { await host.secrets.remove("cookie"); } catch (_) {}
   }
@@ -473,7 +497,17 @@ export async function signOut() {
     try { await host.storage.remove("cookie"); } catch (_) {}
     try { await host.storage.remove("qq_nick"); } catch (_) {}
   }
-  await setLoginStatus("未登录");
+  try {
+    const s = await host.setting("cookie");
+    const settingVal = s ? String(s).trim() : "";
+    if (settingVal) {
+      ignoredSettingCookie = settingVal;
+      if (host.storage && typeof host.storage.set === "function") {
+        try { await host.storage.set("qq_ignored_cookie", settingVal); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+  await setLoginStatus("已退出登录并清除 Cookie");
 }
 
 export async function setSetting({ key, value }) {
@@ -490,6 +524,10 @@ export async function setSetting({ key, value }) {
       summary = "当前未登录" + (status ? " | 最近状态：" + status : " | 请开启下方扫码登录开关或填写 Cookie");
     }
     throw new Error(summary);
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    throw new Error("已退出登录并清除 QQ 音乐 Cookie");
   }
   if (key === "webLogin") {
     if (String(value) === "true") {
