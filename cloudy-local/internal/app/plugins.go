@@ -48,13 +48,15 @@ type pluginUIState struct {
 	authStatuses     map[string]plugin.PluginAuthStatus
 	qr               pluginQRState
 
-	registryURLDraft string
-	registryIndices  map[string]*plugin.RegistryIndex
-	registryErrors   map[string]string
-	registryBusy     bool
-	installingID     string
-	lastQueueLen     int
-	hasQueueLen      bool
+	registryURLDraft  string
+	registryIndices   map[string]*plugin.RegistryIndex
+	registryErrors    map[string]string
+	registryBusy      bool
+	installingID      string
+	githubRepoDraft   string
+	githubInstallBusy bool
+	lastQueueLen      int
+	hasQueueLen       bool
 }
 
 const officialMultisourcePluginID = "cloudy.official.multisource"
@@ -162,6 +164,7 @@ func (a *app) initPlugins() {
 	if a.plugins != nil {
 		return
 	}
+	multiBridge.SetBuiltinNeteaseEnabled(!a.settings.DecoupleBuiltinNetease)
 	pDir := a.pluginsRootDir()
 	dDir := a.pluginDataDir()
 	m := plugin.NewManager(plugin.ManagerConfig{
@@ -799,10 +802,11 @@ func (a *app) installRegistryEntrySync(ctx context.Context, regURL string, entry
 		pDir = a.plugins.PluginsDir()
 	}
 	m, err := plugin.InstallRegistryEntry(ctx, plugin.RegistryInstallOptions{
-		RegistryURL: regURL,
-		TargetRoot:  pDir,
-		DataDir:     a.pluginDataDir(),
-		HostVersion: plugin.CurrentHostVersion,
+		RegistryURL:       regURL,
+		TargetRoot:        pDir,
+		DataDir:           a.pluginDataDir(),
+		HostVersion:       plugin.CurrentHostVersion,
+		TrustedPublicKeys: plugin.DefaultTrustedPublicKeys(),
 	}, entry)
 	if err != nil {
 		return err
@@ -814,6 +818,64 @@ func (a *app) installRegistryEntrySync(ctx context.Context, regURL string, entry
 		}
 	}
 	return nil
+}
+
+func (a *app) setDecoupleBuiltinNetease(decouple bool) {
+	a.settings.DecoupleBuiltinNetease = decouple
+	a.changed()
+	multiBridge.SetBuiltinNeteaseEnabled(!decouple)
+	a.handlePluginSourcesChanged()
+	if decouple {
+		a.toast = "已解耦内置网易云音乐音源（可通过插件提供网易云音乐或其他音源）"
+	} else {
+		a.toast = "已恢复内置网易云音乐音源"
+	}
+	a.redraw()
+}
+
+func (a *app) installPluginFromGitHub(repoSpec string) {
+	spec := strings.TrimSpace(repoSpec)
+	if spec == "" || a.pluginUI.githubInstallBusy {
+		return
+	}
+	if _, _, ok := plugin.ParseGitHubRepo(spec); !ok {
+		a.toast = "请输入合法的 GitHub 仓库（例如 owner/repo）"
+		a.redraw()
+		return
+	}
+	a.pluginUI.githubInstallBusy = true
+	a.redraw()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		pDir := a.pluginsRootDir()
+		if a.plugins != nil && a.plugins.PluginsDir() != "" {
+			pDir = a.plugins.PluginsDir()
+		}
+		m, err := plugin.InstallFromGitHubRepo(ctx, spec, plugin.RegistryInstallOptions{
+			TargetRoot:        pDir,
+			DataDir:           a.pluginDataDir(),
+			HostVersion:       plugin.CurrentHostVersion,
+			TrustedPublicKeys: plugin.DefaultTrustedPublicKeys(),
+		})
+		if err == nil && a.plugins != nil {
+			_ = a.plugins.LoadDir(filepath.Join(pDir, m.ID))
+			if !a.isPluginDisabled(m.ID) {
+				_ = a.plugins.Enable(m.ID)
+			}
+		}
+		a.post(func() {
+			a.pluginUI.githubInstallBusy = false
+			if err != nil {
+				a.toast = "从 GitHub 安装插件失败：" + err.Error()
+			} else {
+				a.pluginUI.githubRepoDraft = ""
+				a.toast = "已安装并加载插件：" + m.Name
+				a.refreshAllPluginAuthStatuses()
+			}
+			a.redraw()
+		})
+	}()
 }
 
 func (a *app) installPluginFromRegistry(regURL string, entry plugin.RegistryEntry) {

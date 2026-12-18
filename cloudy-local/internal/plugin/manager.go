@@ -72,6 +72,7 @@ type ManagerConfig struct {
 type managedPlugin struct {
 	info           PluginInfo
 	rt             *Runtime
+	mygoRt         *MyGoRuntime
 	userDisabled   bool
 	sourcesMounted []music.Source
 	mountedDescs   map[music.Source]SourceContribution
@@ -168,8 +169,9 @@ func (m *Manager) ScanAndLoad() error {
 			continue
 		}
 		dir := filepath.Join(m.cfg.PluginsDir, ent.Name())
-		manifestPath := filepath.Join(dir, "manifest.json")
-		if _, err := os.Stat(manifestPath); err != nil {
+		_, errManifest := os.Stat(filepath.Join(dir, "manifest.json"))
+		_, errMyGo := os.Stat(filepath.Join(dir, "plugin.json"))
+		if errManifest != nil && errMyGo != nil {
 			continue
 		}
 		_ = m.LoadDir(dir)
@@ -177,10 +179,22 @@ func (m *Manager) ScanAndLoad() error {
 	return nil
 }
 
+func parseDirManifest(dir string) (Manifest, error) {
+	manifestPath := filepath.Join(dir, "manifest.json")
+	if _, err := os.Stat(manifestPath); err == nil {
+		return ParseManifest(manifestPath)
+	}
+	mygoPath := filepath.Join(dir, "plugin.json")
+	if _, err := os.Stat(mygoPath); err == nil {
+		_, m, err := ParseMyGoManifest(mygoPath)
+		return m, err
+	}
+	return ParseManifest(manifestPath)
+}
+
 // LoadDir loads a single plugin directory into the manager.
 func (m *Manager) LoadDir(dir string) error {
-	manifestPath := filepath.Join(dir, "manifest.json")
-	manifest, err := ParseManifest(manifestPath)
+	manifest, err := parseDirManifest(dir)
 	if err != nil {
 		id := filepath.Base(dir)
 		m.mu.Lock()
@@ -223,10 +237,14 @@ func (m *Manager) LoadDir(dir string) error {
 
 	m.mu.Lock()
 	// Clean up previous instance cleanly if reloading.
-	if prev, ok := m.plugins[manifest.ID]; ok && prev.rt != nil {
+	if prev, ok := m.plugins[manifest.ID]; ok && (prev.rt != nil || prev.mygoRt != nil) {
 		prevRt := prev.rt
+		prevMyGo := prev.mygoRt
 		m.mu.Unlock()
 		m.unloadRuntime(prevRt)
+		if prevMyGo != nil {
+			prevMyGo.Close()
+		}
 		m.mu.Lock()
 	}
 	m.upsertLocked(manifest.ID, mp)
@@ -293,7 +311,7 @@ func (m *Manager) activatePlugin(id string) error {
 		m.mu.Unlock()
 		return err
 	}
-	if mp.info.Status == StatusEnabled && mp.rt != nil {
+	if mp.info.Status == StatusEnabled && (mp.rt != nil || mp.mygoRt != nil) {
 		m.mu.Unlock()
 		return nil
 	}
@@ -301,6 +319,79 @@ func (m *Manager) activatePlugin(id string) error {
 	dir := mp.info.Dir
 	mp.userDisabled = false
 	m.mu.Unlock()
+
+	registerSrcFn := func(p music.Provider) Disposable {
+		wrapped := &isolatedProvider{mgr: m, pluginID: manifest.ID, inner: p}
+		desc := SourceContribution{ID: string(p.Name()), Name: string(p.Name())}
+		if dp, ok := p.(interface{ Descriptor() SourceContribution }); ok {
+			desc = dp.Descriptor()
+		}
+		if m.cfg.Bridge != nil {
+			m.cfg.Bridge.RegisterProvider(wrapped)
+		}
+		m.mu.Lock()
+		if cur := m.plugins[manifest.ID]; cur != nil {
+			if cur.mountedDescs == nil {
+				cur.mountedDescs = make(map[music.Source]SourceContribution)
+			}
+			if _, mounted := cur.mountedDescs[p.Name()]; !mounted {
+				cur.sourcesMounted = append(cur.sourcesMounted, p.Name())
+			}
+			cur.mountedDescs[p.Name()] = desc
+		}
+		m.mu.Unlock()
+		m.emitSourcesChanged()
+		return DisposableFunc(func() {
+			if m.cfg.Bridge != nil {
+				m.cfg.Bridge.UnregisterProvider(p.Name())
+			}
+			m.mu.Lock()
+			changed := false
+			if cur := m.plugins[manifest.ID]; cur != nil {
+				prevLen := len(cur.sourcesMounted)
+				cur.sourcesMounted = slices.DeleteFunc(cur.sourcesMounted, func(s music.Source) bool { return s == p.Name() })
+				delete(cur.mountedDescs, p.Name())
+				changed = len(cur.sourcesMounted) != prevLen
+			}
+			m.mu.Unlock()
+			if changed {
+				m.emitSourcesChanged()
+			}
+		})
+	}
+
+	if manifest.CompatFormat == "mygo" {
+		mr, err := NewMyGoRuntime(RuntimeOptions{
+			Manifest:       manifest,
+			Dir:            dir,
+			DataDir:        m.cfg.DataDir,
+			HostVersion:    m.cfg.HostVersion,
+			Config:         &managerConfigView{mgr: m, pluginID: manifest.ID},
+			AllowLoopback:  m.cfg.AllowLoopback,
+			DisableNetwork: m.cfg.DisableNetwork,
+			CallTimeout:    m.cfg.CallTimeout,
+			RegisterSrc:    registerSrcFn,
+		})
+		if err != nil {
+			m.recordFailure(id, err)
+			return err
+		}
+		m.mu.Lock()
+		if cur, exists := m.plugins[id]; exists {
+			cur.mygoRt = mr
+			cur.info.Status = StatusEnabled
+			cur.info.LastError = ""
+			cur.info.FailCount = 0
+			cur.info.LoadedAt = time.Now()
+		} else {
+			m.mu.Unlock()
+			mr.Close()
+			return nil
+		}
+		m.mu.Unlock()
+		m.bus.Emit("plugin:enabled", map[string]any{"id": id})
+		return nil
+	}
 
 	rt, err := NewRuntime(RuntimeOptions{
 		Manifest:            manifest,
@@ -317,45 +408,7 @@ func (m *Manager) activatePlugin(id string) error {
 		DisableNetwork:      m.cfg.DisableNetwork,
 		HTTPClient:          m.cfg.HTTPClient,
 		CallTimeout:         m.cfg.CallTimeout,
-		RegisterSrc: func(p music.Provider) Disposable {
-			wrapped := &isolatedProvider{mgr: m, pluginID: manifest.ID, inner: p}
-			desc := SourceContribution{ID: string(p.Name()), Name: string(p.Name())}
-			if dp, ok := p.(interface{ Descriptor() SourceContribution }); ok {
-				desc = dp.Descriptor()
-			}
-			if m.cfg.Bridge != nil {
-				m.cfg.Bridge.RegisterProvider(wrapped)
-			}
-			m.mu.Lock()
-			if cur := m.plugins[manifest.ID]; cur != nil {
-				if cur.mountedDescs == nil {
-					cur.mountedDescs = make(map[music.Source]SourceContribution)
-				}
-				if _, mounted := cur.mountedDescs[p.Name()]; !mounted {
-					cur.sourcesMounted = append(cur.sourcesMounted, p.Name())
-				}
-				cur.mountedDescs[p.Name()] = desc
-			}
-			m.mu.Unlock()
-			m.emitSourcesChanged()
-			return DisposableFunc(func() {
-				if m.cfg.Bridge != nil {
-					m.cfg.Bridge.UnregisterProvider(p.Name())
-				}
-				m.mu.Lock()
-				changed := false
-				if cur := m.plugins[manifest.ID]; cur != nil {
-					prevLen := len(cur.sourcesMounted)
-					cur.sourcesMounted = slices.DeleteFunc(cur.sourcesMounted, func(s music.Source) bool { return s == p.Name() })
-					delete(cur.mountedDescs, p.Name())
-					changed = len(cur.sourcesMounted) != prevLen
-				}
-				m.mu.Unlock()
-				if changed {
-					m.emitSourcesChanged()
-				}
-			})
-		},
+		RegisterSrc:         registerSrcFn,
 		RegisterLyrics: func(regID string, fn wordlyrics.ExternalLyricFunc) Disposable {
 			wordlyrics.RegisterExternalProvider(regID, fn)
 			return DisposableFunc(func() {
@@ -461,7 +514,9 @@ func (m *Manager) Disable(id string) error {
 		m.cfg.DisabledIDs = append(m.cfg.DisabledIDs, id)
 	}
 	rt := mp.rt
+	mygoRt := mp.mygoRt
 	mp.rt = nil
+	mp.mygoRt = nil
 	mp.info.Status = StatusDisabled
 	m.mu.Unlock()
 
@@ -474,6 +529,9 @@ func (m *Manager) Disable(id string) error {
 		_ = rt.CallHook(ctx2, "onUnload")
 		cancel2()
 		rt.Close()
+	}
+	if mygoRt != nil {
+		mygoRt.Close()
 	}
 	m.bus.Emit("plugin:disabled", map[string]any{"id": id})
 	return nil
@@ -489,11 +547,16 @@ func (m *Manager) Reload(id string) error {
 	}
 	dir := mp.info.Dir
 	rt := mp.rt
+	mygoRt := mp.mygoRt
 	mp.rt = nil
+	mp.mygoRt = nil
 	m.mu.Unlock()
 
 	if rt != nil {
 		m.unloadRuntime(rt)
+	}
+	if mygoRt != nil {
+		mygoRt.Close()
 	}
 	return m.LoadDir(dir)
 }
@@ -506,8 +569,10 @@ func (m *Manager) ClearPluginData(id string) error {
 	m.mu.RLock()
 	mp := m.plugins[id]
 	var rt *Runtime
+	var mygoRt *MyGoRuntime
 	if mp != nil {
 		rt = mp.rt
+		mygoRt = mp.mygoRt
 	}
 	dataDir := m.cfg.DataDir
 	m.mu.RUnlock()
@@ -521,6 +586,14 @@ func (m *Manager) ClearPluginData(id string) error {
 		}
 		if rt.cache != nil {
 			rt.cache.Clear()
+		}
+	}
+	if mygoRt != nil {
+		if err := mygoRt.storage.Clear(); err != nil {
+			return err
+		}
+		if err := mygoRt.secrets.Clear(); err != nil {
+			return err
 		}
 	}
 	if err := newStorage(dataDir, id).Clear(); err != nil {
@@ -541,12 +614,17 @@ func (m *Manager) UnloadAll() {
 		m.mu.RLock()
 		mp := m.plugins[ids[i]]
 		var rt *Runtime
+		var mygoRt *MyGoRuntime
 		if mp != nil {
 			rt = mp.rt
+			mygoRt = mp.mygoRt
 		}
 		m.mu.RUnlock()
 		if rt != nil {
 			m.unloadRuntime(rt)
+		}
+		if mygoRt != nil {
+			mygoRt.Close()
 		}
 	}
 }
@@ -673,17 +751,25 @@ func (m *Manager) recordFailure(id string, err error) {
 	mp.info.LastError = err.Error()
 	quarantine := mp.info.FailCount >= quarantineFailureLimit
 	var rt *Runtime
+	var mygoRt *MyGoRuntime
 	if quarantine {
 		mp.info.Status = StatusQuarantined
 		rt = mp.rt
+		mygoRt = mp.mygoRt
 		mp.rt = nil
+		mp.mygoRt = nil
 	} else if mp.info.Status != StatusEnabled {
 		mp.info.Status = StatusError
 	}
 	m.mu.Unlock()
 
-	if quarantine && rt != nil {
-		m.unloadRuntime(rt)
+	if quarantine && (rt != nil || mygoRt != nil) {
+		if rt != nil {
+			m.unloadRuntime(rt)
+		}
+		if mygoRt != nil {
+			mygoRt.Close()
+		}
 		log.Printf("[plugin] quarantined plugin %s after %d failures: %v", id, quarantineFailureLimit, err)
 	}
 }

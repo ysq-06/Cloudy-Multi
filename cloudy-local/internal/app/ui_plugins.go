@@ -175,7 +175,15 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 				a.rescanPlugins()
 			}
 		})
-		k.row("沙盒与错误隔离", "支持 API v1.0 / v1.1 / v1.2；插件运行于独立 JS 沙盒，网络受域名白名单与 DNS SSRF 防护，仅连续致命崩溃/超时隔离，不误伤限流或会员业务态", func() {
+		k.row("解耦内置网易云音乐", "关闭随程序内置的网易云音乐源，将 Cloudy 作为纯本地播放器或完全交由第三方插件（如 plugin.json 网易云插件）提供", func() {
+			decouple := a.settings.DecoupleBuiltinNetease
+			if settingSwitch(c.Key("decouple-builtin-netease"), &decouple).
+				Label("解耦内置网易云音乐").
+				Changed() {
+				a.setDecoupleBuiltinNetease(decouple)
+			}
+		})
+		k.row("沙盒与错误隔离", "支持 API v1.0 / v1.1 / v1.2 与 plugin.json；插件运行于独立 JS 沙盒，网络受域名白名单与 DNS SSRF 防护，仅连续致命崩溃/超时隔离，不误伤限流或会员业务态", func() {
 			ui.Box(c.Key("plugin-api-pill")).Height(22).PaddingX(10).Radius(999).Center().Background(ink.hover).Border(0.5, ink.line).Children(func() {
 				ui.Text(c, "API v"+plugin.CurrentAPIVersion).FontSize(11.5).FontWeight(600).TextColor(ink.muted)
 			})
@@ -197,12 +205,16 @@ func pluginProvenanceSummary(info plugin.PluginInfo) (label, desc string) {
 			}
 			desc += "\nSHA-256：" + short + "（仅证明安装包字节与索引记录一致，不构成安全或无害证明）"
 		}
+		if p.SignatureStatus == plugin.SignatureVerified && p.SignerID != "" {
+			desc += "\n发布者公钥验签通过（" + p.SignerID + "；仅证明发布者身份与包完整性，插件仍运行于沙盒中）"
+			return "远程插件源记录（已通过宿主公钥验签）", desc
+		}
 		if p.UnverifiedSignature != "" {
 			sigPreview := p.UnverifiedSignature
 			if len(sigPreview) > 24 {
 				sigPreview = sigPreview[:24] + "…"
 			}
-			desc += "\n未验证签名数据（仅供展示，当前宿主尚未执行验签）：" + sigPreview
+			desc += "\n未验证签名数据（仅供展示，当前未通过或未配置对应公钥验签）：" + sigPreview
 		}
 		return "远程插件源记录（未验签）", desc
 	default:
@@ -347,7 +359,24 @@ func (a *app) renderPluginAuthEditor(c *ui.Context, ink paneInk) {
 func (a *app) renderPluginRegistryGroup(k *settingsKit) {
 	c, ink := k.c, k.ink
 	k.group("插件市场与远程订阅", func() {
-		k.row("添加插件源 (Registry JSON)", "支持托管于 Git/HTTPS 的标准插件清单索引 JSON，安装时自动校验 SHA-256", func() {
+		k.row("从 GitHub 仓库安装", "输入 owner/repo 拉取最新 Release 压缩包，并自动使用宿主公钥校验 cloudy.sig", func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("plugin-gh-repo"), &a.pluginUI.githubRepoDraft).
+					Placeholder("例如 nya-owo/cloudy-netease").
+					Label("GitHub 仓库").FontSize(12.5).Width(220)
+				if in.Submitted() {
+					a.installPluginFromGitHub(a.pluginUI.githubRepoDraft)
+				}
+				ghLabel := "安装"
+				if a.pluginUI.githubInstallBusy {
+					ghLabel = "安装中…"
+				}
+				if settingButton(c.Key("plugin-gh-install"), ink, ghLabel, iconDownload, a.pluginUI.githubInstallBusy, false).Clicked() {
+					a.installPluginFromGitHub(a.pluginUI.githubRepoDraft)
+				}
+			})
+		})
+		k.row("添加插件源 (Registry JSON)", "支持标准插件清单 JSON 与 cloudy-plugins 无版本号数组索引，安装时校验 SHA-256 及 Ed25519 签名", func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				in := ui.TextInput(c.Key("plugin-reg-url"), &a.pluginUI.registryURLDraft).
 					Placeholder("https://.../registry.json").
@@ -415,7 +444,13 @@ func (a *app) renderPluginRegistryGroup(k *settingsKit) {
 					} else if installedVer != "" {
 						btnLabel = "更新"
 					}
-					entDesc := fmt.Sprintf("v%s", ent.Version)
+					entDesc := "最新版本"
+					if strings.TrimSpace(ent.Version) != "" {
+						entDesc = "v" + ent.Version
+					}
+					if repo := strings.TrimSpace(ent.Repo); repo != "" {
+						entDesc += " · " + repo
+					}
 					if ent.Author != "" {
 						entDesc += " · " + ent.Author
 					}

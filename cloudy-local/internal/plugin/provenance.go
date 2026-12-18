@@ -38,23 +38,27 @@ type SignatureStatus string
 const (
 	SignatureNone       SignatureStatus = "none"
 	SignatureUnverified SignatureStatus = "unverified"
+	SignatureVerified   SignatureStatus = "verified"
+	SignatureInvalid    SignatureStatus = "invalid"
 )
 
 // PluginProvenance tracks host-controlled provenance metadata for an installed plugin.
 // NOTE:
 // - Provenance is NEVER trusted from inside a plugin archive or manifest.kind alone.
 // - SHA256 only confirms archive bytes matched a registry index at install time.
-// - UnverifiedSignature has NOT been cryptographically verified yet.
+// - SignatureVerified confirms the archive matched a host-trusted Ed25519 public key at install time.
 type PluginProvenance struct {
 	Origin              PluginOrigin    `json:"origin"`
 	Basis               ProvenanceBasis `json:"basis"`
 	RegistryURL         string          `json:"registryUrl,omitempty"`
+	Repo                string          `json:"repo,omitempty"`
 	DownloadURL         string          `json:"downloadUrl,omitempty"`
 	SHA256              string          `json:"sha256,omitempty"`
 	InstalledAt         string          `json:"installedAt,omitempty"`
 	Version             string          `json:"version,omitempty"`
 	UnverifiedSignature string          `json:"unverifiedSignature,omitempty"`
 	SignatureStatus     SignatureStatus `json:"signatureStatus"`
+	SignerID            string          `json:"signerId,omitempty"`
 }
 
 var ErrInvalidProvenancePath = errors.New("plugin: host provenance data directory is required")
@@ -78,7 +82,9 @@ func resolveHostProvenance(dataDir string, bundledIDs []string, m Manifest) Plug
 	if p, ok := readHostProvenance(dataDir, m.ID); ok && (p.Version == "" || p.Version == m.Version) {
 		p.Origin = OriginRemote
 		p.Basis = ProvenanceBasisRegistryRecord
-		if strings.TrimSpace(p.UnverifiedSignature) != "" {
+		if p.SignatureStatus == SignatureVerified && strings.TrimSpace(p.SignerID) != "" {
+			p.SignatureStatus = SignatureVerified
+		} else if strings.TrimSpace(p.UnverifiedSignature) != "" {
 			p.SignatureStatus = SignatureUnverified
 		} else {
 			p.SignatureStatus = SignatureNone
@@ -120,7 +126,9 @@ func writeHostProvenance(dataDir, pluginID string, p PluginProvenance) error {
 	}
 	p.Origin = OriginRemote
 	p.Basis = ProvenanceBasisRegistryRecord
-	if strings.TrimSpace(p.UnverifiedSignature) != "" {
+	if p.SignatureStatus == SignatureVerified && strings.TrimSpace(p.SignerID) != "" {
+		p.SignatureStatus = SignatureVerified
+	} else if strings.TrimSpace(p.UnverifiedSignature) != "" {
 		p.SignatureStatus = SignatureUnverified
 	} else {
 		p.SignatureStatus = SignatureNone

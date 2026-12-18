@@ -573,6 +573,47 @@ URLSearchParams.prototype.toString = function() {
   }
   return out.join("&");
 };
+function AbortSignal() {
+  this.aborted = false;
+  this.reason = undefined;
+  Object.defineProperty(this, "_listeners", {
+    value: [],
+    writable: true,
+    enumerable: false,
+    configurable: true
+  });
+}
+AbortSignal.prototype.addEventListener = function(type, fn) {
+  if (type !== "abort" || typeof fn !== "function") return;
+  for (var i = 0; i < this._listeners.length; i++) {
+    if (this._listeners[i] === fn) return;
+  }
+  this._listeners.push(fn);
+};
+AbortSignal.prototype.removeEventListener = function(type, fn) {
+  if (type !== "abort") return;
+  var next = [];
+  for (var i = 0; i < this._listeners.length; i++) {
+    if (this._listeners[i] !== fn) next.push(this._listeners[i]);
+  }
+  this._listeners = next;
+};
+function AbortController() {
+  this.signal = new AbortSignal();
+}
+AbortController.prototype.abort = function(reason) {
+  if (this.signal.aborted) return;
+  this.signal.aborted = true;
+  this.signal.reason = reason !== undefined ? reason : {
+    name: "AbortError",
+    code: "ABORTED",
+    message: "The operation was aborted"
+  };
+  var list = this.signal._listeners.slice();
+  for (var i = 0; i < list.length; i++) {
+    try { list[i]({ type: "abort", target: this.signal }); } catch (_) {}
+  }
+};
 `
 	if _, err := vm.RunString(prelude); err != nil {
 		return err
@@ -721,6 +762,16 @@ func (r *Runtime) makeHTTPAPI(vm *goja.Runtime) *goja.Object {
 		}
 		var req HTTPRequest
 		exported := call.Arguments[0].Export()
+		if m, ok := exported.(map[string]any); ok {
+			cleaned := make(map[string]any, len(m))
+			for k, v := range m {
+				if k == "signal" {
+					continue
+				}
+				cleaned[k] = v
+			}
+			exported = cleaned
+		}
 		if raw, err := json.Marshal(exported); err == nil {
 			_ = json.Unmarshal(raw, &req)
 		}
@@ -731,22 +782,62 @@ func (r *Runtime) makeHTTPAPI(vm *goja.Runtime) *goja.Object {
 		if parentCtx == nil {
 			parentCtx = context.Background()
 		}
+
+		reqCtx, reqCancel := context.WithCancel(parentCtx)
+		var abortedBySignal atomic.Bool
+		var sigObj *goja.Object
+		var abortListener goja.Value
+		if optObj := call.Arguments[0].ToObject(vm); optObj != nil {
+			sigVal := optObj.Get("signal")
+			if sigVal != nil && !goja.IsUndefined(sigVal) && !goja.IsNull(sigVal) {
+				if so := sigVal.ToObject(vm); so != nil {
+					if abortedVal := so.Get("aborted"); abortedVal != nil && abortedVal.ToBoolean() {
+						reqCancel()
+						_ = reject(vm.ToValue(map[string]any{
+							"code":    string(ErrCodeAborted),
+							"message": "request aborted",
+						}))
+						return vm.ToValue(p)
+					}
+					if addFn, ok := goja.AssertFunction(so.Get("addEventListener")); ok {
+						sigObj = so
+						abortListener = vm.ToValue(func(goja.FunctionCall) goja.Value {
+							abortedBySignal.Store(true)
+							reqCancel()
+							return goja.Undefined()
+						})
+						_, _ = addFn(so, vm.ToValue("abort"), abortListener)
+					}
+				}
+			}
+		}
+
 		go func() {
-			reqCtx, cancel := context.WithCancel(parentCtx)
 			stopLife := func() bool { return false }
 			if r.lifecycleCtx != nil && parentCtx != r.lifecycleCtx {
-				stopLife = context.AfterFunc(r.lifecycleCtx, cancel)
+				stopLife = context.AfterFunc(r.lifecycleCtx, reqCancel)
 			}
 			defer func() {
 				_ = stopLife()
-				cancel()
+				reqCancel()
 			}()
 			resp, err := r.httpClient.Do(reqCtx, req)
 			_ = r.postAsync(func(vm *goja.Runtime) {
+				if sigObj != nil && abortListener != nil {
+					if remFn, ok := goja.AssertFunction(sigObj.Get("removeEventListener")); ok {
+						_, _ = remFn(sigObj, vm.ToValue("abort"), abortListener)
+					}
+				}
 				if err != nil {
+					code := ErrCodeUpstreamError
+					msg := err.Error()
+					if abortedBySignal.Load() && errors.Is(err, context.Canceled) {
+						code = ErrCodeAborted
+						msg = "request aborted"
+					}
 					_ = reject(vm.ToValue(map[string]any{
-						"code":    string(ErrCodeUpstreamError),
-						"message": err.Error(),
+						"code":    string(code),
+						"message": msg,
 					}))
 					return
 				}

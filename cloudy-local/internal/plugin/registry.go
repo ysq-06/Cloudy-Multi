@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -37,6 +38,7 @@ type RegistryEntry struct {
 	License             string   `json:"license,omitempty"`
 	Homepage            string   `json:"homepage,omitempty"`
 	Repository          string   `json:"repository,omitempty"`
+	Repo                string   `json:"repo,omitempty"`
 	PublishedAt         string   `json:"publishedAt,omitempty"`
 	Engines             Engines  `json:"engines,omitempty"`
 	DownloadURL         string   `json:"downloadUrl"`
@@ -52,10 +54,12 @@ type RegistryEntry struct {
 
 // RegistryInstallOptions configures host-validated installation from a RegistryEntry.
 type RegistryInstallOptions struct {
-	RegistryURL string
-	TargetRoot  string
-	DataDir     string
-	HostVersion string
+	RegistryURL       string
+	TargetRoot        string
+	DataDir           string
+	HostVersion       string
+	TrustedPublicKeys map[string]ed25519.PublicKey
+	RequireSignature  bool
 }
 
 const (
@@ -105,8 +109,21 @@ func FetchRegistry(ctx context.Context, registryURL string) (*RegistryIndex, err
 		return nil, err
 	}
 	var idx RegistryIndex
-	if err := json.Unmarshal(body, &idx); err != nil {
-		return nil, err
+	trimmed := bytes.TrimSpace(body)
+	if bytes.HasPrefix(trimmed, []byte("[")) {
+		var entries []RegistryEntry
+		if err := json.Unmarshal(trimmed, &entries); err != nil {
+			return nil, err
+		}
+		idx = RegistryIndex{
+			SchemaVersion: 1,
+			Name:          "Cloudy Plugins",
+			Plugins:       entries,
+		}
+	} else {
+		if err := json.Unmarshal(trimmed, &idx); err != nil {
+			return nil, err
+		}
 	}
 	if len(idx.Plugins) == 0 {
 		return nil, errors.New("registry: empty plugin list")
@@ -139,37 +156,73 @@ func InstallRegistryEntry(ctx context.Context, opts RegistryInstallOptions, entr
 	if hostVer == "" {
 		hostVer = CurrentHostVersion
 	}
+	downloadURL := strings.TrimSpace(entry.DownloadURL)
+	sigText := strings.TrimSpace(entry.UnverifiedSignature)
+	trusted := opts.TrustedPublicKeys
+	repoSlug := strings.TrimSpace(entry.Repo)
+	if repoSlug == "" {
+		repoSlug = strings.TrimSpace(entry.Repository)
+	}
+	var resolvedRepo string
+	if downloadURL == "" && repoSlug != "" {
+		owner, repo, ok := ParseGitHubRepo(repoSlug)
+		if !ok {
+			return Manifest{}, fmt.Errorf("plugin install: invalid repository %q", repoSlug)
+		}
+		rel, err := ResolveGitHubLatestRelease(ctx, owner, repo)
+		if err != nil {
+			return Manifest{}, err
+		}
+		downloadURL = rel.AssetURL
+		if sigText == "" {
+			sigText = rel.SigText
+		}
+		if trusted == nil {
+			trusted = DefaultTrustedPublicKeys()
+		}
+		resolvedRepo = owner + "/" + repo
+	}
+	if downloadURL == "" {
+		return Manifest{}, errors.New("plugin install: downloadUrl or repo is required")
+	}
 	var prov *PluginProvenance
 	if strings.TrimSpace(opts.DataDir) != "" {
 		prov = &PluginProvenance{
 			Origin:              OriginRemote,
 			Basis:               ProvenanceBasisRegistryRecord,
 			RegistryURL:         strings.TrimSpace(opts.RegistryURL),
-			DownloadURL:         strings.TrimSpace(entry.DownloadURL),
+			Repo:                resolvedRepo,
+			DownloadURL:         downloadURL,
 			InstalledAt:         time.Now().UTC().Format(time.RFC3339),
-			UnverifiedSignature: strings.TrimSpace(entry.UnverifiedSignature),
+			UnverifiedSignature: sigText,
 		}
 	}
-	m, _, err := installFromArchiveURL(ctx, entry.DownloadURL, entry.SHA256, installPackageOptions{
-		TargetRoot:       opts.TargetRoot,
-		DataDir:          opts.DataDir,
-		HostVersion:      hostVer,
-		ExpectedID:       strings.TrimSpace(entry.ID),
-		ExpectedVersion:  strings.TrimSpace(entry.Version),
-		ExpectedAPIVer:   strings.TrimSpace(entry.APIVersion),
-		HostProvenanceIn: prov,
+	m, _, err := installFromArchiveURL(ctx, downloadURL, entry.SHA256, installPackageOptions{
+		TargetRoot:        opts.TargetRoot,
+		DataDir:           opts.DataDir,
+		HostVersion:       hostVer,
+		ExpectedID:        strings.TrimSpace(entry.ID),
+		ExpectedVersion:   strings.TrimSpace(entry.Version),
+		ExpectedAPIVer:    strings.TrimSpace(entry.APIVersion),
+		HostProvenanceIn:  prov,
+		TrustedPublicKeys: trusted,
+		RequireSignature:  opts.RequireSignature,
+		SignatureText:     sigText,
 	})
 	return m, err
 }
 
 type installPackageOptions struct {
-	TargetRoot       string
-	DataDir          string
-	HostVersion      string
-	ExpectedID       string
-	ExpectedVersion  string
-	ExpectedAPIVer   string
-	HostProvenanceIn *PluginProvenance
+	TargetRoot        string
+	DataDir           string
+	HostVersion       string
+	ExpectedID        string
+	ExpectedVersion   string
+	ExpectedAPIVer    string
+	HostProvenanceIn  *PluginProvenance
+	TrustedPublicKeys map[string]ed25519.PublicKey
+	RequireSignature  bool
+	SignatureText     string
 }
 
 func validateArchiveEntryPath(rawName string) (string, error) {
@@ -223,6 +276,26 @@ func installFromArchiveURL(ctx context.Context, archiveURL, expectedSHA256 strin
 	actualSHA := hex.EncodeToString(sum[:])
 	if expectedSHA256 != "" && !strings.EqualFold(actualSHA, strings.TrimSpace(expectedSHA256)) {
 		return Manifest{}, "", errors.New("plugin install: sha256 verification failed")
+	}
+	sigText := strings.TrimSpace(opts.SignatureText)
+	if opts.RequireSignature && sigText == "" {
+		return Manifest{}, "", ErrSignatureRequired
+	}
+	if sigText != "" {
+		sigStatus, signerID, sigErr := VerifyEd25519Signature(raw, sigText, opts.TrustedPublicKeys)
+		if sigErr != nil || sigStatus == SignatureInvalid {
+			if sigErr != nil {
+				return Manifest{}, "", sigErr
+			}
+			return Manifest{}, "", ErrInvalidSignature
+		}
+		if opts.RequireSignature && sigStatus != SignatureVerified {
+			return Manifest{}, "", ErrSignatureRequired
+		}
+		if opts.HostProvenanceIn != nil {
+			opts.HostProvenanceIn.SignatureStatus = sigStatus
+			opts.HostProvenanceIn.SignerID = signerID
+		}
 	}
 
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
@@ -299,16 +372,27 @@ func installFromArchiveURL(ctx context.Context, archiveURL, expectedSHA256 strin
 		}
 	}
 
+	hasDescriptor := func(root string) bool {
+		if _, err := os.Stat(filepath.Join(root, "manifest.json")); err == nil {
+			return true
+		}
+		_, err := os.Stat(filepath.Join(root, "plugin.json"))
+		return err == nil
+	}
+
 	srcRoot := stageDir
-	if _, err := os.Stat(filepath.Join(srcRoot, "manifest.json")); err != nil {
+	if !hasDescriptor(srcRoot) {
 		// Handle single top-level directory inside zip.
 		entries, err := os.ReadDir(stageDir)
 		if err == nil && len(entries) == 1 && entries[0].IsDir() {
-			srcRoot = filepath.Join(stageDir, entries[0].Name())
+			cand := filepath.Join(stageDir, entries[0].Name())
+			if hasDescriptor(cand) {
+				srcRoot = cand
+			}
 		}
 	}
 
-	m, err := ParseManifest(filepath.Join(srcRoot, "manifest.json"))
+	m, err := parseDirManifest(srcRoot)
 	if err != nil {
 		return Manifest{}, "", err
 	}

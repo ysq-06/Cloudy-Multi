@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
@@ -14,19 +16,37 @@ import (
 	"netease-music-mygo/internal/music/lrc"
 )
 
+type searchFlight struct {
+	done chan struct{}
+	res  music.SearchPageResult
+	err  error
+}
+
+type lyricsFlight struct {
+	done chan struct{}
+	res  *music.Lyrics
+	err  error
+}
+
 // PluginMusicProvider bridges a JS plugin's source adapter object onto the
 // host's standard `music.Provider` (+ optional `music.PlaylistSource`) interface.
 type PluginMusicProvider struct {
 	rt      *Runtime
 	desc    SourceContribution
 	adapter *goja.Object
+
+	flightMu      sync.Mutex
+	searchFlights map[string]*searchFlight
+	lyricsFlights map[string]*lyricsFlight
 }
 
 func newPluginMusicProvider(rt *Runtime, desc SourceContribution, adapter *goja.Object) *PluginMusicProvider {
 	return &PluginMusicProvider{
-		rt:      rt,
-		desc:    desc,
-		adapter: adapter,
+		rt:            rt,
+		desc:          desc,
+		adapter:       adapter,
+		searchFlights: make(map[string]*searchFlight),
+		lyricsFlights: make(map[string]*lyricsFlight),
 	}
 }
 
@@ -49,6 +69,48 @@ func (p *PluginMusicProvider) SearchPaged(ctx context.Context, query string, kin
 	if offset < 0 {
 		offset = 0
 	}
+	key := fmt.Sprintf("%s\x00%d\x00%d\x00%d", query, kind, limit, offset)
+	p.flightMu.Lock()
+	if p.searchFlights == nil {
+		p.searchFlights = make(map[string]*searchFlight)
+	}
+	fl, joined := p.searchFlights[key]
+	if !joined {
+		fl = &searchFlight{done: make(chan struct{})}
+		p.searchFlights[key] = fl
+		timeout := p.rt.callTimeout
+		if timeout <= 0 {
+			timeout = defaultCallTimeout
+		}
+		go func() {
+			callCtx, cancel := context.WithTimeout(context.Background(), timeout)
+			res, err := p.doSearchPaged(callCtx, query, kind, limit, offset)
+			cancel()
+			fl.res = res
+			fl.err = err
+			p.flightMu.Lock()
+			if cur, ok := p.searchFlights[key]; ok && cur == fl {
+				delete(p.searchFlights, key)
+			}
+			p.flightMu.Unlock()
+			close(fl.done)
+		}()
+	}
+	p.flightMu.Unlock()
+
+	if ctx == nil {
+		<-fl.done
+		return fl.res, fl.err
+	}
+	select {
+	case <-fl.done:
+		return fl.res, fl.err
+	case <-ctx.Done():
+		return music.SearchPageResult{}, ctx.Err()
+	}
+}
+
+func (p *PluginMusicProvider) doSearchPaged(ctx context.Context, query string, kind music.Kind, limit, offset int) (music.SearchPageResult, error) {
 	val, err := p.rt.CallObjectMethod(ctx, p.adapter, "search", query, kindString(kind), limit, offset)
 	if err != nil {
 		return music.SearchPageResult{}, err
@@ -161,6 +223,48 @@ func (p *PluginMusicProvider) Stream(ctx context.Context, t music.Track, q music
 }
 
 func (p *PluginMusicProvider) Lyrics(ctx context.Context, t music.Track) (*music.Lyrics, error) {
+	key := t.ID + "\x00" + t.Name + "\x00" + strings.Join(t.Artists, ",")
+	p.flightMu.Lock()
+	if p.lyricsFlights == nil {
+		p.lyricsFlights = make(map[string]*lyricsFlight)
+	}
+	fl, joined := p.lyricsFlights[key]
+	if !joined {
+		fl = &lyricsFlight{done: make(chan struct{})}
+		p.lyricsFlights[key] = fl
+		timeout := p.rt.callTimeout
+		if timeout <= 0 {
+			timeout = defaultCallTimeout
+		}
+		go func() {
+			callCtx, cancel := context.WithTimeout(context.Background(), timeout)
+			res, err := p.doLyrics(callCtx, t)
+			cancel()
+			fl.res = res
+			fl.err = err
+			p.flightMu.Lock()
+			if cur, ok := p.lyricsFlights[key]; ok && cur == fl {
+				delete(p.lyricsFlights, key)
+			}
+			p.flightMu.Unlock()
+			close(fl.done)
+		}()
+	}
+	p.flightMu.Unlock()
+
+	if ctx == nil {
+		<-fl.done
+		return fl.res, fl.err
+	}
+	select {
+	case <-fl.done:
+		return fl.res, fl.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p *PluginMusicProvider) doLyrics(ctx context.Context, t music.Track) (*music.Lyrics, error) {
 	trackArg := map[string]any{
 		"id":         t.ID,
 		"source":     string(p.Name()),

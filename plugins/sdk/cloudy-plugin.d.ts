@@ -32,7 +32,8 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'UPSTREAM_ERROR'
   | 'INVALID_ARGUMENT'
-  | 'NOT_SUPPORTED';
+  | 'NOT_SUPPORTED'
+  | 'ABORTED';
 
 export interface PluginErrorShape {
   code: ErrorCode;
@@ -71,6 +72,18 @@ export interface ConfigField {
   options?: ConfigOption[];
 }
 
+export interface AbortSignal {
+  readonly aborted: boolean;
+  readonly reason?: unknown;
+  addEventListener(type: 'abort', listener: (ev?: unknown) => void): void;
+  removeEventListener(type: 'abort', listener: (ev?: unknown) => void): void;
+}
+
+export declare class AbortController {
+  readonly signal: AbortSignal;
+  abort(reason?: unknown): void;
+}
+
 export interface HttpRequestOptions {
   url: string;
   method?: 'GET' | 'POST' | 'HEAD' | 'PUT' | 'DELETE';
@@ -80,6 +93,7 @@ export interface HttpRequestOptions {
   timeoutMs?: number;
   followRedirects?: boolean;
   responseType?: 'text' | 'base64';
+  signal?: AbortSignal;
 }
 
 export interface HttpResponse {

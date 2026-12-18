@@ -21,6 +21,7 @@ const (
 	ErrCodeUpstreamError       ErrorCode = "UPSTREAM_ERROR"
 	ErrCodeInvalidArgument     ErrorCode = "INVALID_ARGUMENT"
 	ErrCodeNotSupported        ErrorCode = "NOT_SUPPORTED"
+	ErrCodeAborted             ErrorCode = "ABORTED"
 )
 
 var (
@@ -70,7 +71,9 @@ func ParseErrorCode(raw string) ErrorCode {
 		ErrCodeGeoBlocked,
 		ErrCodeNotFound,
 		ErrCodeUpstreamError,
-		ErrCodeInvalidArgument:
+		ErrCodeInvalidArgument,
+		ErrCodeNotSupported,
+		ErrCodeAborted:
 		return ErrorCode(strings.ToUpper(strings.TrimSpace(raw)))
 	default:
 		return ""

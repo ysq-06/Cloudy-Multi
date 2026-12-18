@@ -17,6 +17,7 @@ require (
 )
 
 require (
+	github.com/MoeForge/moejs v0.1.0-alpha.11 // indirect
 	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/dop251/goja v0.0.0-20261210182859-bc3d2a2b584b // indirect
 	github.com/go-audio/audio v1.0.0 // indirect

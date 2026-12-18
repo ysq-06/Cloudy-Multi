@@ -57,17 +57,18 @@ type settings struct {
 	// HomeDailyMode 控制主页日推与今日为你推荐展示的来源：all / qq / netease / none（默认 all）。
 	HomeDailyMode string `json:"homeDailyMode,omitempty"`
 	// 洛雪自定义音源实验开关与多音源/统一排序配置（默认关闭）。
-	LXSourceEnabled     bool       `json:"lxSourceEnabled,omitempty"`
-	LXManualHealthCheck bool       `json:"lxManualHealthCheck,omitempty"`
-	LXQualityBestMatch  bool       `json:"lxQualityBestMatch,omitempty"`
-	LXMirrorURL         string     `json:"lxMirrorURL,omitempty"`
-	ProxyMode           string                    `json:"proxyMode,omitempty"`
-	ProxyURL            string                    `json:"proxyURL,omitempty"`
-	SourceOrder         []string                  `json:"sourceOrder,omitempty"`
-	LXSources           []lx.Entry                `json:"lxSources,omitempty"`
-	DisabledPlugins     []string                  `json:"disabledPlugins"`
-	PluginConfigs       map[string]map[string]any `json:"pluginConfigs,omitempty"`
-	PluginRegistries    []string                  `json:"pluginRegistries,omitempty"`
+	LXSourceEnabled        bool                      `json:"lxSourceEnabled,omitempty"`
+	LXManualHealthCheck    bool                      `json:"lxManualHealthCheck,omitempty"`
+	LXQualityBestMatch     bool                      `json:"lxQualityBestMatch,omitempty"`
+	LXMirrorURL            string                    `json:"lxMirrorURL,omitempty"`
+	ProxyMode              string                    `json:"proxyMode,omitempty"`
+	ProxyURL               string                    `json:"proxyURL,omitempty"`
+	SourceOrder            []string                  `json:"sourceOrder,omitempty"`
+	LXSources              []lx.Entry                `json:"lxSources,omitempty"`
+	DisabledPlugins        []string                  `json:"disabledPlugins"`
+	PluginConfigs          map[string]map[string]any `json:"pluginConfigs,omitempty"`
+	PluginRegistries       []string                  `json:"pluginRegistries,omitempty"`
+	DecoupleBuiltinNetease bool                      `json:"decoupleBuiltinNetease,omitempty"`
 	// 旧版单音源字段，仅用于向 LXSources 自动迁移。
 	LXSourceURL  string `json:"lxSourceURL,omitempty"`
 	LXSourceKey  string `json:"lxSourceKey,omitempty"`

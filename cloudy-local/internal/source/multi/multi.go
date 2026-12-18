@@ -56,21 +56,22 @@ type lxCircuitState struct {
 // 装不进 netease.Track.ID（int64），所以给它一个负数的合成 ID，
 // 再用这张表换回原曲目。负数保证不会撞上网易云的正数 ID。
 type Bridge struct {
-	providers []music.Provider
+	providers      []music.Provider
+	builtinNetease music.Provider
 
-	mu               sync.RWMutex
-	tracks           map[int64]music.Track
-	neteaseTracks    map[int64]ncm.Track
-	playlists        map[int64]music.Playlist
-	qqPlaylistDirs   map[int64]int64
-	searchCache      map[searchKey]cachedSearch
-	pageSeen         map[pageSeenKey]*pageSeenState
+	mu                 sync.RWMutex
+	tracks             map[int64]music.Track
+	neteaseTracks      map[int64]ncm.Track
+	playlists          map[int64]music.Playlist
+	qqPlaylistDirs     map[int64]int64
+	searchCache        map[searchKey]cachedSearch
+	pageSeen           map[pageSeenKey]*pageSeenState
 	artistInfo         map[int64]qq.Artist
 	artistPairs        map[int64]int64
 	artistNeteasePairs map[int64]int64
 	artistPairTried    map[int64]bool
-	searchGeneration uint64
-	countSlots       chan struct{}
+	searchGeneration   uint64
+	countSlots         chan struct{}
 	// qqLevel 读界面的「QQ 音乐音质」，nil 时用 defaultQQLevel。
 	qqLevel func() string
 	// searchMode 决定搜索时问哪些源：all / netease / qq。
@@ -161,21 +162,29 @@ func Default() *Bridge {
 // New 用给定的源建桥，测试可以注入假的源。
 // 第一个源被当作"主源"：其它类型的搜索（专辑、歌手等）只问它。
 func New(providers ...music.Provider) *Bridge {
+	var builtinNetease music.Provider
+	for _, p := range providers {
+		if p != nil && p.Name() == music.Source("netease") {
+			builtinNetease = p
+			break
+		}
+	}
 	return &Bridge{
-		providers:     providers,
-		tracks:        make(map[int64]music.Track),
-		neteaseTracks: make(map[int64]ncm.Track),
-		playlists:     make(map[int64]music.Playlist),
-		searchCache:   make(map[searchKey]cachedSearch),
-		pageSeen:      make(map[pageSeenKey]*pageSeenState),
+		providers:          providers,
+		builtinNetease:     builtinNetease,
+		tracks:             make(map[int64]music.Track),
+		neteaseTracks:      make(map[int64]ncm.Track),
+		playlists:          make(map[int64]music.Playlist),
+		searchCache:        make(map[searchKey]cachedSearch),
+		pageSeen:           make(map[pageSeenKey]*pageSeenState),
 		artistInfo:         make(map[int64]qq.Artist),
 		artistPairs:        make(map[int64]int64),
 		artistNeteasePairs: make(map[int64]int64),
 		artistPairTried:    make(map[int64]bool),
-		countSlots:    make(chan struct{}, searchCountConcurrency),
-		searchMode:    ModeAll,
-		probeCache:    make(map[int64]cachedQualityProbe),
-		pinnedRoutes:  make(map[int64]pinnedRoute),
+		countSlots:         make(chan struct{}, searchCountConcurrency),
+		searchMode:         ModeAll,
+		probeCache:         make(map[int64]cachedQualityProbe),
+		pinnedRoutes:       make(map[int64]pinnedRoute),
 	}
 }
 
@@ -194,6 +203,44 @@ func (b *Bridge) providersSnapshot() []music.Provider {
 	out := slices.Clone(b.providers)
 	b.mu.RUnlock()
 	return out
+}
+
+// HasProvider 报告当前桥中是否已挂载指定音乐源。
+func (b *Bridge) HasProvider(src music.Source) bool {
+	if src == "" {
+		return false
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return slices.ContainsFunc(b.providers, func(p music.Provider) bool { return p.Name() == src })
+}
+
+// SetBuiltinNeteaseEnabled 控制是否挂载随程序内置的网易云音乐源。
+// 解耦停用时仅移除内置实现，不会影响插件系统后续注册的同名 netease 源。
+func (b *Bridge) SetBuiltinNeteaseEnabled(enabled bool) {
+	b.mu.Lock()
+	if b.builtinNetease == nil {
+		b.mu.Unlock()
+		return
+	}
+	if !enabled {
+		idx := slices.IndexFunc(b.providers, func(p music.Provider) bool { return p == b.builtinNetease })
+		if idx < 0 {
+			b.mu.Unlock()
+			return
+		}
+		b.providers = slices.Delete(b.providers, idx, idx+1)
+	} else {
+		hasNetease := slices.ContainsFunc(b.providers, func(p music.Provider) bool { return p.Name() == music.Source("netease") })
+		if hasNetease {
+			b.mu.Unlock()
+			return
+		}
+		b.providers = append([]music.Provider{b.builtinNetease}, b.providers...)
+	}
+	b.clearSearchCacheLocked()
+	b.mu.Unlock()
+	b.clearProbeCache(0)
 }
 
 // RegisterProvider 动态注册或替换一个音乐源（供插件系统挂载官方或第三方扩展音源）。
@@ -729,6 +776,21 @@ type lyricTextsProvider interface {
 func (b *Bridge) Lyrics(id int64) (ncm.LyricTexts, error) {
 	t, ok := b.lookup(id)
 	if !ok {
+		if p := b.providerOf("netease"); p != nil {
+			if _, realNetease := p.(*netease.Client); !realNetease {
+				ly, err := p.Lyrics(ctx(), music.Track{Source: "netease", ID: strconv.FormatInt(id, 10)})
+				if err != nil {
+					return ncm.LyricTexts{}, mapErr(err)
+				}
+				if ly == nil || len(ly.Lines) == 0 {
+					return ncm.LyricTexts{}, nil
+				}
+				return ncm.LyricTexts{
+					LRC:         renderLRC(ly, false),
+					Translation: renderLRC(ly, true),
+				}, nil
+			}
+		}
 		return ncm.LyricsWithRoman(id)
 	}
 	b.triggerActivation("onSource:" + string(t.Source))

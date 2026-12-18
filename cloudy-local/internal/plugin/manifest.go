@@ -127,23 +127,24 @@ type Contributions struct {
 
 // Manifest is the declarative descriptor (`manifest.json`) of a Cloudy plugin.
 type Manifest struct {
-	SchemaVersion    int            `json:"schemaVersion"`
-	APIVersion       string         `json:"apiVersion"`
-	ID               string         `json:"id"`
-	Name             string         `json:"name"`
-	Version          string         `json:"version"`
-	Description      string         `json:"description,omitempty"`
-	Author           string         `json:"author,omitempty"`
-	License          string         `json:"license,omitempty"`
-	Homepage         string         `json:"homepage,omitempty"`
-	Kind             string         `json:"kind,omitempty"` // "official" | "community"
-	Engines          Engines        `json:"engines,omitempty"`
-	Main             string         `json:"main"`
-	ActivationEvents []string       `json:"activationEvents,omitempty"`
-	Permissions      []string       `json:"permissions,omitempty"`
-	AllowedHosts     []string       `json:"allowedHosts,omitempty"`
-	Contributes      Contributions  `json:"contributes,omitempty"`
-	ConfigSchema     []ConfigField  `json:"configSchema,omitempty"`
+	SchemaVersion    int           `json:"schemaVersion"`
+	APIVersion       string        `json:"apiVersion"`
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	Version          string        `json:"version"`
+	Description      string        `json:"description,omitempty"`
+	Author           string        `json:"author,omitempty"`
+	License          string        `json:"license,omitempty"`
+	Homepage         string        `json:"homepage,omitempty"`
+	Kind             string        `json:"kind,omitempty"` // "official" | "community"
+	Engines          Engines       `json:"engines,omitempty"`
+	Main             string        `json:"main"`
+	CompatFormat     string        `json:"-"` // "" for native manifest.json, "mygo" for upstream plugin.json
+	ActivationEvents []string      `json:"activationEvents,omitempty"`
+	Permissions      []string      `json:"permissions,omitempty"`
+	AllowedHosts     []string      `json:"allowedHosts,omitempty"`
+	Contributes      Contributions `json:"contributes,omitempty"`
+	ConfigSchema     []ConfigField `json:"configSchema,omitempty"`
 }
 
 var (
