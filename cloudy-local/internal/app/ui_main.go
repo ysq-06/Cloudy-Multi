@@ -154,6 +154,7 @@ func (a *app) view(c *ui.Context) {
 	a.songRecognitionDialog(c)
 	a.loginDialog(c)
 	a.playlistNameDialog(c)
+	a.playlistLinkImportDialog(c)
 	a.stylePickerDialog(c)
 	a.deletePlaylistDialog(c)
 	a.downloadDeleteDialog(c)
@@ -1056,6 +1057,19 @@ func (a *app) loadPlaylist(ref music.Ref, thenPlay bool) {
 // moment ago.
 func (a *app) askPlaylist(ref music.Ref) {
 	if ref.IsZero() {
+		return
+	}
+	if isAggRef(ref) {
+		if pl, ok := a.aggStore().Get(a.aggFallbackDir(), ref.ID); ok {
+			a.playlists[ref] = pl
+			delete(a.plErr, ref)
+			delete(a.loadingPl, ref)
+			a.playWanted(ref)
+		} else {
+			delete(a.playlists, ref)
+			delete(a.loadingPl, ref)
+			a.plErr[ref] = "聚合歌单不存在"
+		}
 		return
 	}
 	if a.isLikedPlaylist(ref) && (len(a.likeEdits) != 0 || a.likeBatches != 0) && !a.wantsPlaylist(ref) {

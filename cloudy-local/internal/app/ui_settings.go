@@ -488,7 +488,7 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 		Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					label := ui.Text(c, r.label).FontSize(14).Shrink(1).MinWidth(0)
+					label := ui.Text(c, r.label).FontSize(14).SingleLine().Shrink(1).MinWidth(0)
 					if r.sub {
 						label.TextColor(ink.muted)
 					}

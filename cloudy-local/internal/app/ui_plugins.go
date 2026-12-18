@@ -181,13 +181,17 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 			id := info.Manifest.ID
 			desc, warn := v12StatusSummary(info)
 			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
+			name := info.Manifest.Name
+			if name == "" {
+				name = id
+			}
 			k.rowOf(settingRow{
-				label: info.Manifest.Name,
+				label: name,
 				desc:  desc,
 				badge: v12ProvenanceBadge(info),
 				warn:  warn,
-				keep:  true,
 			}, func() {
+				ui.Text(c, v12ShortStatus(info)).FontSize(12.5).TextColor(k.ink.muted).SingleLine().Shrink(0).Margin(0, 6, 0, 0)
 				if k.button("v12-clear-"+id, "清除数据", nil, false, false).Clicked() {
 					a.clearV12PluginData(id)
 				}
@@ -195,7 +199,7 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 					a.reloadV12Plugin(id)
 				}
 				if settingSwitch(c.Key("v12-switch-"+id), &on).
-					Label("启用 " + info.Manifest.Name).
+					Label("启用 " + name).
 					Disabled(info.Status == "incompatible").
 					Changed() {
 					a.toggleV12Plugin(id, on)

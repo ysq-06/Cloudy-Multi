@@ -36,7 +36,7 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 		next = a.nextActions(*t)
 	}
 	if !legacy.Storable(*t) {
-		return a.withPluginTrackActions(a.sourceSongActions(*t, next), t)
+		return a.withPluginTrackActions(a.sourceSongActions(*t, pid, next), t)
 	}
 	// A file put in the folder by hand is no NetEase song: only its file
 	// can be acted on. A downloaded song is still one, with its file too.
@@ -109,6 +109,15 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 	}
 	if lists := a.playlistActions(t, pid); len(lists) > 0 {
 		groups = append(groups, lists)
+		if isAggRef(pid) {
+			groups = append(groups, []menuAction{{
+				label: "从聚合歌单移除",
+				icon:  iconTrash,
+				do:    func() { a.removeFromAggPlaylist(pid.ID, &song) },
+			}})
+		}
+	} else if agg := a.aggPlaylistActions(t, pid); len(agg) > 0 {
+		groups = append(groups, agg)
 	}
 	if label, do := a.dislikeKind(t); do != nil {
 		groups = append(groups, []menuAction{{label: label, icon: iconTrash, do: do}})
@@ -123,6 +132,40 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 		}
 	}
 	return a.withPluginTrackActions(groups, t)
+}
+
+func (a *app) aggPlaylistActions(t *music.Track, pid music.Ref) []menuAction {
+	if t == nil || t.ID == "" || t.IsEpisode() {
+		return nil
+	}
+	song := *t
+	lists := a.aggList()
+	subLists := make([]menuAction, 0, len(lists))
+	for i := range lists {
+		pl := lists[i]
+		ref := aggRef(pl.ID)
+		if ref == pid {
+			continue
+		}
+		subLists = append(subLists, menuAction{
+			label:    pl.Name,
+			icon:     iconNote,
+			pictured: true,
+			cover:    a.playlistCover(ref, &pl),
+			key:      menuPlaylist(ref),
+			do:       func() { a.addToAggPlaylist(pl.ID, song) },
+		})
+	}
+	sub := [][]menuAction{{{label: "新建聚合歌单…", icon: iconPlus, do: func() { a.openNewAggPlaylist(&song) }}}}
+	if len(subLists) > 0 {
+		sub = append(sub, subLists)
+	}
+	acts := []menuAction{{label: "添加到聚合歌单", icon: iconNote, sub: sub}}
+	if isAggRef(pid) {
+		aggID := pid.ID
+		acts = append(acts, menuAction{label: "从聚合歌单移除", icon: iconTrash, do: func() { a.removeFromAggPlaylist(aggID, &song) }})
+	}
+	return acts
 }
 
 func (a *app) withPluginTrackActions(groups [][]menuAction, t *music.Track) [][]menuAction {
@@ -165,7 +208,7 @@ func (a *app) withPluginTrackActions(groups [][]menuAction, t *music.Track) [][]
 // sourceSongActions are what can be done with a song of a source other
 // than NetEase's and the listener's files: playing it next, copying its
 // title or link, and opening its artists' and album's pages there.
-func (a *app) sourceSongActions(song music.Track, next []menuAction) [][]menuAction {
+func (a *app) sourceSongActions(song music.Track, pid music.Ref, next []menuAction) [][]menuAction {
 	var groups [][]menuAction
 	if len(next) > 0 {
 		groups = append(groups, next)
@@ -192,6 +235,9 @@ func (a *app) sourceSongActions(song music.Track, next []menuAction) [][]menuAct
 	}
 	if len(pages) > 0 {
 		groups = append(groups, pages)
+	}
+	if agg := a.aggPlaylistActions(&song, pid); len(agg) > 0 {
+		groups = append(groups, agg)
 	}
 	return groups
 }

@@ -141,10 +141,13 @@ type app struct {
 	accountMenuH   float32   // the account menu's full height, as last laid out
 	accountShut    time.Time // when a press outside put the account menu away
 	dm             privateMessagesState
-	naming         nameDialog         // the name of a playlist asked for
-	deleting       deleteDialog       // whether to delete a playlist, asked
-	signingOut     bool               // whether to sign out, asked
-	liked          map[music.Ref]bool // the songs the listener likes
+	naming         nameDialog              // the name of a playlist asked for
+	deleting       deleteDialog            // whether to delete a playlist, asked
+	signingOut     bool                    // whether to sign out, asked
+	aggPlaylists   *aggPlaylistStore       // local cross-source aggregated playlists
+	aggCollapsed   bool                    // whether the aggregated playlists group is folded in sidebar
+	linkImport     playlistLinkImportState // import tracks from external playlist/video links
+	liked          map[music.Ref]bool      // the songs the listener likes
 	likeEdits      map[music.Ref]*likeEdit
 	likeNext       time.Time                // earliest next individual song request
 	hearts         []store.Heart            // given here lately, nil until read

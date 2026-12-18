@@ -28,6 +28,7 @@ var (
 // nameDialog asks for a playlist's name: a new one's, or one's new name.
 type nameDialog struct {
 	open   bool
+	agg    bool // create/rename a local aggregated playlist instead of account playlist
 	name   string
 	rename music.Ref     // the playlist renamed, or none to make one
 	add    *music.Track  // the song to add to the playlist made, if any
@@ -195,12 +196,50 @@ func (a *app) startRename(pl *music.Playlist) {
 	a.naming = nameDialog{open: true, name: pl.Name, rename: listRef(pl)}
 }
 
+func (a *app) openNewAggPlaylist(tr *music.Track) {
+	a.naming = nameDialog{open: true, agg: true, add: tr}
+}
+
+func (a *app) openRenameAggPlaylist(id, name string) {
+	a.naming = nameDialog{open: true, agg: true, name: name, rename: aggRef(id)}
+}
+
 // submitName makes the playlist named, or renames one: at once in the app,
 // as the source may refuse, when renaming.
 func (a *app) submitName() {
 	d := &a.naming
 	name := strings.TrimSpace(d.name)
 	if name == "" || d.busy {
+		return
+	}
+	if d.agg {
+		if !d.rename.IsZero() {
+			id := d.rename.ID
+			d.open = false
+			if err := a.aggStore().Rename(a.aggFallbackDir(), id, name); err != nil {
+				a.toast = "重命名失败：" + err.Error()
+				return
+			}
+			a.refreshAggPlaylistCache(id)
+			a.toast = "已重命名聚合歌单"
+			a.redraw()
+			return
+		}
+		d.open = false
+		pl, err := a.aggStore().Create(a.aggFallbackDir(), name)
+		if err != nil {
+			a.toast = "创建聚合歌单失败：" + err.Error()
+			return
+		}
+		add, addAll := d.add, d.addAll
+		a.refreshAggPlaylistCache(pl.ID)
+		a.open(route{page: pagePlaylist, ref: aggRef(pl.ID)})
+		if add != nil {
+			a.addToAggPlaylist(pl.ID, *add)
+		}
+		if len(addAll) > 0 {
+			a.addToAggPlaylist(pl.ID, addAll...)
+		}
 		return
 	}
 	if !d.rename.IsZero() {
@@ -487,6 +526,26 @@ func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
 	if len(to) > 0 {
 		sub = append(sub, to)
 	}
+	if aggLists := a.aggList(); len(aggLists) > 0 && !t.IsEpisode() {
+		aggSub := make([]menuAction, 0, len(aggLists)+1)
+		aggSub = append(aggSub, menuAction{label: "新建聚合歌单…", icon: iconPlus, do: func() { a.openNewAggPlaylist(&song) }})
+		for i := range aggLists {
+			pl := aggLists[i]
+			ref := aggRef(pl.ID)
+			if ref == list {
+				continue
+			}
+			aggSub = append(aggSub, menuAction{
+				label:    pl.Name,
+				icon:     iconNote,
+				pictured: true,
+				cover:    a.playlistCover(ref, &pl),
+				key:      menuPlaylist(ref),
+				do:       func() { a.addToAggPlaylist(pl.ID, song) },
+			})
+		}
+		sub = append(sub, aggSub)
+	}
 	acts := []menuAction{{label: "添加到歌单", icon: iconPlus, sub: sub}}
 	if a.editable(list) != nil {
 		acts = append(acts, menuAction{label: "从歌单中移除", icon: iconTrash, do: func() { a.removeFrom(list, tr) }})
@@ -503,8 +562,14 @@ func (a *app) playlistNameDialog(c *ui.Context) {
 		a.dialogPane(panel, 26, false)
 		panel.Width(400).TextColor(a.inkOn(false).text)
 		title, action := "新建歌单", "创建"
+		if d.agg {
+			title = "新建聚合歌单"
+		}
 		if !d.rename.IsZero() {
 			title, action = "重命名歌单", "保存"
+			if d.agg {
+				title = "重命名聚合歌单"
+			}
 		}
 		if d.busy {
 			action = "正在创建…"

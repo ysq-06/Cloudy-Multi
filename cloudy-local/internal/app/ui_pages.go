@@ -318,7 +318,9 @@ func (a *app) playlistHeader(c *ui.Context, ref music.Ref, pl *music.Playlist) {
 		a.loadedIn(info, 0)
 		info.Children(func() {
 			kind := "歌单"
-			if pl.Updates != "" {
+			if isAggRef(ref) {
+				kind = "本地聚合歌单"
+			} else if pl.Updates != "" {
 				kind = "榜单 · " + pl.Updates
 			}
 			ui.Text(c, kind).FontSize(12).FontWeight(600).TextColor(p.accent)
@@ -383,6 +385,11 @@ func (a *app) playlistHeader(c *ui.Context, ref music.Ref, pl *music.Playlist) {
 						}
 					}
 					a.commentPill(c, pl.Comments, fit)
+					if isAggRef(ref) {
+						if a.wordPill(c.Key("agg-import"), iconLink, "链接导入", !tight).Clicked() {
+							a.openPlaylistLinkImport(ref.ID)
+						}
+					}
 					if !pl.Private && pl.URL != "" {
 						// Nobody else can open a private one's link.
 						a.sharePill(c, "歌单", pl.Name, pl.URL, pl.Shares, fit)
@@ -392,15 +399,20 @@ func (a *app) playlistHeader(c *ui.Context, ref music.Ref, pl *music.Playlist) {
 					// The listener's own playlists have them too: they were
 					// left with renaming and deleting alone.
 					mine := a.editable(ref)
-					details := a.savable(ref, pl) || pl.Fixed || mine != nil
+					agg := isAggRef(ref)
+					details := a.savable(ref, pl) || pl.Fixed || mine != nil || agg
 					if details {
 						label := "歌单详情"
-						if mine != nil {
+						if mine != nil || agg {
 							label = "更多"
 						}
 						more := iconButton(c.Key("more"), iconMore, 18, p.muted, label)
 						if more.Clicked() {
-							a.menuBelow(more, false, a.playlistDetailsMenu(ref, pl), a.playlistDetailsHead(ref, pl))
+							groups := a.playlistDetailsMenu(ref, pl)
+							if agg {
+								groups = a.aggPlaylistMenu(ref, pl)
+							}
+							a.menuBelow(more, false, groups, a.playlistDetailsHead(ref, pl))
 						}
 					}
 				})

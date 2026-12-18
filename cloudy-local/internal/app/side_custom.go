@@ -187,6 +187,7 @@ func (a *app) sideList(c *ui.Context) {
 		}
 	}
 	search()
+	a.aggPlaylistsSection(c)
 }
 
 // sideMenu is the menu a right press on the sidebar opens: over the entry

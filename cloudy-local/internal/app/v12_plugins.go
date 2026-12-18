@@ -339,6 +339,30 @@ func v12ProvenanceBadge(info v12plugin.PluginInfo) string {
 	}
 }
 
+func v12ShortStatus(info v12plugin.PluginInfo) string {
+	var state string
+	switch info.Status {
+	case v12plugin.StatusEnabled:
+		state = "已启用"
+	case v12plugin.StatusLoaded:
+		state = "待激活"
+	case v12plugin.StatusDisabled:
+		state = "已停用"
+	case v12plugin.StatusIncompatible:
+		state = "不兼容"
+	case v12plugin.StatusQuarantined:
+		state = "已隔离"
+	case v12plugin.StatusError:
+		state = "异常"
+	default:
+		state = string(info.Status)
+	}
+	if v := strings.TrimSpace(info.Manifest.Version); v != "" {
+		return state + " · v" + strings.TrimPrefix(v, "v")
+	}
+	return state
+}
+
 func v12StatusSummary(info v12plugin.PluginInfo) (string, bool) {
 	var state string
 	warn := false

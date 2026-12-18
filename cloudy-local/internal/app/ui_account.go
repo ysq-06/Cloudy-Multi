@@ -707,3 +707,80 @@ func cookieSignIn(text string) (*music.Account, error) {
 	defer cancel()
 	return m.ImportCookie(ctx, text)
 }
+
+func (a *app) aggPlaylistsSection(c *ui.Context) {
+	lists := a.aggList()
+	p := a.pal
+	ui.Row(c.Key("agg-playlists")).AlignItems(ui.Center).Margin(18, 0, 6, 0).Children(func() {
+		b := ui.ButtonBase(c.Key("toggle")).Grow(1).Height(28).PaddingX(10).Gap(6).Radius(8).
+			AlignItems(ui.Center).Justify(ui.Start).Role(ui.RoleDisclosure).Label("本地聚合歌单")
+		if b.Clicked() {
+			a.aggCollapsed = !a.aggCollapsed
+		}
+		b.Expanded(!a.aggCollapsed)
+		if b.Hovered() {
+			b.Background(p.hover)
+		}
+		b.Children(func() {
+			ui.Text(c, "本地聚合歌单").FontSize(a.side().title).FontWeight(600).TextColor(p.faint).Grow(1)
+			turn := float32(0)
+			if a.aggCollapsed {
+				turn = -90
+			}
+			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.faint).Rotate(b.AnimateTo("turn", turn, motionFast))
+		})
+		if iconButton(c.Key("agg-link"), iconLink, 13, p.faint, "从链接导入歌单").Size(26, 26).Radius(8).Clicked() {
+			a.openPlaylistLinkImport("")
+		}
+		if iconButton(c.Key("agg-new"), iconPlus, 13, p.faint, "新建聚合歌单").Size(26, 26).Radius(8).Clicked() {
+			a.openNewAggPlaylist(nil)
+		}
+	})
+	if a.aggCollapsed {
+		return
+	}
+	rows := ui.Column(c.Key("agg-playlists-rows")).Gap(sidePlaylistGap)
+	if a.motion > motionOff {
+		rows.Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}})
+	}
+	rows.Children(func() {
+		d := a.side()
+		for i := range lists {
+			pl := &lists[i]
+			ref := aggRef(pl.ID)
+			selected := a.route.page == pagePlaylist && a.route.ref == ref && !a.nowPlaying
+			b := ui.ButtonBase(c.Key("agg-" + pl.ID)).Height(d.row).Radius(8).FocusRing(false).Label(pl.Name)
+			bg := ui.Transparent
+			if (b.Hovered() || a.menuHeld(b)) && !selected {
+				bg = p.hover
+			}
+			b.Background(b.AnimateColor("bg", bg, motionHover))
+			a.navRowContent(c, b, selected, 8, func() {
+				a.cover(c, a.playlistCover(ref, pl), 96, d.cover, d.coverRadius)
+				label := ui.Text(c, pl.Name).FontSize(d.text).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+				if selected {
+					label.FontWeight(600)
+				}
+			})
+			a.contextMenu(b, false, func() [][]menuAction { return a.aggPlaylistMenu(ref, pl) }, a.playlistDetailsHead(ref, pl))
+			if b.Clicked() {
+				a.open(route{page: pagePlaylist, ref: ref})
+			}
+		}
+	})
+}
+
+func (a *app) aggPlaylistMenu(ref music.Ref, pl *music.Playlist) [][]menuAction {
+	first := []menuAction{
+		{label: "从链接导入…", icon: iconLink, do: func() { a.openPlaylistLinkImport(ref.ID) }},
+		{label: "重命名…", icon: iconRename, do: func() { a.openRenameAggPlaylist(ref.ID, pl.Name) }},
+	}
+	first = append(first, a.ownCoverActions(ownPlaylistKey(ref), "")...)
+	groups := [][]menuAction{first}
+	if !a.aggStore().IsDefault(ref.ID) {
+		groups = append(groups, []menuAction{
+			{label: "删除聚合歌单", icon: iconTrash, danger: true, do: func() { a.deleteAggPlaylist(ref.ID) }},
+		})
+	}
+	return groups
+}
