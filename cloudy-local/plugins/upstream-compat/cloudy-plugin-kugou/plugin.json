@@ -1,0 +1,74 @@
+{
+  "id": "kugou",
+  "name": "酷狗音乐",
+  "version": "1.0.0",
+  "description": "Cloudy 1.5.5 上游兼容酷狗音乐音源插件（搜索 / 播放 / 歌词）",
+  "author": "Cloudy Multi",
+  "playback": "stream",
+  "permissions": {
+    "network": [
+      "gateway.kugou.com",
+      "complexsearch.kugou.com",
+      "lyrics.kugou.com",
+      "songsearch.kugou.com",
+      "*.kugou.com"
+    ]
+  },
+  "requestHeaders": [
+    {
+      "hosts": [
+        "*.kugou.com"
+      ],
+      "kinds": ["image", "audio"],
+      "headers": {
+        "User-Agent": "Android12-AndroidPhone-11440-18-0-NetMusic-wifi",
+        "Referer": "https://www.kugou.com/"
+      }
+    }
+  ],
+  "cloudy": {
+    "api": 1,
+    "qualities": [
+      { "id": "standard", "label": "标准 128k" },
+      { "id": "high", "label": "极高 320k" },
+      { "id": "lossless", "label": "无损 FLAC" }
+    ],
+    "services": ["secrets"],
+    "extensions": {}
+  },
+  "settings": [
+    {
+      "key": "token",
+      "label": "酷狗 Token",
+      "help": "可选：填入酷狗客户端或概念版登录 token（用于概念版 / VIP 曲目）",
+      "type": "password",
+      "page": "sources"
+    },
+    {
+      "key": "userid",
+      "label": "酷狗 UserID",
+      "help": "可选：配合 token 使用的数字 userid（未填时默认为 0）",
+      "type": "text",
+      "page": "sources"
+    },
+    {
+      "key": "dfid",
+      "label": "设备标识 DFID",
+      "help": "可选：酷狗设备 DFID（留空则使用兼容默认值）",
+      "type": "text",
+      "page": "sources"
+    },
+    {
+      "key": "defaultQuality",
+      "label": "酷狗默认请求音质",
+      "help": "当宿主未指定或需降级时使用的目标音质",
+      "type": "select",
+      "page": "sources",
+      "options": [
+        { "value": "standard", "label": "标准 128k" },
+        { "value": "high", "label": "极高 320k" },
+        { "value": "lossless", "label": "无损 FLAC" }
+      ]
+    }
+  ]
+}

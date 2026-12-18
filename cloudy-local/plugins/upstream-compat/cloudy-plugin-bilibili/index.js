@@ -1,0 +1,329 @@
+// Cloudy 1.5.5 upstream-compatible Bilibili Music plugin
+
+const BILI_API = "https://api.bilibili.com";
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+const MIXIN_KEY_ENC_TAB = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+  37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+  22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52
+];
+
+let wbiCache = { mixinKey: "", expiresAt: 0 };
+
+function stripHtmlTags(s) {
+  return String(s || "").replace(/<[^>]+>/g, "").trim();
+}
+
+function parseDurationToMs(raw) {
+  if (typeof raw === "number" && raw > 0) return Math.round(raw * 1000);
+  const text = String(raw || "").trim();
+  if (!text) return 0;
+  const parts = text.split(":").map((n) => Number(n));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 2) return (parts[0] * 60 + parts[1]) * 1000;
+  if (parts.length === 3) return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
+  return 0;
+}
+
+function normalizeImageUrl(raw) {
+  if (!raw) return "";
+  let s = String(raw).trim();
+  if (s.startsWith("//")) return "https:" + s;
+  if (s.startsWith("http://")) return "https://" + s.slice(7);
+  return s;
+}
+
+function toQuery(params) {
+  const parts = [];
+  const keys = Object.keys(params);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const v = params[k];
+    if (v !== undefined && v !== null) {
+      parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(v)));
+    }
+  }
+  return parts.join("&");
+}
+
+async function getCookie() {
+  try {
+    const s = await host.setting("cookie");
+    if (s && String(s).trim()) return String(s).trim();
+  } catch (_) {}
+  try {
+    if (host.secrets && typeof host.secrets.get === "function") {
+      const sec = await host.secrets.get("cookie");
+      if (sec && String(sec).trim()) return String(sec).trim();
+    }
+  } catch (_) {}
+  return "";
+}
+
+function buildHeaders(cookie) {
+  const h = {
+    "Referer": "https://www.bilibili.com/",
+    "Origin": "https://www.bilibili.com",
+    "User-Agent": UA
+  };
+  if (cookie) h["Cookie"] = cookie;
+  return h;
+}
+
+function extractWbiKey(u) {
+  const s = String(u || "");
+  const slash = s.lastIndexOf("/");
+  const file = slash >= 0 ? s.slice(slash + 1) : s;
+  const dot = file.indexOf(".");
+  return dot >= 0 ? file.slice(0, dot) : file;
+}
+
+async function getMixinKey(cookie, signal) {
+  if (wbiCache.mixinKey && Date.now() < wbiCache.expiresAt) {
+    return wbiCache.mixinKey;
+  }
+  const res = await fetch(BILI_API + "/x/web-interface/nav", {
+    method: "GET",
+    headers: buildHeaders(cookie),
+    signal
+  });
+  if (!res.ok) throw new Error("获取 B 站 WBI 密钥失败: HTTP " + res.status);
+  const data = await res.json();
+  const wbiImg = data && data.data && data.data.wbi_img;
+  const imgKey = extractWbiKey(wbiImg && wbiImg.img_url);
+  const subKey = extractWbiKey(wbiImg && wbiImg.sub_url);
+  const rawKey = imgKey + subKey;
+  if (!rawKey) throw new Error("B 站未返回有效 WBI img/sub 参数");
+  let mixed = "";
+  for (let i = 0; i < MIXIN_KEY_ENC_TAB.length; i++) {
+    const idx = MIXIN_KEY_ENC_TAB[i];
+    if (idx < rawKey.length) mixed += rawKey.charAt(idx);
+  }
+  const mixinKey = mixed.slice(0, 32);
+  wbiCache = { mixinKey, expiresAt: Date.now() + 10 * 60 * 1000 };
+  return mixinKey;
+}
+
+async function signWbiQuery(params, cookie, signal) {
+  const mixinKey = await getMixinKey(cookie, signal);
+  const signed = Object.assign({}, params, {
+    wts: Math.floor(Date.now() / 1000)
+  });
+  const keys = Object.keys(signed).sort();
+  const parts = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const cleanVal = String(signed[k]).replace(/[!'()*]/g, "");
+    parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(cleanVal));
+  }
+  const qs = parts.join("&");
+  const wRid = String(host.crypto.md5(qs + mixinKey) || "").toLowerCase();
+  return qs + "&w_rid=" + wRid;
+}
+
+async function biliGet(path, params, useWbi, signal) {
+  const cookie = await getCookie();
+  const qs = useWbi ? await signWbiQuery(params, cookie, signal) : toQuery(params);
+  const res = await fetch(BILI_API + path + (qs ? "?" + qs : ""), {
+    method: "GET",
+    headers: buildHeaders(cookie),
+    signal
+  });
+  if (!res.ok) throw new Error("B 站接口 HTTP " + res.status);
+  return await res.json();
+}
+
+function parseTrackId(id) {
+  const raw = String(id || "").trim();
+  const idx = raw.indexOf(":");
+  if (idx >= 0) {
+    return { bvid: raw.slice(0, idx), cid: raw.slice(idx + 1) };
+  }
+  return { bvid: raw, cid: "" };
+}
+
+export async function account() {
+  const cookie = await getCookie();
+  if (!cookie) return null;
+  try {
+    const res = await fetch(BILI_API + "/x/web-interface/nav", {
+      method: "GET",
+      headers: buildHeaders(cookie)
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || !data.data || !data.data.isLogin) return null;
+    return {
+      id: String(data.data.mid || "bili"),
+      name: String(data.data.uname || "B 站用户")
+    };
+  } catch (_) {
+    return { id: "bili", name: "已配置 B 站 Cookie" };
+  }
+}
+
+export async function signOut() {
+  if (host.secrets && typeof host.secrets.remove === "function") {
+    await host.secrets.remove("cookie");
+  }
+}
+
+export async function search({ query, limit, offset, signal }) {
+  const q = String(query || "").trim();
+  if (!q) return { tracks: [], total: 0, more: false };
+  const pageSize = Math.max(1, Math.min(Number(limit) || 20, 40));
+  const off = Math.max(0, Number(offset) || 0);
+  const page = Math.floor(off / pageSize) + 1;
+
+  const data = await biliGet("/x/web-interface/wbi/search/type", {
+    search_type: "video",
+    keyword: q,
+    page,
+    page_size: pageSize
+  }, true, signal);
+
+  const list = data && data.data && Array.isArray(data.data.result) ? data.data.result : [];
+  const tracks = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item || !item.bvid) continue;
+    const author = String(item.author || "UP 主").trim();
+    tracks.push({
+      id: String(item.bvid),
+      name: stripHtmlTags(item.title || item.bvid),
+      artists: author ? [{ name: author }] : [],
+      album: {
+        name: "B 站音频",
+        imageUrl: normalizeImageUrl(item.pic || "")
+      },
+      duration: parseDurationToMs(item.duration)
+    });
+  }
+  const total = Number((data && data.data && data.data.numResults) || tracks.length);
+  return {
+    tracks,
+    total,
+    more: off + tracks.length < total
+  };
+}
+
+async function resolveCid(bvid, cid, signal) {
+  if (cid) return cid;
+  const view = await biliGet("/x/web-interface/view", { bvid }, false, signal);
+  const resolved = view && view.data && (view.data.cid || (Array.isArray(view.data.pages) && view.data.pages[0] && view.data.pages[0].cid));
+  if (!resolved) throw new Error("未获取到 B 站视频 cid");
+  return String(resolved);
+}
+
+export async function stream({ id, quality, signal }) {
+  const parsed = parseTrackId(id);
+  if (!parsed.bvid) throw new Error("缺少 B 站 bvid");
+  const cid = await resolveCid(parsed.bvid, parsed.cid, signal);
+
+  let targetQ = String(quality || "").toLowerCase();
+  if (!targetQ) {
+    try { targetQ = String((await host.setting("defaultQuality")) || "high").toLowerCase(); } catch (_) { targetQ = "high"; }
+  }
+
+  const data = await biliGet("/x/player/wbi/playurl", {
+    bvid: parsed.bvid,
+    cid,
+    fnval: 16,
+    fnver: 0,
+    fourk: 1,
+    qn: 80
+  }, true, signal);
+
+  const dashAudio = data && data.data && data.data.dash && Array.isArray(data.data.dash.audio)
+    ? data.data.dash.audio
+    : [];
+  const flacAudio = data && data.data && data.data.dash && data.data.dash.flac && data.data.dash.flac.audio;
+  const candidates = [];
+  if (flacAudio && (flacAudio.baseUrl || flacAudio.base_url)) {
+    candidates.push({ url: flacAudio.baseUrl || flacAudio.base_url, id: Number(flacAudio.id || 30251), type: "flac", q: "lossless" });
+  }
+  const sortedDash = dashAudio.slice().sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+  for (let i = 0; i < sortedDash.length; i++) {
+    const a = sortedDash[i];
+    const u = a && (a.baseUrl || a.base_url);
+    if (!u) continue;
+    const aid = Number(a.id || 0);
+    candidates.push({
+      url: u,
+      id: aid,
+      type: "m4a",
+      q: aid >= 30280 ? "high" : "standard"
+    });
+  }
+  if (candidates.length > 0) {
+    let chosen = candidates[0];
+    if (targetQ === "standard") {
+      chosen = candidates[candidates.length - 1];
+    } else if (targetQ === "high") {
+      chosen = candidates.find((c) => c.q === "high") || candidates[0];
+    }
+    return {
+      url: chosen.url,
+      type: chosen.type,
+      quality: chosen.q,
+      headers: {
+        "Referer": "https://www.bilibili.com/",
+        "Origin": "https://www.bilibili.com",
+        "User-Agent": UA
+      }
+    };
+  }
+  const durl = data && data.data && Array.isArray(data.data.durl) && data.data.durl[0];
+  if (durl && durl.url) {
+    return {
+      url: String(durl.url),
+      type: "mp4",
+      quality: "standard",
+      headers: { "Referer": "https://www.bilibili.com/", "User-Agent": UA }
+    };
+  }
+  throw new Error("未获取到 B 站可播放音频流");
+}
+
+function fmtLrcTime(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const min = Math.floor(s / 60);
+  const rem = s - min * 60;
+  const mm = ("00" + min).slice(-2);
+  const ss = ("00" + Math.floor(rem)).slice(-2);
+  const cs = ("00" + Math.floor((rem - Math.floor(rem)) * 100)).slice(-2);
+  return "[" + mm + ":" + ss + "." + cs + "]";
+}
+
+export async function lyrics({ id, signal }) {
+  const parsed = parseTrackId(id);
+  if (!parsed.bvid) return { lrc: "", translation: "" };
+  try {
+    const cid = await resolveCid(parsed.bvid, parsed.cid, signal);
+    const data = await biliGet("/x/player/wbi/v2", { bvid: parsed.bvid, cid }, true, signal);
+    const subs = data && data.data && data.data.subtitle && Array.isArray(data.data.subtitle.subtitles)
+      ? data.data.subtitle.subtitles
+      : [];
+    const sub = subs.find((x) => x && x.subtitle_url);
+    if (!sub) return { lrc: "", translation: "" };
+    const subRes = await fetch(normalizeImageUrl(sub.subtitle_url), {
+      method: "GET",
+      headers: buildHeaders(""),
+      signal
+    });
+    if (!subRes.ok) return { lrc: "", translation: "" };
+    const subData = await subRes.json();
+    const body = subData && Array.isArray(subData.body) ? subData.body : [];
+    const lrcLines = [];
+    for (let i = 0; i < body.length; i++) {
+      const line = body[i];
+      if (!line || !line.content) continue;
+      lrcLines.push(fmtLrcTime(line.from) + String(line.content).trim());
+    }
+    return { lrc: lrcLines.join("\n"), translation: "" };
+  } catch (_) {
+    return { lrc: "", translation: "" };
+  }
+}

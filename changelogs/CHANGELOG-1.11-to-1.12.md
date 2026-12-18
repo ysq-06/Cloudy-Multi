@@ -63,3 +63,8 @@
   - 恢复音质菜单跨源并发探寻（各音质档位显示 `N个源` 与按源选播子菜单）及单曲右键 `换源播放`（[multi_media.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_media.go)、[ui_songmenu.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_songmenu.go)）。
   - 恢复「插件」页「插件市场与远程订阅」（Registry JSON 订阅、拉取与校验安装）（[v12_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/v12_plugins.go)）。
   - 恢复 `qq.RefSource` 原生歌曲评论 (`Threads`) 与搜索联想 (`Suggest`)，以及并发多源搜索框联想聚合（[ref_source.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/source/qq/ref_source.go)、[ui_suggest.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_suggest.go)）。
+
+- **上游兼容 5 音源独立插件 & 拖拽式「音源管理」重设计**：
+  - 新增 5 套符合 Cloudy 1.5.5 上游规范（`plugin.json` + ES Module `index.js`）的独立音源插件：QQ 音乐 (`qq`)、酷狗音乐 (`kugou`)、波点音乐 (`bodian`)、哔哩哔哩音乐 (`bilibili`)、洛雪自定义音源 (`lx`)，均声明 `"page": "sources"`，可单独安装或在安装多个时共享「音源管理」选项，并附一键打包脚本 `pack-all.ps1`（[upstream-compat](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/upstream-compat/README.md)）。
+  - 宿主兼容接入：插件页注册 `"sources": settingsSources` 页面映射，卸载 `qq` 插件时自动回退重新挂载内置 QQ 音源（[ui_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_plugins.go)、[plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/plugins.go)）。
+  - 「音源管理」界面重设计：新增导入/批量导出/全部测速工具条、在线导入、GitHub 加速站点选择器、平台分类筛选胶囊（全部 / 网易云 / QQ 音乐 / 插件 / 待分类或不可用）、带 6 点抓手与弹簧动画的拖拽优先级列表（跨筛选保留隐藏项相对顺序）、单行测速状态/开关/删除操作，以及底部内联手动添加 HTTP 音源栏（[ui_sources.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_sources.go)）。

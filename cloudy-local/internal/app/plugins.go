@@ -225,6 +225,9 @@ func (a *app) removePlugin(id string, clearLogin bool) error {
 			if active && id == accountSource {
 				a.signedIn(nil)
 			}
+			if id == "qq" && a.qqClient != nil {
+				a.initQQSource()
+			}
 		}, cleanup
 	})
 }

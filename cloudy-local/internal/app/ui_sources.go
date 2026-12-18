@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,16 +59,19 @@ type pluginQRState struct {
 }
 
 type sourcesUIState struct {
-	lxImportURL  string
-	lxImportBusy bool
-	lxHealthAll  bool
-	lxHealthByID map[string]lxHealthState
-	lxManualOpen bool
-	lxManualName string
-	lxManualURL  string
-	lxManualKey  string
-	authCache    map[string]pluginAuthCacheEntry
-	pluginQR     pluginQRState
+	lxImportURL         string
+	lxImportBusy        bool
+	lxHealthAll         bool
+	lxHealthByID        map[string]lxHealthState
+	lxManualOpen        bool
+	lxManualName        string
+	lxManualURL         string
+	lxManualKey         string
+	sourceFilter        string
+	sourceListCollapsed bool
+	sort                sideSort
+	authCache           map[string]pluginAuthCacheEntry
+	pluginQR            pluginQRState
 }
 
 var (
@@ -90,6 +94,14 @@ func (a *app) mountedPluginSourceIDs() []string {
 			if id := strings.TrimSpace(sc.Source.ID); id != "" && !slices.Contains(out, id) {
 				out = append(out, id)
 			}
+		}
+	}
+	for id, p := range a.plugins.installed {
+		if id == "" || id == music.NetEase || id == music.Local || id == "qq" {
+			continue
+		}
+		if p != nil && pluginActive(p) && !slices.Contains(out, id) {
+			out = append(out, id)
 		}
 	}
 	for _, s := range sources.All() {
@@ -142,6 +154,89 @@ func (a *app) moveSourceOrder(id string, delta int) {
 	a.settings.SourceOrder = order
 	a.changed()
 	a.redraw()
+}
+
+// reorderSourceOrder moves visible[from] to visible[to] inside full order while
+// preserving the positions and relative order of any filtered-out items.
+func reorderSourceOrder(order, visible []string, from, to int) []string {
+	out := slices.Clone(order)
+	if from < 0 || from >= len(visible) || to < 0 || to >= len(visible) || from == to {
+		return out
+	}
+	slots := make([]int, 0, len(visible))
+	for _, id := range visible {
+		pos := slices.Index(out, id)
+		if pos < 0 {
+			return out
+		}
+		slots = append(slots, pos)
+	}
+	movedID := visible[from]
+	reordered := slices.Delete(slices.Clone(visible), from, from+1)
+	reordered = slices.Insert(reordered, to, movedID)
+	for i, pos := range slots {
+		out[pos] = reordered[i]
+	}
+	return out
+}
+
+func sourceMatchesFilter(sid, filter string, lxByID map[string]lx.Entry, healthByID map[string]lxHealthState, pluginIDs []string) bool {
+	switch filter {
+	case "", "all":
+		return true
+	case lx.SourceNetease:
+		if sid == lx.SourceNetease {
+			return true
+		}
+		if ent, ok := lxByID[sid]; ok {
+			return slices.Contains(lx.NormalizePlatforms(ent.Platforms), lx.SourceNetease)
+		}
+		return false
+	case lx.SourceQQ:
+		if sid == lx.SourceQQ {
+			return true
+		}
+		if ent, ok := lxByID[sid]; ok {
+			return slices.Contains(lx.NormalizePlatforms(ent.Platforms), lx.SourceQQ)
+		}
+		return false
+	case "plugin":
+		return slices.Contains(pluginIDs, sid)
+	case "unclassified":
+		ent, ok := lxByID[sid]
+		if !ok {
+			return false
+		}
+		if hst, exists := healthByID[sid]; exists && hst.has && !hst.ok {
+			return true
+		}
+		if ent.LastHealthOK != nil && !*ent.LastHealthOK {
+			return true
+		}
+		return len(ent.Platforms) == 0
+	default:
+		return true
+	}
+}
+
+func lxSourceSubtitle(ent lx.Entry) string {
+	plats := lx.NormalizePlatforms(ent.Platforms)
+	scope := "待识别"
+	hasNE := slices.Contains(plats, lx.SourceNetease)
+	hasQQ := slices.Contains(plats, lx.SourceQQ)
+	switch {
+	case hasNE && hasQQ:
+		scope = "网易云 + QQ"
+	case hasNE:
+		scope = "仅网易云"
+	case hasQQ:
+		scope = "仅 QQ"
+	}
+	kind := "HTTP 音源接口"
+	if strings.TrimSpace(ent.Script) != "" {
+		kind = "JS 音源脚本"
+	}
+	return scope + " · " + kind
 }
 
 func (a *app) sourceDisplayName(id string) (title, desc string) {
@@ -901,7 +996,17 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		if qqLogged {
 			qqDesc, qqBadge = "已登录 QQ 账号："+uin, "已登录"
 		}
+		if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
+			qqBadge = "上游插件"
+			qqDesc = "已由上游适配插件接管（支持独立配置与音源管理协同）"
+		}
 		k.rowOf(settingRow{label: "QQ 音乐", desc: qqDesc, badge: qqBadge}, func() {
+			if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
+				if k.button("overview-qq-plugin", "插件设置", nil, false, false).Clicked() {
+					a.showPlugin("qq")
+				}
+				return
+			}
 			if qqLogged {
 				if k.button("overview-qq-out", "退出", nil, false, true).Clicked() {
 					a.signOutQQ()
@@ -916,7 +1021,13 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		for _, pid := range a.mountedPluginSourceIDs() {
 			pid := pid
 			title, desc := a.sourceDisplayName(pid)
+			upstreamPl := a.plugins.installed[pid]
+			isUpstream := upstreamPl != nil && pluginActive(upstreamPl)
 			badge := "已挂载"
+			if isUpstream {
+				badge = "上游插件"
+				desc = "上游插件规范 · 可在本页直接配置并参与多源换源"
+			}
 			hasAuth := a.v12Plugins != nil && a.v12Plugins.HasAuth(pid)
 			var authSt pluginAuthCacheEntry
 			if hasAuth {
@@ -934,8 +1045,15 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				}
 			}
 			k.rowOf(settingRow{label: title, desc: desc, badge: badge}, func() {
+				if isUpstream {
+					if k.button("ov-pl-"+pid, "插件设置", nil, false, false).Clicked() {
+						a.showPlugin(pid)
+					}
+				}
 				if !hasAuth {
-					ui.Text(c, "已启用").FontSize(12.5).TextColor(k.ink.muted)
+					if !isUpstream {
+						ui.Text(c, "已启用").FontSize(12.5).TextColor(k.ink.muted)
+					}
 					return
 				}
 				if authSt.loggedIn {
@@ -1040,8 +1158,8 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		})
 	})
 
-	// 3. 洛雪自定义音源（实验）
-	k.group("洛雪自定义音源（实验）", func() {
+	// 3. 音源优先级排序、平台分类与洛雪音源
+	k.group("音源排序与洛雪音源", func() {
 		k.row("启用洛雪自定义音源（实验）", "挂载导入的 LX 自定义脚本 / API 作为候选播放与换源音源", func() {
 			lxOn := s.LXSourceEnabled
 			if settingSwitch(c.Key("lx-source-enabled"), &lxOn).Label("启用洛雪自定义音源").Changed() {
@@ -1056,28 +1174,25 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		k.row("跨源音质探寻与自动择优", "打开音质菜单时自动并发探测多音源可用音质并支持按源选播", func() {
 			k.toggle("lx-quality-best", "跨源音质探寻与自动择优", &s.LXQualityBestMatch, false, nil)
 		})
-		k.row("导入 / 导出洛雪音源", "支持导入本地 .js 脚本、导出 JSON 配置或全部连通性检测", func() {
-			if k.button("lx-import-js", "导入脚本 (.js)", nil, false, false).Clicked() {
+		k.row("导入与批量导出", "导入本地 .js / .json 音源、批量导出配置或全部测速", func() {
+			if k.button("lx-import-js", "导入音源 (.js / .json)…", iconFolder, false, false).Clicked() {
 				a.chooseLXScripts()
 			}
-			if k.button("lx-manual-add-toggle", "手动添加", nil, false, false).Clicked() {
-				a.sourcesUI.lxManualOpen = !a.sourcesUI.lxManualOpen
-			}
-			if k.button("lx-check-all", "全部检测", nil, false, false).Clicked() {
-				a.checkAllLXHealth()
-			}
-			if k.button("lx-export", "导出配置", nil, len(s.LXSources) == 0, false).Clicked() {
+			if k.button("lx-export", "批量导出配置…", nil, len(s.LXSources) == 0, false).Clicked() {
 				a.exportLXSources()
 			}
+			if k.button("lx-check-all", "检测全部畅通性", nil, len(s.LXSources) == 0, false).Clicked() {
+				a.checkAllLXHealth()
+			}
 		})
-		k.row("从在线链接导入", "输入 .js 脚本或 .json 订阅地址（支持镜像加速）", func() {
+		k.row("在线导入音源", "输入 .js 脚本或 .json 订阅地址（支持镜像加速）", func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				in := ui.TextInput(c.Key("lx-import-url"), &a.sourcesUI.lxImportURL).
-					Placeholder("https://.../lx-source.js").Label("在线脚本链接").FontSize(12.5).Width(200)
+					Placeholder("https://.../source.js 或 .json").Label("在线脚本链接").FontSize(12.5).Width(220)
 				if in.Submitted() {
 					a.importLXFromURL()
 				}
-				lbl := "导入"
+				lbl := "在线导入"
 				if a.sourcesUI.lxImportBusy {
 					lbl = "导入中…"
 				}
@@ -1086,94 +1201,327 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				}
 			})
 		})
-		k.sub("手动添加 HTTP 音源", "填写接口名称、BaseURL 与可选 Key", a.sourcesUI.lxManualOpen, func() {
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Row(c).Gap(6).Children(func() {
-					ui.TextInput(c.Key("lx-man-name"), &a.sourcesUI.lxManualName).Placeholder("名称").Label("名称").FontSize(12.5).Width(100)
-					ui.TextInput(c.Key("lx-man-url"), &a.sourcesUI.lxManualURL).Placeholder("https://...").Label("地址").FontSize(12.5).Width(170)
-					ui.TextInput(c.Key("lx-man-key"), &a.sourcesUI.lxManualKey).Placeholder("Key (可选)").Label("Key").FontSize(12.5).Width(90)
-					if k.button("lx-man-save", "添加", nil, false, false).Clicked() {
-						a.addManualLXEntry()
-					}
-				})
-			})
-		})
-		for i := range s.LXSources {
-			ent := &s.LXSources[i]
-			entID := ent.ID
-			name := strings.TrimSpace(ent.Name)
-			if name == "" {
-				name = entID
+		mirrorLabels := make([]string, 0, 1+len(lx.DefaultMirrors))
+		mirrorValues := make([]string, 0, 1+len(lx.DefaultMirrors))
+		mirrorLabels = append(mirrorLabels, "自动轮询 (默认)")
+		mirrorValues = append(mirrorValues, "")
+		curMirror := strings.TrimSpace(s.LXMirrorURL)
+		chosenMirror := mirrorLabels[0]
+		for _, m := range lx.DefaultMirrors {
+			lbl := strings.TrimSuffix(strings.TrimPrefix(m, "https://"), "/")
+			mirrorLabels = append(mirrorLabels, lbl)
+			mirrorValues = append(mirrorValues, m)
+			if strings.TrimRight(curMirror, "/") == strings.TrimRight(m, "/") {
+				chosenMirror = lbl
 			}
-			plats := strings.Join(lxPlatformLabels(lx.NormalizePlatforms(ent.Platforms)), "/")
-			stateLbl := "已停用"
-			if ent.Enabled && s.LXSourceEnabled {
-				stateLbl = "已启用"
-			} else if ent.Enabled {
-				stateLbl = "已勾选（总开关关闭）"
-			}
-			hst := a.sourcesUI.lxHealthByID[entID]
-			healthNote := strings.TrimSpace(ent.LastHealthLabel)
-			if hst.checking {
-				healthNote = "正在检测…"
-			} else if hst.has && hst.label != "" {
-				healthNote = hst.label
-			}
-			desc := stateLbl + " · 支持 " + plats
-			if ent.Script != "" {
-				desc += " · JS 脚本"
-			} else if ent.BaseURL != "" {
-				desc += " · " + ent.BaseURL
-			}
-			if healthNote != "" {
-				desc += " · " + healthNote
-			}
-			warn := false
-			if hst.has && !hst.ok {
-				warn = true
-			} else if ent.LastHealthOK != nil && !*ent.LastHealthOK {
-				warn = true
-			}
-			k.rowOf(settingRow{
-				label: name,
-				desc:  desc,
-				badge: stateLbl,
-				warn:  warn,
-			}, func() {
-				if k.button("lx-probe-"+entID, "检测", nil, hst.checking, false).Clicked() {
-					a.checkOneLXHealth(entID)
-				}
-				if k.button("lx-del-"+entID, "删除", nil, false, true).Clicked() {
-					a.removeLXSource(entID)
-				}
-				on := ent.Enabled
-				if settingSwitch(c.Key("lx-ent-"+entID), &on).Label("启用 " + name).Changed() {
-					a.toggleLXSource(entID, on)
-				}
-			})
 		}
-	})
+		k.row("GitHub 加速站点", "在线拉取 GitHub 音源脚本或插件包时优先使用的镜像代理", func() {
+			k.choose("lx-mirror", "GitHub 加速站点", chosenMirror, mirrorLabels, func(i int) {
+				if i >= 0 && i < len(mirrorValues) {
+					s.LXMirrorURL = mirrorValues[i]
+					a.changed()
+				}
+			})
+		})
 
-	// 4. 音源优先级排序
-	order := a.normalizedSourceOrder()
-	if len(order) > 0 {
-		k.group("音源优先级排序（靠前优先自动换源）", func() {
-			for idx, sid := range order {
-				sid := sid
-				pos := idx
-				title, desc := a.sourceDisplayName(sid)
-				k.rowOf(settingRow{
-					label: fmt.Sprintf("%d. %s", pos+1, title),
-					desc:  desc,
-				}, func() {
-					if k.button("ord-up-"+sid, "上移", nil, pos == 0, false).Clicked() {
-						a.moveSourceOrder(sid, -1)
-					}
-					if k.button("ord-dn-"+sid, "下移", nil, pos == len(order)-1, false).Clicked() {
-						a.moveSourceOrder(sid, 1)
+		k.block("音源优先级与平台分类 网易云 QQ 洛雪 插件 拖拽排序 测速", func() {
+			order := a.normalizedSourceOrder()
+			lxByID := make(map[string]lx.Entry, len(s.LXSources))
+			for _, ent := range s.LXSources {
+				lxByID[ent.ID] = ent
+			}
+			pluginIDs := a.mountedPluginSourceIDs()
+
+			countAll := len(order)
+			countNE, countQQ, countPl, countUn := 0, 0, 0, 0
+			for _, sid := range order {
+				if sourceMatchesFilter(sid, lx.SourceNetease, lxByID, a.sourcesUI.lxHealthByID, pluginIDs) {
+					countNE++
+				}
+				if sourceMatchesFilter(sid, lx.SourceQQ, lxByID, a.sourcesUI.lxHealthByID, pluginIDs) {
+					countQQ++
+				}
+				if sourceMatchesFilter(sid, "plugin", lxByID, a.sourcesUI.lxHealthByID, pluginIDs) {
+					countPl++
+				}
+				if sourceMatchesFilter(sid, "unclassified", lxByID, a.sourcesUI.lxHealthByID, pluginIDs) {
+					countUn++
+				}
+			}
+
+			filterKey := a.sourcesUI.sourceFilter
+			if filterKey == "" {
+				filterKey = "all"
+			}
+			if filterKey == "plugin" && countPl == 0 {
+				filterKey = "all"
+				a.sourcesUI.sourceFilter = "all"
+			}
+
+			ui.Column(c).Padding(10, 16, 12, 16).Gap(8).Children(func() {
+				// 折叠头部
+				chev := iconDown
+				if a.sourcesUI.sourceListCollapsed {
+					chev = iconForward
+				}
+				hdr := ui.ButtonBase(c.Key("src-list-collapse")).Gap(8).AlignItems(ui.Center).
+					Padding(2, 0, 2, 0).FocusRing(false).Label("展开或收起音源优先级列表")
+				hdr.Children(func() {
+					ui.Text(c, "音源优先级与平台分类（网易云 / QQ / 洛雪 / 插件）").
+						FontSize(13.5).FontWeight(600).TextColor(k.ink.text).Grow(1)
+					ui.Icon(c, chev).Size(15, 15).TextColor(k.ink.muted)
+				})
+				if hdr.Clicked() {
+					a.sourcesUI.sourceListCollapsed = !a.sourcesUI.sourceListCollapsed
+					a.redraw()
+				}
+				if a.sourcesUI.sourceListCollapsed {
+					return
+				}
+
+				// 平台分类筛选胶囊
+				type filterTab struct {
+					id    string
+					label string
+				}
+				tabs := []filterTab{
+					{id: "all", label: fmt.Sprintf("全部 (%d)", countAll)},
+					{id: lx.SourceNetease, label: fmt.Sprintf("网易云 (%d)", countNE)},
+					{id: lx.SourceQQ, label: fmt.Sprintf("QQ 音乐 (%d)", countQQ)},
+				}
+				if countPl > 0 {
+					tabs = append(tabs, filterTab{id: "plugin", label: fmt.Sprintf("插件 (%d)", countPl)})
+				}
+				tabs = append(tabs, filterTab{id: "unclassified", label: fmt.Sprintf("待分类/不可用 (%d)", countUn)})
+
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					for _, tb := range tabs {
+						tb := tb
+						active := filterKey == tb.id
+						bg, fg := k.ink.hover, k.ink.muted
+						if active {
+							bg, fg = a.pal.accent, a.pal.onAccent
+						}
+						btn := ui.ButtonBase(c.Key("src-tab-" + tb.id)).Height(28).PaddingX(12).Radius(999).
+							AlignItems(ui.Center).FocusRing(false).Label(tb.label)
+						if !active && btn.Hovered() {
+							bg = k.ink.press
+							fg = k.ink.text
+						}
+						btn.Background(btn.AnimateColor("bg", bg, motionHover)).TextColor(fg)
+						if !active {
+							btn.Border(0.5, k.ink.line)
+						}
+						btn.Children(func() {
+							ui.Text(c, tb.label).FontSize(12).FontWeight(600).SingleLine()
+						})
+						if btn.Clicked() {
+							a.sourcesUI.sourceFilter = tb.id
+							a.sourcesUI.sort.dragging = false
+							a.redraw()
+						}
 					}
 				})
-			}
+
+				ui.Text(c, "拖动调整优先级（越靠前越优先；测速后自动识别并按网易云 / QQ 音乐分类）").
+					FontSize(11.5).TextColor(k.ink.muted)
+
+				visible := make([]string, 0, len(order))
+				for _, sid := range order {
+					if sourceMatchesFilter(sid, filterKey, lxByID, a.sourcesUI.lxHealthByID, pluginIDs) {
+						visible = append(visible, sid)
+					}
+				}
+				if len(visible) == 0 {
+					ui.Box(c).Padding(18, 12, 18, 12).Radius(12).Background(k.ink.hover).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "当前分类下暂无音源").FontSize(12.5).TextColor(k.ink.muted)
+					})
+					return
+				}
+
+				const rowH, rowGap = float32(54), float32(8)
+				const step = rowH + rowGap
+				d := &a.sourcesUI.sort
+				if d.dragging && !slices.Contains(visible, d.id) {
+					d.dragging = false
+				}
+				from, to := -1, -1
+				if d.dragging {
+					from = slices.Index(visible, d.id)
+					to = max(0, min(len(visible)-1, from+int(math.Round(float64(d.dy/step)))))
+				}
+				slot := func(i int) int {
+					switch {
+					case from < 0 || i == from:
+						return i
+					case from < i && i <= to:
+						return i - 1
+					case to <= i && i < from:
+						return i + 1
+					}
+					return i
+				}
+				glide := ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.14}}
+
+				renderSourceRow := func(i int, sid string) {
+					title, desc := a.sourceDisplayName(sid)
+					if sid == lx.SourceNetease || sid == lx.SourceQQ {
+						desc = "官方音源"
+					}
+					ent, isLX := lxByID[sid]
+					if isLX {
+						desc = lxSourceSubtitle(ent)
+					}
+					isPlugin := slices.Contains(pluginIDs, sid)
+					if isPlugin && !isLX {
+						if pl := a.plugins.installed[sid]; pl != nil && pluginActive(pl) {
+							desc = "上游插件 · 可在本页或插件页配置"
+						}
+					}
+
+					r := ui.Row(c.Key("src-row-"+sid)).Absolute().Top(0).Left(0).Right(0).Height(rowH).
+						Gap(10).Padding(8, 12, 8, 12).Radius(12).Background(k.ink.hover).
+						Border(0.5, k.ink.line).AlignItems(ui.Center)
+					dragged := d.dragging && d.id == sid
+
+					pose := ui.Pose{Y: float32(slot(i)) * step}
+					if dragged {
+						lo, hi := -float32(i)*step-6, float32(len(visible)-1-i)*step+6
+						pose = ui.Pose{Y: float32(i)*step + max(lo, min(hi, d.dy)), Scale: 1.015}
+						lifted := ui.Hex("#ffffff")
+						if a.pal.dark {
+							lifted = ui.Hex("#323238")
+						}
+						r.Shadow(0, 10, 24, -8, ui.RGBA(0, 0, 0, 0.35)).Background(lifted)
+						r.AnimatePose(pose, ui.Animation{Spring: ui.SpringOptions{Duration: 70 * time.Millisecond}})
+					} else {
+						r.AnimatePose(pose, glide)
+					}
+
+					r.Children(func() {
+						// 左侧拖拽热区：6 点手柄 + 序号 + 名称/副标题
+						dragZone := ui.Row(c.Key("drag")).Grow(1).Shrink(1).MinWidth(0).Gap(10).
+							AlignItems(ui.Center).Cursor(ui.CursorGrab).Label("拖动排序 " + title)
+						if dragged {
+							dragZone.Cursor(ui.CursorGrabbing)
+						}
+						if _, dy, ok := dragZone.Dragged(); ok {
+							if !d.dragging || d.id != sid {
+								*d = sideSort{id: sid, dragging: true}
+							}
+							d.dy += dy
+							dragged = true
+						}
+						if _, _, ok := dragZone.DragEnded(); ok && d.dragging && d.id == sid {
+							if from >= 0 && to != from {
+								a.settings.SourceOrder = reorderSourceOrder(order, visible, from, to)
+								a.syncLXRefSources()
+								a.changed()
+							}
+							d.dragging, dragged = false, false
+							a.redraw()
+						}
+						dragZone.Children(func() {
+							// 6-dot grip
+							ui.Box(c).Size(12, 18).Shrink(0).Draw(func(p *ui.Painter, b ui.Rect) {
+								for x := range 2 {
+									for y := range 3 {
+										p.Fill(ui.Rect{X: b.X + 2 + float32(x)*5, Y: b.Y + 2 + float32(y)*5, W: 2.2, H: 2.2}, k.ink.faint, 1.1)
+									}
+								}
+							})
+							ui.Text(c, fmt.Sprintf("%d.", i+1)).FontSize(13).FontWeight(700).
+								TextColor(a.pal.accent).Width(26).Shrink(0).SingleLine()
+							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, title).FontSize(13.5).FontWeight(600).TextColor(k.ink.text).SingleLine()
+								ui.Text(c, desc).FontSize(11.5).TextColor(k.ink.muted).SingleLine()
+							})
+						})
+
+						// 右侧状态与操作区
+						if isLX {
+							hst := a.sourcesUI.lxHealthByID[sid]
+							statusText := strings.TrimSpace(ent.LastHealthLabel)
+							statusColor := k.ink.muted
+							if hst.checking {
+								statusText = "测速中…"
+							} else if hst.has {
+								statusText = hst.label
+								if hst.ok {
+									statusColor = ui.Hex("#34c759")
+								} else {
+									statusColor = dangerColor
+								}
+							} else if ent.LastHealthOK != nil {
+								if *ent.LastHealthOK {
+									statusColor = ui.Hex("#34c759")
+								} else {
+									statusColor = dangerColor
+								}
+							}
+							if statusText != "" {
+								ui.Text(c, statusText).FontSize(11.5).FontWeight(600).
+									TextColor(statusColor).Shrink(0).SingleLine()
+							}
+							probeLbl := "测速"
+							if hst.checking {
+								probeLbl = "测速中"
+							}
+							if settingButton(c.Key("probe"), k.ink, probeLbl, nil, hst.checking, false).Height(28).PaddingX(12).Clicked() {
+								a.checkOneLXHealth(sid)
+							}
+							on := ent.Enabled
+							if settingSwitch(c.Key("on"), &on).Label("启用 " + title).Changed() {
+								a.toggleLXSource(sid, on)
+							}
+							if iconButton(c.Key("del"), iconTrash, 15, k.ink.muted, "删除 "+title).Clicked() {
+								a.removeLXSource(sid)
+							}
+						} else if isPlugin {
+							if pl := a.plugins.installed[sid]; pl != nil && pluginActive(pl) {
+								ui.Text(c, "上游插件").FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#34c759")).Shrink(0)
+								if settingButton(c.Key("plset"), k.ink, "插件设置", nil, false, false).Height(28).PaddingX(12).Clicked() {
+									a.showPlugin(sid)
+								}
+							} else if a.v12Plugins != nil && a.v12Plugins.HasAuth(sid) {
+								a.refreshPluginAuthStatus(sid)
+								authSt := a.sourcesUI.authCache[sid]
+								if authSt.loggedIn {
+									ui.Text(c, "已登录").FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#34c759")).Shrink(0)
+								} else {
+									if settingButton(c.Key("plqr"), k.ink, "扫码登录", nil, false, false).Height(28).PaddingX(12).Clicked() {
+										a.openPluginQRLogin(sid, title)
+									}
+								}
+							} else {
+								ui.Text(c, "已挂载").FontSize(11.5).TextColor(k.ink.muted).Shrink(0)
+							}
+						}
+					})
+				}
+
+				ui.Box(c.Key("source-sort-list")).Height(float32(len(visible))*step - rowGap).Children(func() {
+					for i, sid := range visible {
+						if !(d.dragging && d.id == sid) {
+							renderSourceRow(i, sid)
+						}
+					}
+					if from >= 0 {
+						renderSourceRow(from, d.id)
+					}
+				})
+			})
 		})
-	}
+
+		k.row("手动添加 HTTP 音源", "直接填入洛雪风格 OpenAPI 名称、地址与可选密钥", func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("lx-man-name"), &a.sourcesUI.lxManualName).Placeholder("名称").Label("名称").FontSize(12.5).Width(96)
+				ui.TextInput(c.Key("lx-man-url"), &a.sourcesUI.lxManualURL).Placeholder("https://.../").Label("地址").FontSize(12.5).Width(160)
+				ui.TextInput(c.Key("lx-man-key"), &a.sourcesUI.lxManualKey).Placeholder("密钥(可选)").Label("密钥").FontSize(12.5).Width(92)
+				if k.button("lx-man-save", "添加", iconPlus, false, false).Clicked() {
+					a.addManualLXEntry()
+				}
+			})
+		})
+	})
 }

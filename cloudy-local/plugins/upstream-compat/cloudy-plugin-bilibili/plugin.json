@@ -1,0 +1,64 @@
+{
+  "id": "bilibili",
+  "name": "哔哩哔哩音乐",
+  "version": "1.0.0",
+  "description": "Cloudy 1.5.5 上游兼容哔哩哔哩音源插件（WBI 搜索 / 音轨播放 / CC 字幕歌词）",
+  "author": "Cloudy Multi",
+  "playback": "stream",
+  "permissions": {
+    "network": [
+      "api.bilibili.com",
+      "www.bilibili.com",
+      "aisubtitle.hdslb.com",
+      "*.hdslb.com",
+      "*.bilivideo.com",
+      "*.bilivideo.cn"
+    ]
+  },
+  "requestHeaders": [
+    {
+      "hosts": [
+        "*.bilivideo.com",
+        "*.bilivideo.cn",
+        "*.hdslb.com"
+      ],
+      "kinds": ["image", "audio"],
+      "headers": {
+        "Referer": "https://www.bilibili.com/",
+        "Origin": "https://www.bilibili.com",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+      }
+    }
+  ],
+  "cloudy": {
+    "api": 1,
+    "qualities": [
+      { "id": "standard", "label": "标准 64K" },
+      { "id": "high", "label": "高品 192K" },
+      { "id": "lossless", "label": "Hi-Res / 无损" }
+    ],
+    "services": ["secrets"],
+    "extensions": {}
+  },
+  "settings": [
+    {
+      "key": "cookie",
+      "label": "B站 Cookie (含 SESSDATA)",
+      "help": "可选：填入含 SESSDATA 的 B 站 Cookie，可解锁更高音质流及个人状态",
+      "type": "password",
+      "page": "sources"
+    },
+    {
+      "key": "defaultQuality",
+      "label": "B站默认音质",
+      "help": "当宿主未指定或需降级时使用的目标音质",
+      "type": "select",
+      "page": "sources",
+      "options": [
+        { "value": "standard", "label": "标准 64K" },
+        { "value": "high", "label": "高品 192K" },
+        { "value": "lossless", "label": "Hi-Res / 无损" }
+      ]
+    }
+  ]
+}

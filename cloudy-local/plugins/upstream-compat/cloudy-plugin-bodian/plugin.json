@@ -1,0 +1,60 @@
+{
+  "id": "bodian",
+  "name": "波点音乐",
+  "version": "1.0.0",
+  "description": "Cloudy 1.5.5 上游兼容波点音乐音源插件（搜索 / 播放 / 歌词）",
+  "author": "Cloudy Multi",
+  "playback": "stream",
+  "permissions": {
+    "network": [
+      "bd-api.kuwo.cn",
+      "mlyric.kuwo.cn",
+      "*.kuwo.cn"
+    ]
+  },
+  "requestHeaders": [
+    {
+      "hosts": [
+        "*.kuwo.cn"
+      ],
+      "kinds": ["image", "audio"],
+      "headers": {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36",
+        "plat": "ar",
+        "channel": "xiaomi",
+        "ver": "4.2.5"
+      }
+    }
+  ],
+  "cloudy": {
+    "api": 1,
+    "qualities": [
+      { "id": "standard", "label": "标准 128k" },
+      { "id": "high", "label": "极高 320k" },
+      { "id": "lossless", "label": "无损 FLAC" }
+    ],
+    "services": ["secrets"],
+    "extensions": {}
+  },
+  "settings": [
+    {
+      "key": "cookie",
+      "label": "波点音乐 Cookie",
+      "help": "可选：填入波点音乐鉴权 Cookie / Token 以提升会员曲库可用性",
+      "type": "password",
+      "page": "sources"
+    },
+    {
+      "key": "defaultQuality",
+      "label": "波点默认请求音质",
+      "help": "当宿主未指定或需降级时使用的目标音质",
+      "type": "select",
+      "page": "sources",
+      "options": [
+        { "value": "standard", "label": "标准 128k" },
+        { "value": "high", "label": "极高 320k" },
+        { "value": "lossless", "label": "无损 FLAC" }
+      ]
+    }
+  ]
+}

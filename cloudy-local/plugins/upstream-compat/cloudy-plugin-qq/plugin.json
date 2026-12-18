@@ -1,0 +1,63 @@
+{
+  "id": "qq",
+  "name": "QQ 音乐",
+  "version": "1.0.0",
+  "description": "Cloudy 1.5.5 上游兼容 QQ 音乐音源插件（搜索 / 播放 / 歌词 / 歌单 / 搜索建议）",
+  "author": "Cloudy Multi",
+  "playback": "stream",
+  "permissions": {
+    "network": [
+      "u.y.qq.com",
+      "u6.y.qq.com",
+      "c.y.qq.com",
+      "y.qq.com",
+      "y.gtimg.cn",
+      "*.stream.qqmusic.qq.com"
+    ]
+  },
+  "requestHeaders": [
+    {
+      "hosts": [
+        "y.gtimg.cn",
+        "*.stream.qqmusic.qq.com"
+      ],
+      "kinds": ["image", "audio"],
+      "headers": {
+        "Referer": "https://y.qq.com/",
+        "Origin": "https://y.qq.com",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+      }
+    }
+  ],
+  "cloudy": {
+    "api": 1,
+    "qualities": [
+      { "id": "standard", "label": "标准 128k" },
+      { "id": "high", "label": "极高 320k" },
+      { "id": "lossless", "label": "无损 FLAC" }
+    ],
+    "services": ["secrets"],
+    "extensions": {}
+  },
+  "settings": [
+    {
+      "key": "cookie",
+      "label": "QQ 音乐 Cookie",
+      "help": "可选：填入含 uin 与 qqmusic_key 的 Cookie，可用于解锁更高音质及个人状态",
+      "type": "password",
+      "page": "sources"
+    },
+    {
+      "key": "defaultQuality",
+      "label": "QQ 音乐默认请求音质",
+      "help": "当宿主未指定或需降级时使用的目标音质",
+      "type": "select",
+      "page": "sources",
+      "options": [
+        { "value": "standard", "label": "标准 128k" },
+        { "value": "high", "label": "极高 320k" },
+        { "value": "lossless", "label": "无损 FLAC" }
+      ]
+    }
+  ]
+}
