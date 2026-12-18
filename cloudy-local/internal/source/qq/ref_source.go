@@ -58,7 +58,95 @@ func (r *RefSource) Can(what string) bool {
 }
 
 func (r *RefSource) Ext() *refmusic.Ext {
-	return &refmusic.Ext{}
+	return &refmusic.Ext{
+		Threads: &qqThreads{r: r},
+	}
+}
+
+func (r *RefSource) Suggest(ctx context.Context, query string) ([]string, error) {
+	items, err := r.client.Suggestions(ctx, query)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	return items, nil
+}
+
+type qqThreads struct {
+	r *RefSource
+}
+
+func (t *qqThreads) Comments(ctx context.Context, thread string, offset, limit int) (*refmusic.CommentPage, error) {
+	if t == nil || t.r == nil || t.r.client == nil || strings.TrimSpace(thread) == "" {
+		return nil, refmusic.ErrUnsupported
+	}
+	tr := t.r.lookupTrack(thread)
+	if tr.Source == "" {
+		tr.Source = "qq"
+	}
+	if tr.ID == "" {
+		tr.ID = thread
+	}
+	res, err := t.r.client.Comments(ctx, tr, offset, limit)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	if res == nil {
+		return &refmusic.CommentPage{}, nil
+	}
+	conv := func(src []Comment) []refmusic.Comment {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make([]refmusic.Comment, 0, len(src))
+		for _, cm := range src {
+			out = append(out, refmusic.Comment{
+				ID:        cm.ID,
+				Author:    cm.Nick,
+				AvatarURL: cm.Avatar,
+				Text:      cm.Content,
+				Time:      cm.PubTime * 1000,
+				Likes:     cm.Praise,
+				Location:  cm.Location,
+			})
+		}
+		return out
+	}
+	return &refmusic.CommentPage{
+		Comments: conv(res.Latest),
+		Hot:      conv(res.Hot),
+		Total:    res.Total,
+		More:     res.More,
+	}, nil
+}
+
+func (t *qqThreads) Counts(ctx context.Context, thread string) (*refmusic.Counts, error) {
+	if t == nil || t.r == nil || t.r.client == nil || strings.TrimSpace(thread) == "" {
+		return nil, refmusic.ErrUnsupported
+	}
+	tr := t.r.lookupTrack(thread)
+	if tr.Source == "" {
+		tr.Source = "qq"
+	}
+	if tr.ID == "" {
+		tr.ID = thread
+	}
+	n, err := t.r.client.CommentCount(ctx, tr)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	return &refmusic.Counts{Comments: n}, nil
+}
+
+func (t *qqThreads) Post(context.Context, string, string) (*refmusic.Comment, error) {
+	return nil, refmusic.ErrUnsupported
+}
+
+func (t *qqThreads) Delete(context.Context, string, string) error {
+	return refmusic.ErrUnsupported
+}
+
+func (t *qqThreads) Like(context.Context, string, string, bool) error {
+	return refmusic.ErrUnsupported
 }
 
 func (r *RefSource) rememberTracks(items []legacymusic.Track) {
@@ -284,6 +372,7 @@ func convertLegacyTracksToRef(sourceID string, items []legacymusic.Track) []refm
 			Artists:  artists,
 			Album:    refmusic.Album{Name: t.Album, ImageURL: t.Cover},
 			Duration: t.Duration.Milliseconds(),
+			Thread:   t.ID,
 		})
 	}
 	return out

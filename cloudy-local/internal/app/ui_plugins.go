@@ -226,6 +226,68 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 			}
 		})
 	}
+	k.group("插件市场与远程订阅", func() {
+		k.row("添加远程插件源（Registry JSON）", "支持订阅远程 JSON 索引，列出并校验安全安装第三方扩展插件", func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("v12-reg-url"), &a.v12UI.regURLDraft).
+					Placeholder("https://.../registry.json").Label("插件源地址").FontSize(12.5).Width(200)
+				if in.Submitted() {
+					a.addV12Registry(a.v12UI.regURLDraft)
+				}
+				if k.button("v12-reg-add", "订阅", nil, a.v12UI.regFetching, false).Clicked() {
+					a.addV12Registry(a.v12UI.regURLDraft)
+				}
+				lbl := "刷新列表"
+				if a.v12UI.regFetching {
+					lbl = "拉取中…"
+				}
+				if k.button("v12-reg-refresh", lbl, nil, a.v12UI.regFetching || len(a.settings.V12PluginRegistries) == 0, false).Clicked() {
+					a.refreshV12Registries()
+				}
+			})
+		})
+		if a.v12UI.regErr != "" {
+			k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, warn: true}, func() {})
+		}
+		for _, regURL := range a.settings.V12PluginRegistries {
+			regURL := regURL
+			k.row("已订阅源", regURL, func() {
+				if k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {
+					a.removeV12Registry(regURL)
+				}
+			})
+		}
+		installedVers := make(map[string]string, len(infos))
+		for _, info := range infos {
+			installedVers[info.Manifest.ID] = info.Manifest.Version
+		}
+		for _, item := range a.v12UI.regEntries {
+			item := item
+			ent := item.Entry
+			desc := "v" + ent.Version
+			if ent.Description != "" {
+				desc += " · " + ent.Description
+			}
+			btnLbl := "安装"
+			disabled := a.v12UI.regInstalling != ""
+			if curV, ok := installedVers[ent.ID]; ok {
+				if curV == ent.Version {
+					btnLbl = "已安装"
+					disabled = true
+				} else {
+					btnLbl = "更新"
+				}
+			}
+			if a.v12UI.regInstalling == ent.ID {
+				btnLbl = "安装中…"
+			}
+			k.row(ent.Name, desc, func() {
+				if k.button("v12-reg-inst-"+ent.ID, btnLbl, nil, disabled, false).Clicked() {
+					a.installV12RegistryEntry(item)
+				}
+			})
+		}
+	})
 }
 
 // pluginRow opens the settings of one installed plugin.

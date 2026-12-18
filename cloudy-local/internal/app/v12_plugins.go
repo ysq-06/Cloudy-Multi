@@ -20,6 +20,11 @@ import (
 
 const officialMultisourcePluginID = "cloudy.official.multisource"
 
+type v12RegistryItem struct {
+	RegistryURL string
+	Entry       v12plugin.RegistryEntry
+}
+
 type v12PluginView struct {
 	qqCookieDraft string
 	proxyURLDraft string
@@ -29,6 +34,11 @@ type v12PluginView struct {
 	qqQR          qqQRState
 	mountedLXIDs  []string
 	fieldDrafts   map[string]string
+	regURLDraft   string
+	regFetching   bool
+	regInstalling string
+	regErr        string
+	regEntries    []v12RegistryItem
 }
 
 var executablePath = os.Executable
@@ -320,6 +330,103 @@ func (a *app) runV12PluginCommand(fullID, title string) {
 				a.say("v12-plugin", "命令「"+title+"」执行失败："+err.Error())
 			} else if a.toast == "" {
 				a.toast = "已执行命令：" + title
+			}
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) addV12Registry(rawURL string) {
+	u := strings.TrimSpace(rawURL)
+	if u == "" || (!strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
+		a.v12UI.regErr = "请输入有效的 http:// 或 https:// 插件索引地址"
+		a.redraw()
+		return
+	}
+	a.v12UI.regErr = ""
+	if !slices.Contains(a.settings.V12PluginRegistries, u) {
+		a.settings.V12PluginRegistries = append(a.settings.V12PluginRegistries, u)
+		a.changed()
+	}
+	a.v12UI.regURLDraft = ""
+	a.refreshV12Registries()
+}
+
+func (a *app) removeV12Registry(rawURL string) {
+	a.settings.V12PluginRegistries = slices.DeleteFunc(slices.Clone(a.settings.V12PluginRegistries), func(x string) bool { return x == rawURL })
+	a.v12UI.regEntries = slices.DeleteFunc(slices.Clone(a.v12UI.regEntries), func(it v12RegistryItem) bool { return it.RegistryURL == rawURL })
+	a.changed()
+	a.redraw()
+}
+
+func (a *app) refreshV12Registries() {
+	urls := slices.Clone(a.settings.V12PluginRegistries)
+	if len(urls) == 0 {
+		a.v12UI.regEntries = nil
+		a.v12UI.regErr = ""
+		a.redraw()
+		return
+	}
+	if a.v12UI.regFetching {
+		return
+	}
+	a.v12UI.regFetching = true
+	a.v12UI.regErr = ""
+	a.redraw()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		var collected []v12RegistryItem
+		var errs []string
+		for _, u := range urls {
+			idx, err := v12plugin.FetchRegistry(ctx, u)
+			if err != nil {
+				errs = append(errs, err.Error())
+				continue
+			}
+			for _, ent := range idx.Plugins {
+				collected = append(collected, v12RegistryItem{RegistryURL: u, Entry: ent})
+			}
+		}
+		a.post(func() {
+			a.v12UI.regFetching = false
+			a.v12UI.regEntries = collected
+			if len(errs) > 0 && len(collected) == 0 {
+				a.v12UI.regErr = errs[0]
+			}
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) installV12RegistryEntry(item v12RegistryItem) {
+	if a.v12Plugins == nil || a.v12UI.regInstalling != "" {
+		return
+	}
+	a.v12UI.regInstalling = item.Entry.ID
+	a.v12UI.regErr = ""
+	a.redraw()
+	targetRoot := a.v12PluginsDir()
+	dataDir := a.v12PluginDataDir()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		manifest, err := v12plugin.InstallRegistryEntry(ctx, v12plugin.RegistryInstallOptions{
+			RegistryURL: item.RegistryURL,
+			TargetRoot:  targetRoot,
+			DataDir:     dataDir,
+			HostVersion: v12plugin.CurrentHostVersion,
+		}, item.Entry)
+		if err == nil {
+			_ = a.v12Plugins.ScanAndLoad()
+		}
+		a.post(func() {
+			a.v12UI.regInstalling = ""
+			if err != nil {
+				a.v12UI.regErr = "安装失败：" + err.Error()
+				a.say("v12-plugin", a.v12UI.regErr)
+			} else {
+				a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version
 			}
 			a.redraw()
 		})

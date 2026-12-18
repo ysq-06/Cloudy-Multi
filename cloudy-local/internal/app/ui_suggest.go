@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -15,20 +17,79 @@ import (
 // tests replace it.
 var searchSuggest = sourceSuggestions
 
-// sourceSuggestions are the suggestions of the account's source, none
-// where it suggests nothing.
+// sourceSuggestions aggregates suggestions from the account source and QQ Music concurrently.
 func sourceSuggestions(q string) (music.Suggestions, error) {
-	d := accountExtensions().Discover
-	if d == nil {
-		return music.Suggestions{}, nil
+	var out music.Suggestions
+	var neErr, qqErr error
+	var qqWords []string
+
+	var wg sync.WaitGroup
+	if d := accountExtensions().Discover; d != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			res, err := d.Suggestions(ctx, q)
+			if err != nil {
+				neErr = err
+				return
+			}
+			if res != nil {
+				out = *res
+			}
+		}()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	res, err := d.Suggestions(ctx, q)
-	if err != nil || res == nil {
-		return music.Suggestions{}, err
+	if qqSrc, err := sources.Of(music.Ref{Source: "qq"}); err == nil && qqSrc != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 850*time.Millisecond)
+			defer cancel()
+			words, err := qqSrc.Suggest(ctx, q)
+			if err != nil {
+				qqErr = err
+				return
+			}
+			qqWords = words
+		}()
 	}
-	return *res, nil
+	wg.Wait()
+
+	if len(qqWords) > 0 {
+		seen := make(map[string]bool, len(out.Tracks))
+		for _, tr := range out.Tracks {
+			seen[strings.ToLower(strings.TrimSpace(tr.Name))] = true
+		}
+		for _, w := range qqWords {
+			w = strings.TrimSpace(w)
+			if w == "" {
+				continue
+			}
+			key := strings.ToLower(w)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out.Tracks = append(out.Tracks, music.Track{
+				Source: "qq",
+				Name:   w,
+			})
+		}
+		if len(out.Tracks) > 0 && !slices.Contains(out.Order, "tracks") {
+			out.Order = append([]string{"tracks"}, out.Order...)
+		}
+	}
+
+	if len(out.Tracks) == 0 && len(out.Artists) == 0 && len(out.Albums) == 0 && len(out.Playlists) == 0 {
+		if neErr != nil {
+			return out, neErr
+		}
+		if qqErr != nil {
+			return out, qqErr
+		}
+	}
+	return out, nil
 }
 
 // suggestDelay is how long typing pauses before suggestions are asked for.
