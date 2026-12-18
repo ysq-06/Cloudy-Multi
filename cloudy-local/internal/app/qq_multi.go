@@ -7,11 +7,13 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"log"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/source/qq"
 )
 
@@ -41,16 +43,34 @@ func (a *app) initQQSource() {
 }
 
 func (a *app) setQQCookie(cookie string) {
-	trimmed := strings.TrimSpace(cookie)
+	a.setQQSession(qq.Session{Cookie: cookie})
+}
+
+func (a *app) setQQSession(sess qq.Session) {
+	trimmed := strings.TrimSpace(sess.Cookie)
+	sess.Cookie = trimmed
 	a.settings.QQCookie = trimmed
+	if a.qqClient == nil {
+		a.initQQSource()
+	}
 	if a.qqClient != nil {
-		a.qqClient.SetCookie(trimmed)
+		a.qqClient.SetSession(sess)
+	}
+	if trimmed != "" && !isolatedProfile && (a.settings.path == "" || !strings.HasPrefix(a.settings.path, os.TempDir())) {
+		_ = qq.SaveSession(sess)
 	}
 	if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
-		_ = a.setPluginSetting("qq", "cookie", trimmed)
-		a.invalidateUpstreamPluginAccountCache("qq")
+		_ = a.pluginJob(func() (func(), error) {
+			err := p.SetSetting("cookie", trimmed)
+			return func() {
+				a.invalidateUpstreamPluginAccountCache("qq")
+				a.refreshUpstreamPluginAccount("qq")
+				a.redraw()
+			}, err
+		})
 	}
 	a.changed()
+	a.loadHome()
 	a.redraw()
 }
 
@@ -60,6 +80,9 @@ func (a *app) signOutQQ() {
 	}
 	a.settings.QQCookie = ""
 	a.v12UI.qqCookieDraft = ""
+	if !isolatedProfile && (a.settings.path == "" || !strings.HasPrefix(a.settings.path, os.TempDir())) {
+		_ = qq.ClearCookie()
+	}
 	if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
 		_ = a.setPluginSetting("qq", "cookie", "")
 		a.signOutUpstreamPlugin("qq")
@@ -83,11 +106,14 @@ func (a *app) startQQBrowserLogin() {
 		a.post(func() {
 			a.v12UI.qqBrowserBusy = false
 			if err != nil {
+				diag.Note("qq browser login failed: %v", err)
 				a.say("qq-login", "QQ 浏览器登录失败："+err.Error())
 			} else if strings.TrimSpace(sess.Cookie) == "" {
+				diag.Note("qq browser login: empty cookie")
 				a.say("qq-login", "未获取到有效的 QQ 音乐登录 Cookie")
 			} else {
-				a.setQQCookie(sess.Cookie)
+				diag.Note("qq browser login succeeded")
+				a.setQQSession(sess)
 				a.say("qq-login", "QQ 音乐浏览器登录成功")
 			}
 			a.redraw()
@@ -179,6 +205,7 @@ func (a *app) pollQQQR(parent context.Context, gen int, sess *qq.QRSession) {
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		errCount := 0
 		for {
 			select {
 			case <-parent.Done():
@@ -197,10 +224,19 @@ func (a *app) pollQQQR(parent context.Context, gen int, sess *qq.QRSession) {
 					return
 				}
 				if err != nil {
+					errCount++
 					log.Printf("[qq] qr poll: %v", err)
+					diag.Note("qq qr poll (%s, status=%s): %v", sess.Channel, q.status, err)
+					if q.status == qq.QRScanned || errCount >= 3 {
+						q.err = err.Error()
+						a.redraw()
+						doneCh <- true
+						return
+					}
 					doneCh <- false
 					return
 				}
+				errCount = 0
 				if res == nil {
 					doneCh <- false
 					return
@@ -212,7 +248,8 @@ func (a *app) pollQQQR(parent context.Context, gen int, sess *qq.QRSession) {
 				switch res.Status {
 				case qq.QRConfirmed:
 					q.finished = true
-					a.setQQCookie(res.Session.Cookie)
+					diag.Note("qq qr confirmed (%s)", sess.Channel)
+					a.setQQSession(res.Session)
 					a.toast = "已保存 QQ 音乐登录凭据"
 					go func() {
 						time.Sleep(900 * time.Millisecond)

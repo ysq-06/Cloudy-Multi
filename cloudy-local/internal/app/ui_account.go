@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/music"
 )
 
@@ -161,15 +162,7 @@ func (a *app) openLogin() {
 					if gen != l.gen || !l.open {
 						return
 					}
-					switch {
-					case code != nil:
-						l.code = code
-					case p.QR == "":
-						l.scanned = true
-						if p.Name != "" {
-							l.scanner, l.avatar = p.Name, p.Avatar
-						}
-					}
+					applySignInPrompt(l, p, code)
 				})
 			})
 		}
@@ -182,20 +175,44 @@ func (a *app) openLogin() {
 				return
 			}
 			switch {
-			case err == nil:
+			case err == nil && prof != nil:
 				l.finished = true
+				diag.Note("netease signIn succeeded")
 				a.signedIn(prof)
 				if prof != nil {
 					a.pickUp(neteaseNum(prof.ID))
 				}
 				a.closeLoginSoon(gen)
+			case err == nil:
+				diag.Note("netease signIn: nil profile returned")
+				l.err = "未获取到有效的账号信息，请重试或改用 Cookie 登录"
 			case l.code == nil:
+				diag.Note("netease signIn failed (no QR code): %v", err)
 				l.err = "无法获取二维码，请检查网络"
 			default:
-				l.err = cmp.Or(refusal(err), "登录失败，请稍后再试")
+				diag.Note("netease signIn failed: %v", err)
+				l.err = cmp.Or(refusal(err), err.Error(), "登录失败，请稍后再试")
 			}
 		})
 	}()
+}
+
+func applySignInPrompt(l *loginState, p music.SignInPrompt, code *qr.Code) {
+	if l == nil {
+		return
+	}
+	if code != nil {
+		l.code = code
+	}
+	if p.Name != "" || p.Avatar != "" || (p.QR == "" && l.code != nil) {
+		l.scanned = true
+		if p.Name != "" {
+			l.scanner = p.Name
+		}
+		if p.Avatar != "" {
+			l.avatar = p.Avatar
+		}
+	}
 }
 
 // watchLogin stops the login gen once its dialog closes, or another takes

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"rsc.io/qr"
 
 	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/music"
@@ -310,5 +311,56 @@ func TestV11QQLoginUIFlow(t *testing.T) {
 	}
 	if ttQR.HasText("改用手动输入 Cookie") {
 		t.Fatal("unexpected manual cookie fallback link in qqQRDialog")
+	}
+}
+
+func TestQRLoginFixesRegression(t *testing.T) {
+	// 1. settingsAccount must stay selected even when NetEase is not installed.
+	withSources(t)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settingsView.open = true
+	a.settingsView.tab = settingsAccount
+
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Advance(time.Second)
+	if a.settingsView.tab != settingsAccount {
+		t.Fatalf("settingsAccount bounced to tab %v without netease installed", a.settingsView.tab)
+	}
+	if !tt.HasText("QQ 音乐") {
+		t.Fatal("expected QQ 音乐 group in settingsAccount without netease installed")
+	}
+
+	// 2. setQQSession updates settings.QQCookie and qqLoggedIn() immediately.
+	a.initQQSource()
+	a.setQQSession(qq.Session{
+		Cookie:    "uin=123456; qm_keyst=TEST_KEY_999; qqmusic_key=TEST_KEY_999",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if uin, ok := a.qqLoggedIn(); !ok || uin != "123456" {
+		t.Fatalf("expected qqLoggedIn=(123456, true), got (%q, %v)", uin, ok)
+	}
+	if a.settings.QQCookie == "" {
+		t.Fatal("expected settings.QQCookie populated")
+	}
+
+	// 3. NetEase SignInPrompt with both non-empty QR and Name (code 802) marks scanned.
+	code, err := qr.Encode("https://music.163.com/login?codekey=test", qr.M)
+	if err != nil {
+		t.Fatalf("qr.Encode: %v", err)
+	}
+	st := &loginState{open: true, gen: 1}
+	applySignInPrompt(st, music.SignInPrompt{QR: "https://music.163.com/login?codekey=test"}, code)
+	if st.code == nil || st.scanned {
+		t.Fatalf("expected QR set and scanned=false initially, got code=%v scanned=%v", st.code != nil, st.scanned)
+	}
+	applySignInPrompt(st, music.SignInPrompt{
+		QR:     "https://music.163.com/login?codekey=test",
+		Name:   "测试用户",
+		Avatar: "https://example.com/avatar.jpg",
+	}, code)
+	if !st.scanned || st.scanner != "测试用户" || st.avatar == "" {
+		t.Fatalf("expected scanned=true with scanner metadata on code 802 prompt, got %+v", st)
 	}
 }

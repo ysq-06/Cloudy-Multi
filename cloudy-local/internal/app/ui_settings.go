@@ -111,9 +111,6 @@ func (a *app) changed() {
 
 // settingsPanel is the settings, a pane over the window while they are open.
 func (a *app) settingsPanel(c *ui.Context) {
-	if a.settingsView.open && a.settingsView.tab == settingsAccount && !installedSource(accountSource) {
-		a.settingsView.tab = settingsPlayback
-	}
 	w, h := c.Size()
 	ink := a.inkOn(false)
 	a.settingsView.drawn = a.dialogProgress(c, "settings", 0.3, &a.settingsView.open, func(panel ui.Element, _ float32, _ bool) {

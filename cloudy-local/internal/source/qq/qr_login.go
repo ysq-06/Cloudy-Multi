@@ -257,7 +257,7 @@ func qrAuthorize(ctx context.Context, sig string) (string, error) {
 		return "", err
 	}
 	if _, err := qrTarget(sig, pt.Scheme+"://"+qrCheckSigHost+"/check_sig"); err != nil {
-		return "", err
+		return "", errors.New("qq: 登录跳转地址无效 (check_sig)")
 	}
 	_, res, err := qrRequest(ctx, sig, "", "", nil, 302)
 	if err != nil {
@@ -265,7 +265,7 @@ func qrAuthorize(ctx context.Context, sig string) (string, error) {
 	}
 	jump, err := qrTarget(res.Header.Get("Location"), qrLoginJumpURL)
 	if err != nil {
-		return "", err
+		return "", errors.New("qq: 登录跳转地址无效 (login_jump)")
 	}
 	values := make(map[string]string)
 	for _, c := range res.Cookies() {
@@ -298,7 +298,7 @@ func qrAuthorize(ctx context.Context, sig string) (string, error) {
 	}
 	redirect, err := qrTarget(res.Header.Get("Location"), qrRedirectURL)
 	if err != nil {
-		return "", err
+		return "", errors.New("qq: 登录跳转地址无效 (authorize)")
 	}
 	q, err := url.ParseQuery(redirect.RawQuery)
 	if err != nil || len(q["state"]) != 1 || q.Get("state") != state || len(q["code"]) != 1 || !qrOAuthCode.MatchString(q.Get("code")) {
