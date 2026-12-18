@@ -724,6 +724,23 @@ func (a *app) settingsHomePage(k *settingsKit) {
 	}
 	k.group("侧边栏", func() {
 		a.sideSettings(k)
+		k.row("侧边栏底部账号", "设置左侧边栏左下角展示的账号平台；「自动」优先显示已登录音源（如 QQ、网易云、酷狗等）", func() {
+			opts := a.sidebarAccountOptions()
+			labels := make([]string, len(opts))
+			chosen := opts[0].label
+			cur := normalizeSidebarAccountSource(s.SidebarAccountSource)
+			for i, o := range opts {
+				labels[i] = o.label
+				if o.id == cur {
+					chosen = o.label
+				}
+			}
+			k.choose("sidebar-account-source", "侧边栏底部账号", chosen, labels, func(i int) {
+				s.SidebarAccountSource = opts[i].id
+				a.changed()
+				a.redraw()
+			})
+		})
 		k.rowOf(settingRow{label: "侧边栏大小", desc: "歌单、专辑的封面和文字大小",
 			tip: "拖动侧边栏右边缘可以调整宽度，双击边缘恢复"}, func() {
 			labels := make([]string, len(sidebarSizes))

@@ -466,7 +466,45 @@ func (a *app) profileName() string {
 // dropdown to open their page or the settings or sign out, or a way to
 // sign in.
 func (a *app) accountRow(c *ui.Context) {
-	if !installedSource(accountSource) {
+	ent := a.resolveSidebarAccount()
+	if ent.sourceID == "" {
+		return
+	}
+	if !ent.isNetease {
+		p := a.pal
+		a.accountOpen = false
+		b := ui.ButtonBase(c.Key("account")).Height(40).PaddingX(8).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
+		if b.Hovered() {
+			b.Background(p.hover)
+		}
+		if !ent.loggedIn {
+			b.Label("登录 " + ent.sourceLabel).Children(func() {
+				ui.Box(c).Size(26, 26).Radius(13).Background(p.press).Center().Children(func() {
+					ui.Icon(c, iconUser).Size(14, 14).TextColor(p.muted)
+				})
+				ui.Text(c, "登录 "+ent.sourceLabel).FontSize(13).FontWeight(500).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+			})
+		} else {
+			b.Label(ent.accountName).Children(func() {
+				if ent.avatarURL != "" {
+					a.avatar(c, ent.avatarURL, 26, p.press)
+				} else {
+					ui.Box(c).Size(26, 26).Radius(13).Background(p.press).Center().Children(func() {
+						ui.Icon(c, iconUser).Size(14, 14).TextColor(p.text)
+					})
+				}
+				ui.Text(c, ent.accountName).FontSize(13).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, ent.sourceLabel).FontSize(11).TextColor(p.faint).Shrink(0)
+				ui.Box(c).Grow(1)
+				ui.Icon(c, iconUpDown).Size(13, 13).TextColor(p.faint)
+			})
+		}
+		if b.Clicked() {
+			a.openSidebarAccountAction(ent)
+		}
+		return
+	}
+	if !installedSource(accountSource) && a.profile == nil {
 		return
 	}
 	p := a.pal

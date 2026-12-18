@@ -485,6 +485,7 @@ type settings struct {
 	HomeDailyMode           string                    `json:"homeDailyMode,omitempty"`
 	QQCookie                string                    `json:"qqCookie,omitempty"`
 	SearchSource            string                    `json:"searchSource,omitempty"`
+	SidebarAccountSource    string                    `json:"sidebarAccountSource,omitempty"`
 	SourceOrder             []string                  `json:"sourceOrder,omitempty"`
 	DisabledV12Plugins      []string                  `json:"disabledV12Plugins"`
 	V12PluginConfigs        map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
@@ -753,6 +754,7 @@ func loadSettingsFrom(path string) settings {
 	s.VIPBadgeMode = normalizeVIPBadgeMode(s.VIPBadgeMode)
 	s.LyricPriority = string(wordlyrics.NormalizePriority(s.LyricPriority))
 	s.HomeDailyMode = normalizeHomeDailyMode(s.HomeDailyMode)
+	s.SidebarAccountSource = normalizeSidebarAccountSource(s.SidebarAccountSource)
 	s.path = path
 	_ = s.applyProxy()
 	return s
