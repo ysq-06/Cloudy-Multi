@@ -5,6 +5,14 @@ const MUSICU_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 const STREAM_URL = "https://u6.y.qq.com/cgi-bin/musics.fcg";
 const LYRIC_URL = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg";
 const DISS_URL = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_bydissid.fcg";
+const WX_APPID = "wx48db31d50e334801";
+const WX_REDIRECT_URI = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/";
+const WX_CONNECT_URL = "https://open.weixin.qq.com/connect/qrconnect";
+const WX_POLL_URL = "https://lp.open.weixin.qq.com/connect/l/qrconnect";
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 const QUALITY_PROFILES = {
   lossless: [
@@ -199,13 +207,151 @@ export async function account() {
   const uin = parseCookieField(cookie, "uin") || parseCookieField(cookie, "p_uin") || parseCookieField(cookie, "wxuin");
   const key = parseCookieField(cookie, "qqmusic_key") || parseCookieField(cookie, "qm_keyst");
   if (!uin && !key) return null;
+  let nick = "";
+  try {
+    if (host.storage && typeof host.storage.get === "function") {
+      const savedNick = await host.storage.get("qq_nick");
+      if (savedNick && String(savedNick).trim()) nick = String(savedNick).trim();
+    }
+  } catch (_) {}
   return {
     id: String(uin || "qq_cookie"),
-    name: uin ? "QQ " + uin.replace(/^o0*/, "") : "已配置 Cookie"
+    name: nick || (uin ? "QQ " + uin.replace(/^o0*/, "") : "已配置 Cookie")
   };
 }
 
-export async function signIn() {
+async function signInByWeChatQR(signal) {
+  const connectQs = toQuery({
+    appid: WX_APPID,
+    redirect_uri: WX_REDIRECT_URI,
+    response_type: "code",
+    scope: "snsapi_login",
+    state: "STATE",
+    href: "https://y.qq.com/mediastyle/music_v17/src/css/popup_wechat.css"
+  });
+  const pageRes = await fetch(WX_CONNECT_URL + "?" + connectQs + "#wechat_redirect", {
+    method: "GET",
+    headers: { "User-Agent": UA },
+    signal
+  });
+  if (!pageRes.ok) {
+    throw new Error("获取微信登录二维码失败: HTTP " + pageRes.status);
+  }
+  const pageHtml = await pageRes.text();
+  const uuidMatch = pageHtml.match(/uuid=([a-zA-Z0-9_-]+)"/);
+  const uuid = uuidMatch && uuidMatch[1] ? String(uuidMatch[1]).trim() : "";
+  if (!uuid) {
+    throw new Error("未能从微信登录页解析二维码 uuid");
+  }
+  host.signInPrompt({
+    qr: "https://open.weixin.qq.com/connect/confirm?uuid=" + uuid,
+    text: "请使用微信扫码登录 QQ 音乐（如需 QQ 号扫码请在插件设置中切至网页窗口登录）"
+  });
+
+  let last = "";
+  const deadline = Date.now() + 180 * 1000;
+  while (Date.now() < deadline) {
+    if (signal && signal.aborted) {
+      throw new Error("登录已取消");
+    }
+    const pollParams = { uuid, _: String(Date.now()) };
+    if (last) pollParams.last = last;
+    let pollText = "";
+    try {
+      const pollRes = await fetch(WX_POLL_URL + "?" + toQuery(pollParams), {
+        method: "GET",
+        headers: {
+          "Referer": "https://open.weixin.qq.com/",
+          "User-Agent": UA
+        },
+        signal
+      });
+      if (!pollRes.ok) {
+        await sleep(500);
+        continue;
+      }
+      pollText = await pollRes.text();
+    } catch (e) {
+      if ((signal && signal.aborted) || (e && e.name === "AbortError")) {
+        throw e;
+      }
+      await sleep(500);
+      continue;
+    }
+
+    const m = pollText.match(/window\.wx_errcode=(\d+);\s*window\.wx_code='([^']*)'/);
+    if (!m) {
+      await sleep(300);
+      continue;
+    }
+    const errcode = m[1];
+    const wxCode = m[2];
+    if (errcode === "408") {
+      await sleep(300);
+      continue;
+    }
+    if (errcode === "404") {
+      last = "404";
+      host.signInPrompt({ name: "已扫码，请在微信点击确认登录" });
+      continue;
+    }
+    if (errcode === "402") {
+      throw new Error("微信登录二维码已过期，请重新扫码");
+    }
+    if (errcode === "403") {
+      throw new Error("已在手机端取消登录");
+    }
+    if (errcode === "405") {
+      if (!wxCode) {
+        throw new Error("微信扫码成功但未返回授权码");
+      }
+      const exRes = await fetch(MUSICU_URL, {
+        method: "POST",
+        headers: {
+          "Referer": "https://y.qq.com/",
+          "Origin": "https://y.qq.com",
+          "User-Agent": UA,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          comm: { ct: 24, cv: 0, tmeLoginType: 1 },
+          req: {
+            module: "music.login.LoginServer",
+            method: "Login",
+            param: { code: wxCode, strAppid: WX_APPID }
+          }
+        }),
+        signal
+      });
+      if (!exRes.ok) {
+        throw new Error("QQ 音乐登录交换凭据失败: HTTP " + exRes.status);
+      }
+      const out = await exRes.json();
+      if (!out || Number(out.code) !== 0 || !out.req || Number(out.req.code) !== 0) {
+        const c1 = out && out.code !== undefined ? out.code : "?";
+        const c2 = out && out.req && out.req.code !== undefined ? out.req.code : "?";
+        throw new Error("QQ 音乐扫码登录失败 (" + c1 + "/" + c2 + ")");
+      }
+      const d = out.req.data || {};
+      const id = String(d.musicid || d.uin || "").trim();
+      const musickey = String(d.musickey || "").trim();
+      const loginType = d.loginType !== undefined && d.loginType !== null ? Number(d.loginType) : 1;
+      const nick = String(d.nick || "").trim();
+      if (!id || id === "0" || !musickey) {
+        throw new Error("QQ 音乐登录未返回有效密钥");
+      }
+      const cookieStr = "uin=" + id + "; qm_keyst=" + musickey + "; qqmusic_key=" + musickey + "; tmeLoginType=" + loginType;
+      await saveCookie(cookieStr);
+      if (nick && host.storage && typeof host.storage.set === "function") {
+        try { await host.storage.set("qq_nick", nick); } catch (_) {}
+      }
+      return { id, name: nick || ("QQ " + id) };
+    }
+  }
+  throw new Error("微信登录二维码已超时，请重新扫码");
+}
+
+async function signInByWeb() {
   host.signInPrompt({
     text: "请在弹出的 QQ 音乐网页窗口中扫码登录（支持 QQ / 微信扫码）"
   });
@@ -223,12 +369,27 @@ export async function signIn() {
   return acct || { id: "qq", name: "QQ 音乐已登录" };
 }
 
+export async function signIn(arg) {
+  const signal = arg && arg.signal;
+  let mode = "";
+  try {
+    mode = String((await host.setting("loginMode")) || "wechat").trim().toLowerCase();
+  } catch (_) {
+    mode = "wechat";
+  }
+  if (mode === "web") {
+    return await signInByWeb();
+  }
+  return await signInByWeChatQR(signal);
+}
+
 export async function signOut() {
   if (host.secrets && typeof host.secrets.remove === "function") {
     try { await host.secrets.remove("cookie"); } catch (_) {}
   }
   if (host.storage && typeof host.storage.remove === "function") {
     try { await host.storage.remove("cookie"); } catch (_) {}
+    try { await host.storage.remove("qq_nick"); } catch (_) {}
   }
 }
 

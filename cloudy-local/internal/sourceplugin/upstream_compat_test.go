@@ -79,8 +79,10 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 				t.Fatalf("lx plugin must declare scriptFile (file) and sourceUrl (text) settings")
 			}
 			if sp.id == "qq" {
-				if !slices.Contains(m.Permissions.Network, "*.tc.qq.com") {
-					t.Errorf("qq manifest missing *.tc.qq.com network permission")
+				for _, host := range []string{"*.tc.qq.com", "open.weixin.qq.com", "lp.open.weixin.qq.com"} {
+					if !slices.Contains(m.Permissions.Network, host) {
+						t.Errorf("qq manifest missing %s network permission", host)
+					}
 				}
 				hasTCHeaders := false
 				for _, rh := range m.RequestHeaders {
@@ -90,6 +92,24 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 				}
 				if !hasTCHeaders {
 					t.Errorf("qq manifest missing *.tc.qq.com requestHeaders rule")
+				}
+				var hasLoginMode bool
+				for _, st := range m.Settings {
+					if st.Key == "loginMode" && st.Type == "select" {
+						var hasWechat, hasWeb bool
+						for _, opt := range st.Options {
+							if opt.Value == "wechat" {
+								hasWechat = true
+							}
+							if opt.Value == "web" {
+								hasWeb = true
+							}
+						}
+						hasLoginMode = hasWechat && hasWeb
+					}
+				}
+				if !hasLoginMode {
+					t.Errorf("qq manifest missing loginMode select setting with wechat and web options")
 				}
 			}
 			if sp.id == "kugou" {

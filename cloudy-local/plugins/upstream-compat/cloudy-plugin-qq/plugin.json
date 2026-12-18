@@ -13,7 +13,9 @@
       "y.qq.com",
       "y.gtimg.cn",
       "*.stream.qqmusic.qq.com",
-      "*.tc.qq.com"
+      "*.tc.qq.com",
+      "open.weixin.qq.com",
+      "lp.open.weixin.qq.com"
     ]
   },
   "requestHeaders": [
@@ -43,9 +45,20 @@
   },
   "settings": [
     {
+      "key": "loginMode",
+      "label": "扫码登录方式",
+      "help": "默认使用微信直接扫码（原版 Cloudy 弹窗内直接显示二维码）；如需 QQ 号扫码请切换为网页窗口登录",
+      "type": "select",
+      "page": "sources",
+      "options": [
+        { "value": "wechat", "label": "微信直接扫码（推荐，原生二维码弹窗）" },
+        { "value": "web", "label": "网页窗口登录（支持 QQ / 微信扫码）" }
+      ]
+    },
+    {
       "key": "webLogin",
-      "label": "网页扫码登录（兼容原版 Cloudy）",
-      "help": "开启将弹出 QQ 音乐登录窗口（支持 QQ / 微信扫码），自动保存 Cookie；关闭则退出登录",
+      "label": "触发扫码登录（兼容原版 Cloudy）",
+      "help": "开启将按上面选择的登录方式触发登录（默认直接弹出微信二维码；若切换为网页窗口，则支持 QQ / 微信扫码）；关闭则退出登录",
       "type": "boolean",
       "page": "sources"
     },
