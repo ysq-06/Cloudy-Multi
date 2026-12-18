@@ -4,15 +4,19 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/md5"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math"
 	"math/cmplx"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,13 +71,15 @@ type download struct {
 	// from a0 up to a1. The head, on its way, takes them as it meets
 	// them. noJump is set once the server would send no part of the
 	// song, and jumpFails counts the connections ahead that failed.
-	base      context.Context
-	url       string
-	headers   map[string]string // the source asks the song to be fetched with
-	ahead     *fetcher
-	a0, a1    int64
-	noJump    bool
-	jumpFails int
+	base       context.Context
+	url        string
+	md5        string
+	triedHosts map[string]bool
+	headers    map[string]string // the source asks the song to be fetched with
+	ahead      *fetcher
+	a0, a1     int64
+	noJump     bool
+	jumpFails  int
 	// head is the connection bringing in the head. durationMs is how long
 	// the song plays, if known, and so how fast its bytes are wanted: a
 	// connection that brings in less while the stream that plays keeps
@@ -124,13 +130,61 @@ const (
 	slowMax     = 4
 )
 
+// errStreamCorrupt indicates every available CDN copy failed MD5 verification.
+var errStreamCorrupt = errors.New("音频文件已损坏（MD5 校验不通过）")
+
+var (
+	neteaseAudioCDNRe = regexp.MustCompile(`(?i)^m\d+\.music\.126\.net$`)
+	cdnCandidateHosts = []string{
+		"m804.music.126.net",
+		"m702.music.126.net",
+		"m802.music.126.net",
+		"m803.music.126.net",
+		"m801.music.126.net",
+		"m701.music.126.net",
+	}
+	matchCDNHost = func(host string) bool {
+		return neteaseAudioCDNRe.MatchString(host)
+	}
+)
+
+func normalizeStreamMD5(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) != 32 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return s
+}
+
 // startDownload fetches url, with headers, of size bytes if known, into
 // part, a file that keep keeps once it has all come in: or into memory,
 // without one.
 func startDownload(url string, headers map[string]string, size int64, part *os.File,
 	keep func(string, int64) (string, bool), settle func(string)) *download {
+	return startDownloadMD5(url, headers, size, "", part, keep, settle)
+}
+
+// startDownloadMD5 fetches url and verifies its full content against md5Hex
+// before committing to cache, rotating NetEase CDN nodes when corrupt or failing.
+func startDownloadMD5(rawURL string, headers map[string]string, size int64, md5Hex string, part *os.File,
+	keep func(string, int64) (string, bool), settle func(string)) *download {
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &download{size: size, cancel: cancel, users: 2, base: ctx, url: url, headers: headers}
+	d := &download{
+		size:       size,
+		cancel:     cancel,
+		users:      2,
+		base:       ctx,
+		url:        rawURL,
+		md5:        normalizeStreamMD5(md5Hex),
+		triedHosts: map[string]bool{},
+		headers:    headers,
+	}
 	d.cond.L = &d.mu
 	switch {
 	case part != nil:
@@ -252,9 +306,58 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 		}
 		d.cond.Broadcast()
 	}
-	// whole ends the download with all of the song in: the cache's, if
-	// it is as long as promised.
-	whole := func() {
+	// whole verifies MD5 (rotating CDN nodes on mismatch) and keeps the
+	// completed download if intact. Returns true when fetch should restart
+	// from byte 0 against a fallback CDN node.
+	whole := func() bool {
+		d.mu.Lock()
+		if f.head && d.ahead != nil {
+			d.ahead.cancel(context.Canceled)
+			d.ahead, d.a0, d.a1 = nil, 0, 0
+		}
+		d.waitWriters()
+		wantMD5 := d.md5
+		file := d.file
+		n := d.n
+		var dataCopy []byte
+		if file != nil {
+			d.writing++
+		} else if wantMD5 != "" {
+			dataCopy = d.data[:min(int(n), len(d.data))]
+		}
+		d.mu.Unlock()
+
+		var gotMD5 string
+		if wantMD5 != "" {
+			gotMD5 = computeDownloadMD5(file, dataCopy, n)
+		}
+
+		if file != nil {
+			d.mu.Lock()
+			d.writing--
+			if d.writing == 0 {
+				d.cond.Broadcast()
+			}
+			d.mu.Unlock()
+		}
+
+		if wantMD5 != "" && gotMD5 != wantMD5 {
+			d.mu.Lock()
+			nextURL, ok := "", false
+			if f.head && !d.closed && ctx.Err() == nil {
+				nextURL, ok = d.nextCDNURLLocked()
+			}
+			if ok {
+				d.waitWriters()
+				d.resetForRetryLocked(nextURL)
+				d.mu.Unlock()
+				return true
+			}
+			d.mu.Unlock()
+			finish(errStreamCorrupt)
+			return false
+		}
+
 		d.mu.Lock()
 		keepable := d.keep != nil && d.part != "" && (d.size <= 0 || d.n == d.size)
 		d.mu.Unlock()
@@ -262,6 +365,7 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 			d.hand()
 		}
 		finish(nil)
+		return false
 	}
 	canResumeHead := func(at int64, resumes, total int) bool {
 		d.mu.Lock()
@@ -346,6 +450,11 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 				idle.Reset(20 * time.Second)
 				continue
 			}
+			if isHead() && ctx.Err() == nil && d.rotateForRetry() {
+				at, resumes, totalResumes, httpFallback = 0, 0, 0, false
+				idle.Reset(20 * time.Second)
+				continue
+			}
 			finish(cmp.Or(context.Cause(ctx), err))
 			return
 		}
@@ -357,6 +466,11 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 				d.mu.Lock()
 				d.noJump = true
 				d.mu.Unlock()
+			}
+			if isHead() && ctx.Err() == nil && d.rotateForRetry() {
+				at, resumes, totalResumes, httpFallback = 0, 0, 0, false
+				idle.Reset(20 * time.Second)
+				continue
 			}
 			finish(&streamHTTPError{code: res.StatusCode, status: res.Status})
 			return
@@ -388,8 +502,16 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 					return
 				case state == putWhole:
 					res.Body.Close()
-					whole()
-					return
+					if whole() {
+						at, resumes, totalResumes, httpFallback = 0, 0, 0, false
+						idle.Reset(20 * time.Second)
+						retryHead = true
+					} else {
+						return
+					}
+				}
+				if retryHead {
+					break
 				}
 			}
 			if err == io.EOF {
@@ -421,10 +543,21 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 						retryHead = true
 						break
 					}
+					if isHead() && ctx.Err() == nil && d.rotateForRetry() {
+						at, resumes, totalResumes, httpFallback = 0, 0, 0, false
+						idle.Reset(20 * time.Second)
+						retryHead = true
+						break
+					}
 					finish(io.ErrUnexpectedEOF)
 					return
 				}
-				whole()
+				if whole() {
+					at, resumes, totalResumes, httpFallback = 0, 0, 0, false
+					idle.Reset(20 * time.Second)
+					retryHead = true
+					break
+				}
 				return
 			}
 			if err != nil {
@@ -672,6 +805,78 @@ func (d *download) hand() {
 	if ok {
 		d.part = ""
 	}
+}
+
+func computeDownloadMD5(file *os.File, data []byte, n int64) string {
+	h := md5.New()
+	if file != nil {
+		if _, err := io.Copy(h, io.NewSectionReader(file, 0, n)); err != nil {
+			return ""
+		}
+	} else {
+		h.Write(data[:min(int(n), len(data))])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (d *download) nextCDNURLLocked() (string, bool) {
+	u, err := url.Parse(d.url)
+	if err != nil {
+		return "", false
+	}
+	curHost := strings.ToLower(strings.TrimSpace(u.Host))
+	if d.triedHosts == nil {
+		d.triedHosts = map[string]bool{}
+	}
+	d.triedHosts[curHost] = true
+	if !matchCDNHost(curHost) {
+		return "", false
+	}
+	for _, cand := range cdnCandidateHosts {
+		key := strings.ToLower(strings.TrimSpace(cand))
+		if key == "" || d.triedHosts[key] {
+			continue
+		}
+		d.triedHosts[key] = true
+		u.Host = cand
+		return u.String(), true
+	}
+	return "", false
+}
+
+func (d *download) resetForRetryLocked(nextURL string) {
+	if d.ahead != nil {
+		d.ahead.cancel(context.Canceled)
+		d.ahead, d.a0, d.a1 = nil, 0, 0
+	}
+	if d.file != nil {
+		_ = d.file.Truncate(0)
+		_, _ = d.file.Seek(0, io.SeekStart)
+	}
+	if d.data != nil {
+		d.data = d.data[:0]
+	}
+	d.n = 0
+	d.noJump = false
+	d.done = false
+	d.err = nil
+	d.url = nextURL
+	d.cond.Broadcast()
+}
+
+func (d *download) rotateForRetry() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return false
+	}
+	d.waitWriters()
+	nextURL, ok := d.nextCDNURLLocked()
+	if !ok {
+		return false
+	}
+	d.resetForRetryLocked(nextURL)
+	return true
 }
 
 // Close stops the download and wakes its readers: the stream lets the

@@ -1,7 +1,10 @@
 package player
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,6 +124,15 @@ func (c *Cache) lookup(name, level string) (*download, *Stream, bool) {
 			f.Close()
 			continue
 		}
+		if want := normalizeStreamMD5(st.MD5); want != "" {
+			h := md5.New()
+			if _, err := io.Copy(h, io.NewSectionReader(f, 0, st.Size)); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want) {
+				f.Close()
+				c.remove(path)
+				_ = os.Remove(filepath.Join(dir, key+".json"))
+				continue
+			}
+		}
 		// Played now: the last to go.
 		now := time.Now()
 		os.Chtimes(path, now, now)
@@ -135,10 +147,10 @@ func (c *Cache) download(name string, st *Stream) *download {
 	part := c.part(st)
 	if part == nil {
 		part, _ = os.CreateTemp("", streamSpools)
-		return startDownload(st.URL, st.Headers, st.Size, part, nil, nil)
+		return startDownloadMD5(st.URL, st.Headers, st.Size, st.MD5, part, nil, nil)
 	}
 	keep, settle := c.keeper(name, st)
-	return startDownload(st.URL, st.Headers, st.Size, part, keep, settle)
+	return startDownloadMD5(st.URL, st.Headers, st.Size, st.MD5, part, keep, settle)
 }
 
 // part makes a file for a song of the stream st to come into, or returns

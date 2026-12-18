@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/wordlyrics"
 )
 
 // The settings are sorted by where a setting shows, not by how it is
@@ -303,7 +306,48 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 			k.toggle("np-words", "整行亮起", &s.NpWholeLines, false, nil)
 		})
 		k.row("其他来源逐字歌词", "音源只有逐行歌词时，从 AMLL 歌词库或酷狗找逐字歌词", func() {
-			k.toggle("more-words", "其他来源逐字歌词", &s.MoreWords, false, func() { moreWordsOn.Store(s.MoreWords) })
+			k.toggle("more-words", "其他来源逐字歌词", &s.MoreWords, false, func() {
+				a.syncLyricEnhancementSettings()
+				if a.pl != nil {
+					a.pl.ReloadLyrics(func(music.Track) bool { return true })
+				}
+			})
+		})
+		k.row("歌词获取优先级", "多源搜寻与融合歌词时优先采纳的规格", func() {
+			priorities := []struct {
+				val   wordlyrics.Priority
+				label string
+			}{
+				{wordlyrics.PriorityBilingualWord, "双语逐字优先"},
+				{wordlyrics.PriorityBilingual, "双语优先"},
+				{wordlyrics.PriorityWord, "逐字优先"},
+				{wordlyrics.PrioritySourceOnly, "仅使用当前音源"},
+			}
+			labels := make([]string, 0, len(priorities))
+			chosen := priorities[0].label
+			cur := wordlyrics.NormalizePriority(s.LyricPriority)
+			for _, pr := range priorities {
+				labels = append(labels, pr.label)
+				if pr.val == cur {
+					chosen = pr.label
+				}
+			}
+			k.choose("lyric-priority", "歌词获取优先级", chosen, labels, func(i int) {
+				s.LyricPriority = string(priorities[i].val)
+				a.syncLyricEnhancementSettings()
+				a.changed()
+				if a.pl != nil {
+					a.pl.ReloadLyrics(func(music.Track) bool { return true })
+				}
+			})
+		})
+		k.row("外语/粤语歌自动补全翻译", "外语或粤语歌词缺少中文翻译时，自动交叉查询并融合多源双语歌词", func() {
+			k.toggle("lyric-auto-bilingual", "外语/粤语歌自动补全翻译", &s.LyricAutoTranslateFetch, false, func() {
+				a.syncLyricEnhancementSettings()
+				if a.pl != nil {
+					a.pl.ReloadLyrics(func(music.Track) bool { return true })
+				}
+			})
 		})
 		k.row("日语歌词汉字注音（假名）", "为日语歌词中的汉字标注平假名读音", func() {
 			k.toggle("lyric-furigana", "日语歌词汉字注音（假名）", &s.LyricFurigana, false, nil)
@@ -675,7 +719,7 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 
 func (a *app) settingsHomePage(k *settingsKit) {
 	s := &a.settings
-	if accountExtensions().Discover != nil {
+	if accountExtensions().Discover != nil || a.qqRef != nil || len(a.qqDaily) > 0 {
 		a.deckSettings(k)
 	}
 	k.group("侧边栏", func() {

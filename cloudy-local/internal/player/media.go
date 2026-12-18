@@ -29,6 +29,7 @@ type Stream struct {
 	// listener's own, or "" for a stream.
 	Path string `json:"-"`
 	Size int64  `json:"size"` // in bytes
+	MD5  string `json:"md5,omitempty"`
 	// Type is the format: mp3, flac and so on.
 	Type string `json:"type"`
 	// Level is the quality served, which may be below the one asked for.
@@ -41,7 +42,7 @@ type Stream struct {
 }
 
 func streamOf(s *music.Stream) *Stream {
-	return &Stream{URL: s.URL, Headers: s.Headers, Size: s.Size, Type: s.Type, Level: s.Quality, Gain: s.Gain, Peak: s.Peak}
+	return &Stream{URL: s.URL, Headers: s.Headers, Size: s.Size, MD5: normalizeStreamMD5(s.MD5), Type: s.Type, Level: s.Quality, Gain: s.Gain, Peak: s.Peak}
 }
 
 // online reports whether t plays from a source rather than a file of the

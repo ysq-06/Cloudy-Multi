@@ -183,7 +183,16 @@ func (p *Player) showLyrics(t music.Track, from *lyricsLoad) {
 		if !shown {
 			show(lines, again)
 		}
-		if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
+		if EnhanceLyrics != nil && online(t) && !t.IsEpisode() && len(ownLyrics(t)) == 0 && !lyrics.IsPlain(lines) {
+			needWords := !anyTimed(lines)
+			needBilingual := NeedsBilingualLyrics != nil && NeedsBilingualLyrics(lines)
+			missingAll := len(lines) == 0 && (t.Source != music.NetEase || t.HasBadge(music.BadgeCloud))
+			if (len(lines) > 0 && (needWords || needBilingual)) || missingAll {
+				if better := EnhanceLyrics(t, lines); len(better) > 0 && (len(lines) == 0 || lyrics.Agrees(better, lines)) {
+					show(lyrics.KeepTranslations(better, lines), true)
+				}
+			}
+		} else if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
 			// Lyrics found of another song or version are left out:
 			// their words and NetEase's translations would not agree (#221).
 			if more := MoreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
@@ -270,6 +279,14 @@ func ownLyrics(t music.Track) []lyrics.Line {
 // MoreWords, if set, finds word-timed lyrics of t elsewhere, for songs
 // NetEase has only line-timed lyrics of; none if it finds none.
 var MoreWords func(t music.Track) []lyrics.Line
+
+// EnhanceLyrics, if set, queries multiple lyric sources and returns improved
+// bilingual/word-timed lyrics for t given base lines.
+var EnhanceLyrics func(t music.Track, base []lyrics.Line) []lyrics.Line
+
+// NeedsBilingualLyrics reports whether lines are non-Mandarin/foreign/Cantonese
+// lacking sufficient Chinese translation.
+var NeedsBilingualLyrics func(lines []lyrics.Line) bool
 
 // wantsMoreWords reports whether lines of t are timed only by line, their
 // words running at one pace, and so worth looking for elsewhere.

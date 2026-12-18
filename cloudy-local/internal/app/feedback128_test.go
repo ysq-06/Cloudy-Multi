@@ -505,14 +505,14 @@ func TestCalendarBookmarks(t *testing.T) {
 	shot("deck-drag")
 	tt.Release(x, y+56)
 	tt.Advance(time.Second)
-	if got := a.deckKept(); !slices.Equal(got, []deckPage{deckStyle, deckDaily, deckRadar, deckWeek}) {
+	if got := a.deckKept(); !slices.Equal(got, []deckPage{deckQQDaily, deckDaily, deckStyle, deckRadar, deckWeek}) {
 		t.Fatalf("kept %v", got)
 	}
 	// Added back, after the rest.
 	if err := tt.Click("添加 私人 FM"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.deckKept(); !slices.Equal(got, []deckPage{deckStyle, deckDaily, deckRadar, deckWeek, deckFM}) {
+	if got := a.deckKept(); !slices.Equal(got, []deckPage{deckQQDaily, deckDaily, deckStyle, deckRadar, deckWeek, deckFM}) {
 		t.Fatalf("kept %v", got)
 	}
 
@@ -522,7 +522,7 @@ func TestCalendarBookmarks(t *testing.T) {
 	a.settingsView.query = "台历"
 	tt.Frame()
 	tt.Advance(time.Second)
-	if !tt.HasText("5 页：风格 · 日推 · 雷达 · 周报 · FM") || tt.HasText("最近 7 天听得最多的歌") {
+	if !tt.HasText("6 页：Q推 · 日推 · 风格 · 雷达 · 周报 · FM") || tt.HasText("最近 7 天听得最多的歌") {
 		t.Fatal("want the summary alone")
 	}
 	if err := tt.Click("管理台历内容"); err != nil {

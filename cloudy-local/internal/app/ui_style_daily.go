@@ -130,7 +130,7 @@ func (a *app) styleCardShown() bool {
 func (a *app) recommendedGrid(c *ui.Context) {
 	cols := a.columns(c, 168)
 	// 私人雷达 shows in the radars' section, under this one.
-	recs := slices.DeleteFunc(slices.Clone(a.recPlaylists), func(pl music.Playlist) bool { return isRadar(pl.ID) })
+	recs := a.dailyRecommendedPlaylists()
 	// Two rows of them, and all NetEase picked unfolded: 20 a day, the
 	// radars among them.
 	open := a.recOpen
@@ -143,7 +143,13 @@ func (a *app) recommendedGrid(c *ui.Context) {
 	})
 	grid := func(c *ui.Context) ui.Element { return ui.Grid(c).Columns(cols).GapX(20).GapY(28) }
 	a.foldGrid(c, "daily", open, len(recs), cols*2, 28, grid, func(c *ui.Context, i int) {
-		a.playlistCard(c.Key(recs[i].ID), &recs[i])
+		pl := &recs[i]
+		ref, key := accountRef(pl.ID), pl.ID
+		if pl.Updates == "QQ 音乐" {
+			ref = music.Ref{Source: "qq", ID: pl.ID}
+			key = "qq:" + pl.ID
+		}
+		a.listCard(c.Key(key), ref, pl)
 	})
 }
 

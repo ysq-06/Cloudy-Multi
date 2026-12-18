@@ -361,6 +361,7 @@ type Stream struct {
 	Quality string            `json:"quality,omitempty"`
 	BitRate int               `json:"bitRate,omitempty"`
 	Size    int64             `json:"size,omitempty"`
+	MD5     string            `json:"md5,omitempty"`
 	Peak    float64           `json:"peak,omitempty"`
 	Gain    float64           `json:"gain,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`

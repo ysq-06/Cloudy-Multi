@@ -20,22 +20,22 @@ import (
 
 // deckAll is every page the calendar may hold, in the order it holds them
 // unless the listener orders them otherwise.
-var deckAll = []deckPage{deckDaily, deckStyle, deckRadar, deckFM, deckWeek}
+var deckAll = []deckPage{deckDaily, deckQQDaily, deckStyle, deckRadar, deckFM, deckWeek}
 
 // deckID names a page in the settings.
 func deckID(pg deckPage) string {
-	return [...]string{"daily", "style", "fm", "radar", "week"}[pg]
+	return [...]string{"daily", "style", "fm", "radar", "week", "qq_daily"}[pg]
 }
 
 // deckName names a page, for the strip that flips to it and the settings.
 func deckName(pg deckPage) string {
-	return [...]string{"每日推荐", "风格推荐", "私人 FM", "私人雷达", "听歌周报"}[pg]
+	return [...]string{"每日推荐", "风格推荐", "私人 FM", "私人雷达", "听歌周报", "QQ 每日推荐"}[pg]
 }
 
 // deckShort is a page's name on its bookmark, two characters, one over
 // the other.
 func deckShort(pg deckPage) string {
-	return [...]string{"日推", "风格", "FM", "雷达", "周报"}[pg]
+	return [...]string{"日推", "风格", "FM", "雷达", "周报", "Q推"}[pg]
 }
 
 // deckOrder is the pages in the order the listener put them in, those
@@ -116,7 +116,9 @@ func (a *app) deckSetOrder(order []deckPage) {
 func (a *app) deckHas(pg deckPage) bool {
 	switch pg {
 	case deckDaily:
-		return accountExtensions().Discover != nil && len(a.daily) > 0
+		return a.showNeteaseDaily() && accountExtensions().Discover != nil && len(a.daily) > 0
+	case deckQQDaily:
+		return a.showQQDaily() && len(a.qqDaily) > 0
 	case deckStyle:
 		return a.profile != nil && accountExtensions().Discover != nil && a.styleCardShown()
 	case deckFM:
@@ -139,6 +141,10 @@ func (a *app) deckCover(pg deckPage) string {
 	case deckDaily:
 		if len(a.daily) > 0 {
 			return a.daily[0].Album.ImageURL
+		}
+	case deckQQDaily:
+		if len(a.qqDaily) > 0 {
+			return a.qqDaily[0].Album.ImageURL
 		}
 	case deckStyle:
 		return styleCover(a.style.songs.Tracks)
@@ -436,7 +442,7 @@ func (a *app) deckTabs(c *ui.Context, pages []deckPage) {
 
 // deckDesc says what a page shows.
 func deckDesc(pg deckPage) string {
-	return [...]string{"今天的 30 首推荐", "按你选的风格挑选", "无尽推荐，直接在首页收听", "每天更新的雷达歌单", "最近 7 天听得最多的歌"}[pg]
+	return [...]string{"今天的 30 首推荐", "按你选的风格挑选", "无尽推荐，直接在首页收听", "每天更新的雷达歌单", "最近 7 天听得最多的歌", "QQ 音乐今日为你推荐"}[pg]
 }
 
 // drawer builds fn under what comes before it while open, growing into
@@ -727,6 +733,21 @@ func (a *app) deckSettings(k *settingsKit) {
 				ui.Box(c).Padding(0, 20, 16, 20).Children(func() { a.deckManager(c, k.ink) })
 			})
 		}
+		k.row("主页日推展示", "控制主页台历日推页与「今日为你推荐」展示的音源范围", func() {
+			labels := make([]string, 0, len(homeDailyModes))
+			chosen := homeDailyModes[0].label
+			mode := a.homeDailyMode()
+			for _, m := range homeDailyModes {
+				labels = append(labels, m.label)
+				if m.mode == mode {
+					chosen = m.label
+				}
+			}
+			k.choose("home-daily-mode", "主页日推展示", chosen, labels, func(i int) {
+				a.settings.HomeDailyMode = homeDailyModes[i].mode
+				a.changed()
+			})
+		})
 		// The sections under the calendar, in the same group: a group of
 		// one row is not one (#228).
 		a.homeSettings(k)

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -143,4 +144,40 @@ func (a *app) levelLocked(level string) string {
 		return "开通" + name + "后才能使用"
 	}
 	return ""
+}
+
+var vipBadgeModes = []struct{ mode, label string }{
+	{"all", "默认（网易云 + QQ）"},
+	{"qq", "仅 QQ"},
+	{"netease", "仅网易云"},
+	{"none", "不显示"},
+}
+
+func normalizeVIPBadgeMode(mode string) string {
+	switch mode {
+	case "all", "qq", "netease", "none":
+		return mode
+	default:
+		return "all"
+	}
+}
+
+func (a *app) vipBadgeMode() string {
+	return normalizeVIPBadgeMode(a.settings.VIPBadgeMode)
+}
+
+func (a *app) showVIPBadge(tr music.Track) bool {
+	if !tr.Unavailable && !slices.Contains(tr.Badges, music.BadgeVIP) {
+		return false
+	}
+	switch a.vipBadgeMode() {
+	case "none":
+		return false
+	case "qq":
+		return tr.Source == "qq"
+	case "netease":
+		return tr.Source == music.NetEase || tr.Source == ""
+	default:
+		return true
+	}
 }

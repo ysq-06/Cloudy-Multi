@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/qq"
 )
 
 // sidebarWidth is the sidebar's width until the listener drags its edge.
@@ -794,6 +795,8 @@ func (a *app) content(c *ui.Context, foreground float32) {
 			a.homePage(c)
 		case pageDaily:
 			a.dailyPage(c)
+		case pageQQDaily:
+			a.qqDailyPage(c)
 		case pageCharts:
 			a.chartsPage(c)
 		case pagePlaylist:
@@ -866,41 +869,96 @@ func (a *app) loadHome() {
 // homeReply is what the home page shows, as the account's source answered,
 // and err if none of it came.
 type homeReply struct {
-	featured, charts, rec []music.Playlist
-	daily                 []music.Track
-	err                   error
+	featured, charts, rec, qqRec []music.Playlist
+	daily, qqDaily               []music.Track
+	err                          error
 }
 
-// fetchHome asks the account's source for the home page; tests replace it.
+var (
+	fetchQQDailySongs = func(ctx context.Context) ([]music.Track, error) {
+		src, err := sources.Of(music.Ref{Source: "qq"})
+		if err != nil {
+			return nil, err
+		}
+		qrs, ok := src.(*qq.RefSource)
+		if !ok {
+			return nil, music.ErrUnsupported
+		}
+		return qrs.DailyTracks(ctx)
+	}
+	fetchQQRecPlaylists = func(ctx context.Context, limit int) ([]music.Playlist, error) {
+		src, err := sources.Of(music.Ref{Source: "qq"})
+		if err != nil {
+			return nil, err
+		}
+		qrs, ok := src.(*qq.RefSource)
+		if !ok {
+			return nil, music.ErrUnsupported
+		}
+		return qrs.RecommendedPlaylists(ctx, limit)
+	}
+)
+
+// fetchHome asks the account's source and QQ Music for the home page; tests replace it.
 var fetchHome = func(signedIn bool) homeReply {
 	var r homeReply
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		qctx, qcancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer qcancel()
+		var qwg sync.WaitGroup
+		qwg.Add(2)
+		go func() {
+			defer qwg.Done()
+			r.qqDaily, _ = fetchQQDailySongs(qctx)
+		}()
+		go func() {
+			defer qwg.Done()
+			r.qqRec, _ = fetchQQRecPlaylists(qctx, 20)
+		}()
+		qwg.Wait()
+	}()
+
 	if id := publicSource("charts"); id != "" && id != accountSource {
 		ctx, cancel := sourceContext()
 		defer cancel()
 		d := sourceExtensions(music.Ref{Source: id}).Discover
 		if d == nil {
-			r.err = music.ErrNoSource
+			wg.Wait()
+			if len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
+				r.err = music.ErrNoSource
+			}
 			return r
 		}
-		r.charts, r.err = d.Charts(ctx)
+		var err error
+		r.charts, err = d.Charts(ctx)
+		wg.Wait()
+		if err != nil && len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
+			r.err = err
+		}
 		return r
 	}
 	if _, err := sources.Of(accountRef("")); err != nil {
-		r.err = err
+		wg.Wait()
+		if len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
+			r.err = err
+		}
 		return r
 	}
 	d := accountExtensions().Discover
 	if d == nil {
-		r.err = music.ErrUnsupported
+		wg.Wait()
+		if len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
+			r.err = music.ErrUnsupported
+		}
 		return r
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	const callTimeout = 15 * time.Second
-	var (
-		err1, err2 error
-		wg         sync.WaitGroup
-	)
+	var err1, err2 error
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
@@ -931,7 +989,7 @@ var fetchHome = func(signedIn bool) homeReply {
 	}
 	wg.Wait()
 	music.FromSource(accountSource, r.daily)
-	if err1 != nil && err2 != nil {
+	if err1 != nil && err2 != nil && len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
 		r.err = err1
 	}
 	return r
@@ -947,7 +1005,7 @@ func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
 	if r.err != nil {
 		// Loading the new day's again, what shows stays, to try
 		// once more.
-		if len(a.featured) == 0 && len(a.charts) == 0 {
+		if len(a.featured) == 0 && len(a.charts) == 0 && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0 {
 			a.homeErr = "无法连接" + accountSourceName() + "，请检查网络"
 			if errors.Is(r.err, music.ErrNoSource) {
 				a.homeErr = "还没有音源，请在首页添加音源"
@@ -956,6 +1014,7 @@ func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
 		return
 	}
 	a.featured, a.charts, a.daily, a.recPlaylists = r.featured, r.charts, r.daily, r.rec
+	a.qqDaily, a.qqRecPlaylists = r.qqDaily, r.qqRec
 	a.homeAt = at
 }
 

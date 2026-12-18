@@ -515,7 +515,7 @@ func (a *app) queueSource() string {
 		return "daily"
 	}
 	switch a.route.page {
-	case pageDaily, pageHistoryDaily:
+	case pageDaily, pageQQDaily, pageHistoryDaily:
 		return "daily"
 	case pagePlaylist:
 		if pl := a.playlists[a.route.ref]; pl != nil && pl.Fixed {

@@ -14,6 +14,7 @@ import (
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/store"
+	"netease-music-mygo/internal/wordlyrics"
 )
 
 // settings are the listener's choices, kept in settings.json in the user
@@ -470,19 +471,22 @@ type settings struct {
 	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
 
 	// Cloudy Multi custom extensions
-	ProxyMode           string                    `json:"proxyMode,omitempty"`
-	ProxyURL            string                    `json:"proxyURL,omitempty"`
-	LyricFurigana       bool                      `json:"lyricFurigana,omitempty"`
-	FuriganaDictSource  string                    `json:"furiganaDictSource,omitempty"`
-	FuriganaMirrorURL   string                    `json:"furiganaMirrorURL,omitempty"`
-	VIPBadgeMode        string                    `json:"vipBadgeMode,omitempty"`
-	QQCookie            string                    `json:"qqCookie,omitempty"`
-	DisabledV12Plugins  []string                  `json:"disabledV12Plugins,omitempty"`
-	V12PluginConfigs    map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
-	V12PluginRegistries []string                  `json:"v12PluginRegistries,omitempty"`
-	LXSourceEnabled     bool                      `json:"lxSourceEnabled,omitempty"`
-	LXSources           []lx.Entry                `json:"lxSources,omitempty"`
-	LXMirrorURL         string                    `json:"lxMirrorURL,omitempty"`
+	ProxyMode               string                    `json:"proxyMode,omitempty"`
+	ProxyURL                string                    `json:"proxyURL,omitempty"`
+	LyricPriority           string                    `json:"lyricPriority,omitempty"`
+	LyricAutoTranslateFetch bool                      `json:"lyricAutoTranslateFetch"`
+	LyricFurigana           bool                      `json:"lyricFurigana,omitempty"`
+	FuriganaDictSource      string                    `json:"furiganaDictSource,omitempty"`
+	FuriganaMirrorURL       string                    `json:"furiganaMirrorURL,omitempty"`
+	VIPBadgeMode            string                    `json:"vipBadgeMode,omitempty"`
+	HomeDailyMode           string                    `json:"homeDailyMode,omitempty"`
+	QQCookie                string                    `json:"qqCookie,omitempty"`
+	DisabledV12Plugins      []string                  `json:"disabledV12Plugins,omitempty"`
+	V12PluginConfigs        map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
+	V12PluginRegistries     []string                  `json:"v12PluginRegistries,omitempty"`
+	LXSourceEnabled         bool                      `json:"lxSourceEnabled,omitempty"`
+	LXSources               []lx.Entry                `json:"lxSources,omitempty"`
+	LXMirrorURL             string                    `json:"lxMirrorURL,omitempty"`
 
 	path    string // where they were loaded from, and are saved to
 	pathErr error  // startup could not locate the profile, unlike deliberately unsaved defaults
@@ -496,7 +500,7 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", VIPBadgeMode: "all", HomeDailyMode: homeDailyAll, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
 
 func (s settings) playerGlass() bool {
@@ -736,6 +740,9 @@ func loadSettingsFrom(path string) settings {
 			s.loaded = true
 		}
 	}
+	s.VIPBadgeMode = normalizeVIPBadgeMode(s.VIPBadgeMode)
+	s.LyricPriority = string(wordlyrics.NormalizePriority(s.LyricPriority))
+	s.HomeDailyMode = normalizeHomeDailyMode(s.HomeDailyMode)
 	s.path = path
 	_ = s.applyProxy()
 	return s

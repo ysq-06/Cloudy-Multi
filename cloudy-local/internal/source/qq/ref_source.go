@@ -194,6 +194,36 @@ func (r *RefSource) SignOut(context.Context) error {
 	return nil
 }
 
+// DailyTracks returns QQ Music's daily recommended tracks adapted to refmusic.Track.
+func (r *RefSource) DailyTracks(ctx context.Context) ([]refmusic.Track, error) {
+	items, err := r.client.DailySongs(ctx)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	r.rememberTracks(items)
+	return convertLegacyTracksToRef("qq", items), nil
+}
+
+// RecommendedPlaylists returns QQ Music's recommended playlists adapted to refmusic.Playlist.
+func (r *RefSource) RecommendedPlaylists(ctx context.Context, limit int) ([]refmusic.Playlist, error) {
+	pls, err := r.client.RecommendedPlaylists(ctx, limit)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	out := make([]refmusic.Playlist, 0, len(pls))
+	for _, pl := range pls {
+		out = append(out, refmusic.Playlist{
+			ID:         pl.ID,
+			Name:       pl.Name,
+			ImageURL:   pl.Cover,
+			TrackCount: pl.Count,
+			Owner:      pl.Owner,
+			Updates:    pl.Update,
+		})
+	}
+	return out, nil
+}
+
 func parseQQRefQuality(quality string) legacymusic.Quality {
 	switch strings.ToLower(strings.TrimSpace(quality)) {
 	case "hires", "jymaster":

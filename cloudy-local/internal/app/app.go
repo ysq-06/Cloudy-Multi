@@ -40,6 +40,7 @@ const (
 	pageWeek  // 本周听歌排行, the songs played most in the last seven days
 	// pageHistoryDaily shows the past daily recommendations NetEase keeps.
 	pageHistoryDaily
+	pageQQDaily
 )
 
 type route struct {
@@ -175,7 +176,11 @@ type app struct {
 	daily             []music.Track
 	dailySpin         spinState // the record on the daily card
 	dailyBars         barState  // the bars on its play button
-	pickBars          barState  // the bars by the song playing on it, or on the style card
+	qqDaily           []music.Track
+	qqDailySpin       spinState // the record on the QQ daily card
+	qqDailyBars       barState  // the bars on QQ daily play button
+	qqRecPlaylists    []music.Playlist
+	pickBars          barState // the bars by the song playing on it, or on the style card
 	featured          []music.Playlist
 	playlistFilter    int
 	playlistPill      ui.Rect

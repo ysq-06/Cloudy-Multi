@@ -40,11 +40,11 @@ func (a *app) sectionLarge(c *ui.Context, title string) ui.Element {
 }
 
 func (a *app) homePage(c *ui.Context) {
-	if a.noSource() {
+	if a.noSource() && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0 {
 		a.addSourcePage(c)
 		return
 	}
-	loading := len(a.featured) == 0 && len(a.charts) == 0
+	loading := len(a.featured) == 0 && len(a.charts) == 0 && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0
 	if loading && !a.homeLoading {
 		a.centered(c, a.homeErr, a.loadHome)
 		return
@@ -72,7 +72,7 @@ func (a *app) homePage(c *ui.Context) {
 			}
 			switch id {
 			case "daily":
-				if len(a.recPlaylists) > 0 {
+				if len(a.dailyRecommendedPlaylists()) > 0 {
 					a.recommendedGrid(c)
 				}
 			case "radar":
@@ -545,7 +545,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 				if a.route.page == pageSearch && a.isSearchOriginal(tr) {
 					originalBadge(c, p.muted)
 				}
-				if tr.Unavailable {
+				if a.showVIPBadge(*tr) {
 					ui.Text(c, "VIP").FontSize(9).FontWeight(800).TextColor(p.accent).Padding(0, 4).Radius(3).Border(1, p.accent.Alpha(0.6))
 				}
 				if batch {
