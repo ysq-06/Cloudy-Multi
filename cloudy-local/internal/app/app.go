@@ -494,7 +494,7 @@ func (a *app) showMain() {
 
 // Run runs the app until it quits.
 func Run() error {
-	if err := prepareIsolatedProfile(); err != nil {
+	if err := prepareProfile(); err != nil {
 		return err
 	}
 	a := &app{
@@ -530,7 +530,7 @@ func Run() error {
 	})
 	a.listenForOpenedFiles()
 	mygo.App.OnOpenURL(a.pluginLink)
-	if !isolatedProfile {
+	if shouldMigrateFormerProfile() {
 		moveOldData()
 		copyFormerData()
 	}
