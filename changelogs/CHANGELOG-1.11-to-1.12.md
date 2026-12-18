@@ -31,3 +31,20 @@
   - 恢复 `Ref` 架构下逐字/普通日语歌词上方的假名注音绘制及设置页词典下载源管理。
 - **Windows 安装版独立配置与版本升级**：
   - 恢复 `distprofile`（`Cloudy Multi` 应用标识、`%LOCALAPPDATA%\Cloudy-Installed` 独立数据目录及上游更新器隔离），宿主版本 `CurrentHostVersion` 与安装包版本号同步升级至 `1.12`（`1.12/261218`）。
+
+## 四、Phase R1–R4 体验修复与 v1.11 功能完整回归
+
+- **启动与首页加载优化（Phase R1）**：
+  - `fetchHome` 改为并发拉取并施加 15 秒子请求超时，配合 `boot()` 1.5 秒提前触发首屏渲染，显著缓解首页长时间白屏或卡顿（[ui_main.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_main.go)、[ui_account.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_account.go)）。
+  - 同步恢复播放页右上角迷你模式控件（[fullscreen.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/fullscreen.go)），扩展插件默认优先扫描安装目录 `<exeDir>/plugins`（[v12_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/v12_plugins.go)）。
+- **铭牌、双语歌词、CDN 校验与双源日推（Phase R2）**：
+  - 恢复 VIP 铭牌四模式（默认（网易云 + QQ）/ 仅 QQ / 仅网易云 / 不显示）（[vip_tags.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/vip_tags.go)）。
+  - 恢复多源双语/逐字歌词优先级策略与跨源歌词补全（[gapless.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/player/gapless.go)、[more_words.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/more_words.go)）。
+  - 恢复网易云音频 CDN MD5 完整性校验与损坏节点自动切换（`m804/m702/m802/m803/m801/m701.music.126.net`）（[stream.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/player/stream.go)）。
+  - 恢复首页每日推荐四模式切换与 QQ 日推台历页（[ui_daily.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_daily.go)、[ui_deck_pages.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_deck_pages.go)）。
+- **多源搜索、自动换源、插件控件与排版修复（Phase R3–R4）**：
+  - 恢复多音源搜索页分段切换（网易云 / QQ / 扩展插件 / LX）与 `Ref` 原生跨音源自动换源兜底播放（`CrossSourceFallback`）（[ui_search.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_search.go)、[multi_media.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_media.go)）。
+  - 补全 v1.2 插件动态配置表单、扩展命令分组、曲目菜单动作、QQ 浏览器备用登录与 LX 单条开关，并修复设置页插件名称竖排挤压问题（[ui_plugins.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_plugins.go)、[ui_settings.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_settings.go)）。
+- **本地跨源聚合歌单与链接导入（Phase R4）**：
+  - 补全 `agg` 源本地跨源聚合歌单（兼容迁移 v1.11 `aggregated-playlists.json`）、内置默认封面与首曲/批量首曲自动封面（[agg_playlists.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/agg_playlists.go)、[artwork.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/artwork.go)）。
+  - 补全网易云歌单、QQ 音乐歌单与 B 站视频 BV 链接解析与筛选导入弹窗（[playlist_link_import.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/playlist_link_import.go)）。
