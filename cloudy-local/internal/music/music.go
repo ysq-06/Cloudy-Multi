@@ -1,184 +1,425 @@
-// Package music 是三个源共用的中性模型。
+// Package music is what Cloudy knows of music, whichever source it came
+// from: tracks, albums, artists, playlists and the like, and what a source
+// does (source.go, ext.go).
 //
-// 界面与播放器只认这里的类型，不认识网易云、QQ 音乐或酷狗的字段。
-// 换源、加源都不应该动 internal/app 里的任何视图代码。
+// The types and their JSON follow egoist/mygo-music's internal/music, so
+// that its plugins work in Cloudy and Cloudy's in it: the fields Cloudy adds
+// are left out of the JSON when empty, and an app that doesn't know them
+// skips them. IDs are the source's own strings and mean nothing outside it:
+// a thing is told apart from another by its Ref, source and ID together.
 package music
 
 import (
-	"context"
-	"errors"
+	"encoding/json"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
-// Quality 是请求的音质档位，具体能拿到什么由各源自己的权限决定。
-type Quality int
+type Artist struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	ImageURL string `json:"imageUrl,omitempty"`
+	// Following says the listener follows them.
+	Following bool `json:"following,omitempty"`
 
-const (
-	QualityStandard Quality = iota // 128k 上下
-	QualityHigh                    // 320k
-	QualityLossless                // FLAC，源支持且账号有权限才有
-	QualityHiRes                   // Hi-Res / 超清母带（>= 24bit）
-)
-
-func (q Quality) String() string {
-	switch q {
-	case QualityHigh:
-		return "320k"
-	case QualityLossless:
-		return "无损"
-	case QualityHiRes:
-		return "Hi-Res"
-	default:
-		return "标准"
-	}
+	// What an artist's own page says of them, where the source has it.
+	WideURL    string   `json:"wideUrl,omitempty"` // a wide picture, for a page's head
+	Alias      []string `json:"alias,omitempty"`
+	Trans      string   `json:"trans,omitempty"` // their name translated
+	Brief      string   `json:"brief,omitempty"`
+	TrackCount int      `json:"trackCount,omitempty"`
+	AlbumCount int      `json:"albumCount,omitempty"`
+	// UserID is the listener's account of the artist's, if they have one.
+	UserID string `json:"userId,omitempty"`
 }
 
-// Source 是一个源的名字，如 "netease"、"qq"、"kugou"。
-type Source string
+type Album struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	ImageURL string   `json:"imageUrl,omitempty"`
+	Artists  []Artist `json:"artists,omitempty"`
+	Released string   `json:"released,omitempty"` // as the source has it, such as 2024-03-01
+	// Saved says the listener saved it.
+	Saved bool `json:"saved,omitempty"`
 
-// Track 是一首歌。ID 只在所属源内唯一。
+	// ReleasedAt is Released in Unix milliseconds, for sorting; 0 if unknown.
+	ReleasedAt  int64  `json:"releasedAt,omitempty"`
+	TrackCount  int    `json:"trackCount,omitempty"`
+	Description string `json:"description,omitempty"`
+	Explicit    bool   `json:"explicit,omitempty"`
+	// SavedAt is when the listener saved it, Unix milliseconds.
+	SavedAt int64 `json:"savedAt,omitempty"`
+	// Thread names its comments, for a source of threads.
+	Thread string `json:"thread,omitempty"`
+	URL    string `json:"url,omitempty"`
+	// TagArtist is the album artist a file's tags name, for files only: it
+	// keeps an album of songs with guests one.
+	TagArtist string `json:"tagArtist,omitempty"`
+	// Tracks are the album's, where it came with them.
+	Tracks []Track `json:"tracks,omitempty"`
+}
+
 type Track struct {
-	Source   Source
-	ID       string
-	Name     string
-	Artists  []string
-	Album    string
-	Duration time.Duration
-	Cover    string // 封面地址，可能为空
-	// Extra 留给源的私有字段（hash、media_mid、album_id 等），
-	// 上层不解释它，只原样传回同一个源。
-	Extra map[string]string
+	ID string `json:"id"`
+	// Source is the ID of the source the track came from, which it plays
+	// through. The source's own answers leave it out; it's filled in for
+	// them, and one a source names isn't taken (FromSource).
+	Source   string   `json:"source,omitempty"`
+	Name     string   `json:"name"`
+	Artists  []Artist `json:"artists,omitempty"`
+	Album    Album    `json:"album"`
+	Duration int64    `json:"duration"` // milliseconds
+	// URL is the track's page at its source, for sharing.
+	URL string `json:"url,omitempty"`
+	// Unavailable says the listener can't play it, or only a preview: a
+	// hint for the views and the queue, the stream having the last word.
+	Unavailable bool `json:"unavailable,omitempty"`
+	// TakenDown distinguishes a missing license from a subscription restriction.
+	TakenDown bool `json:"takenDown,omitempty"`
+	// AvailabilityUnknown keeps a partial Details reply from clearing a restriction.
+	AvailabilityUnknown bool `json:"availabilityUnknown,omitempty"`
+
+	// An episode of a podcast is a track like any other, of the show
+	// ShowID. Its ID is its audio's, and EpisodeID the episode's own, which
+	// its comments, likes and captions go by.
+	ShowID      string `json:"showId,omitempty"`
+	EpisodeID   string `json:"episodeId,omitempty"`
+	Description string `json:"description,omitempty"`
+	Published   string `json:"published,omitempty"`
+	// PublishedAt is when, in Unix milliseconds, for sorting; 0 if unknown.
+	PublishedAt int64 `json:"publishedAt,omitempty"`
+
+	// No and Disc are where it sits in its album; 0 where unknown.
+	No   int `json:"no,omitempty"`
+	Disc int `json:"disc,omitempty"`
+	// Aliases are other names it goes by, as a film's it is the song of.
+	Aliases []string `json:"aliases,omitempty"`
+	// Reason says why a recommendation was picked.
+	Reason   string `json:"reason,omitempty"`
+	Explicit bool   `json:"explicit,omitempty"`
+	// Badges are the marks shown by its name: Badge*.
+	Badges []string `json:"badges,omitempty"`
+	// CoverOf is the song this one covers, where the source knows it.
+	CoverOf *Ref `json:"coverOf,omitempty"`
+	// Thread names its comments, for a source of threads.
+	Thread string `json:"thread,omitempty"`
+	// Downloadable hints whether the listener may download it, for a source
+	// of downloads: nil for unknown. Download's answer has the last word.
+	Downloadable *bool `json:"downloadable,omitempty"`
+
+	// LocalPath is where the song is on this computer, a download or the
+	// listener's own file. Cloudy's alone: a source's answer can't set it.
+	LocalPath string `json:"-"`
+
+	// Extra is the source's own, kept and given back to it as it was.
+	Extra json.RawMessage `json:"extra,omitempty"`
 }
 
-// Playlist 是歌单、专辑或任何"一组歌"。
+// The badges a source may give a track.
+const (
+	BadgeVIP     = "vip"     // for members
+	BadgePreview = "preview" // only a preview plays for the listener
+	BadgePaid    = "paid"    // bought, as an album
+	BadgeCloud   = "cloud"   // in the listener's own cloud drive
+	BadgeSQ      = "sq"      // lossless
+	BadgeHiRes   = "hires"
+)
+
+// HasBadge reports whether the track has badge b.
+func (t Track) HasBadge(b string) bool {
+	for _, x := range t.Badges {
+		if x == b {
+			return true
+		}
+	}
+	return false
+}
+
+// Ref is what the track plays by.
+func (t Track) Ref() Ref { return Ref{t.Source, t.ID} }
+
+// EpisodeRef is the episode the track is, or the zero Ref for a song.
+func (t Track) EpisodeRef() Ref {
+	if t.EpisodeID == "" {
+		return Ref{}
+	}
+	return Ref{t.Source, t.EpisodeID}
+}
+
+// Key tells tracks apart: two episodes of the same audio are two.
+func (t Track) Key() TrackKey { return TrackKey{t.Ref(), t.EpisodeID} }
+
+// IsEpisode reports whether the track is an episode of a podcast.
+func (t Track) IsEpisode() bool { return t.EpisodeID != "" }
+
+// ArtistNames joins the track's artists as the credits read.
+func (t Track) ArtistNames() string {
+	names := make([]string, len(t.Artists))
+	for i, a := range t.Artists {
+		names[i] = a.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+func (t Track) Length() time.Duration { return time.Duration(t.Duration) * time.Millisecond }
+
 type Playlist struct {
-	Source Source
-	ID     string
-	Name   string
-	Cover  string
-	Count  int
-	Owner  string
-	// Update 是更新频率说明（如"每日更新"），榜单才有。
-	Update string
-	// Preview 是榜单卡片上展示的前几首，没有就是空。
-	Preview []PreviewLine
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	ImageURL    string  `json:"imageUrl,omitempty"`
+	Description string  `json:"description,omitempty"`
+	Owner       string  `json:"owner,omitempty"`
+	TrackCount  int     `json:"trackCount,omitempty"`
+	Mine        bool    `json:"mine,omitempty"`  // the listener's own
+	Saved       bool    `json:"saved,omitempty"` // saved from someone else
+	Fixed       bool    `json:"fixed,omitempty"` // the listener's, kept by the source: liked songs, say
+	Tracks      []Track `json:"tracks,omitempty"`
+
+	OwnerID string `json:"ownerId,omitempty"`
+	// Private says only its owner sees it.
+	Private    bool    `json:"private,omitempty"`
+	PlayCount  float64 `json:"playCount,omitempty"`
+	SavedCount int     `json:"savedCount,omitempty"`
+	Comments   int     `json:"commentCount,omitempty"`
+	Shares     int     `json:"shareCount,omitempty"`
+	// Updates says how often it changes, for a chart: 每周四更新.
+	Updates string `json:"updates,omitempty"`
+	// TrackIDs are all its tracks, in order, where Tracks are only the
+	// first: the rest come by Details.
+	TrackIDs []string `json:"trackIds,omitempty"`
+	// Preview is a chart's first lines, as a list of charts shows them.
+	Preview []ChartLine     `json:"preview,omitempty"`
+	Thread  string          `json:"thread,omitempty"`
+	URL     string          `json:"url,omitempty"`
+	Extra   json.RawMessage `json:"extra,omitempty"`
 }
 
-// PreviewLine 是榜单卡片上的一行：歌名与歌手。
-type PreviewLine struct {
-	Name   string
-	Artist string
+// ChartLine is a line of a chart's preview: a song, and who sings it.
+type ChartLine struct {
+	First  string `json:"first"`
+	Second string `json:"second,omitempty"`
 }
 
-// Stream 是一个可播放的地址。
-type Stream struct {
-	URL     string
-	Format  string // mp3 / flac / m4a
-	Quality Quality
-	Bitrate int
-	Size    int64
-	// Expires 为零值时表示不适用。
-	Expires time.Time
-	// IsPreview 标记该音频流仅为试听片段（不可长期缓存，跨源可用时应继续优选完整版）。
-	IsPreview bool
-	// Headers 为播放/下载请求附带的自定义 HTTP 请求头（如 B 站音频 CDN 所需的 Referer）。
-	Headers map[string]string
+// ArtistPage is what an artist's page shows.
+type ArtistPage struct {
+	Artist Artist  `json:"artist"`
+	Tracks []Track `json:"tracks,omitempty"`
+	Albums []Album `json:"albums,omitempty"`
 }
 
-// Lyrics 是歌词，按行给出，逐字信息放在 Words 里。
-type Lyrics struct {
-	Lines []LyricLine
+// AlbumPage is what an album's page shows.
+type AlbumPage struct {
+	Album  Album   `json:"album"`
+	Tracks []Track `json:"tracks,omitempty"`
 }
 
-type LyricLine struct {
-	At    time.Duration
-	Text  string
-	Trans string // 翻译，可能为空
-	Roma  string // 音译 / 罗马音，可能为空
-	// Words 是行内的逐字时间，没有就是整行。
-	Words []LyricWord
+// Account is who is signed in to a source.
+type Account struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	ImageURL string `json:"imageUrl,omitempty"`
+	// Page is the Browse page of the listener's own.
+	Page string `json:"page,omitempty"`
 }
 
-type LyricWord struct {
-	At       time.Duration
-	Duration time.Duration
-	Text     string
+// User is someone with an account at the source: the listener, or another.
+type User struct {
+	System    bool   `json:"system,omitempty"` // A service account that cannot join a listening room.
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ImageURL  string `json:"imageUrl,omitempty"`
+	Signature string `json:"signature,omitempty"`
+	Followers int    `json:"followers,omitempty"`
+	Follows   int    `json:"follows,omitempty"`
 }
 
-// Kind 是搜索的类型。
-type Kind int
+// SearchKind is what a search looks for.
+type SearchKind string
 
 const (
-	KindSong Kind = iota
-	KindAlbum
-	KindArtist
-	KindPlaylist
+	SearchTracks    SearchKind = "tracks"
+	SearchAlbums    SearchKind = "albums"
+	SearchArtists   SearchKind = "artists"
+	SearchPlaylists SearchKind = "playlists"
+	SearchShows     SearchKind = "shows"
+	// SearchUsers is Cloudy's, for a source of social.
+	SearchUsers SearchKind = "users"
 )
 
-var (
-	// ErrNotSupported 表示这个源不支持这个操作。
-	// 这些文本会直接显示在界面上（播放器把错误原样画在标题下方），
-	// 所以不要带包名前缀。
-	ErrNotSupported = errors.New("这个源暂不支持该操作")
-	// ErrNeedLogin 表示要先登录。
-	ErrNeedLogin = errors.New("这个源需要先登录")
-	// ErrNoPermission 表示登录了但账号没有这个音质或这首曲子的权限。
-	ErrNoPermission = errors.New("账号没有这首歌的权限")
-)
-
-// Provider 是一个音乐源。所有方法都应尊重 ctx 的取消。
-type Provider interface {
-	// Name 是源的短名，用于日志与设置。
-	Name() Source
-
-	// Search 搜索歌曲、专辑、歌手或歌单。
-	Search(ctx context.Context, query string, kind Kind, limit int) ([]Track, error)
-
-	// Stream 取一首歌的播放地址。拿不到时返回 ErrNeedLogin 或 ErrNoPermission。
-	Stream(ctx context.Context, t Track, q Quality) (*Stream, error)
-
-	// Lyrics 取歌词，没有歌词时返回空结构而不是错误。
-	Lyrics(ctx context.Context, t Track) (*Lyrics, error)
-
-	// Playlists 取当前用户的歌单；未登录返回 ErrNeedLogin。
-	Playlists(ctx context.Context) ([]Playlist, error)
-
-	// PlaylistTracks 取一个歌单里的歌。
-	PlaylistTracks(ctx context.Context, p Playlist) ([]Track, error)
+// SearchResult is a page of what a search found; only the kind searched
+// for is filled in.
+type SearchResult struct {
+	Tracks    []Track    `json:"tracks,omitempty"`
+	Albums    []Album    `json:"albums,omitempty"`
+	Artists   []Artist   `json:"artists,omitempty"`
+	Playlists []Playlist `json:"playlists,omitempty"`
+	Shows     []Show     `json:"shows,omitempty"`
+	Users     []User     `json:"users,omitempty"`
+	More      bool       `json:"more,omitempty"` // there is a next page
+	// Total is how many there are in all, if the source knows.
+	Total int `json:"total,omitempty"`
 }
 
-// SearchPageResult carries paginated search results returned by PagedSearchProvider.
-type SearchPageResult struct {
-	Items   []Track
-	Total   int
-	HasMore bool
+// Len is how many things the page holds.
+func (r *SearchResult) Len() int {
+	return len(r.Tracks) + len(r.Albums) + len(r.Artists) + len(r.Playlists) + len(r.Shows) + len(r.Users)
 }
 
-// PagedSearchProvider is an optional interface for sources supporting offset-based
-// paginated search with total/hasMore metadata.
-type PagedSearchProvider interface {
-	SearchPaged(ctx context.Context, query string, kind Kind, limit, offset int) (SearchPageResult, error)
+// Page is a page of tracks.
+type Page struct {
+	Tracks []Track `json:"tracks,omitempty"`
+	More   bool    `json:"more,omitempty"`
+	Total  int     `json:"total,omitempty"`
 }
 
-// PlaylistSource 是可选能力：能描述一个歌单并一次给出其中曲目。
-// 不实现它的源，PlaylistTracks 仍然可用，但拿不到歌单信息。
-type PlaylistSource interface {
-	Playlist(ctx context.Context, id string, limit int) (*Playlist, []Track, error)
+// AlbumList is a page of albums.
+type AlbumList struct {
+	Albums []Album `json:"albums,omitempty"`
+	More   bool    `json:"more,omitempty"`
 }
 
-// ChartSource 是可选能力：源有公开榜单。
-type ChartSource interface {
-	Charts(ctx context.Context) ([]Playlist, error)
+// Show is a podcast. Its episodes are tracks.
+type Show struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ImageURL    string `json:"imageUrl,omitempty"`
+	Description string `json:"description,omitempty"`
+	Publisher   string `json:"publisher,omitempty"`
+	// PublisherPage is the Browse page of who publishes it.
+	PublisherPage string `json:"publisherPage,omitempty"`
+	EpisodeCount  int    `json:"episodeCount,omitempty"`
+	Subscribed    bool   `json:"subscribed,omitempty"`
+
+	PublisherID string  `json:"publisherId,omitempty"`
+	Category    string  `json:"category,omitempty"`
+	Subscribers int64   `json:"subscribers,omitempty"`
+	PlayCount   float64 `json:"playCount,omitempty"`
+	Comments    int     `json:"commentCount,omitempty"`
+	Shares      int     `json:"shareCount,omitempty"`
+	// Note is a line on why to listen, as lists show it.
+	Note string `json:"note,omitempty"`
+	// LastEpisode is the name of its latest.
+	LastEpisode string `json:"lastEpisode,omitempty"`
+	Thread      string `json:"thread,omitempty"`
+	URL         string `json:"url,omitempty"`
 }
 
-// Auth 是可选能力：有的源要扫码，有的要在 WebView 里登录。
-type Auth interface {
-	// LoggedIn 报告当前是否已经登录。
-	LoggedIn() bool
-	// LoginURL 返回需要打开的登录页；不需要网页登录时返回空。
-	LoginURL() string
-	// SetCookies 由 WebView 或扫码流程在登录完成后调用。
-	SetCookies(raw string) error
-	// Logout 清掉登录态。
-	Logout() error
+// ShowPage is a show and a page of its episodes.
+type ShowPage struct {
+	Show     Show    `json:"show"`
+	Episodes []Track `json:"episodes,omitempty"`
+	More     bool    `json:"more,omitempty"`
 }
+
+// Station is an endless radio: it goes on with what StationNext gives.
+type Station struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	ImageURL    string `json:"imageUrl,omitempty"`
+}
+
+// Comment is what a listener said.
+type Comment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	Text      string `json:"text"`
+	Time      int64  `json:"time,omitempty"` // milliseconds since 1970
+	Likes     int    `json:"likes,omitempty"`
+	Liked     bool   `json:"liked,omitempty"`
+
+	AuthorID string `json:"authorId,omitempty"`
+	// Location is where the source says the author was.
+	Location string `json:"location,omitempty"`
+	// Replied are the comments this one answers.
+	Replied []Reply `json:"replied,omitempty"`
+}
+
+// Reply is a comment answered, as the answer quotes it.
+type Reply struct {
+	Author string `json:"author"`
+	Text   string `json:"text"`
+}
+
+// CommentPage is a page of comments.
+type CommentPage struct {
+	Comments []Comment `json:"comments,omitempty"`
+	Total    int       `json:"total,omitempty"`
+	More     bool      `json:"more,omitempty"`
+	// Hot are the most liked, which a source of threads gives on the first
+	// page.
+	Hot []Comment `json:"hot,omitempty"`
+}
+
+// Stream is audio the app plays itself.
+type Stream struct {
+	URL     string            `json:"url"`
+	Type    string            `json:"type"` // mp3, flac, ogg, wav, m4a or aac
+	Quality string            `json:"quality,omitempty"`
+	BitRate int               `json:"bitRate,omitempty"`
+	Size    int64             `json:"size,omitempty"`
+	Peak    float64           `json:"peak,omitempty"`
+	Gain    float64           `json:"gain,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// Lyrics are a track's words: as LRC, or as timed Lines, which can time
+// each word and are used if there are any.
+type Lyrics struct {
+	LRC         string      `json:"lrc,omitempty"`
+	Translation string      `json:"translation,omitempty"` // LRC too
+	Lines       []LyricLine `json:"lines,omitempty"`
+	// Roman is how the words are said, in Latin letters, as LRC.
+	Roman string `json:"roman,omitempty"`
+}
+
+// LyricLine is a line of timed lyrics, in milliseconds from the start.
+type LyricLine struct {
+	Start       int64       `json:"start"`
+	End         int64       `json:"end,omitempty"`
+	Text        string      `json:"text,omitempty"`
+	Translation string      `json:"translation,omitempty"`
+	Words       []LyricWord `json:"words,omitempty"`
+}
+
+// LyricWord is a word of a line, as it's sung.
+type LyricWord struct {
+	Start int64  `json:"start"`
+	End   int64  `json:"end"`
+	Text  string `json:"text"`
+}
+
+// Lossless reports whether a standard quality ID denotes lossless audio.
+func Lossless(level string) bool {
+	return level == "lossless" || level == "hires" || level == "jymaster"
+}
+
+// Quality is a level of audio a source offers.
+type Quality struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// SizedImage is the URL to fetch the picture at u with to show it px
+// pixels across: u with its size filled in, where it says it goes with
+// {size}, as mygo-music's sources do, else u itself.
+func SizedImage(u string, px int) string {
+	if px <= 0 {
+		px = placeholderSize
+	}
+	if !strings.Contains(u, "size") {
+		return u
+	}
+	return sizePlaceholder.ReplaceAllLiteralString(u, strconv.Itoa(px))
+}
+
+// placeholderSize is the size a picture whose URL says where its size goes
+// is fetched at where nothing asks for one.
+const placeholderSize = 600
+
+// sizePlaceholder is where a picture's URL says its size goes, as a source
+// gives it or escaped, as a URL parsed and written again has it.
+var sizePlaceholder = regexp.MustCompile(`\{size\}|%7[Bb]size%7[Dd]`)

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // 歌手搜索走 DoSearchForQQMusicDesktop + search_type=1，body 无 total 时也能解出 singer.list。

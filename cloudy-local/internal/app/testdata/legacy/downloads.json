@@ -1,0 +1,13 @@
+[
+  {
+    "track": {"id": 1681200111, "name": "Paper Orbit", "ar": [{"id": 0, "name": "Copper Kites"}], "al": {"id": 0, "name": "Folded Maps (Deluxe)", "picUrl": "C:\\Users\\listener\\AppData\\Local\\Cloudy\\download-covers\\1122334455667788.jpg"}, "dt": 247546, "fee": 0, "no": 15, "cd": 1, "alia": null, "reason": "", "privilege": null, "localPath": "C:\\Users\\listener\\Music\\Cloudy Downloads\\Copper Kites - Paper Orbit.flac"},
+    "path": "C:\\Users\\listener\\Music\\Cloudy Downloads\\Copper Kites - Paper Orbit.flac",
+    "level": "lossless", "size": 31234567, "at": "2026-11-20T21:03:04.5+08:00",
+    "tagged": true, "numbered": true, "keyed": true, "grouped": true, "modTime": "2026-11-20T21:03:05+08:00"
+  },
+  {
+    "track": {"id": 186016, "name": "晴天", "ar": [{"id": 6452, "name": "周杰伦"}], "al": {"id": 18905, "name": "叶惠美", "picUrl": "C:\\Users\\listener\\AppData\\Local\\Cloudy\\download-covers\\a1b2c3d4e5f60718.jpg"}, "dt": 269000, "fee": 1, "no": 3, "cd": 1, "alia": null, "reason": "", "privilege": null, "localPath": "C:\\Users\\listener\\Music\\Cloudy Downloads\\周杰伦 - 晴天.mp3"},
+    "path": "C:\\Users\\listener\\Music\\Cloudy Downloads\\周杰伦 - 晴天.mp3",
+    "at": "2026-11-21T10:00:00Z", "matched": true, "numbered": true, "keyed": true, "grouped": true
+  }
+]

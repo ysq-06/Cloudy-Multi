@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // Config configures an LX custom source endpoint or JS script runtime.

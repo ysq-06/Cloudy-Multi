@@ -12,7 +12,7 @@ import (
 	"github.com/dop251/goja"
 
 	"netease-music-mygo/internal/lyrics"
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 	"netease-music-mygo/internal/source/multi"
 	"netease-music-mygo/internal/wordlyrics"
 )

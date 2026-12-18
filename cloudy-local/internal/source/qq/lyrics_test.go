@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // lyricStub 起一个假的歌词接口，回放给定的 JSON。

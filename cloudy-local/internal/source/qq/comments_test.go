@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 type commentTestTransport func(*http.Request) (*http.Response, error)

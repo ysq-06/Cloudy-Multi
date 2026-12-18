@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 func TestUserPlaylistsReadWrite(t *testing.T) {

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"netease-music-mygo/internal/music"
-	"netease-music-mygo/internal/music/lrc"
+	"netease-music-mygo/internal/legacymusic"
+	"netease-music-mygo/internal/legacymusic/lrc"
 	ncm "netease-music-mygo/internal/netease"
 )
 

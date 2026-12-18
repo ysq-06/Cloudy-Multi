@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"netease-music-mygo/internal/music/lrc"
+	"netease-music-mygo/internal/legacymusic/lrc"
 )
 
 func TestParsePlaylistLink(t *testing.T) {

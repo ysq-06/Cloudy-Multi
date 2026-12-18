@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // MockHostState holds mutable in-memory host state used by NewMockHostBridge so

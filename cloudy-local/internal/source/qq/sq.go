@@ -10,7 +10,7 @@ import (
 	"path"
 	"strings"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 var (

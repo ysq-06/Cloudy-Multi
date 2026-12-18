@@ -1,0 +1,12 @@
+[
+  {
+    "track": {"id": -3405806906806632598, "name": "自己的歌", "ar": [{"id": 0, "name": "Someone"}], "al": {"id": 0, "name": "Album", "picUrl": "C:\\Users\\listener\\AppData\\Local\\Cloudy\\local-covers\\0011223344556677.jpg", "tagArtist": "Someone"}, "dt": 200000, "fee": 0, "no": 3, "cd": 1, "alia": null, "reason": "", "privilege": null, "localPath": "D:\\Music\\Someone - 自己的歌.flac"},
+    "path": "D:\\Music\\Someone - 自己的歌.flac",
+    "size": 25000000, "at": "2026-12-01T08:00:00Z", "numbered": true, "keyed": true, "grouped": true, "modTime": "2026-10-01T08:00:00Z"
+  },
+  {
+    "track": {"id": 186016, "name": "晴天", "ar": [{"id": 6452, "name": "周杰伦"}], "al": {"id": 18905, "name": "叶惠美", "picUrl": ""}, "dt": 269000, "fee": 0, "no": 3, "cd": 1, "alia": null, "reason": "", "privilege": null, "localPath": "D:\\Music\\晴天 (live).flac"},
+    "path": "D:\\Music\\晴天 (live).flac",
+    "size": 40000000, "at": "2026-12-01T08:00:01Z", "matched": true, "numbered": true, "keyed": true, "grouped": true
+  }
+]

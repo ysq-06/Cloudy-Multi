@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 var qualityOrder = []string{"128k", "320k", "flac", "flac24bit"}

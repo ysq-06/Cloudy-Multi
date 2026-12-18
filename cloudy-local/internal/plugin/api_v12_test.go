@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 func v12Plugin(t *testing.T, host *HostBridge, script string, perms ...string) (*Manager, *Runtime) {

@@ -1,0 +1,892 @@
+{
+  "episode": {
+    "Bytes": "{\"id\":9,\"name\":\"\",\"ar\":null,\"al\":{\"id\":0,\"name\":\"\",\"picUrl\":\"\"},\"dt\":1234,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"programId\":123,\"podcastId\":456,\"description\":\"show\"}",
+    "Track": {
+      "id": "9",
+      "source": "netease",
+      "name": "",
+      "album": {
+        "id": "",
+        "name": ""
+      },
+      "duration": 1234,
+      "url": "https://music.163.com/program?id=123",
+      "showId": "456",
+      "episodeId": "123",
+      "description": "show",
+      "thread": "A_DJ_1_123",
+      "Path": "",
+      "aliases": null
+    },
+    "Plain": {
+      "id": "9",
+      "source": "netease",
+      "name": "",
+      "album": {
+        "id": "",
+        "name": ""
+      },
+      "duration": 1234,
+      "url": "https://music.163.com/program?id=123",
+      "showId": "456",
+      "episodeId": "123",
+      "thread": "A_DJ_1_123",
+      "Path": "",
+      "aliases": null
+    },
+    "File": {
+      "id": "9",
+      "source": "netease",
+      "name": "",
+      "album": {
+        "id": "",
+        "name": ""
+      },
+      "duration": 1234,
+      "url": "https://music.163.com/song?id=9",
+      "description": "show",
+      "thread": "R_SO_4_9",
+      "Path": "copy.flac",
+      "aliases": null
+    }
+  },
+  "file": {
+    "Bytes": "{\"id\":-2174838917448568052,\"name\":\"Mix\",\"ar\":null,\"al\":{\"id\":0,\"name\":\"\",\"picUrl\":\"\",\"mark\":1048576,\"tagArtist\":\"Guest\"},\"dt\":0,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"Mix.flac\"}",
+    "Track": {
+      "id": "-2174838917448568052",
+      "source": "local",
+      "name": "Mix",
+      "album": {
+        "id": "",
+        "name": "",
+        "explicit": true,
+        "tagArtist": "Guest"
+      },
+      "duration": 0,
+      "Path": "Mix.flac",
+      "aliases": null
+    },
+    "Plain": {
+      "id": "-2174838917448568052",
+      "source": "local",
+      "name": "Mix",
+      "album": {
+        "id": "",
+        "name": "",
+        "explicit": true,
+        "tagArtist": "Guest"
+      },
+      "duration": 0,
+      "Path": "Mix.flac",
+      "aliases": null
+    },
+    "File": {
+      "id": "-2174838917448568052",
+      "source": "local",
+      "name": "Mix",
+      "album": {
+        "id": "",
+        "name": "",
+        "explicit": true,
+        "tagArtist": "Guest"
+      },
+      "duration": 0,
+      "Path": "copy.flac",
+      "aliases": null
+    }
+  },
+  "rights": {
+    "Bytes": "{\"id\":7,\"name\":\"\",\"ar\":[{\"id\":3,\"name\":\"A\"}],\"al\":{\"id\":55,\"name\":\"\",\"picUrl\":\"cover\",\"mark\":9},\"dt\":0,\"fee\":1,\"mark\":1048584,\"no\":2,\"cd\":3,\"alia\":[],\"reason\":\"daily\",\"privilege\":{\"id\":7,\"st\":-1,\"pl\":0,\"cs\":false},\"originSongSimpleData\":{\"songId\":9007199254740993}}",
+    "Track": {
+      "id": "7",
+      "source": "netease",
+      "name": "",
+      "artists": [
+        {
+          "id": "3",
+          "name": "A"
+        }
+      ],
+      "album": {
+        "id": "55",
+        "name": "",
+        "imageUrl": "cover",
+        "thread": "R_AL_3_55"
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=7",
+      "unavailable": true,
+      "takenDown": true,
+      "no": 2,
+      "disc": 3,
+      "reason": "daily",
+      "explicit": true,
+      "badges": [
+        "vip"
+      ],
+      "coverOf": "netease:9007199254740993",
+      "thread": "R_SO_4_7",
+      "extra": {"fee":1,"mark":1048584,"privilege":{"id":7,"st":-1,"pl":0,"cs":false},"albumMark":9},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": {
+      "id": "7",
+      "source": "netease",
+      "name": "",
+      "artists": [
+        {
+          "id": "3",
+          "name": "A"
+        }
+      ],
+      "album": {
+        "id": "55",
+        "name": "",
+        "imageUrl": "cover",
+        "thread": "R_AL_3_55"
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=7",
+      "unavailable": true,
+      "no": 2,
+      "disc": 3,
+      "explicit": true,
+      "badges": [
+        "vip",
+        "preview"
+      ],
+      "coverOf": "netease:9007199254740993",
+      "thread": "R_SO_4_7",
+      "extra": {"fee":1,"mark":1048584,"albumMark":9},
+      "Path": "",
+      "aliases": []
+    },
+    "File": {
+      "id": "7",
+      "source": "netease",
+      "name": "",
+      "artists": [
+        {
+          "id": "3",
+          "name": "A"
+        }
+      ],
+      "album": {
+        "id": "55",
+        "name": "",
+        "imageUrl": "cover",
+        "thread": "R_AL_3_55"
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=7",
+      "no": 2,
+      "disc": 3,
+      "explicit": true,
+      "coverOf": "netease:9007199254740993",
+      "thread": "R_SO_4_7",
+      "extra": {"mark":1048584,"albumMark":9},
+      "Path": "copy.flac",
+      "aliases": []
+    }
+  },
+  "song": {
+    "Bytes": "{\"id\":42,\"name\":\"A \\u0026 B\",\"ar\":null,\"al\":{\"id\":0,\"name\":\"\",\"picUrl\":\"\"},\"dt\":0,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null}",
+    "Track": {
+      "id": "42",
+      "source": "netease",
+      "name": "A \u0026 B",
+      "album": {
+        "id": "",
+        "name": ""
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=42",
+      "thread": "R_SO_4_42",
+      "Path": "",
+      "aliases": null
+    },
+    "Plain": {
+      "id": "42",
+      "source": "netease",
+      "name": "A \u0026 B",
+      "album": {
+        "id": "",
+        "name": ""
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=42",
+      "thread": "R_SO_4_42",
+      "Path": "",
+      "aliases": null
+    },
+    "File": {
+      "id": "42",
+      "source": "netease",
+      "name": "A \u0026 B",
+      "album": {
+        "id": "",
+        "name": ""
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=42",
+      "thread": "R_SO_4_42",
+      "Path": "copy.flac",
+      "aliases": null
+    }
+  },
+  "tag": {
+    "Bytes": "",
+    "Track": {
+      "id": "9007199254740993",
+      "source": "netease",
+      "name": "Mix",
+      "album": {
+        "id": "",
+        "name": "",
+        "explicit": true,
+        "tagArtist": "Guest"
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=9007199254740993",
+      "thread": "R_SO_4_9007199254740993",
+      "extra": {"albumMark":1048576},
+      "Path": "Mix.flac",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "tagged": {
+    "Bytes": "{\"id\":9007199254740993,\"name\":\"Mix\",\"ar\":null,\"al\":{\"id\":0,\"name\":\"\",\"picUrl\":\"\",\"mark\":1048576,\"tagArtist\":\"Guest\"},\"dt\":0,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"Mix.flac\"}",
+    "Track": {
+      "id": "9007199254740993",
+      "source": "netease",
+      "name": "Mix",
+      "album": {
+        "id": "",
+        "name": "",
+        "explicit": true,
+        "tagArtist": "Guest"
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=9007199254740993",
+      "thread": "R_SO_4_9007199254740993",
+      "extra": {"albumMark":1048576},
+      "Path": "Mix.flac",
+      "aliases": null
+    },
+    "Plain": {
+      "id": "9007199254740993",
+      "source": "netease",
+      "name": "Mix",
+      "album": {
+        "id": "",
+        "name": "",
+        "explicit": true,
+        "tagArtist": "Guest"
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=9007199254740993",
+      "thread": "R_SO_4_9007199254740993",
+      "extra": {"albumMark":1048576},
+      "Path": "Mix.flac",
+      "aliases": null
+    },
+    "File": {
+      "id": "9007199254740993",
+      "source": "netease",
+      "name": "Mix",
+      "album": {
+        "id": "",
+        "name": "",
+        "explicit": true,
+        "tagArtist": "Guest"
+      },
+      "duration": 0,
+      "url": "https://music.163.com/song?id=9007199254740993",
+      "thread": "R_SO_4_9007199254740993",
+      "extra": {"albumMark":1048576},
+      "Path": "copy.flac",
+      "aliases": null
+    }
+  },
+  "{\"al\":{\"id\":0,\"name\":\"\"},\"alia\":null,\"ar\":[],\"dt\":100000,\"fee\":0,\"id\":0,\"localPath\":\"D:\\\\Music\\\\无名文件.mp3\",\"name\":\"无名文件\",\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":-151805882964846282,\"name\":\"无名文件\",\"ar\":null,\"al\":{\"id\":0,\"name\":\"\",\"picUrl\":\"\"},\"dt\":100000,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"D:\\\\Music\\\\无名文件.mp3\"}",
+    "Track": {
+      "id": "-151805882964846282",
+      "source": "local",
+      "name": "无名文件",
+      "album": {
+        "id": "",
+        "name": ""
+      },
+      "duration": 100000,
+      "Path": "D:\\Music\\无名文件.mp3",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":0,\"name\":\"Album\",\"picUrl\":\"C:\\\\Users\\\\listener\\\\AppData\\\\Local\\\\Cloudy\\\\local-covers\\\\0011223344556677.jpg\",\"tagArtist\":\"Someone\"},\"alia\":null,\"ar\":[{\"id\":0,\"name\":\"Someone\"}],\"cd\":1,\"dt\":200000,\"fee\":0,\"id\":-3405806906806632598,\"localPath\":\"D:\\\\Music\\\\Someone - 自己的歌.flac\",\"name\":\"自己的歌\",\"no\":3,\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":-3405806906806632598,\"name\":\"自己的歌\",\"ar\":[{\"id\":0,\"name\":\"Someone\"}],\"al\":{\"id\":0,\"name\":\"Album\",\"picUrl\":\"C:\\\\Users\\\\listener\\\\AppData\\\\Local\\\\Cloudy\\\\local-covers\\\\0011223344556677.jpg\",\"tagArtist\":\"Someone\"},\"dt\":200000,\"fee\":0,\"no\":3,\"cd\":1,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"D:\\\\Music\\\\Someone - 自己的歌.flac\"}",
+    "Track": {
+      "id": "-3405806906806632598",
+      "source": "local",
+      "name": "自己的歌",
+      "artists": [
+        {
+          "id": "",
+          "name": "Someone"
+        }
+      ],
+      "album": {
+        "id": "",
+        "name": "Album",
+        "imageUrl": "C:\\Users\\listener\\AppData\\Local\\Cloudy\\local-covers\\0011223344556677.jpg",
+        "tagArtist": "Someone"
+      },
+      "duration": 200000,
+      "no": 3,
+      "disc": 1,
+      "Path": "D:\\Music\\Someone - 自己的歌.flac",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":0,\"name\":\"Album\"},\"alia\":null,\"ar\":[{\"id\":0,\"name\":\"Someone\"}],\"dt\":200000,\"fee\":0,\"id\":-3405806906806632598,\"localPath\":\"D:\\\\Music\\\\Someone - 自己的歌.flac\",\"name\":\"自己的歌\",\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":-3405806906806632598,\"name\":\"自己的歌\",\"ar\":[{\"id\":0,\"name\":\"Someone\"}],\"al\":{\"id\":0,\"name\":\"Album\",\"picUrl\":\"\"},\"dt\":200000,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"D:\\\\Music\\\\Someone - 自己的歌.flac\"}",
+    "Track": {
+      "id": "-3405806906806632598",
+      "source": "local",
+      "name": "自己的歌",
+      "artists": [
+        {
+          "id": "",
+          "name": "Someone"
+        }
+      ],
+      "album": {
+        "id": "",
+        "name": "Album"
+      },
+      "duration": 200000,
+      "Path": "D:\\Music\\Someone - 自己的歌.flac",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":0,\"name\":\"Folded Maps (Deluxe)\",\"picUrl\":\"C:\\\\Users\\\\listener\\\\AppData\\\\Local\\\\Cloudy\\\\download-covers\\\\1122334455667788.jpg\"},\"alia\":null,\"ar\":[{\"id\":0,\"name\":\"Copper Kites\"}],\"cd\":1,\"dt\":247546,\"fee\":0,\"id\":1681200111,\"localPath\":\"C:\\\\Users\\\\listener\\\\Music\\\\Cloudy Downloads\\\\Copper Kites - Paper Orbit.flac\",\"name\":\"Paper Orbit\",\"no\":15,\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":1681200111,\"name\":\"Paper Orbit\",\"ar\":[{\"id\":0,\"name\":\"Copper Kites\"}],\"al\":{\"id\":0,\"name\":\"Folded Maps (Deluxe)\",\"picUrl\":\"C:\\\\Users\\\\listener\\\\AppData\\\\Local\\\\Cloudy\\\\download-covers\\\\1122334455667788.jpg\"},\"dt\":247546,\"fee\":0,\"no\":15,\"cd\":1,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"C:\\\\Users\\\\listener\\\\Music\\\\Cloudy Downloads\\\\Copper Kites - Paper Orbit.flac\"}",
+    "Track": {
+      "id": "1681200111",
+      "source": "netease",
+      "name": "Paper Orbit",
+      "artists": [
+        {
+          "id": "",
+          "name": "Copper Kites"
+        }
+      ],
+      "album": {
+        "id": "",
+        "name": "Folded Maps (Deluxe)",
+        "imageUrl": "C:\\Users\\listener\\AppData\\Local\\Cloudy\\download-covers\\1122334455667788.jpg"
+      },
+      "duration": 247546,
+      "url": "https://music.163.com/song?id=1681200111",
+      "no": 15,
+      "disc": 1,
+      "thread": "R_SO_4_1681200111",
+      "Path": "C:\\Users\\listener\\Music\\Cloudy Downloads\\Copper Kites - Paper Orbit.flac",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":0,\"name\":\"未知专辑\"},\"alia\":[],\"ar\":[{\"id\":0,\"name\":\"上传者\"}],\"dt\":210000,\"fee\":0,\"id\":1407551413,\"name\":\"云盘里的歌\",\"privilege\":{\"cs\":true,\"id\":1407551413,\"pl\":0,\"st\":-200},\"reason\":\"\"}": {
+    "Bytes": "{\"id\":1407551413,\"name\":\"云盘里的歌\",\"ar\":[{\"id\":0,\"name\":\"上传者\"}],\"al\":{\"id\":0,\"name\":\"未知专辑\",\"picUrl\":\"\"},\"dt\":210000,\"fee\":0,\"alia\":[],\"reason\":\"\",\"privilege\":{\"id\":1407551413,\"st\":-200,\"pl\":0,\"cs\":true}}",
+    "Track": {
+      "id": "1407551413",
+      "source": "netease",
+      "name": "云盘里的歌",
+      "artists": [
+        {
+          "id": "",
+          "name": "上传者"
+        }
+      ],
+      "album": {
+        "id": "",
+        "name": "未知专辑"
+      },
+      "duration": 210000,
+      "url": "https://music.163.com/song?id=1407551413",
+      "takenDown": true,
+      "badges": [
+        "cloud"
+      ],
+      "thread": "R_SO_4_1407551413",
+      "extra": {"privilege":{"id":1407551413,"st":-200,"pl":0,"cs":true}},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":0,\"name\":\"某播客\",\"picUrl\":\"\"},\"alia\":null,\"ar\":[{\"id\":0,\"name\":\"某播客\"}],\"dt\":1800000,\"fee\":0,\"id\":2087654321,\"name\":\"第12期 夜谈\",\"podcastId\":794012345,\"privilege\":null,\"programId\":2534567890,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":2087654321,\"name\":\"第12期 夜谈\",\"ar\":[{\"id\":0,\"name\":\"某播客\"}],\"al\":{\"id\":0,\"name\":\"某播客\",\"picUrl\":\"\"},\"dt\":1800000,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"programId\":2534567890,\"podcastId\":794012345}",
+    "Track": {
+      "id": "2087654321",
+      "source": "netease",
+      "name": "第12期 夜谈",
+      "artists": [
+        {
+          "id": "",
+          "name": "某播客"
+        }
+      ],
+      "album": {
+        "id": "",
+        "name": "某播客"
+      },
+      "duration": 1800000,
+      "url": "https://music.163.com/program?id=2534567890",
+      "showId": "794012345",
+      "episodeId": "2534567890",
+      "thread": "A_DJ_1_2534567890",
+      "Path": "",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":0,\"name\":\"某播客\",\"picUrl\":\"\"},\"alia\":null,\"ar\":[{\"id\":0,\"name\":\"某播客\"}],\"dt\":1800000,\"fee\":0,\"id\":2087654321,\"name\":\"第13期 同一段音频\",\"podcastId\":794012345,\"privilege\":null,\"programId\":2534567999,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":2087654321,\"name\":\"第13期 同一段音频\",\"ar\":[{\"id\":0,\"name\":\"某播客\"}],\"al\":{\"id\":0,\"name\":\"某播客\",\"picUrl\":\"\"},\"dt\":1800000,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"programId\":2534567999,\"podcastId\":794012345}",
+    "Track": {
+      "id": "2087654321",
+      "source": "netease",
+      "name": "第13期 同一段音频",
+      "artists": [
+        {
+          "id": "",
+          "name": "某播客"
+        }
+      ],
+      "album": {
+        "id": "",
+        "name": "某播客"
+      },
+      "duration": 1800000,
+      "url": "https://music.163.com/program?id=2534567999",
+      "showId": "794012345",
+      "episodeId": "2534567999",
+      "thread": "A_DJ_1_2534567999",
+      "Path": "",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":0,\"name\":\"某播客\",\"picUrl\":\"http://p1.music.126.net/x.jpg\"},\"alia\":null,\"ar\":[{\"id\":0,\"name\":\"某播客\"}],\"description\":\"一期节目\",\"dt\":1800000,\"fee\":0,\"id\":2087654321,\"name\":\"第12期 夜谈\",\"podcastId\":794012345,\"privilege\":null,\"programId\":2534567890,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":2087654321,\"name\":\"第12期 夜谈\",\"ar\":[{\"id\":0,\"name\":\"某播客\"}],\"al\":{\"id\":0,\"name\":\"某播客\",\"picUrl\":\"http://p1.music.126.net/x.jpg\"},\"dt\":1800000,\"fee\":0,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"programId\":2534567890,\"podcastId\":794012345,\"description\":\"一期节目\"}",
+    "Track": {
+      "id": "2087654321",
+      "source": "netease",
+      "name": "第12期 夜谈",
+      "artists": [
+        {
+          "id": "",
+          "name": "某播客"
+        }
+      ],
+      "album": {
+        "id": "",
+        "name": "某播客",
+        "imageUrl": "http://p1.music.126.net/x.jpg"
+      },
+      "duration": 1800000,
+      "url": "https://music.163.com/program?id=2534567890",
+      "showId": "794012345",
+      "episodeId": "2534567890",
+      "description": "一期节目",
+      "thread": "A_DJ_1_2534567890",
+      "Path": "",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":18905,\"name\":\"叶惠美\",\"picUrl\":\"\"},\"alia\":null,\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"cd\":1,\"dt\":269000,\"fee\":0,\"id\":186016,\"localPath\":\"D:\\\\Music\\\\晴天 (live).flac\",\"name\":\"晴天\",\"no\":3,\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":186016,\"name\":\"晴天\",\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"al\":{\"id\":18905,\"name\":\"叶惠美\",\"picUrl\":\"\"},\"dt\":269000,\"fee\":0,\"no\":3,\"cd\":1,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"D:\\\\Music\\\\晴天 (live).flac\"}",
+    "Track": {
+      "id": "186016",
+      "source": "netease",
+      "name": "晴天",
+      "artists": [
+        {
+          "id": "6452",
+          "name": "周杰伦"
+        }
+      ],
+      "album": {
+        "id": "18905",
+        "name": "叶惠美",
+        "thread": "R_AL_3_18905"
+      },
+      "duration": 269000,
+      "url": "https://music.163.com/song?id=186016",
+      "no": 3,
+      "disc": 1,
+      "thread": "R_SO_4_186016",
+      "Path": "D:\\Music\\晴天 (live).flac",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":18905,\"name\":\"叶惠美\",\"picUrl\":\"C:\\\\Users\\\\listener\\\\AppData\\\\Local\\\\Cloudy\\\\download-covers\\\\a1b2c3d4e5f60718.jpg\"},\"alia\":null,\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"cd\":1,\"dt\":269000,\"fee\":1,\"id\":186016,\"localPath\":\"C:\\\\Users\\\\listener\\\\Music\\\\Cloudy Downloads\\\\周杰伦 - 晴天.mp3\",\"name\":\"晴天\",\"no\":3,\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":186016,\"name\":\"晴天\",\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"al\":{\"id\":18905,\"name\":\"叶惠美\",\"picUrl\":\"C:\\\\Users\\\\listener\\\\AppData\\\\Local\\\\Cloudy\\\\download-covers\\\\a1b2c3d4e5f60718.jpg\"},\"dt\":269000,\"fee\":1,\"no\":3,\"cd\":1,\"alia\":null,\"reason\":\"\",\"privilege\":null,\"localPath\":\"C:\\\\Users\\\\listener\\\\Music\\\\Cloudy Downloads\\\\周杰伦 - 晴天.mp3\"}",
+    "Track": {
+      "id": "186016",
+      "source": "netease",
+      "name": "晴天",
+      "artists": [
+        {
+          "id": "6452",
+          "name": "周杰伦"
+        }
+      ],
+      "album": {
+        "id": "18905",
+        "name": "叶惠美",
+        "imageUrl": "C:\\Users\\listener\\AppData\\Local\\Cloudy\\download-covers\\a1b2c3d4e5f60718.jpg",
+        "thread": "R_AL_3_18905"
+      },
+      "duration": 269000,
+      "url": "https://music.163.com/song?id=186016",
+      "unavailable": true,
+      "no": 3,
+      "disc": 1,
+      "badges": [
+        "vip",
+        "preview"
+      ],
+      "thread": "R_SO_4_186016",
+      "extra": {"fee":1},
+      "Path": "C:\\Users\\listener\\Music\\Cloudy Downloads\\周杰伦 - 晴天.mp3",
+      "aliases": null
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":18905,\"name\":\"叶惠美\",\"picUrl\":\"http://p1.music.126.net/x.jpg\"},\"alia\":[],\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"dt\":269000,\"fee\":1,\"id\":186016,\"name\":\"晴天\",\"privilege\":{\"cs\":false,\"id\":186016,\"pl\":999000,\"st\":0},\"reason\":\"\"}": {
+    "Bytes": "{\"id\":186016,\"name\":\"晴天\",\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"al\":{\"id\":18905,\"name\":\"叶惠美\",\"picUrl\":\"http://p1.music.126.net/x.jpg\"},\"dt\":269000,\"fee\":1,\"alia\":[],\"reason\":\"\",\"privilege\":{\"id\":186016,\"st\":0,\"pl\":999000,\"cs\":false}}",
+    "Track": {
+      "id": "186016",
+      "source": "netease",
+      "name": "晴天",
+      "artists": [
+        {
+          "id": "6452",
+          "name": "周杰伦"
+        }
+      ],
+      "album": {
+        "id": "18905",
+        "name": "叶惠美",
+        "imageUrl": "http://p1.music.126.net/x.jpg",
+        "thread": "R_AL_3_18905"
+      },
+      "duration": 269000,
+      "url": "https://music.163.com/song?id=186016",
+      "badges": [
+        "vip"
+      ],
+      "thread": "R_SO_4_186016",
+      "extra": {"fee":1,"privilege":{"id":186016,"st":0,"pl":999000,"cs":false}},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":18905,\"name\":\"叶惠美\"},\"alia\":[],\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"dt\":269000,\"fee\":1,\"id\":186016,\"name\":\"晴天\",\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":186016,\"name\":\"晴天\",\"ar\":[{\"id\":6452,\"name\":\"周杰伦\"}],\"al\":{\"id\":18905,\"name\":\"叶惠美\",\"picUrl\":\"\"},\"dt\":269000,\"fee\":1,\"alia\":[],\"reason\":\"\",\"privilege\":null}",
+    "Track": {
+      "id": "186016",
+      "source": "netease",
+      "name": "晴天",
+      "artists": [
+        {
+          "id": "6452",
+          "name": "周杰伦"
+        }
+      ],
+      "album": {
+        "id": "18905",
+        "name": "叶惠美",
+        "thread": "R_AL_3_18905"
+      },
+      "duration": 269000,
+      "url": "https://music.163.com/song?id=186016",
+      "unavailable": true,
+      "badges": [
+        "vip",
+        "preview"
+      ],
+      "thread": "R_SO_4_186016",
+      "extra": {"fee":1},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":8412001,\"mark\":1048576,\"name\":\"青い駅 午後の窓\",\"picUrl\":\"https://p4.music.126.net/blue-station.jpg\"},\"alia\":[\"云的车票\"],\"ar\":[{\"id\":73102,\"name\":\"soraniro\"}],\"cd\":1,\"dt\":320133,\"fee\":1,\"id\":68120011,\"mark\":1048576,\"name\":\"雲の切符\",\"no\":1,\"privilege\":{\"cs\":false,\"id\":68120011,\"pl\":0,\"st\":0},\"reason\":\"根据你喜欢的单曲推荐\"}": {
+    "Bytes": "{\"id\":68120011,\"name\":\"雲の切符\",\"ar\":[{\"id\":73102,\"name\":\"soraniro\"}],\"al\":{\"id\":8412001,\"name\":\"青い駅 午後の窓\",\"picUrl\":\"https://p4.music.126.net/blue-station.jpg\",\"mark\":1048576},\"dt\":320133,\"fee\":1,\"mark\":1048576,\"no\":1,\"cd\":1,\"alia\":[\"云的车票\"],\"reason\":\"根据你喜欢的单曲推荐\",\"privilege\":{\"id\":68120011,\"st\":0,\"pl\":0,\"cs\":false}}",
+    "Track": {
+      "id": "68120011",
+      "source": "netease",
+      "name": "雲の切符",
+      "artists": [
+        {
+          "id": "73102",
+          "name": "soraniro"
+        }
+      ],
+      "album": {
+        "id": "8412001",
+        "name": "青い駅 午後の窓",
+        "imageUrl": "https://p4.music.126.net/blue-station.jpg",
+        "explicit": true,
+        "thread": "R_AL_3_8412001"
+      },
+      "duration": 320133,
+      "url": "https://music.163.com/song?id=68120011",
+      "unavailable": true,
+      "no": 1,
+      "disc": 1,
+      "reason": "根据你喜欢的单曲推荐",
+      "explicit": true,
+      "badges": [
+        "vip",
+        "preview"
+      ],
+      "thread": "R_SO_4_68120011",
+      "extra": {"fee":1,"mark":1048576,"privilege":{"id":68120011,"st":0,"pl":0,"cs":false},"albumMark":1048576},
+      "Path": "",
+      "aliases": [
+        "云的车票"
+      ]
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":8412001,\"name\":\"青い駅 午後の窓\",\"picUrl\":\"https://p4.music.126.net/blue-station.jpg\"},\"alia\":[],\"ar\":[{\"id\":73102,\"name\":\"soraniro\"}],\"cd\":1,\"dt\":320133,\"fee\":1,\"id\":68120011,\"mark\":17180139520,\"name\":\"雲の切符\",\"no\":1,\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":68120011,\"name\":\"雲の切符\",\"ar\":[{\"id\":73102,\"name\":\"soraniro\"}],\"al\":{\"id\":8412001,\"name\":\"青い駅 午後の窓\",\"picUrl\":\"https://p4.music.126.net/blue-station.jpg\"},\"dt\":320133,\"fee\":1,\"mark\":17180139520,\"no\":1,\"cd\":1,\"alia\":[],\"reason\":\"\",\"privilege\":null}",
+    "Track": {
+      "id": "68120011",
+      "source": "netease",
+      "name": "雲の切符",
+      "artists": [
+        {
+          "id": "73102",
+          "name": "soraniro"
+        }
+      ],
+      "album": {
+        "id": "8412001",
+        "name": "青い駅 午後の窓",
+        "imageUrl": "https://p4.music.126.net/blue-station.jpg",
+        "thread": "R_AL_3_8412001"
+      },
+      "duration": 320133,
+      "url": "https://music.163.com/song?id=68120011",
+      "unavailable": true,
+      "no": 1,
+      "disc": 1,
+      "badges": [
+        "vip",
+        "preview"
+      ],
+      "thread": "R_SO_4_68120011",
+      "extra": {"fee":1,"mark":17180139520},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":84120011,\"name\":\"Amber Relay\",\"picUrl\":\"http://p2.music.126.net/amber-relay.jpg\"},\"alia\":[],\"ar\":[{\"id\":7312001,\"name\":\"Vela North\"},{\"id\":731203,\"name\":\"Oak's 3 Lanterns\"}],\"cd\":1,\"dt\":195546,\"fee\":1,\"id\":681200111,\"mark\":17180139520,\"name\":\"Amber Relay\",\"no\":1,\"privilege\":{\"cs\":false,\"id\":681200111,\"pl\":999000,\"st\":0},\"reason\":\"\"}": {
+    "Bytes": "{\"id\":681200111,\"name\":\"Amber Relay\",\"ar\":[{\"id\":7312001,\"name\":\"Vela North\"},{\"id\":731203,\"name\":\"Oak's 3 Lanterns\"}],\"al\":{\"id\":84120011,\"name\":\"Amber Relay\",\"picUrl\":\"http://p2.music.126.net/amber-relay.jpg\"},\"dt\":195546,\"fee\":1,\"mark\":17180139520,\"no\":1,\"cd\":1,\"alia\":[],\"reason\":\"\",\"privilege\":{\"id\":681200111,\"st\":0,\"pl\":999000,\"cs\":false}}",
+    "Track": {
+      "id": "681200111",
+      "source": "netease",
+      "name": "Amber Relay",
+      "artists": [
+        {
+          "id": "7312001",
+          "name": "Vela North"
+        },
+        {
+          "id": "731203",
+          "name": "Oak's 3 Lanterns"
+        }
+      ],
+      "album": {
+        "id": "84120011",
+        "name": "Amber Relay",
+        "imageUrl": "http://p2.music.126.net/amber-relay.jpg",
+        "thread": "R_AL_3_84120011"
+      },
+      "duration": 195546,
+      "url": "https://music.163.com/song?id=681200111",
+      "no": 1,
+      "disc": 1,
+      "badges": [
+        "vip"
+      ],
+      "thread": "R_SO_4_681200111",
+      "extra": {"fee":1,"mark":17180139520,"privilege":{"id":681200111,"st":0,"pl":999000,"cs":false}},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":84120011,\"name\":\"Amber Relay\"},\"alia\":[],\"ar\":[{\"id\":7312001,\"name\":\"Vela North\"}],\"dt\":195546,\"fee\":1,\"id\":681200111,\"name\":\"Amber Relay\",\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":681200111,\"name\":\"Amber Relay\",\"ar\":[{\"id\":7312001,\"name\":\"Vela North\"}],\"al\":{\"id\":84120011,\"name\":\"Amber Relay\",\"picUrl\":\"\"},\"dt\":195546,\"fee\":1,\"alia\":[],\"reason\":\"\",\"privilege\":null}",
+    "Track": {
+      "id": "681200111",
+      "source": "netease",
+      "name": "Amber Relay",
+      "artists": [
+        {
+          "id": "7312001",
+          "name": "Vela North"
+        }
+      ],
+      "album": {
+        "id": "84120011",
+        "name": "Amber Relay",
+        "thread": "R_AL_3_84120011"
+      },
+      "duration": 195546,
+      "url": "https://music.163.com/song?id=681200111",
+      "unavailable": true,
+      "badges": [
+        "vip",
+        "preview"
+      ],
+      "thread": "R_SO_4_681200111",
+      "extra": {"fee":1},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":841200111,\"name\":\"纸桥\",\"picUrl\":\"http://p2.music.126.net/paper-bridge.jpg\"},\"alia\":[],\"ar\":[{\"id\":73120013,\"name\":\"林小屿\"}],\"cd\":1,\"dt\":172941,\"fee\":8,\"id\":2681200111,\"mark\":17716748288,\"name\":\"纸桥\",\"no\":1,\"originSongSimpleData\":{\"songId\":1681200112},\"privilege\":{\"cs\":false,\"id\":2681200111,\"pl\":999000,\"st\":0},\"reason\":\"\"}": {
+    "Bytes": "{\"id\":2681200111,\"name\":\"纸桥\",\"ar\":[{\"id\":73120013,\"name\":\"林小屿\"}],\"al\":{\"id\":841200111,\"name\":\"纸桥\",\"picUrl\":\"http://p2.music.126.net/paper-bridge.jpg\"},\"dt\":172941,\"fee\":8,\"mark\":17716748288,\"no\":1,\"cd\":1,\"alia\":[],\"reason\":\"\",\"privilege\":{\"id\":2681200111,\"st\":0,\"pl\":999000,\"cs\":false},\"originSongSimpleData\":{\"songId\":1681200112}}",
+    "Track": {
+      "id": "2681200111",
+      "source": "netease",
+      "name": "纸桥",
+      "artists": [
+        {
+          "id": "73120013",
+          "name": "林小屿"
+        }
+      ],
+      "album": {
+        "id": "841200111",
+        "name": "纸桥",
+        "imageUrl": "http://p2.music.126.net/paper-bridge.jpg",
+        "thread": "R_AL_3_841200111"
+      },
+      "duration": 172941,
+      "url": "https://music.163.com/song?id=2681200111",
+      "no": 1,
+      "disc": 1,
+      "coverOf": "netease:1681200112",
+      "thread": "R_SO_4_2681200111",
+      "extra": {"fee":8,"mark":17716748288,"privilege":{"id":2681200111,"st":0,"pl":999000,"cs":false}},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":84120012,\"name\":\"Glass Mile\",\"picUrl\":\"http://p4.music.126.net/glass-mile.jpg\"},\"alia\":[],\"ar\":[{\"id\":73120012,\"name\":\"NIVLO\"},{\"id\":73120011,\"name\":\"Luma Vale\"}],\"cd\":1,\"dt\":180062,\"fee\":1,\"id\":681200112,\"mark\":17180139584,\"name\":\"Glass Mile\",\"no\":1,\"privilege\":{\"cs\":false,\"id\":681200112,\"pl\":320000,\"st\":0},\"reason\":\"\"}": {
+    "Bytes": "{\"id\":681200112,\"name\":\"Glass Mile\",\"ar\":[{\"id\":73120012,\"name\":\"NIVLO\"},{\"id\":73120011,\"name\":\"Luma Vale\"}],\"al\":{\"id\":84120012,\"name\":\"Glass Mile\",\"picUrl\":\"http://p4.music.126.net/glass-mile.jpg\"},\"dt\":180062,\"fee\":1,\"mark\":17180139584,\"no\":1,\"cd\":1,\"alia\":[],\"reason\":\"\",\"privilege\":{\"id\":681200112,\"st\":0,\"pl\":320000,\"cs\":false}}",
+    "Track": {
+      "id": "681200112",
+      "source": "netease",
+      "name": "Glass Mile",
+      "artists": [
+        {
+          "id": "73120012",
+          "name": "NIVLO"
+        },
+        {
+          "id": "73120011",
+          "name": "Luma Vale"
+        }
+      ],
+      "album": {
+        "id": "84120012",
+        "name": "Glass Mile",
+        "imageUrl": "http://p4.music.126.net/glass-mile.jpg",
+        "thread": "R_AL_3_84120012"
+      },
+      "duration": 180062,
+      "url": "https://music.163.com/song?id=681200112",
+      "no": 1,
+      "disc": 1,
+      "badges": [
+        "vip"
+      ],
+      "thread": "R_SO_4_681200112",
+      "extra": {"fee":1,"mark":17180139584,"privilege":{"id":681200112,"st":0,"pl":320000,"cs":false}},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  },
+  "{\"al\":{\"id\":84120012,\"name\":\"Glass Mile\"},\"alia\":[],\"ar\":[{\"id\":73120012,\"name\":\"NIVLO\"}],\"dt\":180062,\"fee\":1,\"id\":681200112,\"name\":\"Glass Mile\",\"privilege\":null,\"reason\":\"\"}": {
+    "Bytes": "{\"id\":681200112,\"name\":\"Glass Mile\",\"ar\":[{\"id\":73120012,\"name\":\"NIVLO\"}],\"al\":{\"id\":84120012,\"name\":\"Glass Mile\",\"picUrl\":\"\"},\"dt\":180062,\"fee\":1,\"alia\":[],\"reason\":\"\",\"privilege\":null}",
+    "Track": {
+      "id": "681200112",
+      "source": "netease",
+      "name": "Glass Mile",
+      "artists": [
+        {
+          "id": "73120012",
+          "name": "NIVLO"
+        }
+      ],
+      "album": {
+        "id": "84120012",
+        "name": "Glass Mile",
+        "thread": "R_AL_3_84120012"
+      },
+      "duration": 180062,
+      "url": "https://music.163.com/song?id=681200112",
+      "unavailable": true,
+      "badges": [
+        "vip",
+        "preview"
+      ],
+      "thread": "R_SO_4_681200112",
+      "extra": {"fee":1},
+      "Path": "",
+      "aliases": []
+    },
+    "Plain": null,
+    "File": null
+  }
+}

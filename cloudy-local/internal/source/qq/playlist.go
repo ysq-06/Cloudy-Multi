@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // QQ 的歌单与榜单走两套不同的接口：

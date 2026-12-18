@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 const (

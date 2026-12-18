@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 	ncm "netease-music-mygo/internal/netease"
 )
 

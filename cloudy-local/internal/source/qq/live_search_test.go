@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // 真网用例：验证带上登录态之后搜索是否还会被 2001 拦。

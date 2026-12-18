@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 func TestDailySongsAuthAndParse(t *testing.T) {

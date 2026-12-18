@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // LikedDirID is QQ Music's built-in "我喜欢" playlist directory ID.

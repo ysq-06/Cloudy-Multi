@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // ErrorCode identifies structured, non-fatal business/upstream error categories

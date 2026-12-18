@@ -27,8 +27,8 @@ import (
 	"github.com/MoeForge/moejs/eventloop"
 	"github.com/MoeForge/moejs/webapi"
 
-	"netease-music-mygo/internal/music"
-	"netease-music-mygo/internal/music/lrc"
+	"netease-music-mygo/internal/legacymusic"
+	"netease-music-mygo/internal/legacymusic/lrc"
 )
 
 const mygoMemoryLimit = 256 << 20

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // Kept independent of the authenticated QQ APIs.

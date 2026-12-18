@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // DailySongs returns the signed-in QQ Music account's daily recommended songs

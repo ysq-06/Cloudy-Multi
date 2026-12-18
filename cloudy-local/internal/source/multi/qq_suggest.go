@@ -3,7 +3,7 @@ package multi
 import (
 	"context"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // QQSuggestions uses only the QQ provider's public suggestions.

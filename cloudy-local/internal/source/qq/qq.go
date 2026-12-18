@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // 端点做成变量，测试可以指向 httptest。

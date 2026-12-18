@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/multi"
 )

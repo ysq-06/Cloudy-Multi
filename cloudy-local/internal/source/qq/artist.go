@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // Artist 表示 QQ 音乐搜索返回的一位歌手。

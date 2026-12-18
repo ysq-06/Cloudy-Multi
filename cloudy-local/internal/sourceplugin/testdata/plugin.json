@@ -1,0 +1,10 @@
+{
+  "id": "fixture",
+  "version": "1.0.0",
+  "permissions": {"network": ["127.0.0.1"]},
+  "cloudy": {
+    "api": 1,
+    "extensions": {"recognize": 1, "radio": 2},
+    "services": ["secrets", "files", "emit", "playerState", "audioClip"]
+  }
+}

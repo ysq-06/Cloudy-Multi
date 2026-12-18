@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // Parse 把 LRC 文本解析成歌词。没有任何时间标签时返回空结构而不是错误：

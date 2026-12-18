@@ -16,7 +16,7 @@ import (
 
 	"github.com/dop251/goja"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 var (

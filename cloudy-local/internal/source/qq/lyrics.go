@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"strings"
 
-	"netease-music-mygo/internal/music"
-	"netease-music-mygo/internal/music/lrc"
+	"netease-music-mygo/internal/legacymusic"
+	"netease-music-mygo/internal/legacymusic/lrc"
 )
 
 // lyricURL 是 QQ 的歌词接口。它只认 Referer，不需要 sign。

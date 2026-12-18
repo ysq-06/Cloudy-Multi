@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 func TestMain(m *testing.M) {

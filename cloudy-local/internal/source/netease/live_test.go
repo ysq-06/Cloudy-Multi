@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/legacymusic"
 )
 
 // 这个用例走真网，验证适配器确实能用 Cloudy 自己的包取到数据。
