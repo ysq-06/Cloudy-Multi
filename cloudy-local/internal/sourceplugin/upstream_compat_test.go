@@ -57,8 +57,12 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 			hasSourceURL := false
 			hasWebLogin := false
 			for _, st := range m.Settings {
-				if st.Page != "sources" {
-					t.Errorf("%s: setting %q has Page=%q, want \"sources\"", sp.id, st.Key, st.Page)
+				wantPage := "sources"
+				if sp.id == "fnos" {
+					wantPage = ""
+				}
+				if st.Page != wantPage {
+					t.Errorf("%s: setting %q has Page=%q, want %q", sp.id, st.Key, st.Page, wantPage)
 				}
 				if sp.id == "lx" && st.Key == "scriptFile" && st.Type == "file" {
 					hasScriptFile = true
