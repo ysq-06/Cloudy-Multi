@@ -5,6 +5,7 @@ const LYRIC_API = "https://mlyric.kuwo.cn/mobi.s";
 const QR_CONTENT_PREFIX = "https://bodian-oia.kuwo.cn/bodian/download.html?pageName=login_pc&pt=3";
 const SIGN_SEED = "kuwotest";
 const UA = "Dart/3.3 (dart:io)";
+const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -77,6 +78,10 @@ async function getSession() {
         if (st.token) sess.token = String(st.token).trim();
         if (st.nickname) sess.nickname = String(st.nickname).trim();
         if (st.avatar) sess.avatar = String(st.avatar).trim();
+      }
+      if (!sess.cookie) {
+        const sc = await host.storage.get("bodian_cookie");
+        if (typeof sc === "string" && sc.trim()) sess.cookie = sc.trim();
       }
     } catch (_) {}
   }
@@ -248,6 +253,40 @@ export async function signOut() {
   }
   if (host.storage && typeof host.storage.remove === "function") {
     try { await host.storage.remove("bodian_session"); } catch (_) {}
+    try { await host.storage.remove("bodian_cookie"); } catch (_) {}
+  }
+}
+
+export async function setSetting({ key, value }) {
+  if (key === "webLogin") {
+    if (String(value) === "true") {
+      const res = await host.webSignIn({
+        url: "https://www.kuwo.cn/",
+        cookiesOf: "https://www.kuwo.cn/",
+        until: ["userid"],
+        userAgent: WEB_UA
+      });
+      if (!res || !res.cookie) {
+        throw new Error("未获取到酷我/波点网页登录 Cookie");
+      }
+      if (host.secrets && typeof host.secrets.set === "function") {
+        try { await host.secrets.set("cookie", res.cookie); } catch (_) {}
+      }
+      if (host.storage && typeof host.storage.set === "function") {
+        try { await host.storage.set("bodian_cookie", res.cookie); } catch (_) {}
+      }
+    } else {
+      await signOut();
+    }
+    return;
+  }
+  if (key === "cookie") {
+    const val = String(value || "").trim();
+    if (!val) {
+      await signOut();
+    } else if (host.secrets && typeof host.secrets.set === "function") {
+      try { await host.secrets.set("cookie", val); } catch (_) {}
+    }
   }
 }
 

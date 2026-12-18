@@ -41,6 +41,13 @@
   },
   "settings": [
     {
+      "key": "webLogin",
+      "label": "网页扫码登录（兼容原版 Cloudy）",
+      "help": "开启将弹出 QQ 音乐登录窗口（支持 QQ / 微信扫码），自动保存 Cookie；关闭则退出登录",
+      "type": "boolean",
+      "page": "sources"
+    },
+    {
       "key": "cookie",
       "label": "QQ 音乐 Cookie",
       "help": "可选：填入含 uin 与 qqmusic_key 的 Cookie，可用于解锁更高音质及个人状态",

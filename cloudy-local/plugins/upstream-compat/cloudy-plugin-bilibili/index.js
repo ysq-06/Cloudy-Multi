@@ -268,6 +268,34 @@ export async function signOut() {
   }
 }
 
+export async function setSetting({ key, value }) {
+  if (key === "webLogin") {
+    if (String(value) === "true") {
+      const res = await host.webSignIn({
+        url: "https://passport.bilibili.com/login",
+        cookiesOf: "https://api.bilibili.com/",
+        until: ["SESSDATA"],
+        userAgent: UA
+      });
+      if (!res || !res.cookie) {
+        throw new Error("未获取到 B 站登录 Cookie");
+      }
+      await saveBiliCookie(res.cookie);
+    } else {
+      await signOut();
+    }
+    return;
+  }
+  if (key === "cookie") {
+    const val = String(value || "").trim();
+    if (val) {
+      await saveBiliCookie(val);
+    } else {
+      await signOut();
+    }
+  }
+}
+
 export async function search({ query, limit, offset, signal }) {
   const q = String(query || "").trim();
   if (!q) return { tracks: [], total: 0, more: false };

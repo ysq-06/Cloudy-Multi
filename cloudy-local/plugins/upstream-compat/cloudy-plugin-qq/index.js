@@ -226,6 +226,25 @@ export async function signOut() {
   }
 }
 
+export async function setSetting({ key, value }) {
+  if (key === "webLogin") {
+    if (String(value) === "true") {
+      await signIn();
+    } else {
+      await signOut();
+    }
+    return;
+  }
+  if (key === "cookie") {
+    const val = String(value || "").trim();
+    if (val) {
+      await saveCookie(val);
+    } else {
+      await signOut();
+    }
+  }
+}
+
 export async function search({ query, kind, limit, offset, signal }) {
   const q = String(query || "").trim();
   if (!q) return { tracks: [], total: 0, more: false };

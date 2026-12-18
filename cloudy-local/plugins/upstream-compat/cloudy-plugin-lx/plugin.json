@@ -22,9 +22,16 @@
   },
   "settings": [
     {
+      "key": "sourceUrl",
+      "label": "在线导入链接 (.js / .json URL)",
+      "help": "粘贴在线 .js 洛雪脚本或 .json 配置链接按回车自动拉取解析（兼容原版 Cloudy，支持 GitHub 镜像回退）",
+      "type": "text",
+      "page": "sources"
+    },
+    {
       "key": "scriptFile",
-      "label": "导入洛雪音源文件 (.js / .json)",
-      "help": "选择本地洛雪 .js 音源脚本或 .json 音源配置文件（自动提取接口地址与密钥）",
+      "label": "导入洛雪音源文件 / 脚本内容 (.js / .json)",
+      "help": "Cloudy Multi 可直接点击选择本地 .js/.json 文件；原版 Cloudy 中可直接粘贴脚本全文 / JSON 内容 / 在线链接",
       "type": "file",
       "page": "sources",
       "options": [

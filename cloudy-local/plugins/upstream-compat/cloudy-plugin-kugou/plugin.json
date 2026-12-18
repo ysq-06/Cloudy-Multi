@@ -9,6 +9,7 @@
     "network": [
       "gateway.kugou.com",
       "login-user.kugou.com",
+      "www.kugou.com",
       "complexsearch.kugou.com",
       "lyrics.kugou.com",
       "songsearch.kugou.com",
@@ -38,6 +39,13 @@
     "extensions": {}
   },
   "settings": [
+    {
+      "key": "webLogin",
+      "label": "网页扫码登录（兼容原版 Cloudy）",
+      "help": "开启将弹出酷狗官网登录窗口，登录后自动提取 KugooID / Token；关闭则退出登录",
+      "type": "boolean",
+      "page": "sources"
+    },
     {
       "key": "token",
       "label": "酷狗 Token",

@@ -322,6 +322,44 @@ export async function signIn() {
   throw new Error("酷狗二维码登录超时");
 }
 
+function parseKugouCookie(raw) {
+  const out = { userid: "", token: "" };
+  const s = String(raw || "");
+  const parts = s.split(";");
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i].trim();
+    const eq = seg.indexOf("=");
+    if (eq <= 0) continue;
+    const k = seg.slice(0, eq).trim();
+    const v = seg.slice(eq + 1).trim();
+    if ((k === "KugooID" || k === "userid") && v && !out.userid) out.userid = v;
+    if ((k === "t" || k === "token") && v && !out.token) out.token = v;
+  }
+  return out;
+}
+
+async function webLoginFlow() {
+  const res = await host.webSignIn({
+    url: "https://www.kugou.com/",
+    cookiesOf: "https://www.kugou.com/",
+    until: ["KugooID"],
+    userAgent: WEB_UA
+  });
+  if (!res || !res.cookie) {
+    throw new Error("未获取到酷狗官网登录 Cookie");
+  }
+  const kv = parseKugouCookie(res.cookie);
+  if (!kv.token && !kv.userid) {
+    throw new Error("登录 Cookie 中缺少酷狗 Token/KugooID");
+  }
+  await saveKugouSession({
+    userid: kv.userid || "0",
+    token: kv.token,
+    nickname: kv.userid ? "酷狗 UID " + kv.userid : "酷狗网页已登录",
+    avatar: ""
+  });
+}
+
 export async function signOut() {
   if (host.secrets && typeof host.secrets.remove === "function") {
     try { await host.secrets.remove("token"); } catch (_) {}
@@ -329,6 +367,20 @@ export async function signOut() {
   }
   if (host.storage && typeof host.storage.remove === "function") {
     try { await host.storage.remove("kugou_session"); } catch (_) {}
+  }
+}
+
+export async function setSetting({ key, value }) {
+  if (key === "webLogin") {
+    if (String(value) === "true") {
+      await webLoginFlow();
+    } else {
+      await signOut();
+    }
+    return;
+  }
+  if (key === "token" && !String(value || "").trim()) {
+    await signOut();
   }
 }
 

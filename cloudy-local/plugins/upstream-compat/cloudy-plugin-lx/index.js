@@ -108,6 +108,61 @@ function parseImportedScriptFile(rawSetting) {
   };
 }
 
+const GITHUB_MIRRORS = [
+  "https://gh.llkk.cc/",
+  "https://github.moeyy.xyz/",
+  "https://ghproxy.cn/"
+];
+
+function candidateUrls(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  if (!u) return [];
+  const out = [u];
+  if (
+    u.startsWith("https://raw.githubusercontent.com/") ||
+    u.startsWith("https://github.com/") ||
+    u.startsWith("https://gist.githubusercontent.com/")
+  ) {
+    for (let i = 0; i < GITHUB_MIRRORS.length; i++) {
+      out.push(GITHUB_MIRRORS[i] + u);
+    }
+  }
+  return out;
+}
+
+async function fetchSourceUrl(rawUrl) {
+  const urls = candidateUrls(rawUrl);
+  if (urls.length === 0) {
+    throw new Error("请输入有效的 .js / .json 链接");
+  }
+  let lastErr = "无法拉取在线音源配置";
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const res = await fetch(urls[i], {
+        method: "GET",
+        headers: { "User-Agent": "lx-music-request/2.0" }
+      });
+      if (!res.ok) {
+        lastErr = "HTTP " + res.status;
+        continue;
+      }
+      const text = await res.text();
+      const parsed = parseImportedScriptFile(text);
+      if (!parsed || !parsed.entries || parsed.entries.length === 0) {
+        throw new Error("已拉取内容但未识别到有效接口地址 (BaseURL)");
+      }
+      if (host.storage && typeof host.storage.set === "function") {
+        await host.storage.set("lx_imported", parsed);
+        try { await host.storage.remove("lx_signed_out"); } catch (_) {}
+      }
+      return parsed;
+    } catch (e) {
+      if (e && e.message) lastErr = String(e.message);
+    }
+  }
+  throw new Error("导入失败：" + lastErr);
+}
+
 async function getConfig() {
   let scriptFileRaw = "";
   let baseUrl = "";
@@ -129,22 +184,44 @@ async function getConfig() {
     if (q) defaultQuality = q;
   } catch (_) {}
 
-  const imported = parseImportedScriptFile(scriptFileRaw);
-  const endpoints = [];
-  if (baseUrl) {
-    endpoints.push({ name: "手动接口", baseUrl, apiKey });
+  let storedImported = null;
+  if (host.storage && typeof host.storage.get === "function") {
+    try {
+      const s = await host.storage.get("lx_imported");
+      if (s && typeof s === "object" && Array.isArray(s.entries)) storedImported = s;
+    } catch (_) {}
   }
-  if (imported && Array.isArray(imported.entries)) {
-    for (let i = 0; i < imported.entries.length; i++) {
-      const e = imported.entries[i];
-      if (!baseUrl || e.baseUrl !== baseUrl) {
-        endpoints.push({ name: e.name, baseUrl: e.baseUrl, apiKey: e.apiKey || apiKey });
+  const settingImported = parseImportedScriptFile(scriptFileRaw);
+
+  const endpoints = [];
+  const seenUrl = {};
+  const addEndpoint = (name, u, k) => {
+    const clean = String(u || "").trim().replace(/\/+$/, "");
+    if (!clean || seenUrl[clean]) return;
+    seenUrl[clean] = true;
+    endpoints.push({ name: name || "LX 音源", baseUrl: clean, apiKey: k || apiKey });
+  };
+
+  if (baseUrl) {
+    addEndpoint("手动接口", baseUrl, apiKey);
+  }
+  const sources = [settingImported, storedImported];
+  let importedName = "";
+  for (let sIdx = 0; sIdx < sources.length; sIdx++) {
+    const imp = sources[sIdx];
+    if (!imp) continue;
+    if (!importedName && imp.fileName) importedName = imp.fileName;
+    if (Array.isArray(imp.entries)) {
+      for (let i = 0; i < imp.entries.length; i++) {
+        const e = imp.entries[i];
+        addEndpoint(e.name, e.baseUrl, e.apiKey);
       }
     }
   }
+
   const primary = endpoints[0] || { baseUrl: "", apiKey: "", name: "" };
-  const displayName = (imported && imported.fileName)
-    ? imported.fileName + " (" + platform + ")"
+  const displayName = importedName
+    ? importedName + " (" + platform + ")"
     : (primary.baseUrl ? "LX (" + platform + ")" : "未配置音源");
 
   return {
@@ -153,8 +230,8 @@ async function getConfig() {
     platform,
     defaultQuality,
     endpoints,
-    importedFileName: imported ? imported.fileName : "",
-    hasImportedFile: Boolean(scriptFileRaw),
+    importedFileName: importedName,
+    hasImportedFile: Boolean(scriptFileRaw || (storedImported && storedImported.entries && storedImported.entries.length > 0)),
     displayName
   };
 }
@@ -205,6 +282,40 @@ export async function signOut() {
   }
   if (host.storage && typeof host.storage.set === "function") {
     try { await host.storage.set("lx_signed_out", true); } catch (_) {}
+  }
+}
+
+export async function setSetting({ key, value }) {
+  const val = String(value || "").trim();
+  if (key === "sourceUrl") {
+    if (!val) {
+      if (host.storage && typeof host.storage.remove === "function") {
+        try { await host.storage.remove("lx_imported"); } catch (_) {}
+      }
+      return;
+    }
+    await fetchSourceUrl(val);
+    return;
+  }
+  if (key === "scriptFile") {
+    if (!val) {
+      if (host.storage && typeof host.storage.remove === "function") {
+        try { await host.storage.remove("lx_imported"); } catch (_) {}
+      }
+      return;
+    }
+    if (val.startsWith("http://") || val.startsWith("https://")) {
+      await fetchSourceUrl(val);
+      return;
+    }
+    const parsed = parseImportedScriptFile(val);
+    if (!parsed || !parsed.entries || parsed.entries.length === 0) {
+      throw new Error("未能从导入内容识别出有效接口地址 (BaseURL)，请检查脚本或直接填写 BaseURL");
+    }
+    if (host.storage && typeof host.storage.set === "function") {
+      await host.storage.set("lx_imported", parsed);
+      try { await host.storage.remove("lx_signed_out"); } catch (_) {}
+    }
   }
 }
 
