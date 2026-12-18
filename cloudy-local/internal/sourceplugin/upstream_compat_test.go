@@ -3,6 +3,7 @@ package plugin
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"netease-music-mygo/internal/music"
@@ -93,8 +94,12 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 				if !hasTCHeaders {
 					t.Errorf("qq manifest missing *.tc.qq.com requestHeaders rule")
 				}
+				var hasCheckStatus bool
 				var hasLoginMode bool
 				for _, st := range m.Settings {
+					if st.Key == "checkStatus" && st.Type == "boolean" {
+						hasCheckStatus = true
+					}
 					if st.Key == "loginMode" && st.Type == "select" {
 						var hasWechat, hasWeb bool
 						for _, opt := range st.Options {
@@ -107,6 +112,9 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 						}
 						hasLoginMode = hasWechat && hasWeb
 					}
+				}
+				if !hasCheckStatus {
+					t.Errorf("qq manifest missing checkStatus boolean setting")
 				}
 				if !hasLoginMode {
 					t.Errorf("qq manifest missing loginMode select setting with wechat and web options")
@@ -167,6 +175,26 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 		acct2, err := p2.Account(t.Context())
 		if err != nil || acct2 == nil || acct2.Name == "" {
 			t.Fatalf("Account(lx) after raw paste failed: acct=%+v err=%v", acct2, err)
+		}
+	})
+
+	t.Run("qq_check_status_reporting", func(t *testing.T) {
+		p, err := Load(filepath.Join(root, "cloudy-plugin-qq"), t.TempDir(), Host{})
+		if err != nil {
+			t.Fatalf("Load(qq) failed: %v", err)
+		}
+		t.Cleanup(func() { p.Close() })
+
+		err = p.SetSetting("checkStatus", "true")
+		if err == nil || !strings.Contains(err.Error(), "未登录") {
+			t.Fatalf("expected signed-out checkStatus error containing 未登录, got %v", err)
+		}
+		if err := p.SetSetting("cookie", "uin=123456; qqmusic_key=testkey"); err != nil {
+			t.Fatalf("SetSetting(cookie) failed: %v", err)
+		}
+		err = p.SetSetting("checkStatus", "true")
+		if err == nil || !strings.Contains(err.Error(), "已登录") || !strings.Contains(err.Error(), "123456") {
+			t.Fatalf("expected signed-in checkStatus error containing 已登录 and 123456, got %v", err)
 		}
 	})
 }

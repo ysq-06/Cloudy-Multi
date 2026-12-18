@@ -221,6 +221,25 @@ export async function account() {
 }
 
 let bgLoginGen = 0;
+let lastLoginStatus = "";
+
+async function setLoginStatus(msg) {
+  const text = String(msg || "").trim();
+  lastLoginStatus = text;
+  if (host.storage && typeof host.storage.set === "function") {
+    try { await host.storage.set("qq_login_status", text); } catch (_) {}
+  }
+}
+
+async function getLoginStatus() {
+  if (host.storage && typeof host.storage.get === "function") {
+    try {
+      const saved = await host.storage.get("qq_login_status");
+      if (saved && String(saved).trim()) return String(saved).trim();
+    } catch (_) {}
+  }
+  return lastLoginStatus;
+}
 
 async function fetchWeChatUUID(signal) {
   const connectQs = toQuery({
@@ -305,18 +324,25 @@ async function pollWeChatQR(uuid, signal, gen) {
     }
     if (errcode === "404") {
       last = "404";
+      await setLoginStatus("微信已扫码，等待手机端确认");
       host.signInPrompt({ name: "已扫码，请在微信点击确认登录" });
       continue;
     }
     if (errcode === "402") {
-      throw new Error("微信登录二维码已过期，请重新扫码");
+      const msg = "微信登录二维码已过期，请重新扫码";
+      await setLoginStatus("微信扫码登录失败：" + msg);
+      throw new Error(msg);
     }
     if (errcode === "403") {
-      throw new Error("已在手机端取消登录");
+      const msg = "已在手机端取消登录";
+      await setLoginStatus("微信扫码登录失败：" + msg);
+      throw new Error(msg);
     }
     if (errcode === "405") {
       if (!wxCode) {
-        throw new Error("微信扫码成功但未返回授权码");
+        const msg = "微信扫码成功但未返回授权码";
+        await setLoginStatus("微信扫码登录失败：" + msg);
+        throw new Error(msg);
       }
       const exRes = await fetch(MUSICU_URL, {
         method: "POST",
@@ -340,7 +366,9 @@ async function pollWeChatQR(uuid, signal, gen) {
         throw new Error("登录已取消");
       }
       if (!exRes.ok) {
-        throw new Error("QQ 音乐登录交换凭据失败: HTTP " + exRes.status);
+        const msg = "QQ 音乐登录交换凭据失败: HTTP " + exRes.status;
+        await setLoginStatus("微信扫码登录失败：" + msg);
+        throw new Error(msg);
       }
       const out = await exRes.json();
       if (gen !== bgLoginGen || (signal && signal.aborted)) {
@@ -349,7 +377,9 @@ async function pollWeChatQR(uuid, signal, gen) {
       if (!out || Number(out.code) !== 0 || !out.req || Number(out.req.code) !== 0) {
         const c1 = out && out.code !== undefined ? out.code : "?";
         const c2 = out && out.req && out.req.code !== undefined ? out.req.code : "?";
-        throw new Error("QQ 音乐扫码登录失败 (" + c1 + "/" + c2 + ")");
+        const msg = "QQ 音乐扫码登录失败 (" + c1 + "/" + c2 + ")";
+        await setLoginStatus("微信扫码登录失败：" + msg);
+        throw new Error(msg);
       }
       const d = out.req.data || {};
       const id = String(d.musicid || d.uin || "").trim();
@@ -357,7 +387,9 @@ async function pollWeChatQR(uuid, signal, gen) {
       const loginType = d.loginType !== undefined && d.loginType !== null ? Number(d.loginType) : 1;
       const nick = String(d.nick || "").trim();
       if (!id || id === "0" || !musickey) {
-        throw new Error("QQ 音乐登录未返回有效密钥");
+        const msg = "QQ 音乐登录未返回有效密钥";
+        await setLoginStatus("微信扫码登录失败：" + msg);
+        throw new Error(msg);
       }
       const cookieStr = "uin=" + id + "; qm_keyst=" + musickey + "; qqmusic_key=" + musickey + "; tmeLoginType=" + loginType;
       if (gen !== bgLoginGen || (signal && signal.aborted)) {
@@ -367,28 +399,42 @@ async function pollWeChatQR(uuid, signal, gen) {
       if (nick && host.storage && typeof host.storage.set === "function") {
         try { await host.storage.set("qq_nick", nick); } catch (_) {}
       }
-      return { id, name: nick || ("QQ " + id) };
+      const displayName = nick || ("QQ " + id);
+      await setLoginStatus("已登录：" + displayName + " [微信扫码]");
+      return { id, name: displayName };
     }
   }
-  throw new Error("微信登录二维码已超时，请重新扫码");
+  const timeoutMsg = "微信登录二维码已超时，请重新扫码";
+  await setLoginStatus("微信扫码登录失败：" + timeoutMsg);
+  throw new Error(timeoutMsg);
 }
 
 async function signInByWeb() {
+  const startedAt = Date.now();
+  await setLoginStatus("正在打开 QQ 音乐网页登录窗口...");
   host.signInPrompt({
     text: "请在弹出的 QQ 音乐网页窗口中扫码登录（支持 QQ / 微信扫码）"
   });
-  const res = await host.webSignIn({
-    url: "https://y.qq.com/",
-    cookiesOf: "https://u.y.qq.com/",
-    until: ["qqmusic_key", "uin"],
-    userAgent: UA
-  });
-  if (!res || !res.cookie) {
-    throw new Error("未获取到 QQ 音乐登录 Cookie");
+  try {
+    const res = await host.webSignIn({
+      url: "https://y.qq.com/",
+      cookiesOf: "https://u.y.qq.com/",
+      until: ["qqmusic_key", "uin"],
+      userAgent: UA
+    });
+    if (!res || !res.cookie) {
+      throw new Error("未获取到 QQ 音乐登录 Cookie");
+    }
+    await saveCookie(res.cookie);
+    const acct = (await account()) || { id: "qq", name: "QQ 音乐已登录" };
+    const elapsed = Date.now() - startedAt;
+    await setLoginStatus("已登录：" + acct.name + (elapsed < 2000 ? " [网页窗口复用已有会话，窗口自动关闭]" : " [网页窗口登录]"));
+    return acct;
+  } catch (e) {
+    const msg = (e && e.message) ? String(e.message) : String(e || "未知错误");
+    await setLoginStatus("网页窗口登录失败：" + msg);
+    throw e;
   }
-  await saveCookie(res.cookie);
-  const acct = await account();
-  return acct || { id: "qq", name: "QQ 音乐已登录" };
 }
 
 export async function signIn(arg) {
@@ -403,7 +449,15 @@ export async function signIn(arg) {
   if (mode === "web") {
     return await signInByWeb();
   }
-  const uuid = await fetchWeChatUUID(signal);
+  let uuid = "";
+  try {
+    uuid = await fetchWeChatUUID(signal);
+  } catch (e) {
+    const msg = (e && e.message) ? String(e.message) : String(e || "未知错误");
+    await setLoginStatus("微信扫码登录失败：" + msg);
+    throw e;
+  }
+  await setLoginStatus("等待微信扫码（请在弹窗中扫码确认）");
   host.signInPrompt({
     qr: "https://open.weixin.qq.com/connect/confirm?uuid=" + uuid,
     text: "请使用微信扫码登录 QQ 音乐"
@@ -419,9 +473,24 @@ export async function signOut() {
     try { await host.storage.remove("cookie"); } catch (_) {}
     try { await host.storage.remove("qq_nick"); } catch (_) {}
   }
+  await setLoginStatus("未登录");
 }
 
 export async function setSetting({ key, value }) {
+  if (key === "checkStatus") {
+    const acct = await account();
+    const cookie = await getCookie();
+    const status = await getLoginStatus();
+    let summary = "";
+    if (acct) {
+      summary = "已登录：" + acct.name + "（ID: " + acct.id + "）" + (status ? " | " + status : "");
+    } else if (cookie) {
+      summary = "当前未登录（已配置 Cookie，但缺少 uin 或 qqmusic_key）" + (status ? " | " + status : "");
+    } else {
+      summary = "当前未登录" + (status ? " | 最近状态：" + status : " | 请开启下方扫码登录开关或填写 Cookie");
+    }
+    throw new Error(summary);
+  }
   if (key === "webLogin") {
     if (String(value) === "true") {
       const gen = ++bgLoginGen;
@@ -435,7 +504,15 @@ export async function setSetting({ key, value }) {
         signInByWeb().catch((e) => console.warn("qq webSignIn:", e && e.message ? e.message : e));
         return;
       }
-      const uuid = await fetchWeChatUUID(null);
+      let uuid = "";
+      try {
+        uuid = await fetchWeChatUUID(null);
+      } catch (e) {
+        const msg = (e && e.message) ? String(e.message) : String(e || "未知错误");
+        await setLoginStatus("微信扫码登录失败：" + msg);
+        throw e;
+      }
+      await setLoginStatus("等待微信扫码（已在浏览器打开二维码，请在 3 分钟内扫码确认）");
       host.openURL("https://open.weixin.qq.com/connect/qrcode/" + uuid);
       pollWeChatQR(uuid, null, gen).catch((e) => console.warn("qq qr login:", e && e.message ? e.message : e));
     } else {
@@ -448,6 +525,14 @@ export async function setSetting({ key, value }) {
     const val = String(value || "").trim();
     if (val) {
       await saveCookie(val);
+      const uin = parseCookieField(val, "uin") || parseCookieField(val, "p_uin") || parseCookieField(val, "wxuin");
+      const k = parseCookieField(val, "qqmusic_key") || parseCookieField(val, "qm_keyst");
+      if (uin && k) {
+        const displayName = "QQ " + uin.replace(/^o0*/, "");
+        await setLoginStatus("已登录：" + displayName + " [手动 Cookie]");
+      } else {
+        await setLoginStatus("已保存 Cookie，但缺少 uin 或 qqmusic_key");
+      }
     } else {
       await signOut();
     }

@@ -45,6 +45,13 @@
   },
   "settings": [
     {
+      "key": "checkStatus",
+      "label": "查看当前登录状态",
+      "help": "点击开关立即弹窗提示当前 QQ 音乐登录账号、Cookie 状态及最近一次登录结果（开关会自动回弹）",
+      "type": "boolean",
+      "page": "sources"
+    },
+    {
       "key": "loginMode",
       "label": "扫码登录方式",
       "help": "默认微信扫码（将在浏览器直接打开微信二维码，扫码后自动保存登录）；如需 QQ 号扫码请切换为网页窗口登录",
