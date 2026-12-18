@@ -12,7 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"netease-music-mygo/internal/legacymusic"
+	music "netease-music-mygo/internal/legacymusic"
+	refmusic "netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/source/multi"
 	"netease-music-mygo/internal/wordlyrics"
 )
@@ -59,6 +60,7 @@ type ManagerConfig struct {
 	PluginsDir       string
 	DataDir          string
 	Bridge           *multi.Bridge
+	RefSources       *refmusic.Sources
 	AllowLoopback    bool
 	DisableNetwork   bool
 	HTTPClient       HTTPDoer
@@ -329,6 +331,9 @@ func (m *Manager) activatePlugin(id string) error {
 		if m.cfg.Bridge != nil {
 			m.cfg.Bridge.RegisterProvider(wrapped)
 		}
+		if m.cfg.RefSources != nil {
+			m.cfg.RefSources.Set(NewRefSourceAdapter(wrapped, desc))
+		}
 		m.mu.Lock()
 		if cur := m.plugins[manifest.ID]; cur != nil {
 			if cur.mountedDescs == nil {
@@ -344,6 +349,9 @@ func (m *Manager) activatePlugin(id string) error {
 		return DisposableFunc(func() {
 			if m.cfg.Bridge != nil {
 				m.cfg.Bridge.UnregisterProvider(p.Name())
+			}
+			if m.cfg.RefSources != nil {
+				m.cfg.RefSources.Remove(string(p.Name()))
 			}
 			m.mu.Lock()
 			changed := false
