@@ -74,3 +74,4 @@
     - 移除「设置 -> 播放 -> 音质与声音」卡片下冗余的各插件/洛雪音质下拉行，保持主音质设定简洁（[ui_settings.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_settings.go)）。
     - 音质菜单改为**悬停对应音质等级时在左侧弹出该音质的可用音源列表**（点击音质行直接切主音质，点击左侧浮窗项切换至指定音源；[ui_pane.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_pane.go)、[ui_songmenu.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_songmenu.go)）。
     - 重写跨源音质可用性探针：改为并发实测各可用源与已启用洛雪自定义源（`lx.*`）的真实 `Stream` 响应，依据返回格式与音质降级推算实际最高可达档位，不再直接照搬静态声明列表（[multi_media.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_media.go)）。
+  - 恢复 v1.11 不锁死高音质档位策略：未登录或无网易云 VIP 时不再把「无损 (FLAC) / Hi-Res / 超清母带」置灰锁定，允许自由选择并通过多音源/自动降级播放（[vip_tags.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/vip_tags.go)）。
