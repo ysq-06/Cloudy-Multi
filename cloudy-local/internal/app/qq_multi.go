@@ -60,6 +60,33 @@ func (a *app) signOutQQ() {
 	a.redraw()
 }
 
+func (a *app) startQQBrowserLogin() {
+	if a.v12UI.qqBrowserBusy {
+		return
+	}
+	a.v12UI.qqBrowserBusy = true
+	a.toast = "正在打开 QQ 音乐浏览器登录窗口…"
+	a.redraw()
+	prev := a.settings.QQCookie
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		sess, err := qq.LoginSessionWithBrowser(ctx, 3*time.Minute, prev)
+		a.post(func() {
+			a.v12UI.qqBrowserBusy = false
+			if err != nil {
+				a.say("qq-login", "QQ 浏览器登录失败："+err.Error())
+			} else if strings.TrimSpace(sess.Cookie) == "" {
+				a.say("qq-login", "未获取到有效的 QQ 音乐登录 Cookie")
+			} else {
+				a.setQQCookie(sess.Cookie)
+				a.say("qq-login", "QQ 音乐浏览器登录成功")
+			}
+			a.redraw()
+		})
+	}()
+}
+
 func (a *app) qqLoggedIn() (string, bool) {
 	if a.qqRef == nil {
 		return "", false

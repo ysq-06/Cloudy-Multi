@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/internal/sourceplugin"
 )
@@ -106,6 +107,13 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 			if k.button("wx-qr", "微信扫码", nil, false, false).Clicked() {
 				a.openQQQRLogin(qq.QRChannelWeChat)
 			}
+			browserLbl := "浏览器登录（备用）"
+			if a.v12UI.qqBrowserBusy {
+				browserLbl = "浏览器登录中…"
+			}
+			if k.button("qq-browser-login", browserLbl, nil, a.v12UI.qqBrowserBusy, false).Clicked() {
+				a.startQQBrowserLogin()
+			}
 			lbl := "Cookie"
 			if a.v12UI.showQQCookie {
 				lbl = "收起"
@@ -139,6 +147,25 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 				a.changed()
 			}
 		})
+		for i := range a.settings.LXSources {
+			ent := &a.settings.LXSources[i]
+			label := strings.TrimSpace(ent.Name)
+			if label == "" {
+				label = strings.TrimSpace(ent.ID)
+			}
+			desc := strings.TrimSpace(ent.BaseURL)
+			if len(ent.Platforms) > 0 {
+				desc = strings.Join(ent.Platforms, "/") + " · " + desc
+			}
+			k.sub(label, desc, a.settings.LXSourceEnabled, func() {
+				on := ent.Enabled
+				if settingSwitch(c.Key("lx-ent-"+ent.ID), &on).Label("启用 " + label).Changed() {
+					ent.Enabled = on
+					a.syncLXRefSources()
+					a.changed()
+				}
+			})
+		}
 	})
 
 	if a.v12Plugins == nil {
@@ -153,6 +180,7 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 			info := info
 			id := info.Manifest.ID
 			desc, warn := v12StatusSummary(info)
+			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
 			k.rowOf(settingRow{
 				label: info.Manifest.Name,
 				desc:  desc,
@@ -166,7 +194,6 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 				if k.button("v12-reload-"+id, "重载", nil, false, false).Clicked() {
 					a.reloadV12Plugin(id)
 				}
-				on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
 				if settingSwitch(c.Key("v12-switch-"+id), &on).
 					Label("启用 " + info.Manifest.Name).
 					Disabled(info.Status == "incompatible").
@@ -174,8 +201,80 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 					a.toggleV12Plugin(id, on)
 				}
 			})
+			for _, field := range info.Manifest.ConfigSchema {
+				field := field
+				fLabel := field.Label
+				if fLabel == "" {
+					fLabel = field.Key
+				}
+				k.sub(fLabel, field.Description, on, func() {
+					switch field.Type {
+					case "boolean":
+						val := a.v12PluginConfigBool(id, field)
+						if settingSwitch(c.Key("v12-cfg-"+id+"-"+field.Key), &val).Label(fLabel).Changed() {
+							a.setV12PluginConfig(id, field.Key, val)
+						}
+					case "select":
+						if len(field.Options) == 0 {
+							return
+						}
+						curVal := a.v12PluginConfigString(id, field)
+						labels := make([]string, len(field.Options))
+						chosen := field.Options[0].Label
+						for idx, opt := range field.Options {
+							labels[idx] = opt.Label
+							if opt.Value == curVal {
+								chosen = opt.Label
+							}
+						}
+						k.choose("v12-cfg-"+id+"-"+field.Key, fLabel, chosen, labels, func(idx int) {
+							a.setV12PluginConfig(id, field.Key, field.Options[idx].Value)
+						})
+					default:
+						draftKey := id + ":" + field.Key
+						if a.v12UI.fieldDrafts == nil {
+							a.v12UI.fieldDrafts = make(map[string]string)
+						}
+						draft, ok := a.v12UI.fieldDrafts[draftKey]
+						if !ok {
+							draft = a.v12PluginConfigString(id, field)
+						}
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							in := ui.TextInput(c.Key("v12-cfg-in-"+draftKey), &draft).
+								Placeholder(field.Placeholder).Label(fLabel).FontSize(12.5).Width(180)
+							if field.Type == "secret" {
+								in.Password()
+							}
+							a.v12UI.fieldDrafts[draftKey] = draft
+							if in.Submitted() {
+								a.setV12PluginConfig(id, field.Key, draft)
+							}
+							if k.button("v12-cfg-save-"+draftKey, "保存", nil, false, false).Clicked() {
+								a.setV12PluginConfig(id, field.Key, draft)
+							}
+						})
+					}
+				})
+			}
 		}
 	})
+	_ = music.NetEase
+	if cmds := a.v12Plugins.Commands(); len(cmds) > 0 {
+		k.group("扩展命令（插件注册）", func() {
+			for _, cmd := range cmds {
+				cmd := cmd
+				title := cmd.Title
+				if title == "" {
+					title = cmd.ID
+				}
+				k.row(title, cmd.Description, func() {
+					if k.button("v12-cmd-"+cmd.FullID, "执行", nil, false, false).Clicked() {
+						a.runV12PluginCommand(cmd.FullID, title)
+					}
+				})
+			}
+		})
+	}
 }
 
 // pluginRow opens the settings of one installed plugin.

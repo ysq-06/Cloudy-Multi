@@ -471,6 +471,7 @@ type settings struct {
 	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
 
 	// Cloudy Multi custom extensions
+	CrossSourceFallback     bool                      `json:"crossSourceFallback"`
 	ProxyMode               string                    `json:"proxyMode,omitempty"`
 	ProxyURL                string                    `json:"proxyURL,omitempty"`
 	LyricPriority           string                    `json:"lyricPriority,omitempty"`
@@ -500,7 +501,7 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", VIPBadgeMode: "all", HomeDailyMode: homeDailyAll, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", CrossSourceFallback: true, VIPBadgeMode: "all", HomeDailyMode: homeDailyAll, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
 
 func (s settings) playerGlass() bool {

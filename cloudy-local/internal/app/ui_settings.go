@@ -1025,6 +1025,9 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		k.row("标出副歌", "在进度条上用浅色标出副歌，鼠标停在上面显示时间。音源没有标的歌，按歌词里重复的段落推测", func() {
 			k.toggle("chorus-marks", "在进度条上标出副歌", &s.ChorusMarks, false, nil)
 		})
+		k.row("无版权自动换源", "主音源无版权或取流失败时，自动从已挂载的 QQ、插件或洛雪音源匹配同曲并试播", func() {
+			k.toggle("cross-source-fallback", "无版权自动换源", &s.CrossSourceFallback, false, nil)
+		})
 		k.row("曲目 VIP 铭牌显示", "控制歌曲列表中 VIP 铭牌的显示范围", func() {
 			labels := make([]string, 0, len(vipBadgeModes))
 			chosen := vipBadgeModes[0].label

@@ -1,12 +1,15 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -22,8 +25,10 @@ type v12PluginView struct {
 	proxyURLDraft string
 	proxyErr      string
 	showQQCookie  bool
+	qqBrowserBusy bool
 	qqQR          qqQRState
 	mountedLXIDs  []string
+	fieldDrafts   map[string]string
 }
 
 var executablePath = os.Executable
@@ -256,6 +261,68 @@ func (a *app) clearV12PluginData(id string) {
 	}
 	a.say("v12-plugin", "已清除扩展插件 "+id+" 的本地数据与凭据")
 	a.redraw()
+}
+
+func (a *app) v12PluginConfigValue(pluginID string, field v12plugin.ConfigField) any {
+	if a.settings.V12PluginConfigs != nil {
+		if m := a.settings.V12PluginConfigs[pluginID]; m != nil {
+			if val, ok := m[field.Key]; ok {
+				return val
+			}
+		}
+	}
+	return field.Default
+}
+
+func (a *app) v12PluginConfigBool(pluginID string, field v12plugin.ConfigField) bool {
+	if v, ok := a.v12PluginConfigValue(pluginID, field).(bool); ok {
+		return v
+	}
+	return false
+}
+
+func (a *app) v12PluginConfigString(pluginID string, field v12plugin.ConfigField) string {
+	val := a.v12PluginConfigValue(pluginID, field)
+	if val == nil {
+		return ""
+	}
+	return fmt.Sprint(val)
+}
+
+func (a *app) setV12PluginConfig(pluginID, key string, val any) {
+	if a.settings.V12PluginConfigs == nil {
+		a.settings.V12PluginConfigs = make(map[string]map[string]any)
+	}
+	cfg := maps.Clone(a.settings.V12PluginConfigs[pluginID])
+	if cfg == nil {
+		cfg = make(map[string]any)
+	}
+	cfg[key] = val
+	a.settings.V12PluginConfigs[pluginID] = cfg
+	if a.v12Plugins != nil {
+		a.v12Plugins.SetPluginConfig(pluginID, map[string]any{key: val})
+	}
+	a.changed()
+	a.redraw()
+}
+
+func (a *app) runV12PluginCommand(fullID, title string) {
+	if a.v12Plugins == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := a.v12Plugins.RunCommand(ctx, fullID)
+		a.post(func() {
+			if err != nil {
+				a.say("v12-plugin", "命令「"+title+"」执行失败："+err.Error())
+			} else if a.toast == "" {
+				a.toast = "已执行命令：" + title
+			}
+			a.redraw()
+		})
+	}()
 }
 
 func v12ProvenanceBadge(info v12plugin.PluginInfo) string {

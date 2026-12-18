@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -288,6 +289,35 @@ func (a *app) searchEmpty(c *ui.Context, d *searchData) {
 	}
 }
 
+func searchableSources() []music.Source {
+	all := sources.All()
+	var out []music.Source
+	for _, s := range all {
+		id := s.Info().ID
+		if id == "" || id == music.Local || !s.Can("search") {
+			continue
+		}
+		out = append(out, s)
+	}
+	order := func(id string) int {
+		switch id {
+		case accountSource:
+			return 0
+		case "qq":
+			return 1
+		default:
+			return 2
+		}
+	}
+	slices.SortFunc(out, func(a, b music.Source) int {
+		if c := cmp.Compare(order(a.Info().ID), order(b.Info().ID)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Info().ID, b.Info().ID)
+	})
+	return out
+}
+
 // searchHeader is what was searched for, how many it found, and the tabs
 // of what it may look for instead.
 func (a *app) searchHeader(c *ui.Context, d *searchData) {
@@ -303,6 +333,35 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 		}
 	}
 	a.heading(c, "“"+r.query+"”", sub)
+	if srcs := searchableSources(); len(srcs) > 1 {
+		srcLabels := make([]string, len(srcs))
+		srcAt := 0
+		cur := r.searchSource()
+		for i, s := range srcs {
+			name := s.Info().Name
+			if name == "" {
+				name = s.Info().ID
+			}
+			srcLabels[i] = name
+			if s.Info().ID == cur {
+				srcAt = i
+			}
+		}
+		ui.Row(c).Margin(0, 0, 10, 0).AlignItems(ui.Center).Children(func() {
+			if a.segmented(c.Key("search-source"), &srcAt, srcLabels...) {
+				picked := srcs[srcAt]
+				nextID := picked.Info().ID
+				r.ref = music.Ref{Source: nextID}
+				if nextID == accountSource {
+					r.ref = music.Ref{}
+				}
+				if !picked.Info().Official && r.kind != music.SearchTracks {
+					r.kind = music.SearchTracks
+				}
+				a.show(r)
+			}
+		})
+	}
 	ui.Row(c).Margin(0, 0, 18, 0).AlignItems(ui.Center).Children(func() {
 		labels := make([]string, len(searchKinds))
 		for i, k := range searchKinds {

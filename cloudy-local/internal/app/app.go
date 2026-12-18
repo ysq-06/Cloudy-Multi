@@ -573,7 +573,7 @@ func Run() error {
 			a.art.disk = newArtDisk(dir, int64(a.settings.OtherCacheMB)<<20)
 		}
 		a.pl = player.New(a.post)
-		a.pl.Media = sources
+		a.pl.Media = &fallbackMedia{app: a}
 		a.pl.ForPlayback = plugin.ForPlayback
 		a.pl.PluginCover = pluginCover
 		a.pl.PodcastSpeed = a.settings.PodcastSpeed

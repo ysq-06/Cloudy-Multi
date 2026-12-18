@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -34,7 +36,7 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 		next = a.nextActions(*t)
 	}
 	if !legacy.Storable(*t) {
-		return a.sourceSongActions(*t, next)
+		return a.withPluginTrackActions(a.sourceSongActions(*t, next), t)
 	}
 	// A file put in the folder by hand is no NetEase song: only its file
 	// can be acted on. A downloaded song is still one, with its file too.
@@ -43,7 +45,7 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 		if len(next) > 0 {
 			groups = append([][]menuAction{next}, groups...)
 		}
-		return a.withCoverAction(groups, t)
+		return a.withPluginTrackActions(a.withCoverAction(groups, t), t)
 	}
 	song := *t
 	if t.IsEpisode() {
@@ -51,7 +53,7 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 		if first := a.withComments(next, *t); len(first) > 0 {
 			groups = append([][]menuAction{first}, groups...)
 		}
-		return a.withCoverAction(groups, t)
+		return a.withPluginTrackActions(a.withCoverAction(groups, t), t)
 	}
 	a.loadDownloads(false)
 	save := menuAction{label: "下载到本机", icon: iconDownload, do: func() { a.startDownload(song) }}
@@ -120,7 +122,44 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 			}}})
 		}
 	}
-	return groups
+	return a.withPluginTrackActions(groups, t)
+}
+
+func (a *app) withPluginTrackActions(groups [][]menuAction, t *music.Track) [][]menuAction {
+	if a.v12Plugins == nil || t == nil {
+		return groups
+	}
+	acts := a.v12Plugins.TrackActions()
+	if len(acts) == 0 {
+		return groups
+	}
+	ht := toHostTrack(*t)
+	pluginGroup := make([]menuAction, 0, len(acts))
+	for _, act := range acts {
+		act := act
+		label := act.Label
+		if label == "" {
+			label = act.ID
+		}
+		pluginGroup = append(pluginGroup, menuAction{
+			label: label,
+			icon:  iconPuzzle,
+			do: func() {
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					err := a.v12Plugins.RunTrackAction(ctx, act.FullID, ht)
+					if err != nil {
+						a.post(func() {
+							a.say("v12-plugin", "插件动作执行失败："+err.Error())
+							a.redraw()
+						})
+					}
+				}()
+			},
+		})
+	}
+	return append(groups, pluginGroup)
 }
 
 // sourceSongActions are what can be done with a song of a source other
