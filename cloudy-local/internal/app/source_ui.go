@@ -6,6 +6,9 @@ import (
 )
 
 func sourceName(id string) string {
+	if id == aggSourceID {
+		return "本地聚合歌单"
+	}
 	if src, err := sources.Of(music.Ref{Source: id}); err == nil && src.Info().Name != "" {
 		return src.Info().Name
 	}
@@ -39,6 +42,9 @@ func (a *app) missingPage(r route) string {
 	case pagePodcasts:
 		action, ok = "收听播客", publicSource("podcasts") != ""
 	case pagePlaylist, pageArtist, pageAlbum, pageUser, pagePodcast:
+		if r.page == pagePlaylist && isAggRef(r.ref) {
+			return ""
+		}
 		src, err := sources.Of(r.ref)
 		if err != nil {
 			return "此内容来自" + sourceName(r.ref.Source) + "，它的插件还没有安装"

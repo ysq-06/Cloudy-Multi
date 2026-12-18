@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/music"
-	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/internal/sourceplugin"
 )
 
@@ -83,99 +82,22 @@ func (a *app) settingsPluginsPage(k *settingsKit) {
 
 func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 	c := k.c
-	k.group("内置多音源 · QQ 音乐", func() {
-		uin, logged := a.qqLoggedIn()
-		qqDesc := "未登录（支持匿名搜歌，登录后可听 VIP 与个人歌单）"
-		qqBadge := ""
-		if logged {
-			qqDesc = "已登录 QQ 账号：" + uin
-			qqBadge = "已登录"
-		}
-		k.rowOf(settingRow{
-			label: "QQ 音乐",
-			desc:  qqDesc,
-			badge: qqBadge,
-		}, func() {
-			if logged {
-				if k.button("qq-signout", "退出", nil, false, true).Clicked() {
-					a.signOutQQ()
-				}
-			}
-			if k.button("qq-qr", "QQ 扫码", nil, false, false).Clicked() {
-				a.openQQQRLogin(qq.QRChannelQQ)
-			}
-			if k.button("wx-qr", "微信扫码", nil, false, false).Clicked() {
-				a.openQQQRLogin(qq.QRChannelWeChat)
-			}
-			browserLbl := "浏览器登录（备用）"
-			if a.v12UI.qqBrowserBusy {
-				browserLbl = "浏览器登录中…"
-			}
-			if k.button("qq-browser-login", browserLbl, nil, a.v12UI.qqBrowserBusy, false).Clicked() {
-				a.startQQBrowserLogin()
-			}
-			lbl := "Cookie"
-			if a.v12UI.showQQCookie {
-				lbl = "收起"
-			}
-			if k.button("qq-cookie-toggle", lbl, nil, false, false).Clicked() {
-				a.v12UI.showQQCookie = !a.v12UI.showQQCookie
-				if a.v12UI.showQQCookie && a.v12UI.qqCookieDraft == "" {
-					a.v12UI.qqCookieDraft = a.settings.QQCookie
-				}
-				a.redraw()
-			}
-		})
-		k.sub("QQ Cookie", "粘贴网页/客户端完整 Cookie 后保存", a.v12UI.showQQCookie, func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInput(c.Key("qq-cookie-input"), &a.v12UI.qqCookieDraft).
-					Placeholder("uin=...; qm_keyst=...").
-					Label("QQ Cookie").Password().FontSize(12.5).Width(220)
-				if in.Submitted() {
-					a.setQQCookie(a.v12UI.qqCookieDraft)
-				}
-				if k.button("qq-cookie-save", "保存", nil, false, false).Clicked() {
-					a.setQQCookie(a.v12UI.qqCookieDraft)
-				}
-			})
-		})
-		k.row("洛雪自定义音源（实验）", "挂载设置中的 LX 自定义脚本/接口作为 Ref 音源", func() {
-			lxOn := a.settings.LXSourceEnabled
-			if settingSwitch(c.Key("lx-source-enabled"), &lxOn).Label("启用洛雪自定义音源").Changed() {
-				a.settings.LXSourceEnabled = lxOn
-				a.syncLXRefSources()
-				a.changed()
-			}
-		})
-		for i := range a.settings.LXSources {
-			ent := &a.settings.LXSources[i]
-			label := strings.TrimSpace(ent.Name)
-			if label == "" {
-				label = strings.TrimSpace(ent.ID)
-			}
-			desc := strings.TrimSpace(ent.BaseURL)
-			if len(ent.Platforms) > 0 {
-				desc = strings.Join(ent.Platforms, "/") + " · " + desc
-			}
-			k.sub(label, desc, a.settings.LXSourceEnabled, func() {
-				on := ent.Enabled
-				if settingSwitch(c.Key("lx-ent-"+ent.ID), &on).Label("启用 " + label).Changed() {
-					ent.Enabled = on
-					a.syncLXRefSources()
-					a.changed()
-				}
-			})
-		}
-	})
-
 	if a.v12Plugins == nil {
 		return
 	}
 	infos := a.v12Plugins.List()
-	if len(infos) == 0 {
-		return
-	}
 	k.group("扩展插件（API v1.2 · 多音源）", func() {
+		k.row("插件目录", a.v12PluginsDir(), func() {
+			if k.button("v12-open-dir", "打开目录", nil, false, false).Clicked() {
+				mygo.Shell.ShowItemInFolder(a.v12PluginsDir())
+			}
+			if k.button("v12-rescan", "重新扫描", nil, false, false).Clicked() {
+				go func() {
+					_ = a.v12Plugins.ScanAndLoad()
+					a.post(a.redraw)
+				}()
+			}
+		})
 		for _, info := range infos {
 			info := info
 			id := info.Manifest.ID
@@ -214,6 +136,31 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 				k.sub(fLabel, field.Description, on, func() {
 					switch field.Type {
 					case "boolean":
+						if authID := pluginFieldAuthSourceID(field.Key); authID != "" && a.v12Plugins.HasAuth(authID) {
+							a.refreshPluginAuthStatus(authID)
+							st := a.sourcesUI.authCache[authID]
+							srcTitle := strings.TrimPrefix(fLabel, "启用")
+							if srcTitle == "" {
+								srcTitle = authID
+							}
+							if st.loggedIn {
+								lbl := "已登录"
+								if st.accountName != "" {
+									lbl = "已登录：" + st.accountName
+								}
+								ui.Text(c, lbl).FontSize(12).TextColor(k.ink.muted).SingleLine().Shrink(0).Margin(0, 4, 0, 0)
+								if k.button("v12-auth-out-"+id+"-"+authID, "退出", nil, false, true).Clicked() {
+									a.logoutPluginAuth(authID)
+								}
+							}
+							qrLbl := "扫码登录"
+							if st.loggedIn {
+								qrLbl = "重扫"
+							}
+							if k.button("v12-auth-qr-"+id+"-"+authID, qrLbl, nil, false, false).Clicked() {
+								a.openPluginQRLogin(authID, srcTitle)
+							}
+						}
 						val := a.v12PluginConfigBool(id, field)
 						if settingSwitch(c.Key("v12-cfg-"+id+"-"+field.Key), &val).Label(fLabel).Changed() {
 							a.setV12PluginConfig(id, field.Key, val)
@@ -542,6 +489,7 @@ func (a *app) pluginDialogs(c *ui.Context) {
 	a.pluginInstallDialog(c)
 	a.netEaseOfferDialog(c)
 	a.qqQRDialog(c)
+	a.pluginQRDialog(c)
 }
 
 // pluginAddDialog asks where the plugin is: a GitHub repository, or a zip

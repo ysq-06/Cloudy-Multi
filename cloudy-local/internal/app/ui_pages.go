@@ -679,7 +679,8 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 			shift += 10 * (1 - shown)
 		}
 		row.Translate(0, shift)
-		if tr.Unavailable {
+		unavailable := tr.TakenDown || (tr.Unavailable && !a.settings.CrossSourceFallback)
+		if tr.Unavailable && (tr.TakenDown || a.settings.DimVIPTracks || !a.settings.CrossSourceFallback) {
 			shown *= 0.42
 		}
 		if own != nil {
@@ -702,11 +703,11 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 			switch {
 			case batch:
 				a.clickBatch(tracks, i, row.ClickModifiers())
-			case !tr.Unavailable && a.route.page == pageSearch:
+			case !unavailable && a.route.page == pageSearch:
 				// A song searched for joins what plays, after the one
 				// playing, rather than the results replacing the queue.
 				a.pl.PlayNow(*tr)
-			case !tr.Unavailable:
+			case !unavailable:
 				a.playPicked(a.queueShown(tracks, i))
 			default:
 				// Grey, as it came: it may play now, a membership renewed.

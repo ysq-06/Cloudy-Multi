@@ -96,10 +96,11 @@ type menuAction struct {
 	tag         string // the membership it needs, marked as NetEase marks it: "VIP" or "SVIP"
 	// locked, if set, says why it cannot be chosen: it shows dimmed, and a
 	// press says so, keeping the menu open.
-	locked string
-	danger bool // it deletes: red under the pointer
-	do     func()
-	sub    [][]menuAction
+	locked  string
+	danger  bool // it deletes: red under the pointer
+	do      func()
+	sub     [][]menuAction
+	liveSub func() [][]menuAction
 	// key tells the row apart from others of the same label, as two of the
 	// listener's playlists of one name (#365); nil, its label does.
 	key any
@@ -387,6 +388,9 @@ func (a *app) menuOverlay(c *ui.Context) {
 				// The menu and a list of it are pages: the list comes in from the
 				// right as the menu goes out to the left, and back the other way.
 				if sub := m.sub; sub != nil {
+					if m.open && sub.liveSub != nil {
+						sub.sub = sub.liveSub()
+					}
 					page := ui.Column(c.Key("menu-page-" + sub.label)).Gap(1).Shrink(0).Transition(menuPage(1))
 					m.measure(page)
 					m.pageIn(page, "sub:"+sub.label)

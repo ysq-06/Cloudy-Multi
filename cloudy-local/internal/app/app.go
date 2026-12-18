@@ -61,6 +61,8 @@ type app struct {
 	qqRef         *qq.RefSource
 	v12Plugins    *v12plugin.Manager
 	v12UI         v12PluginView
+	sourcesUI     sourcesUIState
+	multiMedia    *fallbackMedia
 	furiganaState furiganaDownloadState
 	furiganaCache map[sweepKey][]furiganaRuby
 	// scrobbleStart is the song whose start NetEase was told, for its end
@@ -576,7 +578,8 @@ func Run() error {
 			a.art.disk = newArtDisk(dir, int64(a.settings.OtherCacheMB)<<20)
 		}
 		a.pl = player.New(a.post)
-		a.pl.Media = &fallbackMedia{app: a}
+		a.multiMedia = &fallbackMedia{app: a}
+		a.pl.Media = a.multiMedia
 		a.pl.ForPlayback = plugin.ForPlayback
 		a.pl.PluginCover = pluginCover
 		a.pl.PodcastSpeed = a.settings.PodcastSpeed

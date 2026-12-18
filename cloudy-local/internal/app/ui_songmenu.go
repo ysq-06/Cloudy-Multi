@@ -131,6 +131,10 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 			}}})
 		}
 	}
+	if !t.IsEpisode() && t.Source != music.Local && len(fallbackCandidateSources(t.Source)) > 0 {
+		trCopy := *t
+		groups = append(groups, []menuAction{{label: "换源播放", icon: iconRefresh, do: func() { a.switchTrackSource(trCopy) }}})
+	}
 	return a.withPluginTrackActions(groups, t)
 }
 
@@ -238,6 +242,10 @@ func (a *app) sourceSongActions(song music.Track, pid music.Ref, next []menuActi
 	}
 	if agg := a.aggPlaylistActions(&song, pid); len(agg) > 0 {
 		groups = append(groups, agg)
+	}
+	if !song.IsEpisode() && song.Source != music.Local && len(fallbackCandidateSources(song.Source)) > 0 {
+		trCopy := song
+		groups = append(groups, []menuAction{{label: "换源播放", icon: iconRefresh, do: func() { a.switchTrackSource(trCopy) }}})
 	}
 	return groups
 }
@@ -381,11 +389,20 @@ func (a *app) songContext(el ui.Element, tr *music.Track, pid music.Ref) {
 // chosen checked, each taking at once (#60). A song of the listener's cloud
 // drive streams as uploaded whatever their membership, so nothing of it is
 // locked or tagged (#253).
-func (a *app) qualityAction(tr *music.Track) menuAction {
+func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 	cloud := tr != nil && tr.HasBadge(music.BadgeCloud)
+	var probed []sourceQualityOption
+	var activeSrc string
+	if tr != nil {
+		m := a.ensureMediaBridge()
+		probed = m.probeOptionsFor(tr.Ref())
+		activeSrc = m.activeSourceFor(tr.Ref())
+	}
+
 	var levels []menuAction
 	note := ""
 	for _, q := range qualityLevels {
+		q := q
 		on := q.level == a.settings.Quality
 		if on {
 			note = qualityShort(q.label)
@@ -394,9 +411,59 @@ func (a *app) qualityAction(tr *music.Track) menuAction {
 		if cloud {
 			tag, locked = "", ""
 		}
+
+		var tierOpts []sourceQualityOption
+		seenSrc := map[string]bool{}
+		for _, opt := range probed {
+			if normalizeQualityTier(opt.Level) == q.level && !seenSrc[opt.SourceID] {
+				seenSrc[opt.SourceID] = true
+				tierOpts = append(tierOpts, opt)
+			}
+		}
+
+		if tr != nil && a.settings.LXQualityBestMatch && (len(tierOpts) > 1 || (len(tierOpts) == 1 && tierOpts[0].SourceID != tr.Source)) {
+			trCopy := *tr
+			subRows := make([]menuAction, 0, len(tierOpts))
+			for _, opt := range tierOpts {
+				opt := opt
+				subRows = append(subRows, menuAction{
+					label:   opt.SourceName,
+					note:    formatLevelBadge(opt.Level, opt.Format),
+					checked: on && activeSrc == opt.SourceID,
+					do:      func() { a.selectTrackSourceOption(trCopy, opt) },
+				})
+			}
+			levels = append(levels, menuAction{
+				label:   q.label,
+				checked: on,
+				tag:     tag,
+				note:    fmt.Sprintf("%d个源", len(tierOpts)),
+				sub:     [][]menuAction{subRows},
+				do:      func() { a.setQuality(q.level) },
+			})
+			continue
+		}
+
 		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQuality(q.level) }})
 	}
-	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: [][]menuAction{levels}}
+	return [][]menuAction{levels}, note
+}
+
+func (a *app) qualityAction(tr *music.Track) menuAction {
+	if tr != nil && a.settings.LXQualityBestMatch {
+		a.ensureTrackQualityProbe(tr)
+	}
+	sub, note := a.qualitySubGroups(tr)
+	return menuAction{
+		label: "音质",
+		icon:  iconHeadset,
+		note:  note,
+		sub:   sub,
+		liveSub: func() [][]menuAction {
+			groups, _ := a.qualitySubGroups(tr)
+			return groups
+		},
+	}
 }
 
 // qualityShort is a level's label without what is in brackets: 极高 for
@@ -411,6 +478,11 @@ func qualityShort(label string) string {
 // setQuality streams at level from now on, what plays too, again from
 // where it is.
 func (a *app) setQuality(level string) {
+	if a.multiMedia != nil && a.pl != nil {
+		if cur := a.pl.Current(); cur != nil {
+			a.multiMedia.clearOverride(cur.Ref())
+		}
+	}
 	if level == a.settings.Quality {
 		return
 	}

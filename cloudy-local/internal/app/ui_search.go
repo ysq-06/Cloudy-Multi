@@ -80,9 +80,17 @@ func (a *app) search(q string) {
 	}
 	ref := a.searched.ref
 	if ref.Source == "" || !installedSource(ref.Source) {
-		ref = music.Ref{}
-		if id := publicSource("search"); id != accountSource {
-			ref.Source = id
+		if saved := strings.TrimSpace(a.settings.SearchSource); saved != "" && installedSource(saved) {
+			if saved == accountSource {
+				ref = music.Ref{}
+			} else {
+				ref = music.Ref{Source: saved}
+			}
+		} else {
+			ref = music.Ref{}
+			if id := publicSource("search"); id != accountSource {
+				ref.Source = id
+			}
 		}
 	}
 	a.searchFor(route{page: pageSearch, ref: ref, query: q, kind: kind})
@@ -290,6 +298,10 @@ func (a *app) searchEmpty(c *ui.Context, d *searchData) {
 }
 
 func searchableSources() []music.Source {
+	return searchableSourcesOrdered(nil)
+}
+
+func searchableSourcesOrdered(sourceOrder []string) []music.Source {
 	all := sources.All()
 	var out []music.Source
 	for _, s := range all {
@@ -299,14 +311,23 @@ func searchableSources() []music.Source {
 		}
 		out = append(out, s)
 	}
+	orderIdx := make(map[string]int, len(sourceOrder))
+	for i, id := range sourceOrder {
+		if _, exists := orderIdx[id]; !exists {
+			orderIdx[id] = i
+		}
+	}
 	order := func(id string) int {
+		if idx, ok := orderIdx[id]; ok {
+			return idx
+		}
 		switch id {
 		case accountSource:
-			return 0
+			return len(orderIdx) + 0
 		case "qq":
-			return 1
+			return len(orderIdx) + 1
 		default:
-			return 2
+			return len(orderIdx) + 2
 		}
 	}
 	slices.SortFunc(out, func(a, b music.Source) int {
@@ -333,7 +354,7 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 		}
 	}
 	a.heading(c, "“"+r.query+"”", sub)
-	if srcs := searchableSources(); len(srcs) > 1 {
+	if srcs := searchableSourcesOrdered(a.settings.SourceOrder); len(srcs) > 1 {
 		srcLabels := make([]string, len(srcs))
 		srcAt := 0
 		cur := r.searchSource()
@@ -351,6 +372,8 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 			if a.segmented(c.Key("search-source"), &srcAt, srcLabels...) {
 				picked := srcs[srcAt]
 				nextID := picked.Info().ID
+				a.settings.SearchSource = nextID
+				a.changed()
 				r.ref = music.Ref{Source: nextID}
 				if nextID == accountSource {
 					r.ref = music.Ref{}

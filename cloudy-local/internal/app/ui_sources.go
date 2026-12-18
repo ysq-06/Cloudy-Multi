@@ -1,0 +1,1179 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"rsc.io/qr"
+
+	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/lx"
+	"netease-music-mygo/internal/source/qq"
+)
+
+type lxFileInput struct {
+	Name    string
+	Content string
+}
+
+type lxHealthState struct {
+	checking bool
+	ok       bool
+	has      bool
+	label    string
+}
+
+type pluginAuthCacheEntry struct {
+	checking    bool
+	loaded      bool
+	loggedIn    bool
+	accountName string
+	checkedAt   time.Time
+}
+
+type pluginQRState struct {
+	open        bool
+	gen         int
+	sourceID    string
+	sourceName  string
+	ticket      string
+	qrURL       string
+	code        *qr.Code
+	status      string
+	accountName string
+	errMsg      string
+	finished    bool
+	cookieMode  bool
+	cookieDraft string
+	cookieBusy  bool
+	cookieErr   string
+	cancel      context.CancelFunc
+}
+
+type sourcesUIState struct {
+	lxImportURL  string
+	lxImportBusy bool
+	lxHealthAll  bool
+	lxHealthByID map[string]lxHealthState
+	lxManualOpen bool
+	lxManualName string
+	lxManualURL  string
+	lxManualKey  string
+	authCache    map[string]pluginAuthCacheEntry
+	pluginQR     pluginQRState
+}
+
+var (
+	fetchLXURL             = lx.FetchImportContent
+	probeLXEntryWithMirror = lx.CheckHealthWithMirrors
+)
+
+func pluginFieldAuthSourceID(key string) string {
+	trimmed := strings.TrimSpace(key)
+	if !strings.HasPrefix(trimmed, "enable") || len(trimmed) <= len("enable") {
+		return ""
+	}
+	return strings.ToLower(trimmed[len("enable"):])
+}
+
+func (a *app) mountedPluginSourceIDs() []string {
+	var out []string
+	if a.v12Plugins != nil {
+		for _, sc := range a.v12Plugins.MountedSources() {
+			if id := strings.TrimSpace(sc.Source.ID); id != "" && !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	for _, s := range sources.All() {
+		id := strings.TrimSpace(s.Info().ID)
+		if id == "" || id == music.NetEase || id == music.Local || id == "qq" || strings.HasPrefix(id, "lx.") {
+			continue
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (a *app) ensureLXSourcesMigrated() {
+	s := &a.settings
+	if len(s.LXSources) == 0 && strings.TrimSpace(s.LXSourceURL) != "" {
+		name := strings.TrimSpace(s.LXSourceName)
+		if name == "" {
+			name = "洛雪脚本"
+		}
+		s.LXSources = []lx.Entry{{
+			ID:        "lx-migrated-1",
+			Name:      name,
+			BaseURL:   strings.TrimSpace(s.LXSourceURL),
+			APIKey:    strings.TrimSpace(s.LXSourceKey),
+			Platforms: []string{lx.SourceNetease, lx.SourceQQ},
+			Enabled:   true,
+		}}
+	}
+	s.SourceOrder = lx.NormalizeSourceOrderWithExtras(s.SourceOrder, s.LXSources, a.mountedPluginSourceIDs())
+}
+
+func (a *app) normalizedSourceOrder() []string {
+	a.ensureLXSourcesMigrated()
+	return a.settings.SourceOrder
+}
+
+func (a *app) moveSourceOrder(id string, delta int) {
+	order := slices.Clone(a.normalizedSourceOrder())
+	idx := slices.Index(order, id)
+	if idx < 0 {
+		return
+	}
+	nextIdx := idx + delta
+	if nextIdx < 0 || nextIdx >= len(order) {
+		return
+	}
+	order[idx], order[nextIdx] = order[nextIdx], order[idx]
+	a.settings.SourceOrder = order
+	a.changed()
+	a.redraw()
+}
+
+func (a *app) sourceDisplayName(id string) (title, desc string) {
+	switch id {
+	case lx.SourceNetease:
+		return "网易云音乐", "主账号曲库与榜单推荐"
+	case lx.SourceQQ:
+		return "QQ 音乐", "内置多音源搜索、歌单与无损"
+	}
+	for _, ent := range a.settings.LXSources {
+		if ent.ID == id || "lx."+ent.ID == id {
+			name := strings.TrimSpace(ent.Name)
+			if name == "" {
+				name = ent.ID
+			}
+			plats := strings.Join(lxPlatformLabels(lx.NormalizePlatforms(ent.Platforms)), "/")
+			return name, "洛雪音源 · " + plats
+		}
+	}
+	if s, err := sources.Of(music.Ref{Source: id}); err == nil {
+		n := strings.TrimSpace(s.Info().Name)
+		if n == "" {
+			n = id
+		}
+		return n, "扩展插件挂载音源"
+	}
+	return sourceName(id), "音源"
+}
+
+func lxPlatformLabels(plats []string) []string {
+	out := make([]string, 0, len(plats))
+	for _, p := range plats {
+		switch p {
+		case lx.SourceNetease:
+			out = append(out, "网易云")
+		case lx.SourceQQ:
+			out = append(out, "QQ")
+		default:
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (a *app) nextLXEntryID(baseName string) string {
+	existing := make(map[string]bool, len(a.settings.LXSources))
+	for _, e := range a.settings.LXSources {
+		existing[e.ID] = true
+	}
+	slug := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return '-'
+	}, baseName)
+	slug = strings.Trim(slug, "-")
+	if slug == "" {
+		slug = "source"
+	}
+	for i := 1; ; i++ {
+		cand := fmt.Sprintf("lx-%s-%d", slug, i)
+		if cand == lx.SourceNetease || cand == lx.SourceQQ {
+			continue
+		}
+		if !existing[cand] {
+			return cand
+		}
+	}
+}
+
+func (a *app) upsertLXEntry(entry lx.Entry) {
+	a.ensureLXSourcesMigrated()
+	entry.Platforms = lx.NormalizePlatforms(entry.Platforms)
+	for i := range a.settings.LXSources {
+		if a.settings.LXSources[i].ID == entry.ID {
+			if len(entry.Platforms) == 0 {
+				entry.Platforms = a.settings.LXSources[i].Platforms
+			}
+			a.settings.LXSources[i] = entry
+			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
+			return
+		}
+	}
+	for i := range a.settings.LXSources {
+		if entry.Script != "" && a.settings.LXSources[i].Script != "" && a.settings.LXSources[i].Name == entry.Name {
+			a.settings.LXSources[i].Script = entry.Script
+			a.settings.LXSources[i].BaseURL = entry.BaseURL
+			a.settings.LXSources[i].APIKey = entry.APIKey
+			if len(entry.Platforms) > 0 {
+				a.settings.LXSources[i].Platforms = entry.Platforms
+			}
+			a.settings.LXSources[i].Enabled = entry.Enabled
+			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
+			return
+		}
+		if entry.BaseURL != "" && a.settings.LXSources[i].BaseURL == entry.BaseURL && a.settings.LXSources[i].APIKey == entry.APIKey {
+			a.settings.LXSources[i].Name = entry.Name
+			if len(entry.Platforms) > 0 {
+				a.settings.LXSources[i].Platforms = entry.Platforms
+			}
+			a.settings.LXSources[i].Enabled = entry.Enabled
+			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
+			return
+		}
+	}
+	if entry.ID == "" {
+		entry.ID = a.nextLXEntryID(entry.Name)
+	}
+	a.settings.LXSources = append(a.settings.LXSources, entry)
+	a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
+}
+
+func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []string) {
+	a.ensureLXSourcesMigrated()
+	var importedBundle *lx.ExportBundle
+	for _, f := range files {
+		ext := strings.ToLower(filepath.Ext(f.Name))
+		if ext == ".json" || (ext == "" && strings.HasPrefix(strings.TrimSpace(f.Content), "{")) {
+			bundle, err := lx.ParseBundle([]byte(f.Content))
+			if err != nil {
+				errs = append(errs, filepath.Base(f.Name)+": "+err.Error())
+				continue
+			}
+			for _, e := range bundle.LXSources {
+				a.upsertLXEntry(e)
+				imported++
+			}
+			bCopy := bundle
+			importedBundle = &bCopy
+			continue
+		}
+		parsed, err := lx.ParseScript(f.Content)
+		if err != nil {
+			errs = append(errs, filepath.Base(f.Name)+": "+err.Error())
+			continue
+		}
+		name := parsed.Name
+		if name == "" {
+			name = strings.TrimSuffix(filepath.Base(f.Name), filepath.Ext(f.Name))
+		}
+		if name == "" {
+			name = "洛雪脚本"
+		}
+		if parsed.Version != "" {
+			name += " v" + parsed.Version
+		}
+		baseURL := parsed.BaseURL
+		scriptContent := ""
+		if parsed.IsJSBridge {
+			baseURL = ""
+			scriptContent = parsed.RawScript
+		}
+		a.upsertLXEntry(lx.Entry{
+			ID:      a.nextLXEntryID(name),
+			Name:    name,
+			BaseURL: baseURL,
+			APIKey:  parsed.APIKey,
+			Script:  scriptContent,
+			Enabled: true,
+		})
+		imported++
+	}
+	if importedBundle != nil {
+		a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(importedBundle.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
+	}
+	if imported > 0 {
+		a.settings.LXSourceEnabled = true
+		if len(a.settings.LXSources) > 0 {
+			last := a.settings.LXSources[len(a.settings.LXSources)-1]
+			a.settings.LXSourceName = last.Name
+			a.settings.LXSourceURL = last.BaseURL
+			a.settings.LXSourceKey = last.APIKey
+		}
+		a.syncLXRefSources()
+		a.changed()
+		if len(errs) > 0 {
+			a.toast = fmt.Sprintf("已导入 %d 个洛雪音源，%d 个失败", imported, len(errs))
+		} else if imported == 1 && len(a.settings.LXSources) > 0 {
+			a.toast = "已导入洛雪音源：" + a.settings.LXSources[len(a.settings.LXSources)-1].Name
+		} else {
+			a.toast = fmt.Sprintf("已批量导入 %d 个洛雪音源", imported)
+		}
+	} else if len(errs) > 0 {
+		a.toast = errs[0]
+	}
+	a.redraw()
+	return imported, errs
+}
+
+func (a *app) chooseLXScripts() {
+	win := a.win
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:   win,
+			Title:    "选择洛雪音源脚本或配置 (.js / .json)",
+			Multiple: true,
+			Filters:  []mygo.FileFilter{{Name: "洛雪脚本或配置", Extensions: []string{"js", "json"}}},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		inputs := make([]lxFileInput, 0, len(paths))
+		for _, p := range paths {
+			data, rErr := os.ReadFile(p)
+			if rErr != nil {
+				continue
+			}
+			inputs = append(inputs, lxFileInput{Name: p, Content: string(data)})
+		}
+		if len(inputs) == 0 {
+			return
+		}
+		a.post(func() {
+			a.importLXFilesContent(inputs)
+		})
+	}()
+}
+
+func (a *app) importLXFromURL() {
+	rawURL := strings.TrimSpace(a.sourcesUI.lxImportURL)
+	if rawURL == "" {
+		a.toast = "请先输入在线导入链接"
+		a.redraw()
+		return
+	}
+	if a.sourcesUI.lxImportBusy {
+		return
+	}
+	a.sourcesUI.lxImportBusy = true
+	a.toast = "正在在线获取音源配置…"
+	mirror := strings.TrimSpace(a.settings.LXMirrorURL)
+	a.redraw()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		body, usedURL, err := fetchLXURL(ctx, rawURL, mirror)
+		a.post(func() {
+			a.sourcesUI.lxImportBusy = false
+			if err != nil {
+				a.toast = err.Error()
+				a.redraw()
+				return
+			}
+			fileName := "online.js"
+			if strings.HasSuffix(strings.ToLower(strings.Split(usedURL, "?")[0]), ".json") ||
+				strings.HasPrefix(strings.TrimSpace(body), "{") {
+				fileName = "online.json"
+			}
+			imported, errs := a.importLXFilesContent([]lxFileInput{{Name: fileName, Content: body}})
+			if imported > 0 && len(errs) == 0 {
+				a.sourcesUI.lxImportURL = ""
+			}
+		})
+	}()
+}
+
+func (a *app) addManualLXEntry() {
+	name := strings.TrimSpace(a.sourcesUI.lxManualName)
+	baseURL := strings.TrimSpace(a.sourcesUI.lxManualURL)
+	key := strings.TrimSpace(a.sourcesUI.lxManualKey)
+	if baseURL == "" {
+		a.toast = "请先填写接口地址"
+		return
+	}
+	if name == "" {
+		name = "自定义接口"
+	}
+	a.upsertLXEntry(lx.Entry{
+		ID:      a.nextLXEntryID(name),
+		Name:    name,
+		BaseURL: baseURL,
+		APIKey:  key,
+		Enabled: true,
+	})
+	a.settings.LXSourceEnabled = true
+	a.sourcesUI.lxManualOpen = false
+	a.sourcesUI.lxManualName, a.sourcesUI.lxManualURL, a.sourcesUI.lxManualKey = "", "", ""
+	a.syncLXRefSources()
+	a.changed()
+	a.toast = "已添加自定义洛雪接口：" + name
+	a.redraw()
+}
+
+func (a *app) exportLXSources() {
+	a.ensureLXSourcesMigrated()
+	raw, err := lx.MarshalBundle(a.settings.SourceOrder, a.settings.LXSources)
+	if err != nil {
+		a.toast = "导出失败：" + err.Error()
+		return
+	}
+	win := a.win
+	go func() {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      win,
+			Title:       "导出洛雪音源配置",
+			ButtonLabel: "保存",
+			DefaultPath: "cloudy-lx-sources.json",
+			Filters:     []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
+		})
+		if err != nil || path == "" {
+			return
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			a.post(func() { a.toast = "保存失败：" + err.Error(); a.redraw() })
+			return
+		}
+		a.post(func() { a.toast = "已导出洛雪音源配置"; a.redraw() })
+	}()
+}
+
+func (a *app) checkOneLXHealth(id string) {
+	a.ensureLXSourcesMigrated()
+	idx := slices.IndexFunc(a.settings.LXSources, func(e lx.Entry) bool { return e.ID == id })
+	if idx < 0 {
+		return
+	}
+	ent := a.settings.LXSources[idx]
+	if a.sourcesUI.lxHealthByID == nil {
+		a.sourcesUI.lxHealthByID = make(map[string]lxHealthState)
+	}
+	a.sourcesUI.lxHealthByID[id] = lxHealthState{checking: true}
+	mirror := strings.TrimSpace(a.settings.LXMirrorURL)
+	a.redraw()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		res := probeLXEntryWithMirror(ctx, ent, mirror)
+		a.post(func() {
+			label := strings.TrimSpace(res.Label)
+			if label == "" {
+				if res.OK {
+					label = fmt.Sprintf("连通正常 · %dms", res.Latency.Milliseconds())
+				} else {
+					label = "不可用：" + res.Err
+				}
+			}
+			a.sourcesUI.lxHealthByID[id] = lxHealthState{
+				checking: false,
+				has:      true,
+				ok:       res.OK,
+				label:    label,
+			}
+			for i := range a.settings.LXSources {
+				if a.settings.LXSources[i].ID == id {
+					okCopy := res.OK
+					a.settings.LXSources[i].LastHealthOK = &okCopy
+					a.settings.LXSources[i].LastHealthLabel = label
+					if len(res.Platforms) > 0 {
+						a.settings.LXSources[i].Platforms = lx.NormalizePlatforms(res.Platforms)
+					}
+					break
+				}
+			}
+			a.syncLXRefSources()
+			a.changed()
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) checkAllLXHealth() {
+	a.ensureLXSourcesMigrated()
+	if len(a.settings.LXSources) == 0 {
+		a.toast = "暂无可检测的洛雪音源"
+		return
+	}
+	for _, ent := range a.settings.LXSources {
+		a.checkOneLXHealth(ent.ID)
+	}
+}
+
+func (a *app) toggleLXSource(id string, on bool) {
+	a.ensureLXSourcesMigrated()
+	for i := range a.settings.LXSources {
+		if a.settings.LXSources[i].ID == id {
+			a.settings.LXSources[i].Enabled = on
+			break
+		}
+	}
+	a.syncLXRefSources()
+	a.changed()
+	a.redraw()
+}
+
+func (a *app) removeLXSource(id string) {
+	a.ensureLXSourcesMigrated()
+	a.settings.LXSources = slices.DeleteFunc(a.settings.LXSources, func(e lx.Entry) bool { return e.ID == id })
+	a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
+	if a.sourcesUI.lxHealthByID != nil {
+		delete(a.sourcesUI.lxHealthByID, id)
+	}
+	a.syncLXRefSources()
+	a.changed()
+	a.redraw()
+}
+
+func (a *app) refreshPluginAuthStatus(sourceID string) {
+	if a.v12Plugins == nil || sourceID == "" || !a.v12Plugins.HasAuth(sourceID) {
+		return
+	}
+	if a.sourcesUI.authCache == nil {
+		a.sourcesUI.authCache = make(map[string]pluginAuthCacheEntry)
+	}
+	cur := a.sourcesUI.authCache[sourceID]
+	if cur.checking || (cur.loaded && time.Since(cur.checkedAt) < 10*time.Second) {
+		return
+	}
+	cur.checking = true
+	a.sourcesUI.authCache[sourceID] = cur
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		st, err := a.v12Plugins.AuthStatus(ctx, sourceID)
+		a.post(func() {
+			if a.sourcesUI.authCache == nil {
+				a.sourcesUI.authCache = make(map[string]pluginAuthCacheEntry)
+			}
+			entry := pluginAuthCacheEntry{
+				checking:  false,
+				loaded:    true,
+				checkedAt: time.Now(),
+			}
+			if err == nil {
+				entry.loggedIn = st.LoggedIn
+				entry.accountName = strings.TrimSpace(st.AccountName)
+			}
+			a.sourcesUI.authCache[sourceID] = entry
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) invalidatePluginAuthCache(sourceID string) {
+	if a.sourcesUI.authCache != nil {
+		delete(a.sourcesUI.authCache, sourceID)
+	}
+	a.refreshPluginAuthStatus(sourceID)
+}
+
+func (a *app) logoutPluginAuth(sourceID string) {
+	if a.v12Plugins == nil || sourceID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		err := a.v12Plugins.LogoutAuth(ctx, sourceID)
+		a.post(func() {
+			if err != nil {
+				a.say("v12-plugin", "退出登录失败："+err.Error())
+			} else {
+				a.toast = "已退出 " + sourceName(sourceID) + " 登录"
+				a.invalidatePluginAuthCache(sourceID)
+			}
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) closePluginQRLogin() {
+	q := &a.sourcesUI.pluginQR
+	q.gen++
+	if q.cancel != nil {
+		q.cancel()
+		q.cancel = nil
+	}
+	q.open = false
+	a.redraw()
+}
+
+func (a *app) openPluginQRLogin(sourceID, sourceNameStr string) {
+	if a.v12Plugins == nil || !a.v12Plugins.HasAuth(sourceID) {
+		a.say("v12-plugin", "请先启用扩展插件后再扫码登录")
+		return
+	}
+	if strings.TrimSpace(sourceNameStr) == "" {
+		sourceNameStr = sourceName(sourceID)
+	}
+	q := &a.sourcesUI.pluginQR
+	if q.cancel != nil {
+		q.cancel()
+	}
+	q.gen++
+	gen := q.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	*q = pluginQRState{
+		open:       true,
+		gen:        gen,
+		sourceID:   sourceID,
+		sourceName: sourceNameStr,
+		cancel:     cancel,
+	}
+	a.redraw()
+
+	go func() {
+		sCtx, sCancel := context.WithTimeout(ctx, 12*time.Second)
+		sess, err := a.v12Plugins.StartAuthQR(sCtx, sourceID)
+		sCancel()
+		var code *qr.Code
+		if err == nil && strings.TrimSpace(sess.URL) != "" {
+			code, err = qr.Encode(sess.URL, qr.M)
+		} else if err == nil {
+			err = fmt.Errorf("未获取到有效二维码链接")
+		}
+		a.post(func() {
+			q := &a.sourcesUI.pluginQR
+			if gen != q.gen || !q.open {
+				return
+			}
+			if err != nil {
+				q.errMsg = "获取二维码失败：" + err.Error()
+				a.redraw()
+				return
+			}
+			q.ticket = sess.Ticket
+			q.qrURL = sess.URL
+			q.code = code
+			q.status = "waiting"
+			interval := time.Duration(sess.PollIntervalMs) * time.Millisecond
+			if interval < time.Second {
+				interval = 2 * time.Second
+			}
+			a.pollPluginQR(ctx, gen, sourceID, sess.Ticket, interval)
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) pollPluginQR(parent context.Context, gen int, sourceID, ticket string, interval time.Duration) {
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-parent.Done():
+				return
+			case <-ticker.C:
+			}
+			pCtx, pCancel := context.WithTimeout(parent, 12*time.Second)
+			res, err := a.v12Plugins.PollAuthQR(pCtx, sourceID, ticket)
+			pCancel()
+
+			stopCh := make(chan bool, 1)
+			a.post(func() {
+				q := &a.sourcesUI.pluginQR
+				if gen != q.gen || !q.open || q.finished {
+					stopCh <- true
+					return
+				}
+				if err != nil {
+					stopCh <- false
+					return
+				}
+				if res.Status != "" {
+					q.status = res.Status
+				}
+				if res.AccountName != "" {
+					q.accountName = res.AccountName
+				}
+				switch {
+				case res.Status == "confirmed" || res.Done && res.Status != "expired":
+					q.finished = true
+					a.toast = q.sourceName + " 登录成功"
+					a.invalidatePluginAuthCache(sourceID)
+					go func() {
+						time.Sleep(900 * time.Millisecond)
+						a.post(func() {
+							if a.sourcesUI.pluginQR.gen == gen {
+								a.closePluginQRLogin()
+							}
+						})
+					}()
+					stopCh <- true
+				case res.Status == "expired":
+					q.status = "expired"
+					stopCh <- true
+				default:
+					stopCh <- false
+				}
+				a.redraw()
+			})
+			select {
+			case stop := <-stopCh:
+				if stop {
+					return
+				}
+			case <-parent.Done():
+				return
+			}
+		}
+	}()
+}
+
+func (a *app) submitPluginQRCookie() {
+	q := &a.sourcesUI.pluginQR
+	cookie := strings.TrimSpace(q.cookieDraft)
+	if cookie == "" || q.cookieBusy || a.v12Plugins == nil {
+		return
+	}
+	q.cookieBusy = true
+	q.cookieErr = ""
+	srcID, gen := q.sourceID, q.gen
+	a.redraw()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := a.v12Plugins.SetAuthCookie(ctx, srcID, cookie)
+		a.post(func() {
+			q := &a.sourcesUI.pluginQR
+			if gen != q.gen {
+				return
+			}
+			q.cookieBusy = false
+			if err != nil {
+				q.cookieErr = err.Error()
+			} else {
+				q.finished = true
+				a.toast = q.sourceName + " 登录凭据已保存"
+				a.invalidatePluginAuthCache(srcID)
+				a.closePluginQRLogin()
+			}
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) pluginQRDialog(c *ui.Context) {
+	p := a.pal
+	q := &a.sourcesUI.pluginQR
+	open := q.open
+	a.dialog(c, "v12-plugin-login", 0.35, &open, func(panel ui.Element) {
+		a.dialogPane(panel, 26, false)
+		panel.Width(348).Padding(26, 28, 24, 28).Gap(6).AlignItems(ui.Center)
+		if q.cookieMode && !q.finished {
+			panel.AlignItems(ui.Stretch)
+			ui.Text(c, q.sourceName+" Cookie 登录").FontSize(20).FontWeight(700).TextAlign(ui.Center)
+			ui.Text(c, "粘贴该音源的完整 Cookie，保存于本地插件隔离存储中").
+				FontSize(12.5).TextColor(p.muted).LineHeight(1.45).TextAlign(ui.Center).Margin(0, 0, 12, 0)
+			in := ui.TextInput(c.Key("plugin-qr-cookie"), &q.cookieDraft).Placeholder("粘贴完整 Cookie…").
+				Label("插件 Cookie").Password().FontSize(13).AutoFocus().Disabled(q.cookieBusy)
+			if in.Submitted() {
+				a.submitPluginQRCookie()
+			}
+			if q.cookieErr != "" {
+				ui.Text(c, q.cookieErr).FontSize(12).TextColor(dangerColor).LineHeight(1.4).Margin(4, 0, 0, 0)
+			}
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(16, 0, 0, 0).Children(func() {
+				if textLink(c.Key("plugin-to-qr"), "返回扫码登录", p.muted).Clicked() {
+					q.cookieMode, q.cookieErr = false, ""
+					if q.code == nil && q.ticket == "" {
+						a.openPluginQRLogin(q.sourceID, q.sourceName)
+					}
+				}
+				ui.Box(c).Grow(1)
+				lbl := "保存"
+				if q.cookieBusy {
+					lbl = "保存中…"
+				}
+				if primaryButton(c.Key("plugin-cookie-save"), lbl, nil, p, q.cookieBusy || strings.TrimSpace(q.cookieDraft) == "").Clicked() {
+					a.submitPluginQRCookie()
+				}
+			})
+			return
+		}
+
+		title := q.sourceName + " 扫码登录"
+		sub := "请使用对应手机 App 扫一扫确认登录"
+		switch {
+		case q.finished:
+			title = "登录成功"
+			if q.accountName != "" {
+				sub = "欢迎回来，" + q.accountName
+			} else {
+				sub = "已保存登录凭据"
+			}
+		case q.errMsg != "":
+			sub = q.errMsg
+		case q.status == "scanned":
+			title = "扫描成功"
+			sub = "请在手机上点击确认登录"
+		case q.status == "expired":
+			sub = "二维码已过期，请点击刷新"
+		}
+
+		ui.Text(c, title).FontSize(20).FontWeight(700)
+		ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).Margin(0, 0, 12, 0)
+
+		ui.Box(c).Size(212, 212).Radius(14).Background(ui.RGB(255, 255, 255)).Border(1, p.hairline).Children(func() {
+			if q.code != nil {
+				code := q.code
+				opacity := float32(1)
+				if q.status == "scanned" || q.status == "expired" || q.finished || q.errMsg != "" {
+					opacity = 0.14
+				}
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Opacity(opacity).
+					Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 14) })
+			} else if q.errMsg == "" {
+				s := shimmer{base: ui.RGBA(0, 0, 0, 0.08), sheen: ui.RGBA(0, 0, 0, 0.03)}.in(c)
+				qrSkeleton(c, s, 14).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			}
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
+				switch {
+				case q.finished:
+					ui.Text(c, "登录成功").FontSize(15).FontWeight(700).TextColor(ui.Hex("#1d1d1f"))
+				case q.status == "scanned":
+					ui.Text(c, "已扫码，请在手机确认").FontSize(13).FontWeight(600).TextColor(ui.Hex("#1d1d1f"))
+				case q.status == "expired" || q.errMsg != "":
+					if pillButton(c.Key("plugin-qr-refresh"), iconRefresh, "刷新二维码", p.accent, p.onAccent).Clicked() {
+						a.openPluginQRLogin(q.sourceID, q.sourceName)
+					}
+				}
+			})
+		})
+
+		if !q.finished {
+			ui.Box(c).Height(8)
+			if textLink(c.Key("plugin-qr-to-cookie"), "改用手动输入 Cookie", p.muted).Clicked() {
+				q.cookieMode = true
+			}
+		}
+	})
+	if !open && q.open {
+		a.closePluginQRLogin()
+	}
+}
+
+func (a *app) settingsSourcesPage(k *settingsKit) {
+	c := k.c
+	s := &a.settings
+	a.ensureLXSourcesMigrated()
+
+	// 1. 音源总览
+	k.group("音源总览", func() {
+		neDesc, neBadge := "未登录（可浏览公开榜单与搜索）", ""
+		if a.profile != nil {
+			neDesc, neBadge = "已登录："+a.profile.Name, "已登录"
+		}
+		k.rowOf(settingRow{label: "网易云音乐", desc: neDesc, badge: neBadge}, func() {
+			if a.profile != nil {
+				if k.button("overview-ne-out", "退出", nil, false, true).Clicked() {
+					a.signingOut = true
+				}
+			} else if installedSource(accountSource) {
+				if k.button("overview-ne-in", "登录", nil, false, false).Clicked() {
+					a.settingsView.open = false
+					a.openLogin()
+				}
+			}
+		})
+
+		uin, qqLogged := a.qqLoggedIn()
+		qqDesc, qqBadge := "未登录（支持匿名搜歌）", ""
+		if qqLogged {
+			qqDesc, qqBadge = "已登录 QQ 账号："+uin, "已登录"
+		}
+		k.rowOf(settingRow{label: "QQ 音乐", desc: qqDesc, badge: qqBadge}, func() {
+			if qqLogged {
+				if k.button("overview-qq-out", "退出", nil, false, true).Clicked() {
+					a.signOutQQ()
+				}
+			} else {
+				if k.button("overview-qq-qr", "扫码登录", nil, false, false).Clicked() {
+					a.openQQQRLogin(qq.QRChannelQQ)
+				}
+			}
+		})
+
+		for _, pid := range a.mountedPluginSourceIDs() {
+			pid := pid
+			title, desc := a.sourceDisplayName(pid)
+			badge := "已挂载"
+			hasAuth := a.v12Plugins != nil && a.v12Plugins.HasAuth(pid)
+			var authSt pluginAuthCacheEntry
+			if hasAuth {
+				a.refreshPluginAuthStatus(pid)
+				authSt = a.sourcesUI.authCache[pid]
+				if authSt.loggedIn {
+					badge = "已登录"
+					if authSt.accountName != "" {
+						desc = "已登录：" + authSt.accountName
+					} else {
+						desc = "已登录 · 完整权限可用"
+					}
+				} else {
+					badge = "未登录"
+				}
+			}
+			k.rowOf(settingRow{label: title, desc: desc, badge: badge}, func() {
+				if !hasAuth {
+					ui.Text(c, "已启用").FontSize(12.5).TextColor(k.ink.muted)
+					return
+				}
+				if authSt.loggedIn {
+					if k.button("ov-out-"+pid, "退出", nil, false, true).Clicked() {
+						a.logoutPluginAuth(pid)
+					}
+				}
+				if k.button("ov-qr-"+pid, "扫码登录", nil, false, false).Clicked() {
+					a.openPluginQRLogin(pid, title)
+				}
+			})
+		}
+	})
+
+	// 2. QQ 音乐
+	k.group("QQ 音乐", func() {
+		uin, logged := a.qqLoggedIn()
+		qqDesc := "未登录（支持匿名搜歌，登录后可听 VIP 与个人歌单）"
+		qqBadge := ""
+		if logged {
+			qqDesc = "已登录 QQ 账号：" + uin
+			qqBadge = "已登录"
+		}
+		k.rowOf(settingRow{
+			label: "QQ 音乐账号",
+			desc:  qqDesc,
+			badge: qqBadge,
+		}, func() {
+			if logged {
+				if k.button("qq-signout", "退出", nil, false, true).Clicked() {
+					a.signOutQQ()
+				}
+			}
+			if k.button("qq-qr", "QQ 扫码", nil, false, false).Clicked() {
+				a.openQQQRLogin(qq.QRChannelQQ)
+			}
+			if k.button("wx-qr", "微信扫码", nil, false, false).Clicked() {
+				a.openQQQRLogin(qq.QRChannelWeChat)
+			}
+			browserLbl := "浏览器登录（备用）"
+			if a.v12UI.qqBrowserBusy {
+				browserLbl = "浏览器登录中…"
+			}
+			if k.button("qq-browser-login", browserLbl, nil, a.v12UI.qqBrowserBusy, false).Clicked() {
+				a.startQQBrowserLogin()
+			}
+			lbl := "Cookie"
+			if a.v12UI.showQQCookie {
+				lbl = "收起"
+			}
+			if k.button("qq-cookie-toggle", lbl, nil, false, false).Clicked() {
+				a.v12UI.showQQCookie = !a.v12UI.showQQCookie
+				if a.v12UI.showQQCookie && a.v12UI.qqCookieDraft == "" {
+					a.v12UI.qqCookieDraft = s.QQCookie
+				}
+				a.redraw()
+			}
+		})
+		k.sub("QQ Cookie", "粘贴网页/客户端完整 Cookie 后保存", a.v12UI.showQQCookie, func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("qq-cookie-input"), &a.v12UI.qqCookieDraft).
+					Placeholder("uin=...; qm_keyst=...").
+					Label("QQ Cookie").Password().FontSize(12.5).Width(220)
+				if in.Submitted() {
+					a.setQQCookie(a.v12UI.qqCookieDraft)
+				}
+				if k.button("qq-cookie-save", "保存", nil, false, false).Clicked() {
+					a.setQQCookie(a.v12UI.qqCookieDraft)
+				}
+			})
+		})
+		qqQuals := []struct{ id, label string }{
+			{"standard", "标准（128k）"},
+			{"exhigh", "极高（320k）"},
+			{"lossless", "无损（FLAC）"},
+			{"hires", "臻品母带 / Hi-Res"},
+		}
+		curQQ := strings.TrimSpace(s.QQQuality)
+		if curQQ == "" {
+			curQQ = a.qualityFor("qq")
+		}
+		labels := make([]string, len(qqQuals))
+		chosen := qqQuals[2].label
+		for i, q := range qqQuals {
+			labels[i] = q.label
+			if q.id == curQQ {
+				chosen = q.label
+			}
+		}
+		k.row("QQ 音乐音质", "QQ 音乐与跨源匹配优先请求的音质档位", func() {
+			k.choose("qq-quality", "QQ 音乐音质", chosen, labels, func(i int) {
+				s.QQQuality = qqQuals[i].id
+				if s.SourceQuality == nil {
+					s.SourceQuality = map[string]string{}
+				}
+				s.SourceQuality["qq"] = qqQuals[i].id
+				a.changed()
+				if t := a.pl.Current(); t != nil && t.Source == "qq" {
+					a.pl.Requality()
+				}
+			})
+		})
+	})
+
+	// 3. 洛雪自定义音源（实验）
+	k.group("洛雪自定义音源（实验）", func() {
+		k.row("启用洛雪自定义音源（实验）", "挂载导入的 LX 自定义脚本 / API 作为候选播放与换源音源", func() {
+			lxOn := s.LXSourceEnabled
+			if settingSwitch(c.Key("lx-source-enabled"), &lxOn).Label("启用洛雪自定义音源").Changed() {
+				s.LXSourceEnabled = lxOn
+				a.syncLXRefSources()
+				a.changed()
+			}
+		})
+		k.row("手动连通性检测", "仅在点击检测时探测各洛雪脚本连通性与可用平台", func() {
+			k.toggle("lx-manual-check", "手动连通性检测", &s.LXManualHealthCheck, false, nil)
+		})
+		k.row("跨源音质探寻与自动择优", "打开音质菜单时自动并发探测多音源可用音质并支持按源选播", func() {
+			k.toggle("lx-quality-best", "跨源音质探寻与自动择优", &s.LXQualityBestMatch, false, nil)
+		})
+		k.row("导入 / 导出洛雪音源", "支持导入本地 .js 脚本、导出 JSON 配置或全部连通性检测", func() {
+			if k.button("lx-import-js", "导入脚本 (.js)", nil, false, false).Clicked() {
+				a.chooseLXScripts()
+			}
+			if k.button("lx-manual-add-toggle", "手动添加", nil, false, false).Clicked() {
+				a.sourcesUI.lxManualOpen = !a.sourcesUI.lxManualOpen
+			}
+			if k.button("lx-check-all", "全部检测", nil, false, false).Clicked() {
+				a.checkAllLXHealth()
+			}
+			if k.button("lx-export", "导出配置", nil, len(s.LXSources) == 0, false).Clicked() {
+				a.exportLXSources()
+			}
+		})
+		k.row("从在线链接导入", "输入 .js 脚本或 .json 订阅地址（支持镜像加速）", func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("lx-import-url"), &a.sourcesUI.lxImportURL).
+					Placeholder("https://.../lx-source.js").Label("在线脚本链接").FontSize(12.5).Width(200)
+				if in.Submitted() {
+					a.importLXFromURL()
+				}
+				lbl := "导入"
+				if a.sourcesUI.lxImportBusy {
+					lbl = "导入中…"
+				}
+				if k.button("lx-import-url-btn", lbl, nil, a.sourcesUI.lxImportBusy, false).Clicked() {
+					a.importLXFromURL()
+				}
+			})
+		})
+		k.sub("手动添加 HTTP 音源", "填写接口名称、BaseURL 与可选 Key", a.sourcesUI.lxManualOpen, func() {
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Row(c).Gap(6).Children(func() {
+					ui.TextInput(c.Key("lx-man-name"), &a.sourcesUI.lxManualName).Placeholder("名称").Label("名称").FontSize(12.5).Width(100)
+					ui.TextInput(c.Key("lx-man-url"), &a.sourcesUI.lxManualURL).Placeholder("https://...").Label("地址").FontSize(12.5).Width(170)
+					ui.TextInput(c.Key("lx-man-key"), &a.sourcesUI.lxManualKey).Placeholder("Key (可选)").Label("Key").FontSize(12.5).Width(90)
+					if k.button("lx-man-save", "添加", nil, false, false).Clicked() {
+						a.addManualLXEntry()
+					}
+				})
+			})
+		})
+		for i := range s.LXSources {
+			ent := &s.LXSources[i]
+			entID := ent.ID
+			name := strings.TrimSpace(ent.Name)
+			if name == "" {
+				name = entID
+			}
+			plats := strings.Join(lxPlatformLabels(lx.NormalizePlatforms(ent.Platforms)), "/")
+			stateLbl := "已停用"
+			if ent.Enabled && s.LXSourceEnabled {
+				stateLbl = "已启用"
+			} else if ent.Enabled {
+				stateLbl = "已勾选（总开关关闭）"
+			}
+			hst := a.sourcesUI.lxHealthByID[entID]
+			healthNote := strings.TrimSpace(ent.LastHealthLabel)
+			if hst.checking {
+				healthNote = "正在检测…"
+			} else if hst.has && hst.label != "" {
+				healthNote = hst.label
+			}
+			desc := stateLbl + " · 支持 " + plats
+			if ent.Script != "" {
+				desc += " · JS 脚本"
+			} else if ent.BaseURL != "" {
+				desc += " · " + ent.BaseURL
+			}
+			if healthNote != "" {
+				desc += " · " + healthNote
+			}
+			warn := false
+			if hst.has && !hst.ok {
+				warn = true
+			} else if ent.LastHealthOK != nil && !*ent.LastHealthOK {
+				warn = true
+			}
+			k.rowOf(settingRow{
+				label: name,
+				desc:  desc,
+				badge: stateLbl,
+				warn:  warn,
+			}, func() {
+				if k.button("lx-probe-"+entID, "检测", nil, hst.checking, false).Clicked() {
+					a.checkOneLXHealth(entID)
+				}
+				if k.button("lx-del-"+entID, "删除", nil, false, true).Clicked() {
+					a.removeLXSource(entID)
+				}
+				on := ent.Enabled
+				if settingSwitch(c.Key("lx-ent-"+entID), &on).Label("启用 " + name).Changed() {
+					a.toggleLXSource(entID, on)
+				}
+			})
+		}
+	})
+
+	// 4. 音源优先级排序
+	order := a.normalizedSourceOrder()
+	if len(order) > 0 {
+		k.group("音源优先级排序（靠前优先自动换源）", func() {
+			for idx, sid := range order {
+				sid := sid
+				pos := idx
+				title, desc := a.sourceDisplayName(sid)
+				k.rowOf(settingRow{
+					label: fmt.Sprintf("%d. %s", pos+1, title),
+					desc:  desc,
+				}, func() {
+					if k.button("ord-up-"+sid, "上移", nil, pos == 0, false).Clicked() {
+						a.moveSourceOrder(sid, -1)
+					}
+					if k.button("ord-dn-"+sid, "下移", nil, pos == len(order)-1, false).Clicked() {
+						a.moveSourceOrder(sid, 1)
+					}
+				})
+			}
+		})
+	}
+}

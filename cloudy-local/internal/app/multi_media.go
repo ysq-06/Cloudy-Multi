@@ -3,19 +3,49 @@ package app
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 )
 
+type sourceRouteOverride struct {
+	sourceID string
+	trackID  string
+	level    string
+}
+
+type sourceQualityOption struct {
+	SourceID   string
+	SourceName string
+	TrackID    string
+	Level      string
+	Format     string
+}
+
+type trackQualityProbe struct {
+	probing   bool
+	done      bool
+	checkedAt time.Time
+	options   []sourceQualityOption
+}
+
 // fallbackMedia wraps the global Ref sources registry for player.Media so that
 // unplayable or missing streams on the primary source automatically fall back
-// to other mounted searchable+streamable sources (QQ, v1.2 plugins, LX, etc.).
+// to other mounted searchable+streamable sources (QQ, v1.2 plugins, LX, etc.),
+// and supports explicit user-pinned source/quality overrides and cross-source
+// quality probing for the quality submenu.
 type fallbackMedia struct {
 	app *app
+
+	mu        sync.RWMutex
+	overrides map[music.Ref]sourceRouteOverride
+	skipped   map[music.Ref][]string
+	probes    map[music.Ref]*trackQualityProbe
 }
 
 var _ player.Media = (*fallbackMedia)(nil)
@@ -25,12 +55,32 @@ func (m *fallbackMedia) Lyrics(ctx context.Context, ref music.Ref) (*music.Lyric
 }
 
 func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality string) (*music.Stream, error) {
-	st, primaryErr := sources.Stream(ctx, ref, quality)
-	if primaryErr == nil && st != nil && st.URL != "" {
-		return st, nil
+	if ov, ok := m.getOverride(ref); ok && ov.sourceID != "" && ov.trackID != "" {
+		if src, err := sources.Of(music.Ref{Source: ov.sourceID}); err == nil && src != nil {
+			q := ov.level
+			if q == "" {
+				q = quality
+			}
+			if st, err := src.Stream(ctx, ov.trackID, q); err == nil && st != nil && st.URL != "" {
+				return st, nil
+			}
+		}
+	}
+
+	skip := m.skippedFor(ref)
+	var primaryErr error
+	if !slices.Contains(skip, ref.Source) {
+		st, err := sources.Stream(ctx, ref, quality)
+		if err == nil && st != nil && st.URL != "" {
+			return st, nil
+		}
+		primaryErr = err
 	}
 	if m.app == nil || !m.app.settings.CrossSourceFallback {
-		return nil, primaryErr
+		if primaryErr != nil {
+			return nil, primaryErr
+		}
+		return nil, music.ErrNoStream
 	}
 	meta, ok := m.trackMeta(ref)
 	if !ok || strings.TrimSpace(meta.Name) == "" {
@@ -41,19 +91,37 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 		return nil, primaryErr
 	}
 
-	for _, src := range fallbackCandidateSources(ref.Source) {
+	for _, src := range m.candidateSources(ref.Source) {
 		if ctx.Err() != nil {
 			break
 		}
-		sctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		res, err := src.Search(sctx, q, music.SearchTracks, 8, 0)
-		cancel()
-		if err != nil || res == nil || len(res.Tracks) == 0 {
+		sid := src.Info().ID
+		if slices.Contains(skip, sid) {
 			continue
 		}
-		matches := rankFallbackMatches(meta, res.Tracks)
-		for _, cand := range matches[:min(2, len(matches))] {
-			st2, err2 := src.Stream(ctx, cand.ID, quality)
+		if src.Can("search") {
+			sctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			res, err := src.Search(sctx, q, music.SearchTracks, 8, 0)
+			cancel()
+			if err != nil || res == nil || len(res.Tracks) == 0 {
+				continue
+			}
+			matches := rankFallbackMatches(meta, res.Tracks)
+			for _, cand := range matches[:min(2, len(matches))] {
+				reqQ := quality
+				if m.app != nil {
+					if sq := m.app.qualityFor(sid); sq != "" && sid != music.NetEase {
+						reqQ = mapQualityForSource(sid, quality, sq)
+					}
+				}
+				st2, err2 := src.Stream(ctx, cand.ID, reqQ)
+				if err2 == nil && st2 != nil && st2.URL != "" {
+					return st2, nil
+				}
+			}
+		} else if strings.HasPrefix(sid, "lx.") {
+			// LX RefSource only implements Stream against native track IDs when supported.
+			st2, err2 := src.Stream(ctx, ref.ID, quality)
 			if err2 == nil && st2 != nil && st2.URL != "" {
 				return st2, nil
 			}
@@ -63,6 +131,140 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 		return nil, primaryErr
 	}
 	return nil, music.ErrNoStream
+}
+
+func (m *fallbackMedia) getOverride(ref music.Ref) (sourceRouteOverride, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.overrides == nil {
+		return sourceRouteOverride{}, false
+	}
+	ov, ok := m.overrides[ref]
+	return ov, ok
+}
+
+func (m *fallbackMedia) setOverride(ref music.Ref, ov sourceRouteOverride) {
+	m.mu.Lock()
+	if m.overrides == nil {
+		m.overrides = make(map[music.Ref]sourceRouteOverride)
+	}
+	m.overrides[ref] = ov
+	m.mu.Unlock()
+}
+
+func (m *fallbackMedia) clearOverride(ref music.Ref) {
+	m.mu.Lock()
+	if ref.IsZero() {
+		clear(m.overrides)
+	} else {
+		delete(m.overrides, ref)
+	}
+	m.mu.Unlock()
+}
+
+func (m *fallbackMedia) skippedFor(ref music.Ref) []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.skipped == nil {
+		return nil
+	}
+	return slices.Clone(m.skipped[ref])
+}
+
+func (m *fallbackMedia) skipSource(ref music.Ref, sourceID string) {
+	if ref.IsZero() || sourceID == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.skipped == nil {
+		m.skipped = make(map[music.Ref][]string)
+	}
+	if !slices.Contains(m.skipped[ref], sourceID) {
+		m.skipped[ref] = append(m.skipped[ref], sourceID)
+	}
+	if m.overrides != nil && m.overrides[ref].sourceID == sourceID {
+		delete(m.overrides, ref)
+	}
+	m.mu.Unlock()
+}
+
+func (m *fallbackMedia) activeSourceFor(ref music.Ref) string {
+	if ov, ok := m.getOverride(ref); ok && ov.sourceID != "" {
+		return ov.sourceID
+	}
+	return ref.Source
+}
+
+func (m *fallbackMedia) candidateSources(excludeID string) []music.Source {
+	order := []string(nil)
+	if m.app != nil {
+		order = m.app.settings.SourceOrder
+	}
+	return fallbackCandidateSourcesOrdered(excludeID, order)
+}
+
+func fallbackCandidateSources(excludeID string) []music.Source {
+	return fallbackCandidateSourcesOrdered(excludeID, nil)
+}
+
+func fallbackCandidateSourcesOrdered(excludeID string, sourceOrder []string) []music.Source {
+	all := sources.All()
+	out := make([]music.Source, 0, len(all))
+	for _, s := range all {
+		id := s.Info().ID
+		if id == "" || id == excludeID || id == music.Local {
+			continue
+		}
+		if s.Can("stream") && (s.Can("search") || strings.HasPrefix(id, "lx.")) {
+			out = append(out, s)
+		}
+	}
+	orderIndex := make(map[string]int, len(sourceOrder))
+	for idx, rawID := range sourceOrder {
+		norm := rawID
+		if !strings.HasPrefix(norm, "lx.") && norm != music.NetEase && norm != "qq" && strings.HasPrefix(norm, "lx-") {
+			norm = "lx." + norm
+		}
+		if _, exists := orderIndex[norm]; !exists {
+			orderIndex[norm] = idx
+		}
+	}
+	slices.SortFunc(out, func(a, b music.Source) int {
+		aid, bid := a.Info().ID, b.Info().ID
+		ao, aHas := orderIndex[aid]
+		bo, bHas := orderIndex[bid]
+		if aHas && bHas && ao != bo {
+			return cmp.Compare(ao, bo)
+		}
+		if aHas != bHas {
+			if aHas {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(fallbackSourcePriority(aid), fallbackSourcePriority(bid)); c != 0 {
+			return c
+		}
+		return cmp.Compare(aid, bid)
+	})
+	return out
+}
+
+func mapQualityForSource(sourceID, requestedTier, sourceDefault string) string {
+	tier := normalizeQualityTier(requestedTier)
+	if sourceID == "qq" || sourceID == "kugou" || sourceID == "bodian" || sourceID == "bilibili" {
+		if tier == "higher" {
+			return "exhigh"
+		}
+		if tier == "jymaster" {
+			return "hires"
+		}
+		return tier
+	}
+	if sourceDefault != "" {
+		return sourceDefault
+	}
+	return tier
 }
 
 func (m *fallbackMedia) trackMeta(ref music.Ref) (music.Track, bool) {
@@ -93,25 +295,45 @@ func fallbackSourcePriority(id string) int {
 	}
 }
 
-func fallbackCandidateSources(excludeID string) []music.Source {
-	all := sources.All()
-	out := make([]music.Source, 0, len(all))
-	for _, s := range all {
-		id := s.Info().ID
-		if id == "" || id == excludeID || id == music.Local {
-			continue
-		}
-		if s.Can("search") && s.Can("stream") {
-			out = append(out, s)
-		}
+func normalizeQualityTier(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "standard", "128k", "128":
+		return "standard"
+	case "higher", "192k", "192":
+		return "higher"
+	case "high", "exhigh", "320k", "320":
+		return "exhigh"
+	case "lossless", "flac", "sq":
+		return "lossless"
+	case "hires", "flac24bit", "hr":
+		return "hires"
+	case "jymaster", "master":
+		return "jymaster"
+	default:
+		return "exhigh"
 	}
-	slices.SortFunc(out, func(a, b music.Source) int {
-		if c := cmp.Compare(fallbackSourcePriority(a.Info().ID), fallbackSourcePriority(b.Info().ID)); c != 0 {
-			return c
+}
+
+func formatLevelBadge(level, format string) string {
+	switch normalizeQualityTier(level) {
+	case "jymaster":
+		return "超清母带"
+	case "hires":
+		return "Hi-Res"
+	case "lossless":
+		return "FLAC"
+	case "exhigh":
+		return "320k"
+	case "higher":
+		return "192k"
+	case "standard":
+		return "128k"
+	default:
+		if f := strings.TrimSpace(format); f != "" {
+			return strings.ToUpper(f)
 		}
-		return cmp.Compare(a.Info().ID, b.Info().ID)
-	})
-	return out
+		return "标准"
+	}
 }
 
 func buildFallbackQuery(tr music.Track) string {
@@ -209,4 +431,181 @@ func rankFallbackMatches(want music.Track, candidates []music.Track) []music.Tra
 		out[i] = good[i].tr
 	}
 	return out
+}
+
+func (m *fallbackMedia) probeOptionsFor(ref music.Ref) []sourceQualityOption {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.probes == nil || m.probes[ref] == nil {
+		return nil
+	}
+	return slices.Clone(m.probes[ref].options)
+}
+
+func (a *app) ensureMediaBridge() *fallbackMedia {
+	if a.multiMedia == nil {
+		a.multiMedia = &fallbackMedia{app: a}
+	}
+	return a.multiMedia
+}
+
+func sourceQualitiesForTrack(s music.Source, tr music.Track) []sourceQualityOption {
+	info := s.Info()
+	name := strings.TrimSpace(info.Name)
+	if name == "" {
+		name = info.ID
+	}
+	qs := info.Qualities
+	if len(qs) == 0 {
+		qs = []music.Quality{
+			{ID: "standard", Label: "128k"},
+			{ID: "exhigh", Label: "320k"},
+			{ID: "lossless", Label: "FLAC"},
+		}
+	}
+	out := make([]sourceQualityOption, 0, len(qs))
+	seen := make(map[string]bool, len(qs))
+	for _, q := range qs {
+		tier := normalizeQualityTier(q.ID)
+		if seen[tier] {
+			continue
+		}
+		seen[tier] = true
+		out = append(out, sourceQualityOption{
+			SourceID:   info.ID,
+			SourceName: name,
+			TrackID:    tr.ID,
+			Level:      tier,
+			Format:     q.ID,
+		})
+	}
+	return out
+}
+
+func (a *app) ensureTrackQualityProbe(tr *music.Track) {
+	if tr == nil || tr.ID == "" || tr.IsEpisode() || tr.Source == music.Local {
+		return
+	}
+	m := a.ensureMediaBridge()
+	ref := tr.Ref()
+	m.mu.Lock()
+	if m.probes == nil {
+		m.probes = make(map[music.Ref]*trackQualityProbe)
+	}
+	p := m.probes[ref]
+	if p != nil && (p.probing || (p.done && time.Since(p.checkedAt) < 2*time.Minute)) {
+		m.mu.Unlock()
+		return
+	}
+	p = &trackQualityProbe{probing: true}
+	if src, err := sources.Of(ref); err == nil && src != nil {
+		p.options = append(p.options, sourceQualitiesForTrack(src, *tr)...)
+	}
+	m.probes[ref] = p
+	m.mu.Unlock()
+
+	query := buildFallbackQuery(*tr)
+	cands := m.candidateSources(ref.Source)
+	if query == "" || len(cands) == 0 {
+		m.mu.Lock()
+		p.probing = false
+		p.done = true
+		p.checkedAt = time.Now()
+		m.mu.Unlock()
+		return
+	}
+
+	song := *tr
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		var optsMu sync.Mutex
+		var collected []sourceQualityOption
+		for _, src := range cands {
+			if !src.Can("search") {
+				continue
+			}
+			src := src
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, err := src.Search(ctx, query, music.SearchTracks, 5, 0)
+				if err != nil || res == nil || len(res.Tracks) == 0 {
+					return
+				}
+				ranked := rankFallbackMatches(song, res.Tracks)
+				if len(ranked) == 0 {
+					return
+				}
+				opts := sourceQualitiesForTrack(src, ranked[0])
+				optsMu.Lock()
+				collected = append(collected, opts...)
+				optsMu.Unlock()
+			}()
+		}
+		wg.Wait()
+		m.mu.Lock()
+		if cur := m.probes[ref]; cur == p {
+			cur.options = append(cur.options, collected...)
+			cur.probing = false
+			cur.done = true
+			cur.checkedAt = time.Now()
+		}
+		m.mu.Unlock()
+		if a.win != nil {
+			a.post(a.redraw)
+		}
+	}()
+}
+
+func (a *app) selectTrackSourceOption(tr music.Track, opt sourceQualityOption) {
+	m := a.ensureMediaBridge()
+	ref := tr.Ref()
+	m.setOverride(ref, sourceRouteOverride{
+		sourceID: opt.SourceID,
+		trackID:  opt.TrackID,
+		level:    opt.Level,
+	})
+	tier := normalizeQualityTier(opt.Level)
+	changed := false
+	if a.settings.Quality != tier {
+		a.settings.Quality = tier
+		changed = true
+	}
+	if opt.SourceID == "qq" && a.settings.QQQuality != tier {
+		a.settings.QQQuality = tier
+		changed = true
+	}
+	if changed {
+		a.changed()
+	}
+	a.toast = fmt.Sprintf("已切换为「%s」(%s)", opt.SourceName, formatLevelBadge(opt.Level, opt.Format))
+	if a.pl == nil {
+		a.redraw()
+		return
+	}
+	a.redraw()
+	if cur := a.pl.Current(); cur != nil && cur.Ref() == ref {
+		a.pl.Requality()
+		return
+	}
+	a.pl.PlayNow(tr)
+}
+
+func (a *app) switchTrackSource(song music.Track) {
+	m := a.ensureMediaBridge()
+	ref := song.Ref()
+	curSrc := m.activeSourceFor(ref)
+	m.skipSource(ref, curSrc)
+	a.toast = "已跳过「" + sourceName(curSrc) + "」，正在切换下一音源…"
+	a.redraw()
+	if a.pl == nil {
+		return
+	}
+	if cur := a.pl.Current(); cur != nil && cur.Ref() == ref {
+		a.pl.Requality()
+		return
+	}
+	a.pl.PlayNow(song)
 }

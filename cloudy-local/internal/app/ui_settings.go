@@ -27,6 +27,7 @@ const (
 	settingsStorage
 	settingsSystem
 	settingsPlugins
+	settingsSources
 	settingsAbout
 	settingsCategoryCount
 )
@@ -48,6 +49,7 @@ var settingsCategories = [...]struct {
 	{"下载与缓存", true, iconDownload},
 	{"快捷键与窗口", false, iconKeyboard},
 	{"插件", false, iconPuzzle},
+	{"音源管理", false, iconLibrary},
 	{"关于", true, iconInfo},
 }
 
@@ -843,6 +845,8 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 		a.settingsSystemPage(k)
 	case settingsPlugins:
 		a.settingsPluginsPage(k)
+	case settingsSources:
+		a.settingsSourcesPage(k)
 	case settingsAbout:
 		a.settingsAboutPage(k)
 	}
@@ -1027,6 +1031,9 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		})
 		k.row("无版权自动换源", "主音源无版权或取流失败时，自动从已挂载的 QQ、插件或洛雪音源匹配同曲并试播", func() {
 			k.toggle("cross-source-fallback", "无版权自动换源", &s.CrossSourceFallback, false, nil)
+		})
+		k.row("VIP / 不可播曲目置灰", "开启后将无法直接播放的 VIP/无版权歌曲半透明置灰；关闭后仍可直接点击并尝试跨源匹配播放", func() {
+			k.toggle("dim-vip-tracks", "VIP / 不可播曲目置灰", &s.DimVIPTracks, false, nil)
 		})
 		k.row("曲目 VIP 铭牌显示", "控制歌曲列表中 VIP 铭牌的显示范围", func() {
 			labels := make([]string, 0, len(vipBadgeModes))

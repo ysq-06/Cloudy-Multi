@@ -156,6 +156,7 @@ func (a *app) ensureV12Manager() *v12plugin.Manager {
 }
 
 func (a *app) syncLXRefSources() {
+	a.ensureLXSourcesMigrated()
 	for _, oldID := range a.v12UI.mountedLXIDs {
 		sources.Remove(oldID)
 	}

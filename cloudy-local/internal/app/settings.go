@@ -472,6 +472,8 @@ type settings struct {
 
 	// Cloudy Multi custom extensions
 	CrossSourceFallback     bool                      `json:"crossSourceFallback"`
+	DimVIPTracks            bool                      `json:"dimVIPTracks,omitempty"`
+	QQQuality               string                    `json:"qqQuality,omitempty"`
 	ProxyMode               string                    `json:"proxyMode,omitempty"`
 	ProxyURL                string                    `json:"proxyURL,omitempty"`
 	LyricPriority           string                    `json:"lyricPriority,omitempty"`
@@ -482,11 +484,18 @@ type settings struct {
 	VIPBadgeMode            string                    `json:"vipBadgeMode,omitempty"`
 	HomeDailyMode           string                    `json:"homeDailyMode,omitempty"`
 	QQCookie                string                    `json:"qqCookie,omitempty"`
+	SearchSource            string                    `json:"searchSource,omitempty"`
+	SourceOrder             []string                  `json:"sourceOrder,omitempty"`
 	DisabledV12Plugins      []string                  `json:"disabledV12Plugins,omitempty"`
 	V12PluginConfigs        map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
 	V12PluginRegistries     []string                  `json:"v12PluginRegistries,omitempty"`
 	LXSourceEnabled         bool                      `json:"lxSourceEnabled,omitempty"`
+	LXQualityBestMatch      bool                      `json:"lxQualityBestMatch"`
+	LXManualHealthCheck     bool                      `json:"lxManualHealthCheck,omitempty"`
 	LXSources               []lx.Entry                `json:"lxSources,omitempty"`
+	LXSourceURL             string                    `json:"lxSourceURL,omitempty"`
+	LXSourceKey             string                    `json:"lxSourceKey,omitempty"`
+	LXSourceName            string                    `json:"lxSourceName,omitempty"`
 	LXMirrorURL             string                    `json:"lxMirrorURL,omitempty"`
 
 	path    string // where they were loaded from, and are saved to
@@ -501,7 +510,7 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", CrossSourceFallback: true, VIPBadgeMode: "all", HomeDailyMode: homeDailyAll, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
+	return settings{UpdateChecks: true, BarSpin: true, GlobalKeys: true, NotchActivity: true, Quality: "exhigh", QQQuality: "flac", CrossSourceFallback: true, LXQualityBestMatch: true, VIPBadgeMode: "all", HomeDailyMode: homeDailyAll, Appearance: "system", LiquidGlass: true, SidebarGlass: true, MainGlass: true, NpLight: true, GlowLevel: 0.5, GlassClear: 0.6, GlassBend: 0.3, GlassPanels: true, Volume: 0.8, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, OtherCacheMB: 200, Captions: true, LyricTrans: true, LyricBlur: true, NpCalm: true, LyricBlurLevel: 0.5, MoreWords: true, LyricPriority: string(wordlyrics.PriorityBilingualWord), LyricAutoTranslateFetch: true, LyricTilt: 0.5, LyricBounce: 0.5, DeskWords: true, DeskTrans: true, DeskNext: true}
 }
 
 func (s settings) playerGlass() bool {
