@@ -351,3 +351,44 @@ func TestGrantDigest(t *testing.T) {
 		p.Close()
 	}
 }
+
+func TestLatestFallsBackToGiteeOnGitHubFailure(t *testing.T) {
+	oldClient := installClient
+	installClient = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case githubAPI + "/repos/nya-owo/cloudy-netease/releases/latest":
+			return nil, fmt.Errorf("net/http: TLS handshake timeout")
+		case giteeAPI + "/repos/shuoqi628/cloudy-netease/releases/latest":
+			body := `{"tag_name":"v0.1.2","assets":[{"name":"cloudy-netease-v0.1.2.zip","browser_download_url":"https://gitee.com/shuoqi628/cloudy-netease/releases/download/v0.1.2/cloudy-netease-v0.1.2.zip"},{"name":"cloudy.sig","browser_download_url":"https://gitee.com/shuoqi628/cloudy-netease/releases/download/v0.1.2/cloudy.sig"}]}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     http.StatusText(http.StatusOK),
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected URL: %s", r.URL.String())
+		}
+	})}
+	SetGiteeMirrors(map[string]string{
+		"nya-owo/cloudy-netease": "shuoqi628/cloudy-netease",
+	})
+	t.Cleanup(func() {
+		installClient = oldClient
+		SetGiteeMirrors(nil)
+	})
+
+	rel, err := Latest("nya-owo/cloudy-netease")
+	if err != nil {
+		t.Fatalf("Latest fallback failed: %v", err)
+	}
+	if rel.Repo != "nya-owo/cloudy-netease" || rel.Version != "v0.1.2" {
+		t.Fatalf("unexpected release metadata: %+v", rel)
+	}
+	if rel.url != "https://gitee.com/shuoqi628/cloudy-netease/releases/download/v0.1.2/cloudy-netease-v0.1.2.zip" {
+		t.Fatalf("unexpected release zip URL: %q", rel.url)
+	}
+	if rel.sig != "https://gitee.com/shuoqi628/cloudy-netease/releases/download/v0.1.2/cloudy.sig" {
+		t.Fatalf("unexpected release sig URL: %q", rel.sig)
+	}
+}

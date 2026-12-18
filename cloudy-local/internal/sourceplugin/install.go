@@ -58,9 +58,41 @@ type Pending struct {
 // ErrNoRepo says there's no such public repository.
 var ErrNoRepo = errors.New("no such public repository on GitHub")
 
-const githubAPI = "https://api.github.com"
+const (
+	githubAPI = "https://api.github.com"
+	giteeAPI  = "https://gitee.com/api/v5"
+)
 
-var installClient = &http.Client{Timeout: 10 * time.Minute}
+var (
+	installClient = &http.Client{Timeout: 10 * time.Minute}
+	giteeMirrors  atomic.Pointer[map[string]string]
+)
+
+// SetGiteeMirrors configures fallback Gitee repositories (github "owner/repo" -> gitee "owner/repo")
+// used when GitHub release metadata lookups fail due to network/TLS errors.
+func SetGiteeMirrors(m map[string]string) {
+	if len(m) == 0 {
+		giteeMirrors.Store(nil)
+		return
+	}
+	copied := make(map[string]string, len(m))
+	for k, v := range m {
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			copied[k] = v
+		}
+	}
+	giteeMirrors.Store(&copied)
+}
+
+func giteeMirrorFor(repo string) string {
+	p := giteeMirrors.Load()
+	if p == nil || *p == nil {
+		return ""
+	}
+	return (*p)[strings.ToLower(strings.TrimSpace(repo))]
+}
 
 // ParseRepo reads a repository as the listener may write it: owner/repo, or its
 // address on GitHub, as copied from the browser on any of its pages, such as
@@ -151,6 +183,11 @@ func Latest(repo string) (*Release, error) {
 	}
 	status, err := githubGet("/repos/"+repo+"/releases/latest", &rel)
 	if err != nil {
+		if gm := giteeMirrorFor(repo); gm != "" {
+			if r, gerr := giteeLatest(repo, gm); gerr == nil {
+				return r, nil
+			}
+		}
 		return nil, err
 	}
 	if status == http.StatusOK {
@@ -360,6 +397,57 @@ func Open(path, dir string) (*Pending, error) {
 		}
 		return checked(unpacked, tmp, name, p)
 	})
+}
+
+func giteeAsset(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	return u.Host == "gitee.com"
+}
+
+func giteeLatest(githubRepo, giteeRepo string) (*Release, error) {
+	client := *installClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || req.URL.Host != "gitee.com" || len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	res, err := client.Get(giteeAPI + "/repos/" + giteeRepo + "/releases/latest")
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Gitee answered %s", res.Status)
+	}
+	var rel struct {
+		Tag    string `json:"tag_name"`
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&rel); err != nil {
+		return nil, err
+	}
+	r := &Release{Repo: githubRepo, Version: rel.Tag}
+	names := make([]string, len(rel.Assets))
+	for i, a := range rel.Assets {
+		names[i] = a.Name
+		if a.Name == "cloudy.sig" {
+			r.sig = a.URL
+		}
+	}
+	if at := pickAsset(names, runtime.GOOS, runtime.GOARCH); at >= 0 {
+		r.url = rel.Assets[at].URL
+	}
+	if r.url == "" || !giteeAsset(r.url) || (r.sig != "" && !giteeAsset(r.sig)) {
+		return nil, errors.New("invalid Gitee release asset URL")
+	}
+	return r, nil
 }
 
 func githubAsset(address string) bool {

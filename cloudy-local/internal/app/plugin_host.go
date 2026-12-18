@@ -231,6 +231,9 @@ func (a *app) startPlugins() {
 	plugin.SetAppVersion(appVersion())
 	plugin.SetOpenURL(openURL)
 	plugin.SetWebSignIn(pluginWebSignIn)
+	plugin.SetGiteeMirrors(map[string]string{
+		"nya-owo/cloudy-netease": "shuoqi628/cloudy-netease",
+	})
 	m.host = plugin.Host{Sources: sources,
 		Secrets:     fileSecrets{pluginSecrets{mygo.Secrets}, filepath.Join(root, "plugins", "secrets"), sessionInFile()},
 		PlayerState: func() plugin.PlayerState { s, _ := m.snapshot.Load().(plugin.PlayerState); return s },
