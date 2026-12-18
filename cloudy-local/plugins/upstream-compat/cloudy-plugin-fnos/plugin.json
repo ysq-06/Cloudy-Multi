@@ -39,7 +39,7 @@
   "settings": [
     {
       "key": "server",
-      "label": "飞牛 NAS 地址",
+      "label": "飞牛 NAS 地址（如 http://192.168.1.10:5666）",
       "help": "填写飞牛音乐服务地址，例如 http://192.168.1.10:5666 或 https://nas.example.com",
       "type": "text"
     },
