@@ -1,12 +1,16 @@
 package app
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
+	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/netproxy"
 	v12plugin "netease-music-mygo/internal/plugin"
+	"netease-music-mygo/internal/source/lx"
 )
 
 func TestMultiRefAppWiring(t *testing.T) {
@@ -76,4 +80,116 @@ func TestMultiRefAppWiring(t *testing.T) {
 	if len(infosAfterDisable) == 0 || infosAfterDisable[0].Status != v12plugin.StatusDisabled {
 		t.Fatalf("expected %s disabled after toggle off, got %+v", officialMultisourcePluginID, infosAfterDisable)
 	}
+}
+
+func TestV12HostBridgeOnRefApp(t *testing.T) {
+	withSources(t)
+	tmp := t.TempDir()
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(tmp, "settings.json")
+	a.settings.Appearance = "dark"
+	a.settings.Quality = "lossless"
+	a.settings.LyricFurigana = true
+	a.initQQSource()
+
+	pDir := filepath.Join(a.v12PluginsDir(), "test.bridge.v12")
+	if err := os.MkdirAll(pDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pDir, "manifest.json"), []byte(`{
+  "schemaVersion": 1,
+  "apiVersion": "1.2",
+  "id": "test.bridge.v12",
+  "name": "Bridge Probe",
+  "version": "1.0.0",
+  "main": "index.js",
+  "activationEvents": ["onStartup"],
+  "permissions": ["settings:read", "catalog:read", "ui:notify"]
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pDir, "index.js"), []byte(`
+exports.onEnable = function() {
+  var snap = cloudy.settings.getSnapshot();
+  var srcs = cloudy.catalog.getSources();
+  if (!snap || snap.quality !== "lossless" || snap.lyricFurigana !== true) {
+    throw new Error("unexpected settings snapshot: " + JSON.stringify(snap));
+  }
+  var foundQQ = false;
+  for (var i = 0; i < srcs.length; i++) {
+    if (srcs[i].id === "qq") foundQQ = true;
+  }
+  if (!foundQQ) {
+    throw new Error("expected qq in catalog.getSources()");
+  }
+  cloudy.ui.toast("bridge-ready:" + srcs.length);
+};
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.initV12PluginsSync(); err != nil {
+		t.Fatalf("initV12PluginsSync: %v", err)
+	}
+	t.Cleanup(a.stopV12Plugins)
+
+	var found *v12plugin.PluginInfo
+	for _, info := range a.v12Plugins.List() {
+		info := info
+		if info.Manifest.ID == "test.bridge.v12" {
+			found = &info
+			break
+		}
+	}
+	if found == nil || found.Status != v12plugin.StatusEnabled {
+		t.Fatalf("expected test.bridge.v12 enabled, got %+v", found)
+	}
+	if a.toast != "bridge-ready:1" {
+		t.Fatalf("expected toast bridge-ready:1, got %q", a.toast)
+	}
+}
+
+func TestFuriganaAndLXRefWiring(t *testing.T) {
+	withSources(t)
+	tmp := t.TempDir()
+	furigana.Init(filepath.Join(tmp, "ipa.dict"))
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(tmp, "settings.json")
+	a.settings.LXSourceEnabled = true
+	a.settings.LXSources = []lx.Entry{
+		{
+			ID:        "demo-lx",
+			Name:      "Demo LX",
+			BaseURL:   "https://example.invalid/url",
+			Platforms: []string{"netease", "qq"},
+			Enabled:   true,
+		},
+	}
+
+	a.syncLXRefSources()
+	src, err := sources.Of(music.Ref{Source: "lx.demo-lx", ID: "123"})
+	if err != nil {
+		t.Fatalf("expected lx.demo-lx in sources: %v", err)
+	}
+	if src.Info().Name != "Demo LX" || !src.Can("stream") {
+		t.Fatalf("unexpected lx RefSource info/can: %+v", src.Info())
+	}
+
+	a.settings.LXSourceEnabled = false
+	a.syncLXRefSources()
+	if _, err := sources.Of(music.Ref{Source: "lx.demo-lx", ID: "123"}); err == nil {
+		t.Fatal("expected lx.demo-lx removed when LXSourceEnabled=false")
+	}
+
+	// Ensure QR modal cleanup handles unstarted context cleanly.
+	a.v12UI.qqQR.open = true
+	a.closeQQQRLogin()
+	if a.v12UI.qqQR.open {
+		t.Fatal("expected qqQR closed")
+	}
+	_ = context.Background()
 }

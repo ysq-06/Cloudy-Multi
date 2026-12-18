@@ -1,11 +1,32 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"log"
 	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/source/qq"
 )
+
+type qqQRState struct {
+	open     bool
+	gen      int
+	channel  qq.QRChannel
+	session  *qq.QRSession
+	bmp      *ui.Bitmap
+	status   qq.QRPollStatus
+	account  string
+	err      string
+	finished bool
+	cancel   context.CancelFunc
+}
 
 // initQQSource mounts Cloudy Multi's native QQ Music RefSource into the global
 // music.Sources registry so search, streaming, lyrics, and playlists resolve QQ refs.
@@ -48,4 +69,238 @@ func (a *app) qqLoggedIn() (string, bool) {
 		return "", false
 	}
 	return acc.ID, true
+}
+
+func (a *app) closeQQQRLogin() {
+	q := &a.v12UI.qqQR
+	q.gen++
+	if q.cancel != nil {
+		q.cancel()
+		q.cancel = nil
+	}
+	q.open = false
+	a.redraw()
+}
+
+func (a *app) openQQQRLogin(channel qq.QRChannel) {
+	if channel != qq.QRChannelWeChat {
+		channel = qq.QRChannelQQ
+	}
+	q := &a.v12UI.qqQR
+	if q.cancel != nil {
+		q.cancel()
+	}
+	q.gen++
+	gen := q.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	*q = qqQRState{
+		open:    true,
+		gen:     gen,
+		channel: channel,
+		cancel:  cancel,
+	}
+	a.redraw()
+
+	go func() {
+		startCtx, startCancel := context.WithTimeout(ctx, 12*time.Second)
+		sess, err := qq.StartQRLogin(startCtx, channel)
+		startCancel()
+
+		var bmp *ui.Bitmap
+		if err == nil && sess != nil && len(sess.ImagePNG) > 0 {
+			if img, _, decErr := image.Decode(bytes.NewReader(sess.ImagePNG)); decErr == nil {
+				bmp = ui.NewBitmap(img)
+			} else {
+				err = decErr
+			}
+		}
+		if err == nil && (sess == nil || bmp == nil) {
+			err = context.DeadlineExceeded
+		}
+		a.post(func() {
+			q := &a.v12UI.qqQR
+			if gen != q.gen || !q.open {
+				return
+			}
+			if err != nil {
+				q.err = "无法获取二维码：" + err.Error()
+				a.redraw()
+				return
+			}
+			q.session = sess
+			q.bmp = bmp
+			q.status = qq.QRWaiting
+			a.pollQQQR(ctx, gen, sess)
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) pollQQQR(parent context.Context, gen int, sess *qq.QRSession) {
+	interval := sess.PollInterval
+	if interval < 800*time.Millisecond {
+		interval = 1500 * time.Millisecond
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-parent.Done():
+				return
+			case <-ticker.C:
+			}
+			pCtx, pCancel := context.WithTimeout(parent, 16*time.Second)
+			res, err := qq.PollQRLogin(pCtx, sess)
+			pCancel()
+
+			doneCh := make(chan bool, 1)
+			a.post(func() {
+				q := &a.v12UI.qqQR
+				if gen != q.gen || !q.open || q.finished {
+					doneCh <- true
+					return
+				}
+				if err != nil {
+					log.Printf("[qq] qr poll: %v", err)
+					doneCh <- false
+					return
+				}
+				if res == nil {
+					doneCh <- false
+					return
+				}
+				q.status = res.Status
+				if res.Account != "" {
+					q.account = res.Account
+				}
+				switch res.Status {
+				case qq.QRConfirmed:
+					q.finished = true
+					a.setQQCookie(res.Session.Cookie)
+					a.toast = "已保存 QQ 音乐登录凭据"
+					go func() {
+						time.Sleep(900 * time.Millisecond)
+						a.post(func() {
+							if a.v12UI.qqQR.gen == gen {
+								a.closeQQQRLogin()
+							}
+						})
+					}()
+					doneCh <- true
+				case qq.QRExpired, qq.QRRefused:
+					doneCh <- true
+				default:
+					doneCh <- false
+				}
+				a.redraw()
+			})
+			select {
+			case stop := <-doneCh:
+				if stop {
+					return
+				}
+			case <-parent.Done():
+				return
+			}
+		}
+	}()
+}
+
+func (a *app) qqQRDialog(c *ui.Context) {
+	p := a.pal
+	q := &a.v12UI.qqQR
+	open := q.open
+	a.dialog(c, "qq-qr-login", 0.35, &open, func(panel ui.Element) {
+		a.dialogPane(panel, 26, false)
+		panel.Width(356).Padding(26, 28, 24, 28).Gap(6).AlignItems(ui.Center)
+
+		title := "QQ 音乐扫码登录"
+		sub := "请使用手机 QQ 扫描二维码"
+		if q.channel == qq.QRChannelWeChat {
+			sub = "请使用微信扫描二维码"
+		}
+		switch {
+		case q.finished:
+			title = "登录成功"
+			if q.account != "" {
+				sub = "已登录：" + q.account
+			} else {
+				sub = "已保存 QQ 音乐登录凭据"
+			}
+		case q.err != "":
+			sub = q.err
+		case q.status == qq.QRScanned:
+			title = "扫描成功"
+			sub = "请在手机上确认登录"
+		case q.status == qq.QRExpired:
+			sub = "二维码已过期，请刷新"
+		case q.status == qq.QRRefused:
+			sub = "已取消本次授权，可刷新重试"
+		}
+
+		ui.Text(c, title).FontSize(20).FontWeight(700)
+		if !q.finished {
+			ui.Row(c.Key("qq-qr-channels")).Gap(8).Margin(4, 0, 6, 0).Children(func() {
+				for _, ch := range []struct {
+					id    qq.QRChannel
+					label string
+				}{
+					{qq.QRChannelQQ, "QQ 扫码"},
+					{qq.QRChannelWeChat, "微信扫码"},
+				} {
+					active := q.channel == ch.id
+					bg, fg := p.hover.Over(p.bg), p.text
+					if active {
+						bg, fg = p.accent, p.onAccent
+					}
+					btn := ui.ButtonBase(c.Key("qq-ch-" + string(ch.id))).Height(30).PaddingX(14).Radius(999).
+						Background(bg).TextColor(fg).FocusRing(false).Label(ch.label)
+					btn.Children(func() {
+						ui.Text(c, ch.label).FontSize(12.5).FontWeight(600).SingleLine()
+					})
+					if btn.Clicked() && !active {
+						a.openQQQRLogin(ch.id)
+					}
+				}
+			})
+		}
+		ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).Margin(0, 0, 12, 0)
+
+		ui.Box(c).Size(212, 212).Radius(14).Background(ui.RGB(255, 255, 255)).Border(1, p.hairline).Children(func() {
+			if q.bmp != nil {
+				opacity := float32(1)
+				if q.status == qq.QRScanned || q.status == qq.QRExpired || q.status == qq.QRRefused || q.finished || q.err != "" {
+					opacity = 0.14
+				}
+				ui.Box(c).Padding(8).Fill().Opacity(opacity).Children(func() {
+					ui.Image(c, q.bmp).Fill().Fit(ui.Contain)
+				})
+			} else if q.err == "" {
+				s := shimmer{base: ui.RGBA(0, 0, 0, 0.08), sheen: ui.RGBA(0, 0, 0, 0.03)}.in(c)
+				qrSkeleton(c, s, 14).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			}
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
+				switch {
+				case q.finished:
+					ui.Text(c, "登录成功").FontSize(15).FontWeight(700).TextColor(ui.Hex("#1d1d1f"))
+				case q.status == qq.QRScanned:
+					ui.Text(c, "已扫码，请在手机确认").FontSize(13).FontWeight(600).TextColor(ui.Hex("#1d1d1f"))
+				case q.status == qq.QRExpired || q.status == qq.QRRefused || q.err != "":
+					if pillButton(c.Key("qq-qr-refresh"), iconRefresh, "刷新二维码", p.accent, p.onAccent).Clicked() {
+						a.openQQQRLogin(q.channel)
+					}
+				}
+			})
+		})
+
+		ui.Text(c, "支持手机 QQ 与微信直接扫码登录").FontSize(11.5).TextColor(p.faint).Margin(14, 0, 0, 0)
+		if !q.finished && textLink(c.Key("qq-qr-cookie-fallback"), "改用手动输入 Cookie", p.muted).Clicked() {
+			a.v12UI.showQQCookie = true
+			a.closeQQQRLogin()
+		}
+	})
+	if !open && q.open {
+		a.closeQQQRLogin()
+	}
 }

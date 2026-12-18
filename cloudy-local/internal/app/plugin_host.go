@@ -209,6 +209,7 @@ func claimAccount(h plugin.Host, p *plugin.Plugin) error {
 }
 
 func (a *app) startPlugins() {
+	a.initFurigana()
 	a.initQQSource()
 	a.initV12Plugins()
 	m := &a.plugins

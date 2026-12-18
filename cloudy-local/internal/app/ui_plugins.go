@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/internal/sourceplugin"
 )
 
@@ -99,7 +100,13 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 					a.signOutQQ()
 				}
 			}
-			lbl := "设置 Cookie"
+			if k.button("qq-qr", "QQ 扫码", nil, false, false).Clicked() {
+				a.openQQQRLogin(qq.QRChannelQQ)
+			}
+			if k.button("wx-qr", "微信扫码", nil, false, false).Clicked() {
+				a.openQQQRLogin(qq.QRChannelWeChat)
+			}
+			lbl := "Cookie"
 			if a.v12UI.showQQCookie {
 				lbl = "收起"
 			}
@@ -123,6 +130,14 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 					a.setQQCookie(a.v12UI.qqCookieDraft)
 				}
 			})
+		})
+		k.row("洛雪自定义音源（实验）", "挂载设置中的 LX 自定义脚本/接口作为 Ref 音源", func() {
+			lxOn := a.settings.LXSourceEnabled
+			if settingSwitch(c.Key("lx-source-enabled"), &lxOn).Label("启用洛雪自定义音源").Changed() {
+				a.settings.LXSourceEnabled = lxOn
+				a.syncLXRefSources()
+				a.changed()
+			}
 		})
 	})
 
@@ -423,6 +438,7 @@ func (a *app) pluginDialogs(c *ui.Context) {
 	a.pluginAddDialog(c)
 	a.pluginInstallDialog(c)
 	a.netEaseOfferDialog(c)
+	a.qqQRDialog(c)
 }
 
 // pluginAddDialog asks where the plugin is: a GitHub repository, or a zip

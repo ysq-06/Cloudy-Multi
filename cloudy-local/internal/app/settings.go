@@ -12,6 +12,7 @@ import (
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/netproxy"
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/store"
 )
 
@@ -472,12 +473,16 @@ type settings struct {
 	ProxyMode           string                    `json:"proxyMode,omitempty"`
 	ProxyURL            string                    `json:"proxyURL,omitempty"`
 	LyricFurigana       bool                      `json:"lyricFurigana,omitempty"`
+	FuriganaDictSource  string                    `json:"furiganaDictSource,omitempty"`
 	FuriganaMirrorURL   string                    `json:"furiganaMirrorURL,omitempty"`
 	VIPBadgeMode        string                    `json:"vipBadgeMode,omitempty"`
 	QQCookie            string                    `json:"qqCookie,omitempty"`
 	DisabledV12Plugins  []string                  `json:"disabledV12Plugins,omitempty"`
 	V12PluginConfigs    map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
 	V12PluginRegistries []string                  `json:"v12PluginRegistries,omitempty"`
+	LXSourceEnabled     bool                      `json:"lxSourceEnabled,omitempty"`
+	LXSources           []lx.Entry                `json:"lxSources,omitempty"`
+	LXMirrorURL         string                    `json:"lxMirrorURL,omitempty"`
 
 	path    string // where they were loaded from, and are saved to
 	pathErr error  // startup could not locate the profile, unlike deliberately unsaved defaults

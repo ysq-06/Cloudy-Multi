@@ -518,6 +518,9 @@ func (a *app) paintLineSung(p *ui.Painter, r ui.Rect, l lyrics.Line, st linesSty
 		at.X -= 0.25
 	}
 	paintSweep(p, lay, at, row, x, sweepPaint{dim: white.Alpha(0.38), bright: white, feather: sweepEdge(st.size, lay.edgeRoom(i, row, x))})
+	if st.furigana {
+		a.paintLineFurigana(p, ui.Point{X: r.X, Y: r.Y}, r.W, l, st, true, row, x)
+	}
 }
 
 // rowStart is how far across row k the line's words begin: 0 for none.

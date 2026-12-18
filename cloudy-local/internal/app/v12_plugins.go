@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 
 	v12plugin "netease-music-mygo/internal/plugin"
+	"netease-music-mygo/internal/source/lx"
 	bundledplugins "netease-music-mygo/plugins"
 )
 
@@ -21,6 +22,8 @@ type v12PluginView struct {
 	proxyURLDraft string
 	proxyErr      string
 	showQQCookie  bool
+	qqQR          qqQRState
+	mountedLXIDs  []string
 }
 
 func (a *app) v12PluginsDir() string {
@@ -64,6 +67,7 @@ func (a *app) ensureV12Manager() *v12plugin.Manager {
 	}
 	m := v12plugin.NewManager(v12plugin.ManagerConfig{
 		HostVersion: v12plugin.CurrentHostVersion,
+		Host:        a.v12HostBridge(),
 		PluginsDir:  a.v12PluginsDir(),
 		DataDir:     a.v12PluginDataDir(),
 		RefSources:  sources,
@@ -80,7 +84,26 @@ func (a *app) ensureV12Manager() *v12plugin.Manager {
 	return m
 }
 
+func (a *app) syncLXRefSources() {
+	for _, oldID := range a.v12UI.mountedLXIDs {
+		sources.Remove(oldID)
+	}
+	a.v12UI.mountedLXIDs = nil
+	if !a.settings.LXSourceEnabled {
+		return
+	}
+	for _, ent := range a.settings.LXSources {
+		if !ent.Enabled || strings.TrimSpace(ent.ID) == "" {
+			continue
+		}
+		rs := lx.NewRefSource(ent)
+		sources.Set(rs)
+		a.v12UI.mountedLXIDs = append(a.v12UI.mountedLXIDs, rs.SourceID())
+	}
+}
+
 func (a *app) initV12PluginsSync() error {
+	a.syncLXRefSources()
 	m := a.ensureV12Manager()
 	if err := bundledplugins.EnsureOfficialPlugins(m.PluginsDir()); err != nil {
 		log.Printf("[v12-plugin] extract bundled official plugins: %v", err)
@@ -89,6 +112,7 @@ func (a *app) initV12PluginsSync() error {
 }
 
 func (a *app) initV12Plugins() {
+	a.syncLXRefSources()
 	m := a.ensureV12Manager()
 	go func() {
 		if err := bundledplugins.EnsureOfficialPlugins(m.PluginsDir()); err != nil {
