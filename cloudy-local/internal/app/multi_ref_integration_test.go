@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/netproxy"
 	v12plugin "netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/lx"
+	"netease-music-mygo/internal/testmusic"
 )
 
 func TestMultiRefAppWiring(t *testing.T) {
@@ -192,4 +194,84 @@ func TestFuriganaAndLXRefWiring(t *testing.T) {
 		t.Fatal("expected qqQR closed")
 	}
 	_ = context.Background()
+}
+
+type slowDiscoverStub struct {
+	music.Discover
+	delay time.Duration
+}
+
+func (s slowDiscoverStub) Featured(ctx context.Context, limit int) ([]music.Playlist, error) {
+	time.Sleep(s.delay)
+	return []music.Playlist{{ID: "f1", Name: "Featured"}}, nil
+}
+
+func (s slowDiscoverStub) Charts(ctx context.Context) ([]music.Playlist, error) {
+	time.Sleep(s.delay)
+	return []music.Playlist{{ID: "c1", Name: "Charts"}}, nil
+}
+
+func (s slowDiscoverStub) Daily(ctx context.Context) ([]music.Track, error) {
+	time.Sleep(s.delay)
+	return []music.Track{{ID: "d1", Name: "Daily"}}, nil
+}
+
+func (s slowDiscoverStub) Recommended(ctx context.Context) ([]music.Playlist, error) {
+	time.Sleep(s.delay)
+	return []music.Playlist{{ID: "r1", Name: "Recommended"}}, nil
+}
+
+type slowHomeSource struct {
+	accountStandIn
+	delay time.Duration
+}
+
+func (s *slowHomeSource) Ext() *music.Ext {
+	ext := testmusic.Ext()
+	ext.Discover = slowDiscoverStub{Discover: ext.Discover, delay: s.delay}
+	return &ext
+}
+
+func TestHomeFetchConcurrentAndV12InstallDir(t *testing.T) {
+	withSources(t)
+	sources.Set(&slowHomeSource{
+		accountStandIn: accountStandIn{Source: testmusic.Source{ID: accountSource}},
+		delay:          70 * time.Millisecond,
+	})
+
+	start := time.Now()
+	reply := fetchHome(true)
+	elapsed := time.Since(start)
+	if reply.err != nil {
+		t.Fatalf("fetchHome err: %v", reply.err)
+	}
+	if len(reply.featured) != 1 || len(reply.charts) != 1 || len(reply.daily) != 1 || len(reply.rec) != 1 {
+		t.Fatalf("unexpected home reply counts: %+v", reply)
+	}
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("expected concurrent fetchHome (<200ms), took %v", elapsed)
+	}
+
+	// Verify v12PluginsDir() keeps temp test sandboxes isolated, and prefers <exeDir>/plugins otherwise.
+	tmp := t.TempDir()
+	a := newTestApp()
+	a.settings.path = filepath.Join(tmp, "settings.json")
+	if got, want := a.v12PluginsDir(), filepath.Join(tmp, "v12-plugins"); got != want {
+		t.Fatalf("temp sandbox v12PluginsDir = %q, want %q", got, want)
+	}
+
+	installRoot := t.TempDir()
+	oldExe := executablePath
+	executablePath = func() (string, error) {
+		return filepath.Join(installRoot, "Cloudy-Multi.exe"), nil
+	}
+	t.Cleanup(func() { executablePath = oldExe })
+
+	a.settings.path = filepath.Join(string(filepath.Separator), "non-temp-app-dir", "settings.json")
+	if got, want := a.v12PluginsDir(), filepath.Join(installRoot, "plugins"); got != want {
+		t.Fatalf("install-dir v12PluginsDir = %q, want %q", got, want)
+	}
+	if got, want := a.v12PluginDataDir(), filepath.Join(string(filepath.Separator), "non-temp-app-dir", "v12-plugin-data"); got != want {
+		t.Fatalf("v12PluginDataDir = %q, want %q", got, want)
+	}
 }

@@ -41,7 +41,22 @@ func (a *app) boot() {
 	go func() {
 		var prof *music.Account
 		if _, err := sources.Of(accountRef("")); err == nil {
+			done := make(chan struct{})
+			timer := time.AfterFunc(1500*time.Millisecond, func() {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				a.post(func() {
+					if gen == a.accountGen && len(a.featured) == 0 && len(a.charts) == 0 {
+						a.loadHome()
+					}
+				})
+			})
 			prof = accountAtBoot()
+			close(done)
+			timer.Stop()
 		}
 		a.post(func() {
 			if gen == a.accountGen {

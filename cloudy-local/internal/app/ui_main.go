@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -895,15 +896,41 @@ var fetchHome = func(signedIn bool) homeReply {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	var err1, err2 error
-	r.featured, err1 = d.Featured(ctx, 30)
-	r.charts, err2 = d.Charts(ctx)
-	// Daily songs come signed out too, as in 1.x.
-	r.daily, _ = d.Daily(ctx)
-	music.FromSource(accountSource, r.daily)
+	const callTimeout = 15 * time.Second
+	var (
+		err1, err2 error
+		wg         sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		c, cxl := context.WithTimeout(ctx, callTimeout)
+		defer cxl()
+		r.featured, err1 = d.Featured(c, 30)
+	}()
+	go func() {
+		defer wg.Done()
+		c, cxl := context.WithTimeout(ctx, callTimeout)
+		defer cxl()
+		r.charts, err2 = d.Charts(c)
+	}()
+	go func() {
+		defer wg.Done()
+		c, cxl := context.WithTimeout(ctx, callTimeout)
+		defer cxl()
+		r.daily, _ = d.Daily(c)
+	}()
 	if signedIn {
-		r.rec, _ = d.Recommended(ctx)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, cxl := context.WithTimeout(ctx, callTimeout)
+			defer cxl()
+			r.rec, _ = d.Recommended(c)
+		}()
 	}
+	wg.Wait()
+	music.FromSource(accountSource, r.daily)
 	if err1 != nil && err2 != nil {
 		r.err = err1
 	}

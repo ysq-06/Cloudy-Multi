@@ -26,7 +26,73 @@ type v12PluginView struct {
 	mountedLXIDs  []string
 }
 
+var executablePath = os.Executable
+
+func isUnderTempDir(p string) bool {
+	if p == "" {
+		return false
+	}
+	cleanP := filepath.Clean(p)
+	cleanTmp := filepath.Clean(os.TempDir())
+	if cleanTmp == "" {
+		return false
+	}
+	rel, err := filepath.Rel(cleanTmp, cleanP)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, "..") && rel != "")
+}
+
+func isWritableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".write-probe-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func isGoTempExecutable(exe string) bool {
+	if !isUnderTempDir(exe) {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(exe))
+	dir := strings.ToLower(filepath.Base(filepath.Dir(exe)))
+	return strings.HasPrefix(dir, "go-build") || strings.Contains(base, ".test")
+}
+
+func installPluginsDir() (string, bool) {
+	exe, err := executablePath()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return "", false
+	}
+	if isGoTempExecutable(exe) {
+		return "", false
+	}
+	cand := filepath.Join(filepath.Dir(exe), "plugins")
+	if !isWritableDir(cand) {
+		return "", false
+	}
+	return cand, true
+}
+
 func (a *app) v12PluginsDir() string {
+	// Keep explicit temporary test sandboxes isolated per test.
+	if a.settings.path != "" && isUnderTempDir(a.settings.path) {
+		return filepath.Join(filepath.Dir(a.settings.path), "v12-plugins")
+	}
+	if dir, ok := installPluginsDir(); ok {
+		return dir
+	}
 	if a.settings.path != "" {
 		return filepath.Join(filepath.Dir(a.settings.path), "v12-plugins")
 	}
