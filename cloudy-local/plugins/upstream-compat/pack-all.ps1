@@ -16,7 +16,8 @@ $plugins = @(
   "cloudy-plugin-kugou",
   "cloudy-plugin-bodian",
   "cloudy-plugin-bilibili",
-  "cloudy-plugin-lx"
+  "cloudy-plugin-lx",
+  "cloudy-plugin-fnos"
 )
 
 foreach ($name in $plugins) {

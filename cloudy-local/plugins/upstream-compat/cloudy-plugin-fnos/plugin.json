@@ -1,0 +1,90 @@
+{
+  "id": "fnos",
+  "name": "飞牛音乐",
+  "version": "1.0.0",
+  "description": "Cloudy 1.5.5 上游兼容飞牛音乐 (fnOS Music) NAS 音源插件（搜索 / 播放 / 歌词 / 歌单 / 收藏）",
+  "author": "Cloudy Multi",
+  "playback": "stream",
+  "permissions": {
+    "network": [
+      "*"
+    ]
+  },
+  "requestHeaders": [
+    {
+      "hosts": [
+        "{setting:server}"
+      ],
+      "kinds": [
+        "image",
+        "audio"
+      ],
+      "headers": {
+        "Cookie": "music-token={storage:token}"
+      }
+    }
+  ],
+  "cloudy": {
+    "api": 1,
+    "qualities": [
+      { "id": "lossless", "label": "原音 / 无损" },
+      { "id": "high", "label": "高音质" },
+      { "id": "standard", "label": "标准" }
+    ],
+    "services": [
+      "secrets"
+    ],
+    "extensions": {}
+  },
+  "settings": [
+    {
+      "key": "server",
+      "label": "飞牛 NAS 地址",
+      "help": "填写飞牛音乐服务地址，例如 http://192.168.1.10:5666 或 https://nas.example.com",
+      "type": "text",
+      "page": "sources"
+    },
+    {
+      "key": "username",
+      "label": "飞牛音乐用户名",
+      "help": "飞牛音乐独立账号用户名（若仅填 music-token 或使用网页登录可留空）",
+      "type": "text",
+      "page": "sources"
+    },
+    {
+      "key": "password",
+      "label": "飞牛音乐密码",
+      "help": "飞牛音乐独立账号密码（登录时自动做 SHA256 后提交并持久化 Token）",
+      "type": "password",
+      "page": "sources"
+    },
+    {
+      "key": "token",
+      "label": "music-token（可选手动填写）",
+      "help": "可选：直接填入飞牛音乐 Cookie 中的 music-token 值",
+      "type": "password",
+      "page": "sources"
+    },
+    {
+      "key": "checkStatus",
+      "label": "查看当前登录状态",
+      "help": "点击开关立即弹窗提示当前飞牛 NAS 连接地址、账号、Token 状态及最近登录结果（开关会自动回弹）",
+      "type": "boolean",
+      "page": "sources"
+    },
+    {
+      "key": "webLogin",
+      "label": "触发登录（兼容原版 Cloudy）",
+      "help": "开启将优先使用上方用户名/密码登录；若未填账密且服务地址为 HTTPS，将弹出网页窗口登录；关闭则退出登录",
+      "type": "boolean",
+      "page": "sources"
+    },
+    {
+      "key": "clearLogin",
+      "label": "退出登录 / 清除凭据",
+      "help": "点击开关将立即退出当前飞牛音乐账号并清除已保存的 Token 与状态（开关会自动回弹）",
+      "type": "boolean",
+      "page": "sources"
+    }
+  ]
+}

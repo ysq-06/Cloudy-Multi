@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 		{dir: "cloudy-plugin-bodian", id: "bodian", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
 		{dir: "cloudy-plugin-bilibili", id: "bilibili", needCaps: []string{"stream", "search", "lyrics", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
 		{dir: "cloudy-plugin-lx", id: "lx", needCaps: []string{"stream", "search", "account", "signIn", "signOut", "setSetting"}, webLogin: false},
+		{dir: "cloudy-plugin-fnos", id: "fnos", needCaps: []string{"stream", "search", "lyrics", "playlists", "playlist", "album", "artist", "liked", "like", "recent", "played", "account", "signIn", "signOut", "setSetting"}, webLogin: true},
 	}
 
 	root := filepath.Join("..", "..", "plugins", "upstream-compat")
@@ -138,7 +140,7 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 					t.Errorf("kugou manifest missing updated Android User-Agent in requestHeaders")
 				}
 			}
-			if sp.id != "qq" {
+			if sp.id != "qq" && sp.id != "fnos" {
 				res, err := p.Search(t.Context(), "test", music.SearchArtists, 5, 0)
 				if err != nil {
 					t.Fatalf("%s: offline non-track Search(artists) failed: %v", sp.id, err)
@@ -182,6 +184,65 @@ func TestUpstreamCompatPluginsLoadAndContract(t *testing.T) {
 		acct2, err := p2.Account(t.Context())
 		if err != nil || acct2 == nil || acct2.Name == "" {
 			t.Fatalf("Account(lx) after raw paste failed: acct=%+v err=%v", acct2, err)
+		}
+	})
+
+	t.Run("fnos_headers_stream_and_status_contract", func(t *testing.T) {
+		p, err := Load(filepath.Join(root, "cloudy-plugin-fnos"), t.TempDir(), Host{})
+		if err != nil {
+			t.Fatalf("Load(fnos) failed: %v", err)
+		}
+		t.Cleanup(func() { p.Close() })
+
+		if err := p.SetSetting("server", "http://192.168.1.10:5666"); err != nil {
+			t.Fatalf("SetSetting(server) failed: %v", err)
+		}
+		if err := p.SetSetting("token", "demo-token"); err != nil {
+			t.Fatalf("SetSetting(token) failed: %v", err)
+		}
+
+		imgURL, _ := url.Parse("http://192.168.1.10:5666/music/api/v1/static/cover?coverId=album_1&size=600")
+		audioURL, _ := url.Parse("http://192.168.1.10:5666/music/api/v1/track/stream?guid=track_abc")
+		for _, tc := range []struct {
+			kind string
+			u    *url.URL
+		}{
+			{kind: KindImage, u: imgURL},
+			{kind: KindAudio, u: audioURL},
+		} {
+			hdrs := p.HeadersFor(tc.u, tc.kind)
+			if hdrs["Cookie"] != "music-token=demo-token" {
+				t.Fatalf("HeadersFor(%s) = %#v, want Cookie music-token=demo-token", tc.kind, hdrs)
+			}
+		}
+
+		st, err := p.Stream(t.Context(), "track_abc", "lossless")
+		if err != nil {
+			t.Fatalf("Stream(fnos) failed: %v", err)
+		}
+		if st.URL != "http://192.168.1.10:5666/music/api/v1/track/stream?guid=track_abc" {
+			t.Fatalf("unexpected fnos stream URL: %q", st.URL)
+		}
+		if st.Headers["Cookie"] != "music-token=demo-token" {
+			t.Fatalf("unexpected stream Cookie header: %q", st.Headers["Cookie"])
+		}
+		if authx := st.Headers["authx"]; !strings.Contains(authx, "nonce=") || !strings.Contains(authx, "timestamp=") || !strings.Contains(authx, "sign=") {
+			t.Fatalf("unexpected stream authx header: %q", authx)
+		}
+
+		err = p.SetSetting("checkStatus", "true")
+		if err == nil || !strings.Contains(err.Error(), "已登录") {
+			t.Fatalf("expected signed-in checkStatus error containing 已登录, got %v", err)
+		}
+		err = p.SetSetting("clearLogin", "true")
+		if err == nil || !strings.Contains(err.Error(), "已退出") {
+			t.Fatalf("expected clearLogin error containing 已退出, got %v", err)
+		}
+		if acct, err := p.Account(t.Context()); err != nil || acct != nil {
+			t.Fatalf("expected nil Account() after clearLogin, got acct=%+v err=%v", acct, err)
+		}
+		if hdrs := p.HeadersFor(imgURL, KindImage); len(hdrs) != 0 {
+			t.Fatalf("expected empty HeadersFor after clearLogin, got %#v", hdrs)
 		}
 	})
 
