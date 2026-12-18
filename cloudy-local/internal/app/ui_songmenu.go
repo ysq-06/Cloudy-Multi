@@ -394,6 +394,9 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 	var probed []sourceQualityOption
 	var activeSrc string
 	if tr != nil {
+		if a.settings.LXQualityBestMatch {
+			a.ensureTrackQualityProbe(tr)
+		}
 		m := a.ensureMediaBridge()
 		probed = m.probeOptionsFor(tr.Ref())
 		activeSrc = m.activeSourceFor(tr.Ref())
@@ -459,19 +462,7 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 }
 
 func (a *app) qualityAction(tr *music.Track) menuAction {
-	probing := false
-	if tr != nil && a.settings.LXQualityBestMatch {
-		a.ensureTrackQualityProbe(tr)
-		probing = a.ensureMediaBridge().isProbingFor(tr.Ref())
-	}
 	sub, note := a.qualitySubGroups(tr)
-	if probing {
-		if note != "" {
-			note += " · 检测中"
-		} else {
-			note = "检测中"
-		}
-	}
 	return menuAction{
 		label: "音质",
 		icon:  iconHeadset,

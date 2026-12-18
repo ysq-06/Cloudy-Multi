@@ -75,3 +75,6 @@
     - 音质菜单改为**悬停对应音质等级时在左侧弹出该音质的可用音源列表**（点击音质行直接切主音质，点击左侧浮窗项切换至指定音源；[ui_pane.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_pane.go)、[ui_songmenu.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_songmenu.go)）。
     - 重写跨源音质可用性探针：改为并发实测各可用源与已启用洛雪自定义源（`lx.*`）的真实 `Stream` 响应，依据返回格式与音质降级推算实际最高可达档位，不再直接照搬静态声明列表（[multi_media.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_media.go)）。
   - 恢复 v1.11 不锁死高音质档位策略：未登录或无网易云 VIP 时不再把「无损 (FLAC) / Hi-Res / 超清母带」置灰锁定，允许自由选择并通过多音源/自动降级播放（[vip_tags.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/vip_tags.go)）。
+  - 音质探测升级为 v1.11 增量式快检机制 & 日语分词词典对齐完全体模型交互：
+    - 移除菜单主行上粘滞的“检测中”文字，采用 `lx.WithSkipVerify` 跳过冗余音频下载字节验证、6 并发限流与逐源即时增量发布（`publishOpts`），并共享 QQ/网易云对端 ID 解析以支持单平台洛雪源，彻底解决长时间卡在“检测中”的问题（[multi_media.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/multi_media.go)、[ui_songmenu.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/ui_songmenu.go)）。
+    - 「日语分词词典」设置行对齐「完全体模型」状态机与按钮展示：下载前持久显示 `未下载，约 11.2 MB` 与「下载」，下载中显示 `正在下载 X / Y（pct%）` 与「取消」，完成后显示 `已下载，占用 Z` 与二次确认「删除」按键（[lyric_furigana.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/app/lyric_furigana.go)）。

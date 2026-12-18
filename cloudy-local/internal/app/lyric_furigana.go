@@ -110,51 +110,48 @@ func (a *app) deleteFuriganaDict() {
 	a.redraw()
 }
 
+func furiganaDictDesc(st *furiganaDownloadState, ready bool, diskSize int64) string {
+	switch {
+	case st != nil && st.downloading:
+		if st.total > 0 {
+			pct := min(100, int(st.downloaded*100/st.total))
+			return fmt.Sprintf("正在下载 %s / %s（%d%%）", megabytes(st.downloaded), megabytes(st.total), pct)
+		}
+		return fmt.Sprintf("正在下载 %s…", megabytes(st.downloaded))
+	case ready:
+		return "已下载，占用 " + megabytes(diskSize)
+	case st != nil && st.errText != "":
+		return "下载失败：" + st.errText
+	default:
+		return "未下载，约 11.2 MB"
+	}
+}
+
 func (a *app) settingsFuriganaRows(k *settingsKit) {
 	s := &a.settings
 	st := &a.furiganaState
 	ready := furigana.Ready()
+	desc := furiganaDictDesc(st, ready, furigana.DictFileSize())
 
-	var status string
-	switch {
-	case st.downloading:
-		if st.total > 0 {
-			pct := min(100, int(st.downloaded*100/st.total))
-			status = fmt.Sprintf("正在从 %s 下载… %d%% (%.1f / %.1f MB)",
-				st.sourceLabel, pct, float64(st.downloaded)/(1<<20), float64(st.total)/(1<<20))
-		} else {
-			status = fmt.Sprintf("正在连接 %s 下载… %.1f MB", st.sourceLabel, float64(st.downloaded)/(1<<20))
-		}
-	case ready:
-		sz := float64(furigana.DictFileSize()) / (1 << 20)
-		status = fmt.Sprintf("已下载（%.1f MB）· 离线可用", sz)
-	default:
-		status = "未下载（约 11.2 MB）；优先尝试官方镜像，开启并下载后即自动标注日语汉字假名"
-		if st.errText != "" {
-			status = "下载失败：" + st.errText
-		}
-	}
-
-	k.row("日语分词词典", status, func() {
-		ui.Row(k.c).Gap(8).AlignItems(ui.Center).Children(func() {
-			switch {
-			case st.downloading:
-				if settingButton(k.c.Key("furigana-cancel"), k.ink, "取消下载", nil, false, false).Clicked() {
-					a.cancelFuriganaDownload()
-				}
-			case ready:
-				if settingButton(k.c.Key("furigana-redownload"), k.ink, "重新下载", nil, false, false).Clicked() {
-					a.startFuriganaDownload()
-				}
-				if settingButton(k.c.Key("furigana-delete"), k.ink, "删除", nil, false, true).Clicked() {
-					a.deleteFuriganaDict()
-				}
-			default:
-				if settingButton(k.c.Key("furigana-download"), k.ink, "下载词典", nil, false, false).Clicked() {
-					a.startFuriganaDownload()
-				}
+	k.rowOf(settingRow{
+		label: "日语分词词典",
+		desc:  desc,
+		keep:  true,
+		warn:  !st.downloading && !ready && st.errText != "",
+		tip:   "下载轻量日语分词词典后，可离线为日语歌词自动标注汉字假名",
+	}, func() {
+		switch {
+		case st.downloading:
+			if k.button("furigana-dict", "取消", nil, false, false).Clicked() {
+				a.cancelFuriganaDownload()
 			}
-		})
+		case ready:
+			k.confirm("furigana-dict", "删除", false, a.deleteFuriganaDict)
+		default:
+			if k.button("furigana-dict", "下载", nil, false, false).Clicked() {
+				a.startFuriganaDownload()
+			}
+		}
 	})
 
 	k.row("词典下载源", "自动模式优先尝试 jsDelivr / 国内镜像，可用时自动切换，不可用时回退 GitHub 官方源", func() {

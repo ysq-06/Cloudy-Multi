@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,7 +126,8 @@ func TestPhaseR5MultiMediaOverrideAndQualitySubGroups(t *testing.T) {
 		m.probes = map[music.Ref]*trackQualityProbe{}
 	}
 	m.probes[tr.Ref()] = &trackQualityProbe{
-		done: true,
+		done:      true,
+		checkedAt: time.Now(),
 		options: []sourceQualityOption{
 			{SourceID: music.NetEase, SourceName: "网易云音乐", TrackID: "1001", Level: "lossless"},
 			{SourceID: "kugou", SourceName: "酷狗音乐", TrackID: "kg-777", Level: "lossless"},
@@ -242,5 +244,144 @@ func TestProbeSourceTiersAndActualQualityDetection(t *testing.T) {
 	}
 	if !foundLX {
 		t.Fatalf("expected lx.demo (without search capability) to be probed for exhigh, got %+v", probed)
+	}
+	if act := a.qualityAction(&tr); strings.Contains(act.note, "检测中") {
+		t.Fatalf("qualityAction.note must not freeze '检测中', got %q", act.note)
+	}
+}
+
+type searchAndStreamStub struct {
+	testmusic.Source
+	id        string
+	name      string
+	qualities []music.Quality
+	searchFn  func(ctx context.Context, q string) (*music.SearchResult, error)
+	streamFn  func(ctx context.Context, id, q string) (*music.Stream, error)
+}
+
+func (s *searchAndStreamStub) Info() music.Info {
+	return music.Info{ID: s.id, Name: s.name, Qualities: s.qualities}
+}
+func (s *searchAndStreamStub) Can(what string) bool {
+	return what == "search" || what == "stream"
+}
+func (s *searchAndStreamStub) Search(ctx context.Context, query string, _ music.SearchKind, _, _ int) (*music.SearchResult, error) {
+	return s.searchFn(ctx, query)
+}
+func (s *searchAndStreamStub) Stream(ctx context.Context, id, quality string) (*music.Stream, error) {
+	return s.streamFn(ctx, id, quality)
+}
+
+func TestIncrementalQualityProbeAndQQPeerLXResolution(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+
+	// Fast primary NetEase source
+	sources.Set(&tierCapStubSource{
+		id:   music.NetEase,
+		name: "网易云音乐",
+		streamFn: func(_, _ string) (*music.Stream, error) {
+			return &music.Stream{URL: "https://ne/std.mp3", Type: "mp3", Quality: "standard"}, nil
+		},
+	})
+	// QQ search source returning qq-mid-888
+	sources.Set(&searchAndStreamStub{
+		id:   "qq",
+		name: "QQ 音乐",
+		searchFn: func(_ context.Context, _ string) (*music.SearchResult, error) {
+			return &music.SearchResult{
+				Tracks: []music.Track{{Source: "qq", ID: "qq-mid-888", Name: "晴天", Duration: 269000}},
+			}, nil
+		},
+		streamFn: func(_ context.Context, id, _ string) (*music.Stream, error) {
+			if id == "qq-mid-888" {
+				return &music.Stream{URL: "https://qq/320.mp3", Type: "mp3", Quality: "exhigh"}, nil
+			}
+			return nil, errors.New("not found")
+		},
+	})
+	// Slow unrelated source that takes 1.2s
+	sources.Set(&searchAndStreamStub{
+		id:   "slow",
+		name: "慢速音源",
+		searchFn: func(ctx context.Context, _ string) (*music.SearchResult, error) {
+			select {
+			case <-time.After(1200 * time.Millisecond):
+				return nil, errors.New("slow")
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+		streamFn: func(_ context.Context, _, _ string) (*music.Stream, error) {
+			return nil, errors.New("slow")
+		},
+	})
+	// QQ-only LX source: must be probed using matched QQ peer ID qq-mid-888
+	sources.Set(&tierCapStubSource{
+		id:   "lx.qqonly",
+		name: "仅QQ洛雪源",
+		qualities: []music.Quality{
+			{ID: "standard", Label: "标准"},
+			{ID: "lossless", Label: "无损"},
+		},
+		streamFn: func(id, _ string) (*music.Stream, error) {
+			if id == "qq-mid-888" {
+				return &music.Stream{URL: "https://lx/qq-mid-888.flac", Type: "flac", Quality: "lossless"}, nil
+			}
+			return nil, errors.New("wrong id")
+		},
+	})
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.LXSourceEnabled = true
+	a.settings.LXQualityBestMatch = true
+	a.settings.LXSources = []lx.Entry{{
+		ID:        "qqonly",
+		Name:      "仅QQ洛雪源",
+		Platforms: []string{lx.SourceQQ},
+		Enabled:   true,
+	}}
+	tr := music.Track{Source: music.NetEase, ID: "1001", Name: "晴天", Duration: 269000}
+
+	// Ensure qualityAction never freezes "检测中"
+	if act := a.qualityAction(&tr); strings.Contains(act.note, "检测中") {
+		t.Fatalf("qualityAction.note froze '检测中': %q", act.note)
+	}
+
+	// Fast sources & QQ-peer LX source should publish incrementally BEFORE the 1.2s slow source finishes
+	deadline := time.Now().Add(450 * time.Millisecond)
+	m := a.ensureMediaBridge()
+	foundFastQQPeer := false
+	for time.Now().Before(deadline) {
+		for _, o := range m.probeOptionsFor(tr.Ref()) {
+			if o.SourceID == "lx.qqonly" && o.TrackID == "qq-mid-888" && o.Level == "lossless" {
+				foundFastQQPeer = true
+				break
+			}
+		}
+		if foundFastQQPeer {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !foundFastQQPeer {
+		t.Fatalf("expected incremental probe to publish lx.qqonly with matched QQ ID qq-mid-888 before slow source finished; got %+v", m.probeOptionsFor(tr.Ref()))
+	}
+}
+
+func TestFuriganaDictDescStates(t *testing.T) {
+	if got := furiganaDictDesc(&furiganaDownloadState{}, false, 0); got != "未下载，约 11.2 MB" {
+		t.Fatalf("initial desc = %q", got)
+	}
+	if got := furiganaDictDesc(&furiganaDownloadState{downloading: true, downloaded: 5 << 20, total: 10 << 20}, false, 0); !strings.Contains(got, "正在下载") || !strings.Contains(got, "50%") {
+		t.Fatalf("downloading desc = %q", got)
+	}
+	if got := furiganaDictDesc(&furiganaDownloadState{}, true, 12<<20); !strings.HasPrefix(got, "已下载，占用 ") {
+		t.Fatalf("ready desc = %q", got)
+	}
+	if got := furiganaDictDesc(&furiganaDownloadState{errText: "network timeout"}, false, 0); got != "下载失败：network timeout" {
+		t.Fatalf("error desc = %q", got)
 	}
 }

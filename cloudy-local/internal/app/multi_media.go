@@ -73,6 +73,7 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 	if !slices.Contains(skip, ref.Source) {
 		st, err := sources.Stream(ctx, ref, quality)
 		if err == nil && st != nil && st.URL != "" {
+			m.preProbeRef(ref)
 			return st, nil
 		}
 		primaryErr = err
@@ -161,6 +162,15 @@ func (m *fallbackMedia) clearOverride(ref music.Ref) {
 		delete(m.overrides, ref)
 	}
 	m.mu.Unlock()
+}
+
+func (m *fallbackMedia) preProbeRef(ref music.Ref) {
+	if m == nil || m.app == nil || m.app.pl == nil || !m.app.settings.LXQualityBestMatch {
+		return
+	}
+	if meta, ok := m.trackMeta(ref); ok {
+		m.app.ensureTrackQualityProbe(&meta)
+	}
 }
 
 func (m *fallbackMedia) skippedFor(ref music.Ref) []string {
@@ -642,23 +652,24 @@ func sourceQualitiesForTrack(s music.Source, tr music.Track) []sourceQualityOpti
 	return out
 }
 
+func (a *app) lxEntryPlatforms(sid string) []string {
+	if !strings.HasPrefix(sid, "lx.") || !a.settings.LXSourceEnabled {
+		return nil
+	}
+	rawID := strings.TrimPrefix(sid, "lx.")
+	for _, ent := range a.settings.LXSources {
+		if ent.ID == rawID && ent.Enabled {
+			return lx.NormalizePlatforms(ent.Platforms)
+		}
+	}
+	return nil
+}
+
 func (a *app) lxEntryEnabledForPlatform(sid, platform string) bool {
 	if !strings.HasPrefix(sid, "lx.") {
 		return true
 	}
-	if !a.settings.LXSourceEnabled {
-		return false
-	}
-	rawID := strings.TrimPrefix(sid, "lx.")
-	for _, ent := range a.settings.LXSources {
-		if ent.ID == rawID {
-			if !ent.Enabled {
-				return false
-			}
-			return slices.Contains(lx.NormalizePlatforms(ent.Platforms), platform)
-		}
-	}
-	return false
+	return slices.Contains(a.lxEntryPlatforms(sid), platform)
 }
 
 func (a *app) sortSourceQualityOptions(opts []sourceQualityOption) {
@@ -709,85 +720,221 @@ func (a *app) ensureTrackQualityProbe(tr *music.Track) {
 		m.mu.Unlock()
 		return
 	}
-	p = &trackQualityProbe{probing: true}
+	var prevOpts []sourceQualityOption
+	if p != nil && len(p.options) > 0 {
+		prevOpts = slices.Clone(p.options)
+	}
+	p = &trackQualityProbe{probing: true, options: prevOpts}
 	m.probes[ref] = p
 	m.mu.Unlock()
 
 	primarySrc, primaryErr := sources.Of(ref)
 	query := buildFallbackQuery(*tr)
 	cands := m.candidateSources(ref.Source)
+	if (primaryErr != nil || primarySrc == nil || !primarySrc.Can("stream")) && (len(cands) == 0 || query == "") {
+		m.mu.Lock()
+		p.probing = false
+		p.done = true
+		p.checkedAt = time.Now()
+		m.mu.Unlock()
+		return
+	}
 
 	song := *tr
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(lx.WithSkipVerify(context.Background()), 8*time.Second)
 		defer cancel()
-		var wg sync.WaitGroup
-		var optsMu sync.Mutex
-		var collected []sourceQualityOption
 
-		if primaryErr == nil && primarySrc != nil && primarySrc.Can("stream") {
+		type optKey struct {
+			sourceID string
+			level    string
+		}
+		var mergeMu sync.Mutex
+		byKey := make(map[optKey]sourceQualityOption)
+		publishOpts := func(opts []sourceQualityOption) {
+			if len(opts) == 0 || ctx.Err() != nil {
+				return
+			}
+			mergeMu.Lock()
+			changed := false
+			for _, o := range opts {
+				k := optKey{sourceID: o.SourceID, level: normalizeQualityTier(o.Level)}
+				if _, exists := byKey[k]; !exists {
+					byKey[k] = o
+					changed = true
+				}
+			}
+			if !changed {
+				mergeMu.Unlock()
+				return
+			}
+			snapshot := make([]sourceQualityOption, 0, len(byKey))
+			for _, o := range byKey {
+				snapshot = append(snapshot, o)
+			}
+			a.sortSourceQualityOptions(snapshot)
+			m.mu.Lock()
+			if cur := m.probes[ref]; cur == p {
+				cur.options = snapshot
+			}
+			m.mu.Unlock()
+			mergeMu.Unlock()
+			if a.win != nil {
+				a.post(a.redraw)
+			}
+		}
+
+		// Shared peer track ID resolvers (QQ <-> NetEase) so LX sources limited
+		// to one platform can still probe the matched song on that platform.
+		var (
+			qqOnce  sync.Once
+			qqID    string
+			qqFound bool
+		)
+		resolveQQID := func() (string, bool) {
+			if ref.Source == "qq" {
+				return ref.ID, true
+			}
+			qqOnce.Do(func() {
+				if query == "" {
+					return
+				}
+				qqSrc, err := sources.Of(music.Ref{Source: "qq"})
+				if err != nil || qqSrc == nil || !qqSrc.Can("search") {
+					return
+				}
+				sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+				res, err := qqSrc.Search(sCtx, query, music.SearchTracks, 5, 0)
+				sCancel()
+				if err != nil || res == nil || len(res.Tracks) == 0 {
+					return
+				}
+				if ranked := rankFallbackMatches(song, res.Tracks); len(ranked) > 0 {
+					qqID = ranked[0].ID
+					qqFound = true
+				}
+			})
+			return qqID, qqFound
+		}
+
+		var (
+			neOnce  sync.Once
+			neID    string
+			neFound bool
+		)
+		resolveNEID := func() (string, bool) {
+			if ref.Source == music.NetEase {
+				return ref.ID, true
+			}
+			neOnce.Do(func() {
+				if query == "" {
+					return
+				}
+				neSrc, err := sources.Of(music.Ref{Source: music.NetEase})
+				if err != nil || neSrc == nil || !neSrc.Can("search") {
+					return
+				}
+				sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+				res, err := neSrc.Search(sCtx, query, music.SearchTracks, 5, 0)
+				sCancel()
+				if err != nil || res == nil || len(res.Tracks) == 0 {
+					return
+				}
+				if ranked := rankFallbackMatches(song, res.Tracks); len(ranked) > 0 {
+					neID = ranked[0].ID
+					neFound = true
+				}
+			})
+			return neID, neFound
+		}
+
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		runTask := func(fn func()) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				opts := probeSourceTiers(ctx, primarySrc, ref.ID)
-				if len(opts) > 0 {
-					optsMu.Lock()
-					collected = append(collected, opts...)
-					optsMu.Unlock()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
 				}
+				fn()
 			}()
+		}
+
+		if primaryErr == nil && primarySrc != nil && primarySrc.Can("stream") {
+			runTask(func() {
+				publishOpts(probeSourceTiers(ctx, primarySrc, ref.ID))
+			})
 		}
 
 		for _, src := range cands {
 			sid := src.Info().ID
+			src := src
 			if strings.HasPrefix(sid, "lx.") {
-				if !a.lxEntryEnabledForPlatform(sid, ref.Source) {
+				plats := a.lxEntryPlatforms(sid)
+				if len(plats) == 0 {
 					continue
 				}
-				src := src
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					opts := probeSourceTiers(ctx, src, ref.ID)
-					if len(opts) > 0 {
-						optsMu.Lock()
-						collected = append(collected, opts...)
-						optsMu.Unlock()
+				runTask(func() {
+					var targetID string
+					switch {
+					case slices.Contains(plats, ref.Source):
+						targetID = ref.ID
+					case slices.Contains(plats, "qq"):
+						if id, ok := resolveQQID(); ok {
+							targetID = id
+						}
+					case slices.Contains(plats, music.NetEase):
+						if id, ok := resolveNEID(); ok {
+							targetID = id
+						}
 					}
-				}()
+					if targetID != "" {
+						publishOpts(probeSourceTiers(ctx, src, targetID))
+					}
+				})
 				continue
 			}
 			if !src.Can("search") || query == "" {
 				continue
 			}
-			src := src
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-				res, err := src.Search(sCtx, query, music.SearchTracks, 5, 0)
-				sCancel()
-				if err != nil || res == nil || len(res.Tracks) == 0 {
-					return
+			runTask(func() {
+				var targetID string
+				switch sid {
+				case "qq":
+					targetID, _ = resolveQQID()
+				case music.NetEase:
+					targetID, _ = resolveNEID()
+				default:
+					sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+					res, err := src.Search(sCtx, query, music.SearchTracks, 5, 0)
+					sCancel()
+					if err == nil && res != nil && len(res.Tracks) > 0 {
+						if ranked := rankFallbackMatches(song, res.Tracks); len(ranked) > 0 {
+							targetID = ranked[0].ID
+						}
+					}
 				}
-				ranked := rankFallbackMatches(song, res.Tracks)
-				if len(ranked) == 0 {
-					return
+				if targetID != "" {
+					publishOpts(probeSourceTiers(ctx, src, targetID))
 				}
-				opts := probeSourceTiers(ctx, src, ranked[0].ID)
-				if len(opts) > 0 {
-					optsMu.Lock()
-					collected = append(collected, opts...)
-					optsMu.Unlock()
-				}
-			}()
+			})
 		}
 
 		wg.Wait()
-		a.sortSourceQualityOptions(collected)
 		m.mu.Lock()
 		if cur := m.probes[ref]; cur == p {
-			cur.options = collected
+			snapshot := make([]sourceQualityOption, 0, len(byKey))
+			mergeMu.Lock()
+			for _, o := range byKey {
+				snapshot = append(snapshot, o)
+			}
+			mergeMu.Unlock()
+			a.sortSourceQualityOptions(snapshot)
+			cur.options = snapshot
 			cur.probing = false
 			cur.done = true
 			cur.checkedAt = time.Now()
