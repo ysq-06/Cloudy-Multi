@@ -329,13 +329,63 @@ func (a *app) qqQRDialog(c *ui.Context) {
 			})
 		})
 
-		ui.Text(c, "支持手机 QQ 与微信直接扫码登录").FontSize(11.5).TextColor(p.faint).Margin(14, 0, 0, 0)
-		if !q.finished && textLink(c.Key("qq-qr-cookie-fallback"), "改用手动输入 Cookie", p.muted).Clicked() {
-			a.v12UI.showQQCookie = true
+		ui.Text(c, "优先支持手机 QQ 与微信直接扫码").FontSize(11.5).TextColor(p.faint).Margin(14, 0, 0, 0)
+		if !q.finished && textLink(c.Key("qq-qr-browser-fallback"), "使用浏览器 / WebView 登录（备用）", p.muted).Clicked() {
 			a.closeQQQRLogin()
+			a.startQQBrowserLogin()
 		}
 	})
 	if !open && q.open {
 		a.closeQQQRLogin()
+	}
+}
+
+// settingsQQAccountGroup renders the v1.11 QQ Music account card inside
+// Settings -> Account.
+func (a *app) settingsQQAccountGroup(k *settingsKit) {
+	k.group("QQ 音乐", func() {
+		a.settingsQQAccountRows(k)
+	})
+}
+
+// settingsQQAccountRows renders the v1.11 QQ Music login controls (primary
+// QR scan with QQ/WeChat channels + browser/WebView fallback).
+func (a *app) settingsQQAccountRows(k *settingsKit) {
+	c, ink := k.c, k.ink
+	uin, logged := a.qqLoggedIn()
+	switch {
+	case a.v12UI.qqBrowserBusy:
+		k.stateRow("正在等待登录", "请在浏览器窗口完成 QQ 登录",
+			func() {
+				ui.PrimaryButton(c.Key("qq-waiting"), "等待登录…").Disabled(true).Opacity(0.6)
+			})
+	case !logged || uin == "":
+		k.row("未登录", "优先支持 QQ / 微信直接扫码登录，保留浏览器 / WebView 登录备用；不登录也可匿名搜歌", func() {
+			if ui.PrimaryButton(c.Key("qq-qr-login"), "扫码登录").Clicked() {
+				a.openQQQRLogin(qq.QRChannelQQ)
+			}
+			if ui.Button(c.Key("qq-browser-login"), "浏览器登录（备用）").Clicked() {
+				a.startQQBrowserLogin()
+			}
+		})
+	default:
+		k.block("QQ 音乐 已登录 退出登录 "+uin, func() {
+			ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+					ui.Text(c, "QQ "+uin).FontSize(16).FontWeight(700).SingleLine()
+					ui.Text(c, "已保存 QQ 登录凭据").FontSize(12.5).TextColor(ink.muted)
+				})
+				if ui.Button(c.Key("qq-qr-relogin"), "重新扫码").Clicked() {
+					a.openQQQRLogin(qq.QRChannelQQ)
+				}
+				if ui.Button(c.Key("qq-relogin"), "浏览器备用").Clicked() {
+					a.startQQBrowserLogin()
+				}
+				if b := k.button("qq-logout", "退出登录", iconSignOut, false, true); b.Clicked() {
+					a.growFrom("sign-out", b, 14)
+					a.signOutQQ()
+				}
+			})
+		})
 	}
 }

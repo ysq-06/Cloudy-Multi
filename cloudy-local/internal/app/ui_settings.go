@@ -211,9 +211,6 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 	for i, category := range settingsCategories {
 		selected := a.settingsView.tab == settingsCategory(i) && !searching
 		account := settingsCategory(i) == settingsAccount
-		if account && !installedSource(accountSource) {
-			continue
-		}
 		button := ui.ButtonBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 			FocusRing(false).Label("设置分类：" + category.label).Selected(selected)
 		if account {
@@ -826,9 +823,7 @@ func (a *app) settingsBody(c *ui.Context) {
 func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 	switch category {
 	case settingsAccount:
-		if installedSource(accountSource) {
-			a.settingsAccountPage(k)
-		}
+		a.settingsAccountPage(k)
 	case settingsPlayback:
 		a.settingsPlaybackPage(k)
 	case settingsNowPlaying:
@@ -855,41 +850,44 @@ func (a *app) settingsPage(k *settingsKit, category settingsCategory) {
 
 func (a *app) settingsAccountPage(k *settingsKit) {
 	c, ink := k.c, k.ink
-	// The account and what it is told of the plays: one card.
-	k.group(accountSourceName()+"账号", func() {
-		defer a.scrobbleRow(k)
-		if a.profile == nil {
-			k.row("未登录", "登录后，每日推荐与歌单将根据你的口味生成", func() {
-				if ui.PrimaryButton(c.Key("login"), "扫码登录").Clicked() {
-					a.settingsView.open = false
-					a.openLogin()
-				}
-			})
-			return
-		}
-		prof := a.profile
-		k.block("账号 登录 头像 昵称 退出登录 "+prof.Name, func() {
-			ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
-				a.avatar(c, prof.ImageURL, 52, ink.press)
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, prof.Name).FontSize(16).FontWeight(700).SingleLine()
-					if len(a.vip) == 0 {
-						ui.Text(c, "已登录"+accountSourceName()).FontSize(12.5).TextColor(ink.muted)
-					}
-					for i, m := range a.vip {
-						ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center).Children(func() {
-							memberTag(c, m, false)
-							ui.Text(c, time.UnixMilli(m.Expires).Format("2006.01.02")+" 到期").FontSize(12).TextColor(ink.muted).SingleLine()
-						})
+	if installedSource(accountSource) {
+		// The account and what it is told of the plays: one card.
+		k.group(accountSourceName()+"账号", func() {
+			defer a.scrobbleRow(k)
+			if a.profile == nil {
+				k.row("未登录", "登录后，每日推荐与歌单将根据你的口味生成", func() {
+					if ui.PrimaryButton(c.Key("login"), "扫码登录").Clicked() {
+						a.settingsView.open = false
+						a.openLogin()
 					}
 				})
-				if b := k.button("logout", "退出登录", iconSignOut, false, true); b.Clicked() {
-					a.growFrom("sign-out", b, 14)
-					a.askSignOut()
-				}
+				return
+			}
+			prof := a.profile
+			k.block("账号 登录 头像 昵称 退出登录 "+prof.Name, func() {
+				ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
+					a.avatar(c, prof.ImageURL, 52, ink.press)
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+						ui.Text(c, prof.Name).FontSize(16).FontWeight(700).SingleLine()
+						if len(a.vip) == 0 {
+							ui.Text(c, "已登录"+accountSourceName()).FontSize(12.5).TextColor(ink.muted)
+						}
+						for i, m := range a.vip {
+							ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center).Children(func() {
+								memberTag(c, m, false)
+								ui.Text(c, time.UnixMilli(m.Expires).Format("2006.01.02")+" 到期").FontSize(12).TextColor(ink.muted).SingleLine()
+							})
+						}
+					})
+					if b := k.button("logout", "退出登录", iconSignOut, false, true); b.Clicked() {
+						a.growFrom("sign-out", b, 14)
+						a.askSignOut()
+					}
+				})
 			})
 		})
-	})
+	}
+	a.settingsQQAccountGroup(k)
 }
 
 // scrobbleRow is whether the plays count on NetEase, under the account.

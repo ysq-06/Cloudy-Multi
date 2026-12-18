@@ -7,11 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/netproxy"
 	v12plugin "netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/lx"
+	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/internal/testmusic"
 )
 
@@ -273,5 +276,39 @@ func TestHomeFetchConcurrentAndV12InstallDir(t *testing.T) {
 	}
 	if got, want := a.v12PluginDataDir(), filepath.Join(string(filepath.Separator), "non-temp-app-dir", "v12-plugin-data"); got != want {
 		t.Fatalf("v12PluginDataDir = %q, want %q", got, want)
+	}
+}
+
+func TestV11QQLoginUIFlow(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settingsView.open = true
+	a.settingsView.tab = settingsAccount
+
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Advance(time.Second)
+
+	for _, want := range []string{"QQ 音乐", "扫码登录", "浏览器登录（备用）"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in settingsAccount QQ 音乐 group", want)
+		}
+	}
+
+	a.v12UI.qqQR = qqQRState{
+		open:    true,
+		gen:     1,
+		channel: qq.QRChannelQQ,
+		status:  qq.QRWaiting,
+	}
+	ttQR := ui.NewTester(a.view, 1100, 760)
+	ttQR.Advance(time.Second)
+
+	for _, want := range []string{"QQ 音乐扫码登录", "QQ 扫码", "微信扫码", "优先支持手机 QQ 与微信直接扫码", "使用浏览器 / WebView 登录（备用）"} {
+		if !ttQR.HasText(want) {
+			t.Fatalf("expected %q in qqQRDialog", want)
+		}
+	}
+	if ttQR.HasText("改用手动输入 Cookie") {
+		t.Fatal("unexpected manual cookie fallback link in qqQRDialog")
 	}
 }

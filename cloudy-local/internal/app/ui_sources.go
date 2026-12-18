@@ -1229,11 +1229,12 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		k.rowOf(settingRow{label: "QQ 音乐", desc: qqDesc, badge: qqBadge}, func() {
 			if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
 				upSt := a.sourcesUI.upstreamAuthCache["qq"]
-				if k.button("overview-qq-qr", "QQ 扫码", nil, false, false).Clicked() {
-					a.openQQQRLogin(qq.QRChannelQQ)
+				qrLbl := "扫码登录"
+				if upSt.loggedIn {
+					qrLbl = "重新扫码"
 				}
-				if k.button("overview-wx-qr", "微信扫码", nil, false, false).Clicked() {
-					a.openQQQRLogin(qq.QRChannelWeChat)
+				if k.button("overview-qq-qr", qrLbl, nil, false, false).Clicked() {
+					a.openQQQRLogin(qq.QRChannelQQ)
 				}
 				if upSt.loggedIn {
 					if k.button("overview-qq-upsignout", "退出", nil, false, true).Clicked() {
@@ -1246,12 +1247,22 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				return
 			}
 			if qqLogged {
+				if k.button("overview-qq-qr-re", "重新扫码", nil, false, false).Clicked() {
+					a.openQQQRLogin(qq.QRChannelQQ)
+				}
 				if k.button("overview-qq-out", "退出", nil, false, true).Clicked() {
 					a.signOutQQ()
 				}
 			} else {
 				if k.button("overview-qq-qr", "扫码登录", nil, false, false).Clicked() {
 					a.openQQQRLogin(qq.QRChannelQQ)
+				}
+				browserLbl := "浏览器登录（备用）"
+				if a.v12UI.qqBrowserBusy {
+					browserLbl = "等待登录…"
+				}
+				if k.button("overview-qq-browser", browserLbl, nil, a.v12UI.qqBrowserBusy, false).Clicked() {
+					a.startQQBrowserLogin()
 				}
 			}
 		})
@@ -1342,61 +1353,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 
 	// 2. QQ 音乐
 	k.group("QQ 音乐", func() {
-		uin, logged := a.qqLoggedIn()
-		qqDesc := "未登录（支持匿名搜歌，登录后可听 VIP 与个人歌单）"
-		qqBadge := ""
-		if logged {
-			qqDesc = "已登录 QQ 账号：" + uin
-			qqBadge = "已登录"
-		}
-		k.rowOf(settingRow{
-			label: "QQ 音乐账号",
-			desc:  qqDesc,
-			badge: qqBadge,
-		}, func() {
-			if logged {
-				if k.button("qq-signout", "退出", nil, false, true).Clicked() {
-					a.signOutQQ()
-				}
-			}
-			if k.button("qq-qr", "QQ 扫码", nil, false, false).Clicked() {
-				a.openQQQRLogin(qq.QRChannelQQ)
-			}
-			if k.button("wx-qr", "微信扫码", nil, false, false).Clicked() {
-				a.openQQQRLogin(qq.QRChannelWeChat)
-			}
-			browserLbl := "浏览器登录（备用）"
-			if a.v12UI.qqBrowserBusy {
-				browserLbl = "浏览器登录中…"
-			}
-			if k.button("qq-browser-login", browserLbl, nil, a.v12UI.qqBrowserBusy, false).Clicked() {
-				a.startQQBrowserLogin()
-			}
-			lbl := "Cookie"
-			if a.v12UI.showQQCookie {
-				lbl = "收起"
-			}
-			if k.button("qq-cookie-toggle", lbl, nil, false, false).Clicked() {
-				a.v12UI.showQQCookie = !a.v12UI.showQQCookie
-				if a.v12UI.showQQCookie && a.v12UI.qqCookieDraft == "" {
-					a.v12UI.qqCookieDraft = s.QQCookie
-				}
-				a.redraw()
-			}
-		})
-		k.sub("QQ Cookie", "粘贴网页/客户端完整 Cookie 后保存", a.v12UI.showQQCookie, func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInput(c.Key("qq-cookie-input"), &a.v12UI.qqCookieDraft).
-					Placeholder("uin=...; qm_keyst=...").
-					Label("QQ Cookie").Password().FontSize(12.5).Width(220)
-				if in.Submitted() {
-					a.setQQCookie(a.v12UI.qqCookieDraft)
-				}
-				if k.button("qq-cookie-save", "保存", nil, false, false).Clicked() {
-					a.setQQCookie(a.v12UI.qqCookieDraft)
-				}
-			})
-		})
+		a.settingsQQAccountRows(k)
 		qqQuals := []struct{ id, label string }{
 			{"standard", "标准（128k）"},
 			{"exhigh", "极高（320k）"},

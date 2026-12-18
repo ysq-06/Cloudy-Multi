@@ -179,24 +179,98 @@ func (r *RefSource) lookupTrack(id string) legacymusic.Track {
 }
 
 func (r *RefSource) Search(ctx context.Context, query string, kind refmusic.SearchKind, limit, offset int) (*refmusic.SearchResult, error) {
-	if kind != refmusic.SearchTracks {
-		return nil, refmusic.ErrUnsupported
-	}
 	if limit <= 0 {
 		limit = 20
 	}
 	if offset < 0 {
 		offset = 0
 	}
-	items, err := r.client.SearchPage(ctx, query, legacymusic.KindSong, limit, offset)
-	if err != nil {
-		return nil, mapQQRefError(err)
+	switch kind {
+	case refmusic.SearchTracks:
+		_, _, haveLogin := r.client.credentials()
+		reqLimit := limit
+		if !haveLogin && reqLimit > 30 {
+			reqLimit = 30
+		}
+		items, err := r.client.SearchPage(ctx, query, legacymusic.KindSong, reqLimit, offset)
+		if err != nil {
+			return nil, mapQQRefError(err)
+		}
+		r.rememberTracks(items)
+		tracks := convertLegacyTracksToRef("qq", items)
+		return &refmusic.SearchResult{
+			Tracks: tracks,
+			Total:  offset + len(tracks),
+			More:   len(items) >= reqLimit,
+		}, nil
+	case refmusic.SearchArtists:
+		capped := min(limit, maxSearchArtistsPerPage)
+		items, err := r.client.SearchArtists(ctx, query, capped, offset)
+		if err != nil {
+			return nil, mapQQRefError(err)
+		}
+		artists := make([]refmusic.Artist, 0, len(items))
+		for _, a := range items {
+			artists = append(artists, refmusic.Artist{
+				ID:       a.Mid,
+				Name:     a.Name,
+				ImageURL: a.PicURL,
+			})
+		}
+		return &refmusic.SearchResult{
+			Artists: artists,
+			Total:   offset + len(artists),
+			More:    len(items) >= capped,
+		}, nil
+	case refmusic.SearchAlbums:
+		capped := min(limit, maxSearchArtistsPerPage)
+		items, err := r.client.SearchAlbums(ctx, query, capped, offset)
+		if err != nil {
+			return nil, mapQQRefError(err)
+		}
+		albums := make([]refmusic.Album, 0, len(items))
+		for _, al := range items {
+			var artists []refmusic.Artist
+			if al.SingerName != "" {
+				artists = []refmusic.Artist{{ID: al.SingerMid, Name: al.SingerName}}
+			}
+			albums = append(albums, refmusic.Album{
+				ID:       al.Mid,
+				Name:     al.Name,
+				ImageURL: al.Cover,
+				Artists:  artists,
+				Released: al.PublicTime,
+			})
+		}
+		return &refmusic.SearchResult{
+			Albums: albums,
+			Total:  offset + len(albums),
+			More:   len(items) >= capped,
+		}, nil
+	case refmusic.SearchPlaylists:
+		capped := min(limit, maxSearchArtistsPerPage)
+		items, err := r.client.SearchPlaylists(ctx, query, capped, offset)
+		if err != nil {
+			return nil, mapQQRefError(err)
+		}
+		playlists := make([]refmusic.Playlist, 0, len(items))
+		for _, pl := range items {
+			playlists = append(playlists, refmusic.Playlist{
+				ID:         pl.ID,
+				Name:       pl.Name,
+				ImageURL:   pl.Cover,
+				Owner:      pl.Owner,
+				TrackCount: pl.Count,
+			})
+		}
+		return &refmusic.SearchResult{
+			Playlists: playlists,
+			Total:     offset + len(playlists),
+			More:      len(items) >= capped,
+		}, nil
+	default:
+		return nil, refmusic.ErrUnsupported
 	}
-	r.rememberTracks(items)
-	return &refmusic.SearchResult{
-		Tracks: convertLegacyTracksToRef("qq", items),
-		More:   len(items) >= limit,
-	}, nil
 }
 
 func (r *RefSource) Stream(ctx context.Context, id, quality string) (*refmusic.Stream, error) {

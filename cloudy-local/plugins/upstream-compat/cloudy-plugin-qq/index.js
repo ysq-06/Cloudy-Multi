@@ -245,13 +245,86 @@ export async function setSetting({ key, value }) {
   }
 }
 
+function artistCoverUrl(singerMid) {
+  if (!singerMid) return "";
+  return "https://y.gtimg.cn/music/photo_new/T001R500x500M000" + singerMid + ".jpg";
+}
+
+function searchId() {
+  return String(Math.floor(Math.random() * 9000000000) + 1000000000);
+}
+
 export async function search({ query, kind, limit, offset, signal }) {
   const q = String(query || "").trim();
   if (!q) return { tracks: [], total: 0, more: false };
-  const num = Math.max(1, Math.min(Number(limit) || 20, 50));
+  const rawLimit = Math.max(1, Math.min(Number(limit) || 20, 50));
   const off = Math.max(0, Number(offset) || 0);
+  const cookie = await getCookie();
+  const haveLogin = Boolean(parseCookieField(cookie, "uin") && (parseCookieField(cookie, "qqmusic_key") || parseCookieField(cookie, "qm_keyst")));
+
+  const isTracks = !kind || kind === "tracks" || kind === "song";
+  if (isTracks && !haveLogin) {
+    // 匿名 Lite 搜索单页不超过 30 条，失败或空结果时回退桌面搜索
+    const liteLimit = Math.min(rawLimit, 30);
+    const litePage = Math.floor(off / liteLimit) + 1;
+    try {
+      const liteRes = await fetch(MUSICU_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "okhttp/3.14.9",
+          "Cookie": "tmeLoginType=-1"
+        },
+        body: JSON.stringify({
+          comm: {
+            ct: 11,
+            cv: "1003006",
+            v: "1003006",
+            tmeAppID: "qqmusiclight",
+            nettype: "NETWORK_WIFI",
+            udid: "0",
+            uid: "0"
+          },
+          req: {
+            module: "music.search.SearchCgiService",
+            method: "DoSearchForQQMusicLite",
+            param: {
+              search_id: searchId(),
+              remoteplace: "search.android.keyboard",
+              query: q,
+              search_type: 7,
+              num_per_page: liteLimit,
+              page_num: litePage,
+              highlight: 0,
+              nqc_flag: 0,
+              page_id: 1,
+              grp: 1
+            }
+          }
+        }),
+        signal
+      });
+      if (liteRes.ok) {
+        const liteData = await liteRes.json();
+        const body = liteData && liteData.req && liteData.req.data && liteData.req.data.body;
+        const list = (body && ((body.song && body.song.list) || body.item_song)) || [];
+        if (Array.isArray(list) && list.length > 0) {
+          const tracks = [];
+          for (let i = 0; i < list.length; i++) {
+            const t = mapTrack(list[i]);
+            if (t) tracks.push(t);
+          }
+          if (tracks.length > 0) {
+            return { tracks, total: off + tracks.length, more: list.length >= liteLimit };
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const num = kind === "tracks" || !kind ? rawLimit : Math.min(rawLimit, 30);
   const pageNum = Math.floor(off / num) + 1;
-  const searchType = kind === "playlist" ? 3 : kind === "album" ? 8 : 0;
+  const searchType = kind === "artist" || kind === "artists" ? 1 : kind === "album" || kind === "albums" ? 8 : kind === "playlist" || kind === "playlists" ? 3 : 0;
 
   const data = await musicu({
     "music.search.SearchCgiService": {
@@ -269,13 +342,54 @@ export async function search({ query, kind, limit, offset, signal }) {
 
   const body = data && data["music.search.SearchCgiService"] && data["music.search.SearchCgiService"].data && data["music.search.SearchCgiService"].data.body;
   const meta = data && data["music.search.SearchCgiService"] && data["music.search.SearchCgiService"].data && data["music.search.SearchCgiService"].data.meta;
-  const list = body && body.song && Array.isArray(body.song.list) ? body.song.list : [];
+
+  if (searchType === 1) {
+    const raw = (body && body.singer && Array.isArray(body.singer.list)) ? body.singer.list : [];
+    const artists = raw
+      .filter((s) => s && (s.singerMID || s.mid) && (s.singerName || s.name))
+      .map((s) => {
+        const mid = String(s.singerMID || s.mid);
+        return { id: mid, name: String(s.singerName || s.name), imageUrl: String(s.singerPic || artistCoverUrl(mid)) };
+      });
+    const total = Number((meta && meta.sum) || (off + artists.length));
+    return { artists, total, more: raw.length >= num };
+  }
+  if (searchType === 8) {
+    const raw = (body && body.album && Array.isArray(body.album.list)) ? body.album.list : [];
+    const albums = raw
+      .filter((al) => al && al.albumMID && al.albumName)
+      .map((al) => ({
+        id: String(al.albumMID),
+        name: String(al.albumName),
+        imageUrl: String(al.albumPic || coverUrl(al.albumMID)),
+        artists: al.singerName ? [{ id: String(al.singerMID || ""), name: String(al.singerName) }] : [],
+        released: String(al.publicTime || "")
+      }));
+    const total = Number((meta && meta.sum) || (off + albums.length));
+    return { albums, total, more: raw.length >= num };
+  }
+  if (searchType === 3) {
+    const raw = (body && body.songlist && Array.isArray(body.songlist.list)) ? body.songlist.list : [];
+    const playlists = raw
+      .filter((pl) => pl && pl.dissid && pl.dissname)
+      .map((pl) => ({
+        id: String(pl.dissid),
+        name: String(pl.dissname),
+        imageUrl: String(pl.imgurl || ""),
+        owner: String((pl.creator && pl.creator.name) || ""),
+        trackCount: Number(pl.song_count || 0)
+      }));
+    const total = Number((meta && meta.sum) || (off + playlists.length));
+    return { playlists, total, more: raw.length >= num };
+  }
+
+  const list = body && body.song && Array.isArray(body.song.list) ? body.song.list : (body && Array.isArray(body.item_song) ? body.item_song : []);
   const tracks = [];
   for (let i = 0; i < list.length; i++) {
     const t = mapTrack(list[i]);
     if (t) tracks.push(t);
   }
-  const total = Number((meta && meta.sum) || tracks.length);
+  const total = Number((meta && meta.sum) || (off + tracks.length));
   return {
     tracks,
     total,
