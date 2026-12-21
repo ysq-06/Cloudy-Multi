@@ -1,5 +1,7 @@
 package app
 
+import "github.com/egoist/mygo"
+
 // Where listeners reach the app's author and its installers, besides
 // GitHub, which many of their networks cannot reach.
 
@@ -10,6 +12,20 @@ package app
 var updateMirrors = []string{
 	"https://gh-proxy.com/",
 	"https://ghfast.top/",
+}
+
+// updateMirrorRewrites map Cloudy Multi's GitHub release URLs directly to the
+// official Gitee mirror repository (tried before public GitHub proxies). All
+// manifests, archives, and deltas remain verified against the Ed25519 key.
+var updateMirrorRewrites = []mygo.URLRewrite{
+	{
+		From: "https://github.com/ysq-06/Cloudy-Multi/releases/latest/download/",
+		To:   "https://gitee.com/shuoqi628/cloudy-multi-updates/releases/download/updates/",
+	},
+	{
+		From: "https://github.com/ysq-06/Cloudy-Multi/releases/download/",
+		To:   "https://gitee.com/shuoqi628/cloudy-multi-updates/releases/download/",
+	},
 }
 
 // manualDownloadURL is the cloud drive share of the installers, offered

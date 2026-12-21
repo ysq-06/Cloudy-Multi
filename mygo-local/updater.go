@@ -593,6 +593,16 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	if err == nil || ctx.Err() != nil || !onGitHub(rawURL) {
 		return body, err
 	}
+	for _, rw := range rewriteList() {
+		if target, ok := rw.apply(rawURL); ok {
+			if b, rerr := httpGetOnce(ctx, target); rerr == nil {
+				return b, nil
+			}
+			if ctx.Err() != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, prefix := range mirrorList() {
 		if b, merr := httpGetOnce(ctx, prefix+rawURL); merr == nil {
 			return b, nil
@@ -602,6 +612,37 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 		}
 	}
 	return nil, err
+}
+
+// URLRewrite maps a GitHub update URL prefix to a direct mirror URL prefix
+// (such as a Gitee releases mirror whose tag layout differs from GitHub's).
+type URLRewrite struct {
+	From string
+	To   string
+}
+
+func (r URLRewrite) apply(rawURL string) (string, bool) {
+	if r.From == "" || r.To == "" || !strings.HasPrefix(rawURL, r.From) {
+		return "", false
+	}
+	return r.To + rawURL[len(r.From):], true
+}
+
+var urlRewrites atomic.Pointer[[]URLRewrite]
+
+// SetMirrorRewrites configures direct URL prefix rewrites tried after GitHub
+// fails and before generic proxy prefixes (SetMirrors). Rewritten downloads
+// are still verified against the app's Ed25519 public key.
+func (u *UpdaterModule) SetMirrorRewrites(rules ...URLRewrite) {
+	cp := append([]URLRewrite(nil), rules...)
+	urlRewrites.Store(&cp)
+}
+
+func rewriteList() []URLRewrite {
+	if p := urlRewrites.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // mirrors are the prefixes a GitHub URL is fetched through when GitHub

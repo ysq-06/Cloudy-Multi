@@ -73,14 +73,17 @@ func (a *app) applyUpdateSource() {
 	case src == "github":
 		plugin.SetMirrors()
 		mygo.Updater.SetMirrors()
+		mygo.Updater.SetMirrorRewrites()
 		mygo.Updater.SetMirrorsOnly(false)
 	case src != "" && slices.Contains(updateMirrors, src):
 		plugin.SetMirrors(src)
 		mygo.Updater.SetMirrors(src)
+		mygo.Updater.SetMirrorRewrites()
 		mygo.Updater.SetMirrorsOnly(true)
 	default:
 		plugin.SetMirrors(updateMirrors...)
 		mygo.Updater.SetMirrors(updateMirrors...)
+		mygo.Updater.SetMirrorRewrites(updateMirrorRewrites...)
 		mygo.Updater.SetMirrorsOnly(false)
 	}
 }

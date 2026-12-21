@@ -1,14 +1,18 @@
-﻿# 生成 mygo.Updater 签名更新包与 update-windows-amd64.json 清单
+﻿# 生成 mygo.Updater 签名更新包、bsdiff 增量包 (.delta) 与 update-windows-amd64.json 清单
 param(
     [string]$Version = '',
     [string]$KeyFile = (Join-Path $HOME '.cloudy-multi-updater\mygo-update.key'),
-    [string]$NotesFile = ''
+    [string]$NotesFile = '',
+    [int]$Deltas = -1,
+    [string[]]$PrevArchives = @(),
+    [switch]$VerifyDeltas
 )
 
 $ErrorActionPreference = 'Stop'
 $go = if ($env:GO_EXE) { $env:GO_EXE } else { 'go' }
 $root = Split-Path -Parent $PSScriptRoot
 $cloudyDir = Join-Path $root 'cloudy-local'
+$mygoDir = Join-Path $root 'mygo-local'
 $cfg = Get-Content -Raw -Encoding UTF8 (Join-Path $cloudyDir 'mygo.json') | ConvertFrom-Json
 
 if (-not $Version) {
@@ -16,6 +20,13 @@ if (-not $Version) {
 }
 if (-not $cfg.updates.github -or -not $cfg.updates.publicKey) {
     throw 'cloudy-local/mygo.json 缺少 updates.github 或 updates.publicKey'
+}
+if ($Deltas -lt 0) {
+    if ($null -ne $cfg.updates.deltas) {
+        $Deltas = [int]$cfg.updates.deltas
+    } else {
+        $Deltas = 3
+    }
 }
 
 $exe = Join-Path $cloudyDir 'Cloudy-Multi.exe'
@@ -32,17 +43,18 @@ try {
     Copy-Item -LiteralPath $lic -Destination (Join-Path $stage 'LICENSE') -Force
     Copy-Item -LiteralPath $ico -Destination (Join-Path $stage 'Cloudy-Multi.ico') -Force
 
-    Push-Location $cloudyDir
+    Push-Location $mygoDir
     try {
         $argsList = @(
-            'run', './cmd/cloudy-update-sign',
+            'run', './cmd/cloudy-delta-sign',
             '-version', $Version,
             '-repo', $cfg.updates.github,
             '-target', 'windows-amd64',
             '-dir', $stage,
             '-entries', 'Cloudy-Multi.exe,LICENSE,Cloudy-Multi.ico',
             '-out', $outDir,
-            '-pub', $cfg.updates.publicKey
+            '-pub', $cfg.updates.publicKey,
+            '-deltas', "$Deltas"
         )
         if (-not $env:MYGO_UPDATER_PRIVATE_KEY) {
             $argsList += @('-key', $KeyFile)
@@ -50,8 +62,14 @@ try {
         if ($NotesFile) {
             $argsList += @('-notes', $NotesFile)
         }
+        if ($VerifyDeltas) {
+            $argsList += @('-verify-deltas')
+        }
+        foreach ($pa in $PrevArchives) {
+            if ($pa) { $argsList += @('-prev-archive', $pa) }
+        }
         & $go @argsList
-        if ($LASTEXITCODE -ne 0) { throw "签名失败（exit $LASTEXITCODE）" }
+        if ($LASTEXITCODE -ne 0) { throw "签名/增量生成失败（exit $LASTEXITCODE）" }
     } finally {
         Pop-Location
     }
