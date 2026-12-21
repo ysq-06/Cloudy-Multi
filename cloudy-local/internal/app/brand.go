@@ -20,7 +20,7 @@ import (
 // it was made from.
 const (
 	appMultiName    = "Cloudy Multi"
-	appMultiVersion = "1.16"
+	appMultiVersion = "1.16.1"
 	appSource       = "https://github.com/ysq-06/Cloudy-Multi"
 	appUpstream     = "https://github.com/nya-owo/cloudy"
 	appOrigin       = "https://github.com/egoist/mygo-cloudmusic"

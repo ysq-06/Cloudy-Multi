@@ -379,6 +379,51 @@ func isGitHubPluginEntry(ent v12plugin.RegistryEntry) bool {
 	return ok
 }
 
+// fetchOfficialRegistryFast races GitHub and the Gitee mirror concurrently so
+// users in China receive the Gitee catalog in milliseconds instead of waiting
+// for a GitHub timeout, while users with fast GitHub access get GitHub first.
+func fetchOfficialRegistryFast(ctx context.Context, ghURL, gtURL string) (srcURL string, idx *v12plugin.RegistryIndex, usedMirror bool, errs []string) {
+	type result struct {
+		url    string
+		idx    *v12plugin.RegistryIndex
+		mirror bool
+		err    error
+	}
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ch := make(chan result, 2)
+	launch := func(u string, isMirror bool, timeout time.Duration) {
+		go func() {
+			rCtx, rCancel := context.WithTimeout(raceCtx, timeout)
+			defer rCancel()
+			res, err := v12plugin.FetchRegistry(rCtx, u)
+			ch <- result{url: u, idx: res, mirror: isMirror, err: err}
+		}()
+	}
+	launch(ghURL, false, primaryRegistryTimeout)
+	launch(gtURL, true, mirrorRegistryTimeout)
+
+	var firstErr, secondErr error
+	for range 2 {
+		r := <-ch
+		if r.err == nil && r.idx != nil {
+			return r.url, r.idx, r.mirror, nil
+		}
+		if firstErr == nil {
+			firstErr = r.err
+		} else {
+			secondErr = r.err
+		}
+	}
+	if firstErr != nil {
+		errs = append(errs, firstErr.Error())
+	}
+	if secondErr != nil {
+		errs = append(errs, secondErr.Error())
+	}
+	return "", nil, false, errs
+}
+
 func (a *app) fetchV12Registries(ctx context.Context, urls []string) (collected []v12RegistryItem, fetchedNames map[string]string, usedMirror bool, errs []string) {
 	seenIDs := make(map[string]bool)
 	fetchedNames = make(map[string]string, len(urls))
@@ -398,27 +443,22 @@ func (a *app) fetchV12Registries(ctx context.Context, urls []string) (collected 
 		}
 	}
 	for _, u := range urls {
-		reqCtx := ctx
-		cancel := func() {}
-		if u == officialPluginRegistryURL && giteePluginRegistryURL != "" {
-			reqCtx, cancel = context.WithTimeout(ctx, primaryRegistryTimeout)
+		if u == officialPluginRegistryURL && giteePluginRegistryURL != "" && !slices.Contains(urls, giteePluginRegistryURL) {
+			src, idx, mirror, rErrs := fetchOfficialRegistryFast(ctx, u, giteePluginRegistryURL)
+			if idx != nil {
+				if mirror {
+					usedMirror = true
+				}
+				appendIndex(src, idx)
+				continue
+			}
+			errs = append(errs, rErrs...)
+			continue
 		}
+		reqCtx, cancel := context.WithTimeout(ctx, mirrorRegistryTimeout)
 		idx, err := v12plugin.FetchRegistry(reqCtx, u)
 		cancel()
 		if err != nil {
-			if u == officialPluginRegistryURL && giteePluginRegistryURL != "" && !slices.Contains(urls, giteePluginRegistryURL) {
-				log.Printf("[v12-plugin] primary registry %s failed (%v), falling back to Gitee mirror %s", u, err, giteePluginRegistryURL)
-				mCtx, mCancel := context.WithTimeout(ctx, mirrorRegistryTimeout)
-				gIdx, gErr := v12plugin.FetchRegistry(mCtx, giteePluginRegistryURL)
-				mCancel()
-				if gErr == nil {
-					usedMirror = true
-					appendIndex(giteePluginRegistryURL, gIdx)
-					continue
-				}
-				errs = append(errs, err.Error(), gErr.Error())
-				continue
-			}
 			errs = append(errs, err.Error())
 			continue
 		}
@@ -597,7 +637,7 @@ func (a *app) refreshV12Registries() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		collected, fetchedNames, usedGiteeFallback, errs := a.fetchV12Registries(ctx, urls)
+		collected, fetchedNames, _, errs := a.fetchV12Registries(ctx, urls)
 		a.post(func() {
 			a.v12UI.regFetching = false
 			a.v12UI.regEntries = collected
@@ -606,9 +646,6 @@ func (a *app) refreshV12Registries() {
 					a.v12UI.regFetchedNames = map[string]string{}
 				}
 				maps.Copy(a.v12UI.regFetchedNames, fetchedNames)
-			}
-			if usedGiteeFallback {
-				a.toast = "GitHub 插件源暂不可达，已自动切换至 Gitee 镜像"
 			}
 			if len(errs) > 0 && len(collected) == 0 {
 				a.v12UI.regErr = errs[0]

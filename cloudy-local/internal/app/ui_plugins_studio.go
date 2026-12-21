@@ -30,7 +30,7 @@ type pluginStudioState struct {
 	adjustExpanded bool
 
 	// BetterNCM-style market state
-	marketTab    int    // 0: 扩展, 1: 主题, 2: 已安装, 3: 有更新
+	marketTab    int    // 0: 全部, 1: 扩展, 2: 主题, 3: 已安装, 4: 有更新
 	marketQuery  string // search box in market
 	marketSort   int    // 0: 默认, 1: 推荐, 2: 最新, 3: 名称
 	showRegInput bool
@@ -380,6 +380,13 @@ func (a *app) settingsPluginsStudio(k *settingsKit) {
 	c, ink := k.c, k.ink
 	st := &a.v12UI.studio
 	allItems := a.collectStudioPlugins()
+
+	// Warm-prefetch plugin registries as soon as the user opens Settings -> Plugins
+	// so switching to「插件市场」shows results immediately. Skip inside temp test dirs.
+	if len(a.v12UI.regEntries) == 0 && !a.v12UI.regFetching && a.v12UI.regErr == "" &&
+		len(a.effectiveV12Registries()) > 0 && !isUnderTempDir(a.settings.path) {
+		a.refreshV12Registries()
+	}
 
 	// Sync external showPlugin(id) navigation into master-detail selection.
 	if a.pluginUI.detail != "" {
@@ -1265,8 +1272,8 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 		})
 	}
 
-	// BetterNCM-style top toolbar: 扩展 | 主题 | 已安装 | 有更新  ...  search + sort + source
-	tabNames := []string{"扩展", "主题", "已安装", "有更新"}
+	// BetterNCM-style top toolbar: 全部 | 扩展 | 主题 | 已安装 | 有更新  ...  search + sort + source
+	tabNames := []string{"全部", "扩展", "主题", "已安装", "有更新"}
 	ui.Row(c.Key("market-bar")).Gap(12).AlignItems(ui.Center).Margin(0, 0, 12, 0).Children(func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Grow(1).Children(func() {
 			for idx, lbl := range tabNames {
@@ -1285,7 +1292,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 				tb.Children(func() {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, lbl).FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
-						if idx == 3 && hasUpdates {
+						if idx == 4 && hasUpdates {
 							ui.Box(c).Size(6, 6).Radius(3).Background(dangerColor)
 						}
 					})
@@ -1386,18 +1393,20 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 	for _, mc := range cards {
 		switch st.marketTab {
 		case 0:
+			// 全部：显示源内及已安装的所有类型插件
+		case 1:
 			if mc.category != "扩展" {
 				continue
 			}
-		case 1:
+		case 2:
 			if mc.category != "主题" {
 				continue
 			}
-		case 2:
+		case 3:
 			if !mc.installed {
 				continue
 			}
-		case 3:
+		case 4:
 			if !mc.hasUpdate {
 				continue
 			}
@@ -1419,6 +1428,11 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 	availW := pw - a.settingsNavWidth(pw) - 56
 	cols := max(2, min(5, int(availW/172)))
 
+	if a.v12UI.regFetching && len(a.v12UI.regEntries) == 0 {
+		ui.Box(c).Padding(8, 2).Children(func() {
+			ui.Text(c, "正在拉取插件源列表（并发竞速 GitHub 与 Gitee 镜像）…").FontSize(12).TextColor(ink.muted)
+		})
+	}
 	if len(shown) == 0 {
 		ui.Box(c).Padding(48, 12).Center().Children(func() {
 			ui.Text(c, "该分类下暂无插件").FontSize(13).TextColor(ink.muted)

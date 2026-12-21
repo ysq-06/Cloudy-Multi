@@ -134,11 +134,17 @@ func TestPluginStudioMarketAndSettingsResize(t *testing.T) {
 		t.Fatalf("click 插件市场: %v", err)
 	}
 	settle(tt)
+	if _, ok := tt.Find("全部"); !ok {
+		t.Fatal("market tab 全部 not visible")
+	}
 	if _, ok := tt.Find("扩展"); !ok {
 		t.Fatal("market tab 扩展 not visible")
 	}
 	if _, ok := tt.Find("主题"); !ok {
 		t.Fatal("market tab 主题 not visible")
+	}
+	if a.v12UI.studio.marketTab != 0 {
+		t.Fatalf("expected default marketTab=0 (全部), got %d", a.v12UI.studio.marketTab)
 	}
 	if _, ok := tt.Find("ysq-06 · v1.0.0"); !ok {
 		t.Fatal("expected market card to display plugin author ysq-06")
