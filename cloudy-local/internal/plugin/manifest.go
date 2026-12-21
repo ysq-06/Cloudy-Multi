@@ -151,6 +151,7 @@ type Manifest struct {
 	Homepage         string        `json:"homepage,omitempty"`
 	Kind             string        `json:"kind,omitempty"` // "official" | "community"
 	Engines          Engines       `json:"engines,omitempty"`
+	Dependencies     []string      `json:"dependencies,omitempty"`
 	Main             string        `json:"main"`
 	CompatFormat     string        `json:"-"` // "" for native manifest.json, "mygo" for upstream plugin.json
 	ActivationEvents []string      `json:"activationEvents,omitempty"`

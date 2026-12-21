@@ -502,14 +502,23 @@ func (a *app) installLocalV12Plugin(path string) error {
 		if err != nil {
 			return nil, err
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		depNote, depIDs := a.ensureV12Dependencies(ctx, m, manifest, path)
 		if err := m.ScanAndLoad(); err != nil {
 			return nil, err
 		}
 		_ = m.Enable(manifest.ID)
+		for _, depID := range depIDs {
+			_ = m.Enable(depID)
+		}
 		return func() {
 			a.setV12PluginDisabledSetting(manifest.ID, false)
+			for _, depID := range depIDs {
+				a.setV12PluginDisabledSetting(depID, false)
+			}
 			a.changed()
-			a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version
+			a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version + depNote
 			a.redraw()
 		}, nil
 	})
@@ -525,7 +534,7 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 	targetRoot := a.v12PluginsDir()
 	dataDir := a.v12PluginDataDir()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		manifest, err := v12plugin.InstallRegistryEntry(ctx, v12plugin.RegistryInstallOptions{
 			RegistryURL:       item.RegistryURL,
@@ -534,8 +543,14 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 			HostVersion:       v12plugin.CurrentHostVersion,
 			TrustedPublicKeys: v12plugin.DefaultTrustedPublicKeys(),
 		}, item.Entry)
+		var depNote string
+		var depIDs []string
 		if err == nil {
+			depNote, depIDs = a.ensureV12Dependencies(ctx, a.v12Plugins, manifest, "")
 			_ = a.v12Plugins.ScanAndLoad()
+			for _, depID := range depIDs {
+				_ = a.v12Plugins.Enable(depID)
+			}
 		}
 		a.post(func() {
 			a.v12UI.regInstalling = ""
@@ -543,11 +558,190 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 				a.v12UI.regErr = "安装失败：" + err.Error()
 				a.say("v12-plugin", a.v12UI.regErr)
 			} else {
-				a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version
+				if len(depIDs) > 0 {
+					for _, depID := range depIDs {
+						a.setV12PluginDisabledSetting(depID, false)
+					}
+					a.changed()
+				}
+				a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version + depNote
 			}
 			a.redraw()
 		})
 	}()
+}
+
+// defaultCompanionPluginURLs maps optional companion plugin IDs to their
+// official release archives when not present locally or in a subscribed registry.
+var defaultCompanionPluginURLs = map[string]string{
+	ffmpegCompanionPluginID: "https://github.com/ysq-06/Cloudy-Multi/releases/download/ffmpeg-1.0.0/cloudy.media.ffmpeg-1.0.0-win-x64.zip",
+}
+
+const ffmpegCompanionPluginID = "cloudy.media.ffmpeg"
+
+func pluginRequiredDependencies(m v12plugin.Manifest) []string {
+	var deps []string
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || id == m.ID || slices.Contains(deps, id) {
+			return
+		}
+		deps = append(deps, id)
+	}
+	for _, d := range m.Dependencies {
+		add(d)
+	}
+	// Legacy Wallpaper Engine packages may omit explicit dependencies in manifest.json.
+	idLower := strings.ToLower(m.ID)
+	if idLower == "community.wallpaper-engine" || idLower == "example.wallpaper-engine-backdrop" || strings.Contains(idLower, "wallpaper") {
+		add(ffmpegCompanionPluginID)
+	}
+	return deps
+}
+
+func findLocalDependencyPackage(sourcePath, depID string) string {
+	if strings.TrimSpace(sourcePath) == "" || strings.TrimSpace(depID) == "" {
+		return ""
+	}
+	dir := filepath.Dir(filepath.Clean(sourcePath))
+	if dir == "" || dir == "." {
+		return ""
+	}
+	exactDir := filepath.Join(dir, depID)
+	if st, err := os.Stat(exactDir); err == nil && st.IsDir() {
+		if ok, _ := v12plugin.DetectLocalManifest(exactDir); ok {
+			return exactDir
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	depLower := strings.ToLower(depID)
+	for _, ent := range entries {
+		name := ent.Name()
+		lower := strings.ToLower(name)
+		if !strings.HasPrefix(lower, depLower) {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		if ent.IsDir() || strings.EqualFold(filepath.Ext(name), ".zip") {
+			if ok, _ := v12plugin.DetectLocalManifest(full); ok {
+				return full
+			}
+		}
+	}
+	return ""
+}
+
+func v12PluginInstalledOnDisk(targetRoot, id string) bool {
+	dir := filepath.Join(targetRoot, id)
+	if st, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil && st.Mode().IsRegular() {
+		return true
+	}
+	st, err := os.Stat(filepath.Join(dir, "plugin.json"))
+	return err == nil && st.Mode().IsRegular()
+}
+
+func (a *app) ensureV12Dependencies(ctx context.Context, mgr *v12plugin.Manager, m v12plugin.Manifest, sourcePath string) (note string, enableIDs []string) {
+	deps := pluginRequiredDependencies(m)
+	if len(deps) == 0 {
+		return "", nil
+	}
+	targetRoot, dataDir := a.v12PluginsDir(), a.v12PluginDataDir()
+	var installedNames []string
+	var failed []string
+	var regChecked bool
+	regEntries := slices.Clone(a.v12UI.regEntries)
+
+	for _, depID := range deps {
+		if v12PluginInstalledOnDisk(targetRoot, depID) {
+			enableIDs = append(enableIDs, depID)
+			continue
+		}
+		// 1. Sibling local package next to the main plugin archive/directory.
+		if localDep := findLocalDependencyPackage(sourcePath, depID); localDep != "" {
+			dm, err := v12plugin.InstallLocalPackage(localDep, v12plugin.LocalInstallOptions{
+				TargetRoot: targetRoot, DataDir: dataDir, HostVersion: v12plugin.CurrentHostVersion,
+			})
+			if err == nil {
+				enableIDs = append(enableIDs, dm.ID)
+				name := dm.Name
+				if name == "" {
+					name = dm.ID
+				}
+				installedNames = append(installedNames, name)
+				continue
+			}
+			log.Printf("[v12-plugin] local dependency %s install failed: %v", depID, err)
+		}
+		// 2. Subscribed / official registry lookup.
+		if !regChecked && len(regEntries) == 0 {
+			regChecked = true
+			for _, u := range a.effectiveV12Registries() {
+				if idx, err := v12plugin.FetchRegistry(ctx, u); err == nil {
+					for _, ent := range idx.Plugins {
+						regEntries = append(regEntries, v12RegistryItem{RegistryURL: u, Entry: ent})
+					}
+				}
+			}
+		}
+		var regMatch *v12RegistryItem
+		for i := range regEntries {
+			if regEntries[i].Entry.ID == depID {
+				regMatch = &regEntries[i]
+				break
+			}
+		}
+		if regMatch != nil {
+			dm, err := v12plugin.InstallRegistryEntry(ctx, v12plugin.RegistryInstallOptions{
+				RegistryURL:       regMatch.RegistryURL,
+				TargetRoot:        targetRoot,
+				DataDir:           dataDir,
+				HostVersion:       v12plugin.CurrentHostVersion,
+				TrustedPublicKeys: v12plugin.DefaultTrustedPublicKeys(),
+			}, regMatch.Entry)
+			if err == nil {
+				enableIDs = append(enableIDs, dm.ID)
+				name := dm.Name
+				if name == "" {
+					name = dm.ID
+				}
+				installedNames = append(installedNames, name)
+				continue
+			}
+			log.Printf("[v12-plugin] registry dependency %s install failed: %v", depID, err)
+		}
+		// 3. Built-in companion release URL fallback (e.g. cloudy.media.ffmpeg).
+		if dlURL := strings.TrimSpace(defaultCompanionPluginURLs[depID]); dlURL != "" {
+			dm, err := v12plugin.InstallFromURL(ctx, dlURL, "", targetRoot)
+			if err == nil {
+				enableIDs = append(enableIDs, dm.ID)
+				name := dm.Name
+				if name == "" {
+					name = dm.ID
+				}
+				installedNames = append(installedNames, name)
+				continue
+			}
+			log.Printf("[v12-plugin] companion dependency %s download failed: %v", depID, err)
+			failed = append(failed, depID)
+			continue
+		}
+		failed = append(failed, depID)
+	}
+	_ = mgr
+	var parts []string
+	if len(installedNames) > 0 {
+		parts = append(parts, "已自动安装依赖："+strings.Join(installedNames, "、"))
+	}
+	if len(failed) > 0 {
+		parts = append(parts, "未找到依赖："+strings.Join(failed, "、"))
+	}
+	if len(parts) > 0 {
+		return "（" + strings.Join(parts, "；") + "）", enableIDs
+	}
+	return "", enableIDs
 }
 
 func v12ProvenanceBadge(info v12plugin.PluginInfo) string {
