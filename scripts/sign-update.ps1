@@ -25,7 +25,7 @@ if ($Deltas -lt 0) {
     if ($null -ne $cfg.updates.deltas) {
         $Deltas = [int]$cfg.updates.deltas
     } else {
-        $Deltas = 3
+        $Deltas = 5
     }
 }
 

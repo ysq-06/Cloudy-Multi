@@ -44,7 +44,7 @@ func main() {
 		notesFile  = flag.String("notes", "", "optional markdown file for release notes")
 		tagPrefix  = flag.String("tag-prefix", "v", "release tag prefix")
 		archiveTpl = flag.String("archive-name", "", "optional archive file name")
-		deltasN    = flag.Int("deltas", 3, "number of previous versions to generate delta updates from (0 to disable)")
+		deltasN    = flag.Int("deltas", 5, "number of previous versions to generate delta updates from (0 to disable)")
 		feedURL    = flag.String("feed", "", "published manifest URL to discover previous archives (defaults to GitHub latest)")
 		skipVerify = flag.Bool("verify-deltas", false, "verify each generated delta round-trips via update.ApplyDelta")
 		prevFlags  multiFlag
