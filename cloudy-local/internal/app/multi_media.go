@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,26 @@ import (
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/lx"
 )
+
+// Tunable multi-source resolution budgets (overridden in unit tests).
+var (
+	primaryStreamTimeout   = 4 * time.Second
+	soloPrimaryTimeout     = 10 * time.Second
+	fallbackSearchTimeout  = 3 * time.Second
+	fallbackStreamTimeout  = 4 * time.Second
+	fallbackRaceBudget     = 8 * time.Second
+	maxFallbackConcurrency = 3
+	routeCacheTTL          = 30 * time.Minute
+	routeCacheMaxEntries   = 512
+)
+
+type cachedRoute struct {
+	sourceID  string
+	trackID   string
+	level     string
+	rawLevel  string
+	updatedAt time.Time
+}
 
 type sourceRouteOverride struct {
 	sourceID string
@@ -46,10 +67,15 @@ type trackQualityProbe struct {
 type fallbackMedia struct {
 	app *app
 
-	mu        sync.RWMutex
-	overrides map[music.Ref]sourceRouteOverride
-	skipped   map[music.Ref][]string
-	probes    map[music.Ref]*trackQualityProbe
+	mu         sync.RWMutex
+	overrides  map[music.Ref]sourceRouteOverride
+	skipped    map[music.Ref][]string
+	probes     map[music.Ref]*trackQualityProbe
+	routeCache map[music.Ref]cachedRoute
+
+	preloadMu     sync.Mutex
+	preloadRef    music.Ref
+	preloadCancel context.CancelFunc
 }
 
 var _ player.Media = (*fallbackMedia)(nil)
@@ -58,7 +84,138 @@ func (m *fallbackMedia) Lyrics(ctx context.Context, ref music.Ref) (*music.Lyric
 	return sources.Lyrics(ctx, ref)
 }
 
+func (m *fallbackMedia) getCachedRoute(ref music.Ref) (cachedRoute, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.routeCache == nil {
+		return cachedRoute{}, false
+	}
+	cr, ok := m.routeCache[ref]
+	if !ok {
+		return cachedRoute{}, false
+	}
+	if routeCacheTTL > 0 && time.Since(cr.updatedAt) > routeCacheTTL {
+		return cachedRoute{}, false
+	}
+	return cr, true
+}
+
+func (m *fallbackMedia) setCachedRoute(ref music.Ref, cr cachedRoute) {
+	if ref.IsZero() || cr.sourceID == "" || cr.trackID == "" {
+		return
+	}
+	cr.updatedAt = time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.routeCache == nil {
+		m.routeCache = make(map[music.Ref]cachedRoute)
+	}
+	if _, exists := m.routeCache[ref]; !exists && len(m.routeCache) >= routeCacheMaxEntries {
+		// Evict the oldest entry to keep memory strictly bounded.
+		var oldestKey music.Ref
+		var oldestTime time.Time
+		first := true
+		for k, v := range m.routeCache {
+			if first || v.updatedAt.Before(oldestTime) {
+				oldestKey, oldestTime, first = k, v.updatedAt, false
+			}
+		}
+		if !first {
+			delete(m.routeCache, oldestKey)
+		}
+	}
+	m.routeCache[ref] = cr
+}
+
+func (m *fallbackMedia) deleteCachedRoute(ref music.Ref) {
+	m.mu.Lock()
+	delete(m.routeCache, ref)
+	m.mu.Unlock()
+}
+
+// preloadNext warms routeCache for the next queued track on a single low-priority
+// background goroutine without downloading audio bytes.
+func (m *fallbackMedia) preloadNext(track music.Track, quality string) {
+	if m == nil || m.app == nil || !m.app.settings.CrossSourceFallback {
+		return
+	}
+	ref := track.Ref()
+	if ref.IsZero() || ref.Source == music.Local || strings.TrimSpace(track.Name) == "" {
+		return
+	}
+	if _, ok := m.getCachedRoute(ref); ok {
+		return
+	}
+	m.preloadMu.Lock()
+	if m.preloadRef == ref {
+		m.preloadMu.Unlock()
+		return
+	}
+	if m.preloadCancel != nil {
+		m.preloadCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	m.preloadRef = ref
+	m.preloadCancel = cancel
+	m.preloadMu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			m.preloadMu.Lock()
+			if m.preloadRef == ref {
+				m.preloadRef = music.Ref{}
+				m.preloadCancel = nil
+			}
+			m.preloadMu.Unlock()
+		}()
+		_, _ = m.resolveStream(ctx, ref, quality, true)
+	}()
+}
+
+// preloadNextRoute schedules route discovery for the next song in queue once
+// playback is active, keeping memory and bandwidth minimal.
+func (a *app) preloadNextRoute() {
+	if a == nil || a.multiMedia == nil || a.pl == nil || !a.pl.Playing() || !a.settings.CrossSourceFallback {
+		return
+	}
+	cur := a.pl.Current()
+	if cur == nil {
+		return
+	}
+	q := a.pl.Queue()
+	curRef := cur.Ref()
+	for i, tr := range q {
+		if tr.Ref() == curRef && i+1 < len(q) {
+			next := q[i+1]
+			a.multiMedia.preloadNext(next, a.qualityFor(next.Source))
+			return
+		}
+	}
+}
+
 func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality string) (*music.Stream, error) {
+	return m.resolveStream(ctx, ref, quality, false)
+}
+
+func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, quality string, preload bool) (*music.Stream, error) {
+	start := time.Now()
+	meta, hasMeta := m.trackMeta(ref)
+	wantTier := normalizeQualityTier(quality)
+	wantRank := tierRank(wantTier)
+	logRoute := func(winner, got, route string, errs []string) {
+		if preload {
+			return
+		}
+		errText := ""
+		if len(errs) > 0 {
+			errText = strings.Join(errs, "; ")
+		}
+		log.Printf("[stream-route] track=%q primary=%s want=%s winner=%s got=%s route=%s elapsed=%dms errs=[%s]",
+			meta.Name, ref.Source, wantTier, winner, got, route, time.Since(start).Milliseconds(), errText)
+	}
+	var routeErrs []string
+
 	if ov, ok := m.getOverride(ref); ok && ov.sourceID != "" && ov.trackID != "" {
 		if src, err := sources.Of(music.Ref{Source: ov.sourceID}); err == nil && src != nil {
 			q := ov.rawLevel
@@ -68,63 +225,108 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 			if q == "" {
 				q = quality
 			}
-			if st, err := src.Stream(ctx, ov.trackID, q); err == nil && st != nil && st.URL != "" {
+			sCtx, cancel := context.WithTimeout(ctx, soloPrimaryTimeout)
+			st, err := src.Stream(sCtx, ov.trackID, q)
+			cancel()
+			if err == nil && st != nil && st.URL != "" {
+				logRoute(ov.sourceID, actualTierFromStream(st, q), "override", nil)
 				return st, nil
+			}
+			if err != nil {
+				routeErrs = append(routeErrs, fmt.Sprintf("override:%s=%v", ov.sourceID, err))
 			}
 		}
 	}
 
 	skip := m.skippedFor(ref)
-	meta, hasMeta := m.trackMeta(ref)
-	wantTier := normalizeQualityTier(quality)
-	wantRank := tierRank(wantTier)
+	canFallback := m.app != nil && m.app.settings.CrossSourceFallback
+
+	// Try cached route first (warmed by previous play or queue preload) if it satisfies wantRank.
+	if !preload && canFallback {
+		if cr, ok := m.getCachedRoute(ref); ok && !slices.Contains(skip, cr.sourceID) && tierRank(cr.level) >= wantRank {
+			if src, err := sources.Of(music.Ref{Source: cr.sourceID}); err == nil && src != nil && src.Can("stream") {
+				reqQ := cr.rawLevel
+				if reqQ == "" {
+					reqQ = cr.level
+				}
+				cCtx, cancel := context.WithTimeout(ctx, primaryStreamTimeout)
+				st, err := src.Stream(cCtx, cr.trackID, reqQ)
+				cancel()
+				if err == nil && st != nil && st.URL != "" {
+					preview := hasMeta && isLikelyPreviewStream(st, meta)
+					gotTier := actualTierFromStream(st, reqQ)
+					if !preview && tierRank(gotTier) >= wantRank {
+						logRoute(cr.sourceID, gotTier, "cache", nil)
+						return st, nil
+					}
+				} else {
+					m.deleteCachedRoute(ref)
+					if err != nil {
+						routeErrs = append(routeErrs, fmt.Sprintf("cache:%s=%v", cr.sourceID, err))
+					}
+				}
+			}
+		}
+	}
 
 	var (
 		bestStream *music.Stream
 		bestRank   int
+		bestSource string
+		bestTier   string
 		primaryErr error
 	)
 	if !slices.Contains(skip, ref.Source) {
-		st, err := sources.Stream(ctx, ref, quality)
+		pTimeout := soloPrimaryTimeout
+		if canFallback {
+			pTimeout = primaryStreamTimeout
+		}
+		pCtx, cancel := context.WithTimeout(ctx, pTimeout)
+		st, err := sources.Stream(pCtx, ref, quality)
+		cancel()
 		if err == nil && st != nil && st.URL != "" {
 			preview := hasMeta && isLikelyPreviewStream(st, meta)
-			gotRank := tierRank(actualTierFromStream(st, quality))
+			gotTier := actualTierFromStream(st, quality)
+			gotRank := tierRank(gotTier)
 			if preview {
 				gotRank = 0
 			}
 			if !preview && gotRank >= wantRank {
+				m.setCachedRoute(ref, cachedRoute{sourceID: ref.Source, trackID: ref.ID, level: gotTier, rawLevel: quality})
+				logRoute(ref.Source, gotTier, "direct", routeErrs)
 				return st, nil
 			}
 			if m.app == nil || !m.app.settings.CrossSourceFallback || !m.app.settings.LXQualityBestMatch {
+				logRoute(ref.Source, gotTier, "direct-partial", routeErrs)
 				return st, nil
 			}
 			bestStream = st
 			bestRank = gotRank
+			bestSource = ref.Source
+			bestTier = gotTier
 		} else {
 			primaryErr = err
+			if err != nil {
+				routeErrs = append(routeErrs, fmt.Sprintf("%s=%v", ref.Source, err))
+			}
 		}
 	}
-	if m.app == nil || !m.app.settings.CrossSourceFallback {
+	if !canFallback || !hasMeta || strings.TrimSpace(meta.Name) == "" {
 		if bestStream != nil {
+			logRoute(bestSource, bestTier, "direct-only", routeErrs)
 			return bestStream, nil
 		}
 		if primaryErr != nil {
+			logRoute("none", "", "fail", routeErrs)
 			return nil, primaryErr
 		}
-		return nil, music.ErrNoStream
-	}
-	if !hasMeta || strings.TrimSpace(meta.Name) == "" {
-		if bestStream != nil {
-			return bestStream, nil
-		}
-		if primaryErr != nil {
-			return nil, primaryErr
-		}
+		logRoute("none", "", "fail", routeErrs)
 		return nil, music.ErrNoStream
 	}
 	q := buildFallbackQuery(meta)
 	if q == "" {
 		if bestStream != nil {
+			logRoute(bestSource, bestTier, "direct-only", routeErrs)
 			return bestStream, nil
 		}
 		if primaryErr != nil {
@@ -133,6 +335,7 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 		return nil, music.ErrNoStream
 	}
 
+	// Check already-probed quality options first (no search needed).
 	if opts := m.probeOptionsFor(ref); len(opts) > 0 {
 		for _, opt := range opts {
 			if ctx.Err() != nil {
@@ -152,109 +355,228 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 			if reqQ == "" {
 				reqQ = opt.Level
 			}
-			st2, err2 := src.Stream(ctx, opt.TrackID, reqQ)
+			oCtx, cancel := context.WithTimeout(ctx, fallbackStreamTimeout)
+			st2, err2 := src.Stream(oCtx, opt.TrackID, reqQ)
+			cancel()
 			if err2 != nil || st2 == nil || st2.URL == "" {
+				if err2 != nil {
+					routeErrs = append(routeErrs, fmt.Sprintf("probe:%s=%v", opt.SourceID, err2))
+				}
 				continue
 			}
 			preview2 := isLikelyPreviewStream(st2, meta)
-			r2 := tierRank(actualTierFromStream(st2, reqQ))
+			t2 := actualTierFromStream(st2, reqQ)
+			r2 := tierRank(t2)
 			if preview2 {
 				r2 = 0
 			}
 			if bestStream == nil || r2 > bestRank {
 				bestStream = st2
 				bestRank = r2
+				bestSource = opt.SourceID
+				bestTier = t2
 			}
 			if !preview2 && bestRank >= wantRank {
+				m.setCachedRoute(ref, cachedRoute{sourceID: opt.SourceID, trackID: opt.TrackID, level: t2, rawLevel: reqQ})
+				logRoute(opt.SourceID, t2, "probe", routeErrs)
 				return bestStream, nil
 			}
 		}
 	}
 
-	resolver := &peerTrackResolver{ref: ref, song: meta, query: q}
+	// Bounded concurrent race across candidate sources: stops immediately once
+	// any non-preview stream reaches >= wantRank without compromising quality.
+	var candidates []music.Source
 	for _, src := range m.candidateSources(ref.Source) {
-		if ctx.Err() != nil {
-			break
-		}
-		sid := src.Info().ID
-		if slices.Contains(skip, sid) {
-			continue
-		}
-		sq := ""
-		if m.app != nil && sid != music.NetEase {
-			sq = m.app.qualityFor(sid)
-		}
-		reqQ := mapQualityForSource(src, quality, sq)
-		if strings.HasPrefix(sid, "lx.") {
-			if m.app == nil {
-				continue
-			}
-			plats := m.app.lxEntryPlatforms(sid)
-			if len(plats) == 0 {
-				continue
-			}
-			targetID := resolver.resolveLX(ctx, plats)
-			if targetID == "" {
-				continue
-			}
-			st2, err2 := src.Stream(ctx, targetID, reqQ)
-			if err2 != nil || st2 == nil || st2.URL == "" {
-				continue
-			}
-			preview2 := isLikelyPreviewStream(st2, meta)
-			r2 := tierRank(actualTierFromStream(st2, reqQ))
-			if preview2 {
-				r2 = 0
-			}
-			if bestStream == nil || r2 > bestRank {
-				bestStream = st2
-				bestRank = r2
-			}
-			if !preview2 && bestRank >= wantRank {
-				return bestStream, nil
-			}
-		} else if src.Can("search") {
-			sctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-			res, err := src.Search(sctx, q, music.SearchTracks, 8, 0)
-			cancel()
-			if err != nil || res == nil || len(res.Tracks) == 0 {
-				continue
-			}
-			matches := rankFallbackMatches(meta, res.Tracks)
-			if len(matches) > 0 {
-				switch sid {
-				case "qq":
-					resolver.seedQQ(matches[0].ID)
-				case music.NetEase:
-					resolver.seedNE(matches[0].ID)
-				}
-			}
-			for _, cand := range matches[:min(2, len(matches))] {
-				st2, err2 := src.Stream(ctx, cand.ID, reqQ)
-				if err2 != nil || st2 == nil || st2.URL == "" {
-					continue
-				}
-				preview2 := isLikelyPreviewStream(st2, meta)
-				r2 := tierRank(actualTierFromStream(st2, reqQ))
-				if preview2 {
-					r2 = 0
-				}
-				if bestStream == nil || r2 > bestRank {
-					bestStream = st2
-					bestRank = r2
-				}
-				if !preview2 && bestRank >= wantRank {
-					return bestStream, nil
-				}
-			}
+		if !slices.Contains(skip, src.Info().ID) {
+			candidates = append(candidates, src)
 		}
 	}
+	if len(candidates) > 0 && ctx.Err() == nil {
+		raceCtx, raceCancel := context.WithTimeout(ctx, fallbackRaceBudget)
+		defer raceCancel()
+
+		type raceOutcome struct {
+			sourceID string
+			trackID  string
+			rawLevel string
+			tier     string
+			rank     int
+			preview  bool
+			stream   *music.Stream
+			errText  string
+		}
+
+		maxConc := maxFallbackConcurrency
+		if maxConc <= 0 {
+			maxConc = 1
+		}
+		sem := make(chan struct{}, maxConc)
+		results := make(chan raceOutcome, len(candidates))
+		resolver := &peerTrackResolver{ref: ref, song: meta, query: q}
+
+		for _, src := range candidates {
+			src := src
+			go func() {
+				sid := src.Info().ID
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-raceCtx.Done():
+					results <- raceOutcome{sourceID: sid}
+					return
+				}
+				if raceCtx.Err() != nil {
+					results <- raceOutcome{sourceID: sid}
+					return
+				}
+				sq := ""
+				if m.app != nil && sid != music.NetEase {
+					sq = m.app.qualityFor(sid)
+				}
+				reqQ := mapQualityForSource(src, quality, sq)
+
+				if strings.HasPrefix(sid, "lx.") {
+					if m.app == nil {
+						results <- raceOutcome{sourceID: sid}
+						return
+					}
+					plats := m.app.lxEntryPlatforms(sid)
+					if len(plats) == 0 {
+						results <- raceOutcome{sourceID: sid}
+						return
+					}
+					targetID := resolver.resolveLX(raceCtx, plats)
+					if targetID == "" {
+						results <- raceOutcome{sourceID: sid}
+						return
+					}
+					stCtx, stCancel := context.WithTimeout(raceCtx, fallbackStreamTimeout)
+					st2, err2 := src.Stream(stCtx, targetID, reqQ)
+					stCancel()
+					if err2 != nil || st2 == nil || st2.URL == "" {
+						msg := ""
+						if err2 != nil {
+							msg = fmt.Sprintf("%s=%v", sid, err2)
+						}
+						results <- raceOutcome{sourceID: sid, errText: msg}
+						return
+					}
+					preview2 := isLikelyPreviewStream(st2, meta)
+					t2 := actualTierFromStream(st2, reqQ)
+					r2 := tierRank(t2)
+					if preview2 {
+						r2 = 0
+					}
+					results <- raceOutcome{
+						sourceID: sid, trackID: targetID, rawLevel: reqQ,
+						tier: t2, rank: r2, preview: preview2, stream: st2,
+					}
+					return
+				}
+
+				if !src.Can("search") {
+					results <- raceOutcome{sourceID: sid}
+					return
+				}
+				sCtx, sCancel := context.WithTimeout(raceCtx, fallbackSearchTimeout)
+				res, err := src.Search(sCtx, q, music.SearchTracks, 8, 0)
+				sCancel()
+				if err != nil || res == nil || len(res.Tracks) == 0 {
+					msg := ""
+					if err != nil {
+						msg = fmt.Sprintf("%s:search=%v", sid, err)
+					}
+					results <- raceOutcome{sourceID: sid, errText: msg}
+					return
+				}
+				matches := rankFallbackMatches(meta, res.Tracks)
+				if len(matches) > 0 {
+					switch sid {
+					case "qq":
+						resolver.seedQQ(matches[0].ID)
+					case music.NetEase:
+						resolver.seedNE(matches[0].ID)
+					}
+				}
+				var bestLocal raceOutcome
+				bestLocal.sourceID = sid
+				for _, cand := range matches[:min(2, len(matches))] {
+					if raceCtx.Err() != nil {
+						break
+					}
+					stCtx, stCancel := context.WithTimeout(raceCtx, fallbackStreamTimeout)
+					st2, err2 := src.Stream(stCtx, cand.ID, reqQ)
+					stCancel()
+					if err2 != nil || st2 == nil || st2.URL == "" {
+						if err2 != nil && bestLocal.errText == "" {
+							bestLocal.errText = fmt.Sprintf("%s=%v", sid, err2)
+						}
+						continue
+					}
+					preview2 := isLikelyPreviewStream(st2, meta)
+					t2 := actualTierFromStream(st2, reqQ)
+					r2 := tierRank(t2)
+					if preview2 {
+						r2 = 0
+					}
+					if bestLocal.stream == nil || r2 > bestLocal.rank {
+						bestLocal = raceOutcome{
+							sourceID: sid, trackID: cand.ID, rawLevel: reqQ,
+							tier: t2, rank: r2, preview: preview2, stream: st2,
+						}
+					}
+					if !preview2 && r2 >= wantRank {
+						break
+					}
+				}
+				results <- bestLocal
+			}()
+		}
+
+		var bestOut raceOutcome
+		for range len(candidates) {
+			out := <-results
+			if out.errText != "" {
+				routeErrs = append(routeErrs, out.errText)
+			}
+			if out.stream == nil {
+				continue
+			}
+			if bestStream == nil || out.rank > bestRank {
+				bestStream = out.stream
+				bestRank = out.rank
+				bestSource = out.sourceID
+				bestTier = out.tier
+				bestOut = out
+			}
+			if !out.preview && out.rank >= wantRank {
+				m.setCachedRoute(ref, cachedRoute{
+					sourceID: out.sourceID, trackID: out.trackID,
+					level: out.tier, rawLevel: out.rawLevel,
+				})
+				raceCancel()
+				logRoute(out.sourceID, out.tier, "race", routeErrs)
+				return out.stream, nil
+			}
+		}
+		if bestOut.stream != nil && !bestOut.preview {
+			m.setCachedRoute(ref, cachedRoute{
+				sourceID: bestOut.sourceID, trackID: bestOut.trackID,
+				level: bestOut.tier, rawLevel: bestOut.rawLevel,
+			})
+		}
+	}
+
 	if bestStream != nil {
+		logRoute(bestSource, bestTier, "fallback-best", routeErrs)
 		return bestStream, nil
 	}
 	if primaryErr != nil {
+		logRoute("none", "", "fail", routeErrs)
 		return nil, primaryErr
 	}
+	logRoute("none", "", "fail", routeErrs)
 	return nil, music.ErrNoStream
 }
 

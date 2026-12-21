@@ -407,6 +407,10 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 }
 
 func (a *app) settingsLyricsPage(k *settingsKit) {
+	if a.taskbar.subpage {
+		a.settingsTaskbarLyricsPage(k)
+		return
+	}
 	s := &a.settings
 	k.group("歌词内容", func() {
 		k.row("原文下方", "意译是翻译，音译是日语、韩语等的读音；播放页歌词上方和播放栏的翻译按钮也能切换", func() {
@@ -528,6 +532,16 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 				k.toggle("desk-over-fullscreen", "全屏时也显示桌面歌词", &s.DeskOverFullscreen, false, nil)
 			})
 		}
+	})
+	k.group("任务栏歌词", func() {
+		k.rowOf(settingRow{label: "任务栏歌词", desc: "在任务栏空白区域贴合显示独立透明悬浮歌词，不注入 explorer.exe，支持逐字进度、封面与控制按钮", keep: true}, func() {
+			k.toggle("tb-lyrics-switch", "任务栏歌词", &s.TaskbarLyrics, false, a.applyTaskbarLyrics)
+		})
+		k.row("详细设置", "轮询频率、区域与对齐、颜色模式、双行/卡拉 OK、字号字体、过渡动画、边距微调与区域测试", func() {
+			if k.button("tb-open-subpage", "打开…", nil, false, false).Clicked() {
+				a.taskbar.subpage = true
+			}
+		})
 	})
 }
 

@@ -363,6 +363,7 @@ type app struct {
 	pageImgOut            pageImageState     // the picture that was the background, fading out as none is chosen
 	pageGallery           pageGallery        // the pictures kept for it, in a gallery (page_gallery.go)
 	desk                  deskState          // the desktop lyrics' unlock button, and what they keep out of the way of
+	taskbar               taskbarLyricsState // independent transparent taskbar lyrics overlay (ui_taskbar_lyrics.go)
 	sleep                 sleepState         // the timer that pauses the music
 	keys                  shortcutState      // the global keys and the menu keys
 	spin                  discState          // how far the bar's cover has turned
@@ -484,6 +485,9 @@ func (a *app) redraw() {
 	}
 	if a.deskWin != nil {
 		a.deskWin.Invalidate()
+	}
+	if a.taskbar.win != nil {
+		a.taskbar.win.Invalidate()
 	}
 	if a.miniWin != nil {
 		a.miniWin.Invalidate()
@@ -637,6 +641,7 @@ func Run() error {
 			a.syncPresence()
 			a.togetherNoteLocal()
 			a.scrobbleStarted()
+			a.preloadNextRoute()
 			// 暂停后的桌面歌词已停止定时刷新，恢复播放时需唤醒其他窗口。
 			a.redraw()
 		}
@@ -711,6 +716,7 @@ func Run() error {
 		a.applyTray()
 		a.syncDock()
 		a.applyDeskLyrics()
+		a.applyTaskbarLyrics()
 		mygo.Screen.OnDisplaysChanged(func() { a.post(a.refitFloats) })
 		// The thumbnail's buttons, and their glyphs as the taskbar turns
 		// light or dark.
@@ -784,6 +790,7 @@ func Run() error {
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		a.plugins.close()
 		a.stopV12Plugins()
+		a.stopTaskbarLyrics()
 		a.closeTrayPopup()
 		if a.tray != nil {
 			a.tray.Destroy()

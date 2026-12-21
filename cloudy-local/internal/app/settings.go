@@ -256,6 +256,33 @@ type settings struct {
 	// DeskHideStopped hides the desktop lyrics while nothing plays, paused
 	// or stopped, and shows them again as it plays.
 	DeskHideStopped bool `json:"deskHideStopped,omitempty"`
+
+	// Taskbar lyrics (scheme A: independent transparent topmost overlay above
+	// the taskbar, never injected into explorer.exe). Zero values preserve defaults.
+	TaskbarLyrics       bool    `json:"taskbarLyrics,omitempty"`
+	TaskbarPollRate     string  `json:"taskbarPollRate,omitempty"`     // "low" | "medium" | "high"
+	TaskbarArea         string  `json:"taskbarArea,omitempty"`         // "auto" | "left" | "center" | "right"
+	TaskbarWinAlign     string  `json:"taskbarWinAlign,omitempty"`     // "auto" | "left" | "center" | "right"
+	TaskbarContentAlign string  `json:"taskbarContentAlign,omitempty"` // "auto" | "left" | "center" | "right"
+	TaskbarArtAlign     string  `json:"taskbarArtAlign,omitempty"`     // "auto" | "left" | "right"
+	TaskbarOrigPos      string  `json:"taskbarOrigPos,omitempty"`      // "top" | "bottom"
+	TaskbarAutoSize     *bool   `json:"taskbarAutoSize,omitempty"`     // default true
+	TaskbarColorMode    string  `json:"taskbarColorMode,omitempty"`    // "taskbar" | "light" | "dark" | "accent"
+	TaskbarTwoLine      *bool   `json:"taskbarTwoLine,omitempty"`      // default true
+	TaskbarKaraoke      *bool   `json:"taskbarKaraoke,omitempty"`      // default true
+	TaskbarHideSub      bool    `json:"taskbarHideSub,omitempty"`      // hide translation & romanization
+	TaskbarSongInfoOnly bool    `json:"taskbarSongInfoOnly,omitempty"` // show "Title - Artist" only
+	TaskbarAutoHide     bool    `json:"taskbarAutoHide,omitempty"`     // hide while paused/stopped
+	TaskbarScale        float64 `json:"taskbarScale,omitempty"`        // 0.7..1.4 (default 1.0)
+	TaskbarFont         string  `json:"taskbarFont,omitempty"`         // custom font family ("" = default)
+	TaskbarTransition   string  `json:"taskbarTransition,omitempty"`   // "none" | "fade" | "slide"
+	TaskbarShowArt      *bool   `json:"taskbarShowArt,omitempty"`      // default true
+	TaskbarShowControls *bool   `json:"taskbarShowControls,omitempty"` // default true
+	TaskbarOffsetY      float64 `json:"taskbarOffsetY,omitempty"`      // vertical offset (DIPs)
+	TaskbarLineGap      float64 `json:"taskbarLineGap,omitempty"`      // gap between lines (DIPs)
+	TaskbarMaxWidth     int     `json:"taskbarMaxWidth,omitempty"`     // 0 = unlimited (∞)
+	TaskbarMarginLeft   int     `json:"taskbarMarginLeft,omitempty"`   // px
+	TaskbarMarginRight  int     `json:"taskbarMarginRight,omitempty"`  // px
 	// DeskTrans shows a line's translation under it on the desktop, and
 	// DeskRoman how it reads in Latin letters (音译), both at once if both
 	// are on.

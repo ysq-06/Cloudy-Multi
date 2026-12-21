@@ -20,10 +20,10 @@ import (
 // it was made from.
 const (
 	appMultiName    = "Cloudy Multi"
-	appMultiVersion = "1.16.1"
+	appMultiVersion = "1.16.2"
 	appSource       = "https://github.com/ysq-06/Cloudy-Multi"
 	appUpstream     = "https://github.com/nya-owo/cloudy"
-	appOrigin       = "https://github.com/egoist/mygo-cloudmusic"
+	appOrigin       = "https://github.com/egoist/mygo-music"
 )
 
 func embeddedBitmap(b []byte) func() *ui.Bitmap {
@@ -83,7 +83,7 @@ func (a *app) aboutCard(k *settingsKit) {
 		if aboutLink(c.Key("upstream"), ink, a.pal.accent, "上游 Cloudy").Clicked() {
 			openLink(appUpstream)
 		}
-		if aboutLink(c.Key("origin"), ink, a.pal.accent, "原项目 mygo-cloudmusic").Clicked() {
+		if aboutLink(c.Key("origin"), ink, a.pal.accent, "原项目 mygo-music").Clicked() {
 			openLink(appOrigin)
 		}
 	})

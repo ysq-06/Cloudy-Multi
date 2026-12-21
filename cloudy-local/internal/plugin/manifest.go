@@ -18,7 +18,7 @@ const (
 	// CurrentAPIVersion is the version of the host `cloudy` JS contract.
 	CurrentAPIVersion = "1.3"
 	// CurrentHostVersion is the host SemVer used when evaluating `engines.cloudy`.
-	CurrentHostVersion = "1.16.1"
+	CurrentHostVersion = "1.16.2"
 )
 
 // Permission identifiers declared in manifest.json.

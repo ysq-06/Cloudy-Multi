@@ -10,7 +10,7 @@ import (
 
 const (
 	trayPopupWidth  = 288 // 240 DIP menu, with room for its transparent shadow
-	trayPopupHeight = 404
+	trayPopupHeight = 438
 	trayPopupMargin = 24
 	// trayPopupGap is between the icon and the card, not the window: the
 	// window's transparent margin reaches over it.
@@ -230,6 +230,10 @@ func (a *app) trayCommands() [][]trayCommand {
 	if a.settings.DeskLyrics {
 		lyricsState = "已开启"
 	}
+	taskbarState := "已关闭"
+	if a.settings.TaskbarLyrics {
+		taskbarState = "已开启"
+	}
 	miniOpen := a.miniWin != nil && a.miniWin.IsVisible()
 	if onMiniOpen != nil {
 		miniOpen = onMiniOpen(a)
@@ -246,6 +250,7 @@ func (a *app) trayCommands() [][]trayCommand {
 		{
 			{icon: iconLyrics, label: "桌面歌词", status: lyricsState, run: a.toggleDeskLyrics},
 			{icon: iconLock, label: lockLabel, status: lockState, run: a.toggleDeskLock},
+			{icon: iconLyrics, label: "任务栏歌词", status: taskbarState, run: a.toggleTaskbarLyrics},
 			{icon: iconMiniWin, label: miniLabel, run: miniRun},
 		},
 		{

@@ -37,7 +37,7 @@
 
 ## 项目简介
 
-**Cloudy Multi** 派生自上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（源头为 [`egoist/mygo-cloudmusic`](https://github.com/egoist/mygo-cloudmusic) / [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），基于 [MyGo](https://github.com/egoist/mygo) 原生 GUI 框架构建，界面全程 GPU 自绘、无 WebView。
+**Cloudy Multi** 派生自上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（源头为 [`egoist/mygo-music`](https://github.com/egoist/mygo-music) / [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），基于 [MyGo](https://github.com/egoist/mygo) 原生 GUI 框架构建，界面全程 GPU 自绘、无 WebView。
 
 - **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.15 / 261221`）。
 - **Android PE 端（`cloudy-android/`）**：共享同一套 Go 音频与扩展核心的阶段性/实验端。
@@ -145,7 +145,7 @@ cd Cloudy-Multi
 
 ## 许可证与致谢
 
-- 本项目基于上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（派生自 [`egoist/mygo-cloudmusic`](https://github.com/egoist/mygo-cloudmusic)），沿用 **AGPL-3.0** 许可证（见 [`cloudy-local/LICENSE`](cloudy-local/LICENSE)）。根据 AGPL-3.0 条款，向他人分发修改后的二进制/安装包时须同步提供对应完整源码。
+- 本项目基于上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（派生自 [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），沿用 **AGPL-3.0** 许可证（见 [`cloudy-local/LICENSE`](cloudy-local/LICENSE)）。根据 AGPL-3.0 条款，向他人分发修改后的二进制/安装包时须同步提供对应完整源码。
 - `mygo-local/` 沿用 **MIT** 许可证（见 [`mygo-local/LICENSE`](mygo-local/LICENSE)）。
 - 协议签名参考实现署名与许可声明见 [`cloudy-local/internal/source/qq/QMWEB-SIGN-LICENSE.txt`](cloudy-local/internal/source/qq/QMWEB-SIGN-LICENSE.txt)（MIT）。
 - 感谢上游 Cloudy、MyGo 及开源社区贡献者。
