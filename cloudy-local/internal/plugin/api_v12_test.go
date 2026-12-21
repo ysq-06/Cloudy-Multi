@@ -36,13 +36,13 @@ func v12Call(t *testing.T, rt *Runtime, name string, args ...any) any {
 // All released API versions still load while unknown versions are rejected.
 func TestV12Compatibility(t *testing.T) {
 	m := Manifest{SchemaVersion: 1, ID: "sample", Name: "Sample", Version: "1.0.0", Main: "index.js"}
-	for _, v := range []string{"1.0", "1.1", "1.2"} {
+	for _, v := range []string{"1.0", "1.1", "1.2", "1.3"} {
 		m.APIVersion = v
 		if err := ValidateManifest(m); err != nil {
 			t.Fatal(err)
 		}
 	}
-	m.APIVersion = "1.3"
+	m.APIVersion = "1.4"
 	if ValidateManifest(m) == nil {
 		t.Fatal("accepted an unknown version")
 	}
@@ -95,7 +95,7 @@ func TestV12Permissions(t *testing.T) {
 		}
 	}
 	info := v12Call(t, rt, "info").(map[string]any)
-	if info["platform"] != runtime.GOOS || info["arch"] != runtime.GOARCH || info["apiVersion"] != "1.2" {
+	if info["platform"] != runtime.GOOS || info["arch"] != runtime.GOARCH || info["apiVersion"] != CurrentAPIVersion {
 		t.Fatal(info)
 	}
 }

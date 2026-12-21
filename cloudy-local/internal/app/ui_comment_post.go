@@ -47,9 +47,28 @@ type commentDraft struct {
 	armedTill time.Time
 }
 
+func trackThread(tr *music.Track) string {
+	if tr == nil {
+		return ""
+	}
+	if tr.Thread != "" {
+		return tr.Thread
+	}
+	if tr.Source == "qq" && tr.ID != "" {
+		return tr.ID
+	}
+	return ""
+}
+
 // Keep a missing song's drawer reachable so it can explain how to add its source.
 func commentable(tr *music.Track) bool {
-	return tr.Thread != "" && tr.Source != "" && (!installedSource(tr.Source) || sourceExtensions(tr.Ref()).Threads != nil)
+	if tr == nil || tr.Source == "" || trackThread(tr) == "" {
+		return false
+	}
+	if !sourceOrFallbackInstalled(tr.Source) {
+		return true
+	}
+	return threadsForSource(tr.Source) != nil
 }
 
 // commentComposer is the field to write a comment in, over the comments,
@@ -237,7 +256,7 @@ func (a *app) commentCountButton(c *ui.Context, tr *music.Track, size float32, c
 		return ui.Box(c)
 	}
 	n := 0
-	if cs := a.commentsFor(tr); cs.loaded && installedSource(tr.Source) {
+	if cs := a.commentsFor(tr); cs.loaded && sourceOrFallbackInstalled(tr.Source) && cs.total > 0 {
 		n = cs.total
 	}
 	wrap := ui.Box(c).Width(countSlot(size, true)).Height(size + 16).AlignItems(ui.Start)
@@ -287,9 +306,9 @@ func (a *app) barCommentButton(c *ui.Context, tr *music.Track, size float32, col
 		return ui.Box(c)
 	}
 	cs := a.commentsFor(tr)
-	loaded := cs.loaded && installedSource(tr.Source)
+	loaded := cs.loaded && sourceOrFallbackInstalled(tr.Source)
 	n := 0
-	if loaded {
+	if loaded && cs.total > 0 {
 		n = cs.total
 	}
 	shown := n
@@ -302,7 +321,7 @@ func (a *app) barCommentButton(c *ui.Context, tr *music.Track, size float32, col
 			color = a.pal.text
 		}
 		button := commentIcon(c, size, color, shown > 0)
-		if loaded {
+		if loaded && cs.total >= 0 {
 			button.Tooltip(fmt.Sprintf("%d 条评论", n))
 		}
 		if button.Clicked() {

@@ -145,6 +145,24 @@ async function getAuthConfig() {
   };
 }
 
+async function getLoginStatus() {
+  if (host.storage && typeof host.storage.get === "function") {
+    try {
+      const s = await host.storage.get("kugou_login_status");
+      if (typeof s === "string") return s.trim();
+    } catch (_) {}
+  }
+  return "";
+}
+
+async function setLoginStatus(msg) {
+  if (host.storage && typeof host.storage.set === "function") {
+    try {
+      await host.storage.set("kugou_login_status", String(msg || "").trim());
+    } catch (_) {}
+  }
+}
+
 async function saveKugouSession(sess) {
   if (host.storage && typeof host.storage.set === "function") {
     await host.storage.set("kugou_session", sess);
@@ -239,7 +257,7 @@ export async function account() {
   return {
     id: auth.userid || "kugou",
     name: label,
-    imageUrl: auth.avatar || undefined
+    imageUrl: normalizeImageUrl(auth.avatar) || undefined
   };
 }
 
@@ -317,6 +335,7 @@ export async function signIn() {
         avatar: String(data.pic || "").replace(/^http:\/\//, "https://")
       };
       await saveKugouSession(sess);
+      await setLoginStatus("二维码登录成功（" + sess.nickname + "）");
       return {
         id: sess.userid,
         name: sess.nickname,
@@ -363,6 +382,7 @@ async function webLoginFlow() {
     nickname: kv.userid ? "酷狗 UID " + kv.userid : "酷狗网页已登录",
     avatar: ""
   });
+  await setLoginStatus("网页登录成功" + (kv.userid ? "（UID: " + kv.userid + "）" : ""));
 }
 
 export async function signOut() {
@@ -373,9 +393,24 @@ export async function signOut() {
   if (host.storage && typeof host.storage.remove === "function") {
     try { await host.storage.remove("kugou_session"); } catch (_) {}
   }
+  await setLoginStatus("已退出登录");
 }
 
 export async function setSetting({ key, value }) {
+  if (key === "checkStatus") {
+    const acct = await account();
+    const auth = await getAuthConfig();
+    const status = await getLoginStatus();
+    let summary = "";
+    if (acct) {
+      summary = "已登录：" + acct.name + "（UID: " + auth.userid + "）" + (status ? " | " + status : "");
+    } else if (auth.userid && auth.userid !== "0") {
+      summary = "当前未登录（已填写 UserID: " + auth.userid + "，但缺少 Token）" + (status ? " | " + status : "");
+    } else {
+      summary = "当前未登录" + (status ? " | 最近状态：" + status : " | 请开启下方扫码登录开关或填写 Token");
+    }
+    throw new Error(summary);
+  }
   if (key === "webLogin") {
     if (String(value) === "true") {
       await webLoginFlow();

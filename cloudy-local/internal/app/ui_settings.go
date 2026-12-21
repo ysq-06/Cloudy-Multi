@@ -88,6 +88,7 @@ func (a *app) openSettingsAt(category settingsCategory) {
 
 // changed applies the settings everywhere and keeps them.
 func (a *app) changed() {
+	a.syncLyricEnhancementSettings()
 	if a.settings.ProxyMode != netproxy.ModeCustom {
 		_ = a.settings.applyProxy()
 	}
@@ -109,18 +110,177 @@ func (a *app) changed() {
 	a.redraw()
 }
 
+// settingsPanelSize returns the clamped width/height for the settings pane.
+func (a *app) settingsPanelSize(winW, winH float32) (pw, ph float32) {
+	defW := min(float32(940), max(float32(560), winW-48))
+	defH := max(winH-72, float32(320))
+	pw, ph = defW, defH
+	minW := min(float32(680), max(float32(480), winW-32))
+	maxW := max(minW, winW-24)
+	minH := min(float32(460), max(float32(320), winH-48))
+	maxH := max(minH, winH-24)
+	if a.settings.SettingsWidth > 0 {
+		pw = min(max(float32(a.settings.SettingsWidth), minW), maxW)
+	}
+	if a.settings.SettingsHeight > 0 {
+		ph = min(max(float32(a.settings.SettingsHeight), minH), maxH)
+	}
+	return pw, ph
+}
+
+// settingsNavWidth returns the clamped width for the left settings navigation sidebar.
+func (a *app) settingsNavWidth(pw float32) float32 {
+	const defNavW float32 = 224
+	const minNavW float32 = 160
+	maxNavW := max(minNavW, min(float32(380), pw-360))
+	if a.settings.SettingsNavWidth > 0 {
+		return min(max(float32(a.settings.SettingsNavWidth), minNavW), maxNavW)
+	}
+	return min(max(defNavW, minNavW), maxNavW)
+}
+
+// pluginListWidth returns the clamped width for the left master list in the plugin studio.
+func (a *app) pluginListWidth(pw, navW float32) float32 {
+	const defListW float32 = 220
+	const minListW float32 = 160
+	maxListW := max(minListW, min(float32(400), pw-navW-280))
+	if a.settings.PluginListWidth > 0 {
+		return min(max(float32(a.settings.PluginListWidth), minListW), maxListW)
+	}
+	return min(max(defListW, minListW), maxListW)
+}
+
+// settingsPanelResizers attaches left, right, bottom, and corner drag handles to panel.
+// Double-clicking any handle resets the corresponding dimension to default.
+func (a *app) settingsPanelResizers(c *ui.Context, winW, winH, curW, curH float32) {
+	sv := &a.settingsView
+	minW := min(float32(680), max(float32(480), winW-32))
+	maxW := max(minW, winW-24)
+	minH := min(float32(460), max(float32(320), winH-48))
+	maxH := max(minH, winH-24)
+
+	left := ui.Box(c.Key("settings-resize-w")).Absolute().Left(0).Top(24).Bottom(20).Width(7).
+		Cursor(ui.CursorResizeEW).Label("调整设置左侧宽度")
+	right := ui.Box(c.Key("settings-resize-e")).Absolute().Right(0).Top(24).Bottom(20).Width(7).
+		Cursor(ui.CursorResizeEW).Label("调整设置宽度")
+	bottom := ui.Box(c.Key("settings-resize-s")).Absolute().Left(24).Right(20).Bottom(0).Height(7).
+		Cursor(ui.CursorResizeNS).Label("调整设置高度")
+	corner := ui.Box(c.Key("settings-resize-se")).Absolute().Right(0).Bottom(0).Size(18, 18).
+		Cursor(ui.CursorResizeNWSE).Label("调整设置宽高")
+
+	if left.DoubleClicked() || right.DoubleClicked() {
+		a.settings.SettingsWidth = 0
+		a.settings.save()
+		return
+	}
+	if bottom.DoubleClicked() {
+		a.settings.SettingsHeight = 0
+		a.settings.save()
+		return
+	}
+	if corner.DoubleClicked() {
+		a.settings.SettingsWidth = 0
+		a.settings.SettingsHeight = 0
+		a.settings.save()
+		return
+	}
+
+	dragging := false
+	if dx, _, ok := left.Dragged(); ok {
+		dragging = true
+		if dx != 0 {
+			// Panel is centered; pulling left edge left (dx < 0) widens the panel.
+			a.settings.SettingsWidth = int(min(max(curW-dx, minW), maxW))
+			sv.resizeMode = "wl"
+		}
+	} else if dx, _, ok := right.Dragged(); ok {
+		dragging = true
+		if dx != 0 {
+			a.settings.SettingsWidth = int(min(max(curW+dx, minW), maxW))
+			sv.resizeMode = "w"
+		}
+	} else if _, dy, ok := bottom.Dragged(); ok {
+		dragging = true
+		if dy != 0 {
+			a.settings.SettingsHeight = int(min(max(curH+dy, minH), maxH))
+			sv.resizeMode = "h"
+		}
+	} else if dx, dy, ok := corner.Dragged(); ok {
+		dragging = true
+		if dx != 0 {
+			a.settings.SettingsWidth = int(min(max(curW+dx, minW), maxW))
+		}
+		if dy != 0 {
+			a.settings.SettingsHeight = int(min(max(curH+dy, minH), maxH))
+		}
+		sv.resizeMode = "wh"
+	}
+	if !dragging && (sv.resizeMode == "w" || sv.resizeMode == "wl" || sv.resizeMode == "h" || sv.resizeMode == "wh") {
+		sv.resizeMode = ""
+		a.settings.save()
+	}
+
+	if left.Hovered() {
+		left.Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, a.pal.accent.Alpha(0.55), 1)
+		})
+	}
+	if right.Hovered() {
+		right.Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, a.pal.accent.Alpha(0.55), 1)
+		})
+	}
+	if bottom.Hovered() {
+		bottom.Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, a.pal.accent.Alpha(0.55), 1)
+		})
+	}
+	if corner.Hovered() {
+		corner.Draw(func(p *ui.Painter, r ui.Rect) {
+			cCol := a.pal.accent.Alpha(0.7)
+			p.Fill(ui.Rect{X: r.X + r.W - 8, Y: r.Y + r.H - 4, W: 5, H: 2}, cCol, 1)
+			p.Fill(ui.Rect{X: r.X + r.W - 4, Y: r.Y + r.H - 8, W: 2, H: 6}, cCol, 1)
+		})
+	}
+}
+
 // settingsPanel is the settings, a pane over the window while they are open.
 func (a *app) settingsPanel(c *ui.Context) {
 	w, h := c.Size()
+	pw, ph := a.settingsPanelSize(w, h)
 	ink := a.inkOn(false)
 	a.settingsView.drawn = a.dialogProgress(c, "settings", 0.3, &a.settingsView.open, func(panel ui.Element, _ float32, _ bool) {
 		// It grows from the corner of who listens, whose row opens it.
-		panel.Width(min(940, w-48)).Height(max(h-72, 320)).TextColor(ink.text).Label("设置")
+		panel.Width(pw).Height(ph).TextColor(ink.text).Label("设置")
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
 			a.scalingBody(c, func() {
 				ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-					a.settingsSidebar(c)
+					a.settingsSidebar(c, pw)
+					// Draggable divider on the hairline between settings nav and body (Arrow 1).
+					navW := a.settingsNavWidth(pw)
+					minNavW := float32(160)
+					maxNavW := max(minNavW, min(float32(380), pw-360))
+					sv := &a.settingsView
+					div := ui.Box(c.Key("settings-nav-resize")).Width(8).Margin(20, -4, 20, -4).Shrink(0).
+						Cursor(ui.CursorResizeEW).Label("调整左侧栏宽度")
+					if div.DoubleClicked() {
+						a.settings.SettingsNavWidth = 0
+						a.settings.save()
+					} else if dx, _, ok := div.Dragged(); ok {
+						if dx != 0 {
+							a.settings.SettingsNavWidth = int(min(max(navW+dx, minNavW), maxNavW))
+							sv.resizeMode = "nav"
+						}
+					} else if sv.resizeMode == "nav" {
+						sv.resizeMode = ""
+						a.settings.save()
+					}
+					if div.Hovered() || sv.resizeMode == "nav" {
+						div.Draw(func(p *ui.Painter, r ui.Rect) {
+							p.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, a.pal.accent.Alpha(0.65), 1)
+						})
+					}
 					a.settingsBody(c)
 				})
 				ui.Box(c).Absolute().Top(16).Right(16).Children(func() {
@@ -136,6 +296,7 @@ func (a *app) settingsPanel(c *ui.Context) {
 						a.settingsView.open = false
 					}
 				})
+				a.settingsPanelResizers(c, w, h, pw, ph)
 			})
 		})
 	})
@@ -174,11 +335,12 @@ func (a *app) globalGlassDialog(c *ui.Context) {
 
 // settingsSidebar keeps the destinations, and the search over all of them,
 // visible while their contents scroll.
-func (a *app) settingsSidebar(c *ui.Context) {
+func (a *app) settingsSidebar(c *ui.Context, pw float32) {
 	ink := a.inkOn(false)
 	searching := strings.TrimSpace(a.settingsView.query) != ""
 	line := ink.line
-	ui.Column(c.Key("settings-nav")).Width(224).Shrink(0).Padding(22, 12, 16, 14).Gap(2).Label("设置分类").Draw(func(p *ui.Painter, r ui.Rect) {
+	navW := a.settingsNavWidth(pw)
+	ui.Column(c.Key("settings-nav")).Width(navW).Shrink(0).Padding(22, 12, 16, 14).Gap(2).Label("设置分类").Draw(func(p *ui.Painter, r ui.Rect) {
 		// A hairline between it and what it lists.
 		p.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 20, W: 1, H: r.H - 40}, line, 0)
 	}).Children(func() {
@@ -229,9 +391,14 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		button.Children(func() {
 			if account {
 				name, sub := "未登录", "登录"+accountSourceName()+"账号"
+				avatar := ""
 				if a.profile != nil {
-					name, sub = a.profile.Name, accountSourceName()+"账号"
-					a.avatar(c, a.profile.ImageURL, 42, ink.press)
+					name, sub, avatar = a.profile.Name, accountSourceName()+"账号", a.profile.ImageURL
+				} else if ent := a.resolveSidebarAccount(); ent.loggedIn {
+					name, sub, avatar = ent.accountName, ent.sourceLabel+"已登录", ent.avatarURL
+				}
+				if avatar != "" {
+					a.avatar(c, avatar, 42, ink.press)
 				} else {
 					ui.Box(c).Size(42, 42).Radius(999).Center().Shrink(0).Background(ink.press).Children(func() {
 						ui.Icon(c, iconUser).Size(20, 20).TextColor(ink.muted)
@@ -289,6 +456,7 @@ type settingsKit struct {
 // A settingRow is a row of a setting, as it says it.
 type settingRow struct {
 	label, desc string
+	avatar      string // optional circular avatar shown on account/source rows
 	tip         string // said in full as the pointer is over the ⓘ
 	warn        bool   // its desc is a word of caution
 	badge       string // a word on a capsule beside its label, as 未开放
@@ -434,6 +602,9 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 			}
 		}).
 		Children(func() {
+			if r.avatar != "" && k.a != nil {
+				k.a.avatar(c, r.avatar, 34, ink.press)
+			}
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, r.label).FontSize(14).FontWeight(500).Shrink(1).MinWidth(0)
@@ -766,6 +937,16 @@ func (a *app) settingsBody(c *ui.Context) {
 					col.Children(func() { a.supportPage(k) })
 					return
 				}
+				if a.settingsView.tab == settingsPlugins {
+					col := ui.Column(c.Key("plugins-studio")).Grow(1).MinHeight(0)
+					if swap {
+						a.enterAfterPaint(col, ui.Pose{Y: 8}, motionSwap)
+					}
+					col.Children(func() {
+						a.settingsPluginsStudio(k)
+					})
+					return
+				}
 				col := ui.Column(c.Key(a.settingsView.tab))
 				if swap {
 					// What it holds rises, only moved: a move the renderer
@@ -1001,6 +1182,18 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		a.exclusiveRow(k)
 	})
 	k.group("播放方式", func() {
+		k.row("私人 FM 推荐卡片", "登录对应音源后显示心动模式或 QQ 猜你喜欢；关闭后隐藏对应入口", func() {
+			show := !s.HideHeartMode
+			k.toggle("show-heart-mode", "显示心动模式", &show, false, func() {
+				s.HideHeartMode = !show
+			})
+		})
+		k.row("QQ 音乐猜你喜欢", "在私人 FM 页面显示 QQ 音乐猜你喜欢入口；登录 QQ 音乐后可使用个性化推荐", func() {
+			show := !s.HideQQGuessMode
+			k.toggle("show-qq-guess", "显示 QQ 音乐猜你喜欢", &show, false, func() {
+				s.HideQQGuessMode = !show
+			})
+		})
 		k.row("单击歌曲时", "替换列表：播放这首歌所在的整个列表；插播：这首歌插到正在播放的歌后面马上播放，原来的列表不变。搜索结果里的歌总是插播，页头的「播放全部」总是替换列表", func() {
 			i := int(b2f(s.ClickAdds))
 			if k.pick("click-adds", "单击歌曲时", &i, "替换列表", "插播") {
@@ -1496,6 +1689,34 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 				s.CloseQuits = i == 1
 				a.changed()
 			}
+		})
+		winW, winH := k.c.Size()
+		pw, ph := a.settingsPanelSize(winW, winH)
+		k.row("设置面板尺寸", "也可直接拖动设置窗口右边缘、下边缘或右下角调整（双击重置）", func() {
+			ui.Row(k.c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(k.c, fmt.Sprintf("%d × %d", int(pw), int(ph))).FontSize(12.5).FontFeatures("tnum").TextColor(k.ink.muted)
+				if k.button("settings-w-dec", "宽-", nil, false, false).Clicked() {
+					s.SettingsWidth = max(680, int(pw)-80)
+					a.changed()
+				}
+				if k.button("settings-w-inc", "宽+", nil, false, false).Clicked() {
+					s.SettingsWidth = int(min(winW-24, pw+80))
+					a.changed()
+				}
+				if k.button("settings-h-dec", "高-", nil, false, false).Clicked() {
+					s.SettingsHeight = max(460, int(ph)-60)
+					a.changed()
+				}
+				if k.button("settings-h-inc", "高+", nil, false, false).Clicked() {
+					s.SettingsHeight = int(min(winH-24, ph+60))
+					a.changed()
+				}
+				if (s.SettingsWidth > 0 || s.SettingsHeight > 0) && k.button("settings-size-reset", "重置", nil, false, false).Clicked() {
+					s.SettingsWidth = 0
+					s.SettingsHeight = 0
+					a.changed()
+				}
+			})
 		})
 		k.row("迷你窗口", "用一个置顶的小窗口代替主窗口；托盘菜单里也能打开", func() {
 			if k.button("mini", "打开", nil, false, false).Clicked() {

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"netease-music-mygo/internal/music"
 )
 
@@ -296,5 +298,82 @@ func TestAggPlaylistSongMenuActions(t *testing.T) {
 	insideAgg := a.songActions(&qqTrack, aggRef(defaultAggPlaylistID))
 	if !hasLabel(insideAgg, "从聚合歌单移除") {
 		t.Fatalf("expected 从聚合歌单移除 when opened inside agg playlist, got %+v", insideAgg)
+	}
+}
+
+func TestAggPlaylistBatchImportAndRemove(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	storePath := filepath.Join(t.TempDir(), "aggregated-playlists.json")
+	a.aggStore().SetPath(storePath)
+
+	songs := []music.Track{
+		{Source: "qq", ID: "qq-1", Name: "晴天"},
+		{Source: "kugou", ID: "kg-2", Name: "花海"},
+	}
+	a.batch = batchSelection{
+		on: true,
+		selected: map[music.TrackKey]bool{
+			songs[0].Key(): true,
+			songs[1].Key(): true,
+		},
+	}
+
+	// 1. Even with all-foreign selection and NetEase signed out, batch bar keeps "加入歌单".
+	otherRef := music.Ref{Source: "qq", ID: "src-pl"}
+	a.playlists[otherRef] = &music.Playlist{ID: "src-pl", Name: "QQ 列表", Tracks: songs}
+	a.route = route{page: pagePlaylist, ref: otherRef}
+	a.startBatch(otherRef)
+	a.batch.selected[songs[0].Key()] = true
+	a.batch.selected[songs[1].Key()] = true
+
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	if !tt.HasText("加入歌单") {
+		t.Fatalf("expected 加入歌单 in batch bar for foreign tracks, got %q", tt.Texts())
+	}
+	if err := tt.Click("加入歌单"); err != nil {
+		t.Fatalf("click 加入歌单: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("新建聚合歌单…") || !tt.HasText(defaultAggPlaylistName) {
+		t.Fatalf("expected aggregated playlist choices in batch add menu, got %q", tt.Texts())
+	}
+	// Trigger adding batch tracks to the default aggregated playlist.
+	a.addAllToAgg(defaultAggPlaylistID, a.chosenOf(songs))
+	pl, ok := a.aggStore().Get("", defaultAggPlaylistID)
+	if !ok || len(pl.Tracks) != 2 {
+		t.Fatalf("expected 2 batch-added tracks in default aggregated playlist, got ok=%v len=%d", ok, len(pl.Tracks))
+	}
+
+	// 2. Also allow creating a new aggregated playlist pre-populated with batch tracks.
+	a.openNewAggPlaylist(nil, songs...)
+	a.naming.name = "批量新建"
+	a.submitName()
+	lists := a.aggList()
+	if len(lists) != 2 {
+		t.Fatalf("expected newly created aggregated playlist, got %+v", lists)
+	}
+	created, ok := a.aggStore().Get("", lists[1].ID)
+	if !ok || created.Name != "批量新建" || len(created.Tracks) != 2 {
+		t.Fatalf("unexpected batch-created agg playlist: ok=%v pl=%+v", ok, created)
+	}
+
+	// 3. Inside an aggregated playlist, batch bar offers "移除" even for foreign tracks and without NetEase login.
+	aggRefID := aggRef(defaultAggPlaylistID)
+	a.playlists[aggRefID] = pl
+	a.route = route{page: pagePlaylist, ref: aggRefID}
+	a.startBatch(aggRefID)
+	a.batch.selected[songs[0].Key()] = true
+	ttAgg := ui.NewTester(a.view, 1200, 800)
+	ttAgg.Frame()
+	if !ttAgg.HasText("移除") {
+		t.Fatalf("expected 移除 button in aggregated playlist batch bar, got %q", ttAgg.Texts())
+	}
+	a.deleting = deleteDialog{open: true, id: aggRefID, aggKeys: []music.TrackKey{songs[0].Key()}, gen: a.accountGen}
+	a.removeChosen()
+	after, _ := a.aggStore().Get("", defaultAggPlaylistID)
+	if len(after.Tracks) != 1 || after.Tracks[0].ID != "kg-2" {
+		t.Fatalf("expected qq-1 removed leaving kg-2, got %+v", after.Tracks)
 	}
 }

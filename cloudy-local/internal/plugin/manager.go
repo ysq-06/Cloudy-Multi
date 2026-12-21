@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -571,7 +572,7 @@ func (m *Manager) Reload(id string) error {
 
 // ClearPluginData deletes persisted KV storage, encrypted credentials, and active memory caches for plugin id.
 func (m *Manager) ClearPluginData(id string) error {
-	if !idRegexp.MatchString(id) {
+	if !mygoIDRegexp.MatchString(id) || strings.Contains(id, "..") {
 		return fmt.Errorf("%w: invalid plugin id %q", ErrInvalidManifest, id)
 	}
 	m.mu.RLock()

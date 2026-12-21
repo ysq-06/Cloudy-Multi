@@ -11,6 +11,114 @@ import (
 	"netease-music-mygo/internal/legacymusic"
 )
 
+func TestGuessYouLikeUsesPagedRadioEndpoint(t *testing.T) {
+	var gotParam struct {
+		ID        int     `json:"id"`
+		Num       int     `json:"num"`
+		From      int     `json:"from"`
+		Firstplay int     `json:"firstplay"`
+		SongIDs   []int64 `json:"song_ids"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Req0 struct {
+				Module string          `json:"module"`
+				Method string          `json:"method"`
+				Param  json.RawMessage `json:"param"`
+			} `json:"req_0"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if req.Req0.Module != "music.radioProxy.MbTrackRadioSvr" || req.Req0.Method != "get_radio_track" {
+			t.Fatalf("unexpected endpoint %s/%s", req.Req0.Module, req.Req0.Method)
+		}
+		if err := json.Unmarshal(req.Req0.Param, &gotParam); err != nil {
+			t.Fatalf("decode params: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"req_0":{"code":0,"data":{"code":0,"tracks":[
+			{"id":101,"mid":"qq-mid-1","name":"推荐歌曲","interval":215,"singer":[{"name":"歌手"}]},
+			{"id":102,"mid":"qq-mid-2","name":"另一首","interval":180}
+		]}}}`))
+	}))
+	defer srv.Close()
+	old := playlistURL
+	playlistURL = srv.URL
+	t.Cleanup(func() { playlistURL = old })
+
+	tracks, err := New("uin=123456; qm_keyst=Q_H_L_testtoken").GuessYouLike(context.Background(), 40, 2, []string{"101", "bad", "102", "101"})
+	if err != nil {
+		t.Fatalf("GuessYouLike failed: %v", err)
+	}
+	if gotParam.ID != 99 || gotParam.Num != 2 || gotParam.From != 40 || gotParam.Firstplay != 0 {
+		t.Fatalf("unexpected paging params: %+v", gotParam)
+	}
+	if len(gotParam.SongIDs) != 2 || gotParam.SongIDs[0] != 101 || gotParam.SongIDs[1] != 102 {
+		t.Fatalf("unexpected seed IDs: %v", gotParam.SongIDs)
+	}
+	if len(tracks) != 2 || tracks[0].Source != "qq" || tracks[0].ID != "qq-mid-1" || tracks[0].Extra[SongNumberKey] != "101" {
+		t.Fatalf("unexpected recommended tracks: %+v", tracks)
+	}
+}
+
+func TestGuessYouLikeAllowsAnonymousFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Comm map[string]any `json:"comm"`
+			Req0 struct {
+				Param struct {
+					Firstplay int `json:"firstplay"`
+				} `json:"param"`
+			} `json:"req_0"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if req.Comm["uin"] != "0" || req.Comm["authst"] != nil {
+			t.Fatalf("anonymous request unexpectedly included account credentials: %v", req.Comm)
+		}
+		if req.Req0.Param.Firstplay != 1 {
+			t.Fatalf("anonymous first request has firstplay=%d", req.Req0.Param.Firstplay)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"req_0":{"code":0,"data":{"tracks":[
+			{"id":201,"mid":"qq-fallback-1","name":"替代推荐"}
+		]}}}`))
+	}))
+	defer srv.Close()
+	old := playlistURL
+	playlistURL = srv.URL
+	t.Cleanup(func() { playlistURL = old })
+	tracks, err := New("").GuessYouLike(context.Background(), 0, 20, nil)
+	if err != nil || len(tracks) != 1 || tracks[0].ID != "qq-fallback-1" {
+		t.Fatalf("anonymous fallback = %+v, %v", tracks, err)
+	}
+}
+
+func TestGuessYouLikeRefSourceCachesStreamMetadata(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"req_0":{"code":0,"data":{"tracks":[
+			{"id":301,"mid":"qq-stream-mid","name":"后续播放","singer":[{"name":"歌手","mid":"singer-mid"}],"album":{"name":"专辑","mid":"album-mid"}}
+		]}}}`))
+	}))
+	defer srv.Close()
+	old := playlistURL
+	playlistURL = srv.URL
+	t.Cleanup(func() { playlistURL = old })
+
+	source := New("").AsMusicSource()
+	tracks, err := source.GuessYouLike(context.Background(), 0, 20, nil)
+	if err != nil || len(tracks) != 1 {
+		t.Fatalf("GuessYouLike = %+v, %v", tracks, err)
+	}
+	cached := source.lookupTrack("qq-stream-mid")
+	if cached.ID != "qq-stream-mid" || cached.Extra[SongNumberKey] != "301" || cached.Extra["album_mid"] != "album-mid" {
+		t.Fatalf("stream metadata was not cached: %+v", cached)
+	}
+	if string(tracks[0].Extra) == "" {
+		t.Fatal("the returned track lost its source metadata")
+	}
+}
+
 func TestDailySongsAuthAndParse(t *testing.T) {
 	if _, err := New("").DailySongs(context.Background()); !errors.Is(err, music.ErrNoPermission) {
 		t.Fatalf("expected ErrNoPermission without credentials, got %v", err)

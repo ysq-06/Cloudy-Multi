@@ -1,0 +1,533 @@
+//go:build windows
+
+package app
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"image"
+	"log"
+	"runtime"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows"
+)
+
+var (
+	modOle32       = windows.NewLazySystemDLL("ole32.dll")
+	modMFPlat      = windows.NewLazySystemDLL("mfplat.dll")
+	modMFReadWrite = windows.NewLazySystemDLL("mfreadwrite.dll")
+
+	procCoInitializeEx              = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize              = modOle32.NewProc("CoUninitialize")
+	procMFStartup                   = modMFPlat.NewProc("MFStartup")
+	procMFShutdown                  = modMFPlat.NewProc("MFShutdown")
+	procMFCreateAttributes          = modMFPlat.NewProc("MFCreateAttributes")
+	procMFCreateMediaType           = modMFPlat.NewProc("MFCreateMediaType")
+	procMFCreateSourceReaderFromURL = modMFReadWrite.NewProc("MFCreateSourceReaderFromURL")
+)
+
+const (
+	mfVersionLite   = 0x00020070
+	mfStartupLite   = 1
+	coInitMulti     = 0x0
+	rpcEChangedMode = 0x80010106
+
+	mfSourceReaderAllStreams       = 0xFFFFFFFE
+	mfSourceReaderFirstVideoStream = 0xFFFFFFFC
+	mfSourceReaderFlagEndOfStream  = 0x00000002
+	mfSourceReaderFlagCurrentType  = 0x00000020
+
+	vtI8 = 20
+)
+
+var (
+	guidNull = windows.GUID{}
+
+	guidMFSourceReaderEnableVideoProcessing = windows.GUID{
+		Data1: 0xFB394F3D, Data2: 0xCCF1, Data3: 0x42EE,
+		Data4: [8]byte{0xBB, 0xB3, 0xF9, 0xB8, 0x45, 0xD5, 0x68, 0x1D},
+	}
+	guidMFMTMajorType = windows.GUID{
+		Data1: 0x48EBA18E, Data2: 0xF8C9, Data3: 0x4687,
+		Data4: [8]byte{0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F},
+	}
+	guidMFMTSubtype = windows.GUID{
+		Data1: 0xF7E34C9A, Data2: 0x42E8, Data3: 0x4714,
+		Data4: [8]byte{0xB7, 0x4B, 0xCB, 0x29, 0xD7, 0x2C, 0x35, 0xE5},
+	}
+	guidMFMTFrameSize = windows.GUID{
+		Data1: 0x1652C33D, Data2: 0xD6B2, Data3: 0x4012,
+		Data4: [8]byte{0xB8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xA3, 0x7D},
+	}
+	guidMFMTDefaultStride = windows.GUID{
+		Data1: 0x644B4E48, Data2: 0x1E02, Data3: 0x4516,
+		Data4: [8]byte{0xB0, 0xEB, 0xC0, 0x1C, 0xA9, 0xD4, 0x9A, 0xC6},
+	}
+	guidMFMTFrameRate = windows.GUID{
+		Data1: 0xC459A2E8, Data2: 0x3D2C, Data3: 0x4E44,
+		Data4: [8]byte{0xB1, 0x32, 0xFE, 0xE5, 0x15, 0x6C, 0x7B, 0xB0},
+	}
+	guidMFMediaTypeVideo = windows.GUID{
+		Data1: 0x73646976, Data2: 0x0000, Data3: 0x0010,
+		Data4: [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71},
+	}
+	guidMFVideoFormatRGB32 = windows.GUID{
+		Data1: 0x00000016, Data2: 0x0000, Data3: 0x0010,
+		Data4: [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71},
+	}
+)
+
+type mfComObj struct {
+	vtbl *[160]uintptr
+}
+
+func mfComRelease(p *mfComObj) {
+	if p != nil && p.vtbl != nil {
+		_, _, _ = syscall.SyscallN(p.vtbl[2], uintptr(unsafe.Pointer(p)))
+	}
+}
+
+func mfSetUINT32(p *mfComObj, key *windows.GUID, val uint32) uintptr {
+	r, _, _ := syscall.SyscallN(p.vtbl[21], uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(key)), uintptr(val))
+	return r
+}
+
+func mfGetUINT32(p *mfComObj, key *windows.GUID, out *uint32) uintptr {
+	r, _, _ := syscall.SyscallN(p.vtbl[7], uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(out)))
+	return r
+}
+
+func mfGetUINT64(p *mfComObj, key *windows.GUID, out *uint64) uintptr {
+	r, _, _ := syscall.SyscallN(p.vtbl[8], uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(out)))
+	return r
+}
+
+func mfSetGUID(p *mfComObj, key *windows.GUID, val *windows.GUID) uintptr {
+	r, _, _ := syscall.SyscallN(p.vtbl[24], uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(val)))
+	return r
+}
+
+func mfSetStreamSelection(reader *mfComObj, idx uint32, selected bool) uintptr {
+	var sel uintptr
+	if selected {
+		sel = 1
+	}
+	r, _, _ := syscall.SyscallN(reader.vtbl[4], uintptr(unsafe.Pointer(reader)), uintptr(idx), sel)
+	return r
+}
+
+func mfGetCurrentMediaType(reader *mfComObj, idx uint32, out **mfComObj) uintptr {
+	r, _, _ := syscall.SyscallN(reader.vtbl[6], uintptr(unsafe.Pointer(reader)), uintptr(idx), uintptr(unsafe.Pointer(out)))
+	return r
+}
+
+func mfSetCurrentMediaType(reader *mfComObj, idx uint32, mt *mfComObj) uintptr {
+	r, _, _ := syscall.SyscallN(reader.vtbl[7], uintptr(unsafe.Pointer(reader)), uintptr(idx), 0, uintptr(unsafe.Pointer(mt)))
+	return r
+}
+
+func mfSetCurrentPositionZero(reader *mfComObj) uintptr {
+	// PROPVARIANT (24 bytes on amd64): vt = VT_I8 (20), hVal = 0.
+	var pv [24]byte
+	binary.LittleEndian.PutUint16(pv[0:2], vtI8)
+	r, _, _ := syscall.SyscallN(reader.vtbl[8], uintptr(unsafe.Pointer(reader)), uintptr(unsafe.Pointer(&guidNull)), uintptr(unsafe.Pointer(&pv[0])))
+	runtime.KeepAlive(pv)
+	return r
+}
+
+func mfReadSample(reader *mfComObj, streamIdx uint32, actualIdx, flags *uint32, timestamp *int64, sample **mfComObj) uintptr {
+	r, _, _ := syscall.SyscallN(reader.vtbl[9],
+		uintptr(unsafe.Pointer(reader)),
+		uintptr(streamIdx),
+		0,
+		uintptr(unsafe.Pointer(actualIdx)),
+		uintptr(unsafe.Pointer(flags)),
+		uintptr(unsafe.Pointer(timestamp)),
+		uintptr(unsafe.Pointer(sample)),
+	)
+	return r
+}
+
+func mfSampleConvertToContiguous(sample *mfComObj, buf **mfComObj) uintptr {
+	r, _, _ := syscall.SyscallN(sample.vtbl[41], uintptr(unsafe.Pointer(sample)), uintptr(unsafe.Pointer(buf)))
+	return r
+}
+
+func mfBufferLock(buf *mfComObj, data **byte, maxLen, curLen *uint32) uintptr {
+	r, _, _ := syscall.SyscallN(buf.vtbl[3],
+		uintptr(unsafe.Pointer(buf)),
+		uintptr(unsafe.Pointer(data)),
+		uintptr(unsafe.Pointer(maxLen)),
+		uintptr(unsafe.Pointer(curLen)),
+	)
+	return r
+}
+
+func mfBufferUnlock(buf *mfComObj) {
+	_, _, _ = syscall.SyscallN(buf.vtbl[4], uintptr(unsafe.Pointer(buf)))
+}
+
+func mfHrFailed(hr uintptr) bool {
+	return int32(uint32(hr)) < 0
+}
+
+type mfVideoReader struct {
+	reader    *mfComObj
+	srcW      int
+	srcH      int
+	stride    int
+	outW      int
+	outH      int
+	fit       string
+	fps       float64
+	mfStarted bool
+	coInited  bool
+}
+
+func computeScaledVideoSize(srcW, srcH, maxW, maxH int) (int, int) {
+	return computeBackdropVideoSize(srcW, srcH, maxW, maxH, "contain")
+}
+
+func openMFVideoReader(path string, maxW, maxH int) (*mfVideoReader, error) {
+	return openMFVideoReaderFit(path, maxW, maxH, "contain")
+}
+
+func openMFVideoReaderFit(path string, maxW, maxH int, fit string) (*mfVideoReader, error) {
+	if err := modOle32.Load(); err != nil {
+		return nil, err
+	}
+	if err := modMFPlat.Load(); err != nil {
+		return nil, err
+	}
+	if err := modMFReadWrite.Load(); err != nil {
+		return nil, err
+	}
+	m := &mfVideoReader{fit: fit}
+	hr, _, _ := procCoInitializeEx.Call(0, coInitMulti)
+	if !mfHrFailed(hr) {
+		m.coInited = true
+	} else if uint32(hr) != rpcEChangedMode {
+		return nil, fmt.Errorf("CoInitializeEx failed: 0x%08x", uint32(hr))
+	}
+	hr, _, _ = procMFStartup.Call(mfVersionLite, mfStartupLite)
+	if mfHrFailed(hr) {
+		m.close()
+		return nil, fmt.Errorf("MFStartup failed: 0x%08x", uint32(hr))
+	}
+	m.mfStarted = true
+
+	var attrs *mfComObj
+	hr, _, _ = procMFCreateAttributes.Call(uintptr(unsafe.Pointer(&attrs)), 1)
+	if mfHrFailed(hr) || attrs == nil {
+		m.close()
+		return nil, fmt.Errorf("MFCreateAttributes failed: 0x%08x", uint32(hr))
+	}
+	mfSetUINT32(attrs, &guidMFSourceReaderEnableVideoProcessing, 1)
+
+	urlPtr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		mfComRelease(attrs)
+		m.close()
+		return nil, err
+	}
+	var reader *mfComObj
+	hr, _, _ = procMFCreateSourceReaderFromURL.Call(
+		uintptr(unsafe.Pointer(urlPtr)),
+		uintptr(unsafe.Pointer(attrs)),
+		uintptr(unsafe.Pointer(&reader)),
+	)
+	mfComRelease(attrs)
+	runtime.KeepAlive(urlPtr)
+	if mfHrFailed(hr) || reader == nil {
+		m.close()
+		return nil, fmt.Errorf("MFCreateSourceReaderFromURL failed: 0x%08x", uint32(hr))
+	}
+	m.reader = reader
+
+	// Select video only (no audio stream decoding overhead).
+	_ = mfSetStreamSelection(reader, mfSourceReaderAllStreams, false)
+	if hr = mfSetStreamSelection(reader, mfSourceReaderFirstVideoStream, true); mfHrFailed(hr) {
+		m.close()
+		return nil, fmt.Errorf("select video stream failed: 0x%08x", uint32(hr))
+	}
+
+	var wantMT *mfComObj
+	hr, _, _ = procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&wantMT)))
+	if mfHrFailed(hr) || wantMT == nil {
+		m.close()
+		return nil, fmt.Errorf("MFCreateMediaType failed: 0x%08x", uint32(hr))
+	}
+	mfSetGUID(wantMT, &guidMFMTMajorType, &guidMFMediaTypeVideo)
+	mfSetGUID(wantMT, &guidMFMTSubtype, &guidMFVideoFormatRGB32)
+	hr = mfSetCurrentMediaType(reader, mfSourceReaderFirstVideoStream, wantMT)
+	mfComRelease(wantMT)
+	if mfHrFailed(hr) {
+		m.close()
+		return nil, fmt.Errorf("SetCurrentMediaType(RGB32) failed: 0x%08x", uint32(hr))
+	}
+
+	if err := m.refreshFormat(maxW, maxH); err != nil {
+		m.close()
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *mfVideoReader) refreshFormat(maxW, maxH int) error {
+	var curMT *mfComObj
+	if hr := mfGetCurrentMediaType(m.reader, mfSourceReaderFirstVideoStream, &curMT); mfHrFailed(hr) || curMT == nil {
+		return fmt.Errorf("GetCurrentMediaType failed: 0x%08x", uint32(hr))
+	}
+	defer mfComRelease(curMT)
+
+	var frameSize uint64
+	if hr := mfGetUINT64(curMT, &guidMFMTFrameSize, &frameSize); mfHrFailed(hr) {
+		return fmt.Errorf("get MF_MT_FRAME_SIZE failed: 0x%08x", uint32(hr))
+	}
+	w := int(frameSize >> 32)
+	h := int(frameSize & 0xFFFFFFFF)
+	if w <= 0 || h <= 0 {
+		return fmt.Errorf("invalid MF video frame size %dx%d", w, h)
+	}
+	m.srcW = w
+	m.srcH = h
+	m.outW, m.outH = computeBackdropVideoSize(w, h, maxW, maxH, m.fit)
+
+	var rawStride uint32
+	if hr := mfGetUINT32(curMT, &guidMFMTDefaultStride, &rawStride); !mfHrFailed(hr) && rawStride != 0 {
+		m.stride = int(int32(rawStride))
+	} else {
+		m.stride = w * 4
+	}
+
+	var rate uint64
+	if hr := mfGetUINT64(curMT, &guidMFMTFrameRate, &rate); !mfHrFailed(hr) {
+		num := float64(rate >> 32)
+		den := float64(rate & 0xFFFFFFFF)
+		if num > 0 && den > 0 {
+			fps := num / den
+			if fps >= 1 && fps <= 120 {
+				m.fps = fps
+			}
+		}
+	}
+	if m.fps <= 0 {
+		m.fps = 24
+	}
+	return nil
+}
+
+func (m *mfVideoReader) nextFrame(maxW, maxH int) (*image.RGBA, bool, error) {
+	for tries := 0; tries < 8; tries++ {
+		var actualIdx, flags uint32
+		var ts int64
+		var sample *mfComObj
+		hr := mfReadSample(m.reader, mfSourceReaderFirstVideoStream, &actualIdx, &flags, &ts, &sample)
+		if mfHrFailed(hr) {
+			if sample != nil {
+				mfComRelease(sample)
+			}
+			return nil, false, fmt.Errorf("ReadSample failed: 0x%08x", uint32(hr))
+		}
+		if flags&mfSourceReaderFlagCurrentType != 0 {
+			_ = m.refreshFormat(maxW, maxH)
+		}
+		if flags&mfSourceReaderFlagEndOfStream != 0 {
+			if sample != nil {
+				mfComRelease(sample)
+			}
+			return nil, true, nil
+		}
+		if sample == nil {
+			continue
+		}
+		var buf *mfComObj
+		hr = mfSampleConvertToContiguous(sample, &buf)
+		mfComRelease(sample)
+		if mfHrFailed(hr) || buf == nil {
+			continue
+		}
+		var dataPtr *byte
+		var maxLen, curLen uint32
+		hr = mfBufferLock(buf, &dataPtr, &maxLen, &curLen)
+		if mfHrFailed(hr) || dataPtr == nil || curLen == 0 {
+			mfComRelease(buf)
+			continue
+		}
+		src := unsafe.Slice(dataPtr, int(curLen))
+		img := convertRGB32Scaled(src, m.srcW, m.srcH, m.stride, m.outW, m.outH)
+		mfBufferUnlock(buf)
+		mfComRelease(buf)
+		if img != nil {
+			return img, false, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func convertRGB32Scaled(src []byte, srcW, srcH, stride, dstW, dstH int) *image.RGBA {
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return nil
+	}
+	bottomUp := stride < 0
+	absStride := stride
+	if bottomUp {
+		absStride = -stride
+	}
+	if absStride < srcW*4 {
+		absStride = srcW * 4
+	}
+	if len(src) < absStride*srcH {
+		return nil
+	}
+	out := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	dstPix := out.Pix
+	for y := 0; y < dstH; y++ {
+		sy := y * srcH / dstH
+		if bottomUp {
+			sy = srcH - 1 - sy
+		}
+		sRow := sy * absStride
+		dRow := y * dstW * 4
+		for x := 0; x < dstW; x++ {
+			sx := (x * srcW / dstW) * 4
+			si := sRow + sx
+			di := dRow + x*4
+			// MFVideoFormat_RGB32 is BGRA in memory.
+			dstPix[di] = src[si+2]
+			dstPix[di+1] = src[si+1]
+			dstPix[di+2] = src[si]
+			dstPix[di+3] = 255
+		}
+	}
+	return out
+}
+
+func (m *mfVideoReader) close() {
+	if m.reader != nil {
+		mfComRelease(m.reader)
+		m.reader = nil
+	}
+	if m.mfStarted {
+		_, _, _ = procMFShutdown.Call()
+		m.mfStarted = false
+	}
+	if m.coInited {
+		_, _, _ = procCoUninitialize.Call()
+		m.coInited = false
+	}
+}
+
+func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry, mediaPath string) bool {
+	ctx, cancel := context.WithCancel(context.Background())
+	ent.mu.Lock()
+	ent.cancelVideo = cancel
+	ent.videoStarted = true
+	ent.videoEngine = "mf"
+	ent.mu.Unlock()
+
+	targetFPS := ent.spec.FPS
+	if targetFPS <= 0 {
+		targetFPS = 24
+	}
+	if targetFPS > pluginVideoFPS {
+		targetFPS = pluginVideoFPS
+	}
+	ready := make(chan bool, 1)
+
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		dispW, dispH := m.targetDisplaySize()
+		reader, err := openMFVideoReaderFit(mediaPath, dispW, dispH, ent.spec.Fit)
+		if err != nil {
+			log.Printf("backdrop mf open %q: %v", mediaPath, err)
+			ent.mu.Lock()
+			ent.videoFallback = true
+			ent.videoEngine = ""
+			ent.mu.Unlock()
+			ready <- false
+			return
+		}
+		defer reader.close()
+
+		// Decode one frame synchronously enough for callers to know MF works cleanly.
+		firstFrame, _, err := reader.nextFrame(dispW, dispH)
+		if err != nil || firstFrame == nil {
+			if err != nil {
+				log.Printf("backdrop mf first frame %q: %v", mediaPath, err)
+			}
+			ent.mu.Lock()
+			ent.videoFallback = true
+			ent.videoEngine = ""
+			ent.mu.Unlock()
+			ready <- false
+			return
+		}
+		ent.mu.Lock()
+		ent.videoFrame = ui.NewBitmap(firstFrame)
+		ent.videoW = firstFrame.Bounds().Dx()
+		ent.videoH = firstFrame.Bounds().Dy()
+		ent.videoFallback = false
+		ent.mu.Unlock()
+		ready <- true
+		if m.onFrame != nil {
+			m.onFrame()
+		}
+
+		fps := float64(targetFPS)
+		if reader.fps > 0 && reader.fps < fps {
+			fps = reader.fps
+		}
+		interval := time.Duration(float64(time.Second) / fps)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if ent.isIdle(time.Now()) {
+					continue
+				}
+				img, eof, err := reader.nextFrame(dispW, dispH)
+				if err != nil {
+					log.Printf("backdrop mf read %q: %v", mediaPath, err)
+					ent.mu.Lock()
+					ent.videoFallback = true
+					ent.mu.Unlock()
+					return
+				}
+				if eof {
+					_ = mfSetCurrentPositionZero(reader.reader)
+					continue
+				}
+				if img == nil {
+					continue
+				}
+				bmp := ui.NewBitmap(img)
+				ent.mu.Lock()
+				ent.videoFrame = bmp
+				ent.videoW = img.Bounds().Dx()
+				ent.videoH = img.Bounds().Dy()
+				ent.mu.Unlock()
+				// Repainting is self-driven (p.After); no per-frame post to the UI queue.
+			}
+		}
+	}()
+
+	select {
+	case ok := <-ready:
+		return ok
+	case <-time.After(3 * time.Second):
+		// Still initializing on a huge file; let it continue in background.
+		return true
+	}
+}

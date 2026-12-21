@@ -34,7 +34,21 @@ func (a *app) initFurigana() {
 	if err != nil || dir == "" {
 		return
 	}
-	furigana.Init(filepath.Join(dir, "furigana", "ipa.dict"))
+	path := filepath.Join(dir, "furigana", "ipa.dict")
+	furigana.Init(path)
+	if furigana.DictFileSize() <= 1024 {
+		return
+	}
+	furigana.Preload(path, func(err error) {
+		a.post(func() {
+			if err != nil {
+				a.furiganaState.errText = "词典加载失败：" + err.Error()
+			} else {
+				a.furiganaState.errText = ""
+				clear(a.furiganaCache)
+			}
+		})
+	})
 }
 
 func (a *app) startFuriganaDownload() {
@@ -121,7 +135,7 @@ func furiganaDictDesc(st *furiganaDownloadState, ready bool, diskSize int64) str
 	case ready:
 		return "已下载，占用 " + megabytes(diskSize)
 	case st != nil && st.errText != "":
-		return "下载失败：" + st.errText
+		return "无法使用：" + st.errText
 	default:
 		return "未下载，约 11.2 MB"
 	}

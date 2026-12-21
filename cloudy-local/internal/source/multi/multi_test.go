@@ -13,6 +13,28 @@ import (
 	ncm "netease-music-mygo/internal/netease"
 )
 
+// hasNonChineseLyrics should detect Latin lyrics while ignoring ASCII-only LRC timestamps.
+func TestHasNonChineseLyricsDetectsLatinWithoutTimestampFalsePositive(t *testing.T) {
+	tests := []struct {
+		name string
+		lrc  string
+		want bool
+	}{
+		{name: "english lyric", lrc: "[00:01.00]Never let me go", want: true},
+		{name: "romanian lyric", lrc: "[00:01.00]Încă o zi", want: true},
+		{name: "timestamp only", lrc: "[00:01.00]12345", want: false},
+		{name: "chinese lyric", lrc: "[00:01.00]故事的小黄花", want: false},
+		{name: "japanese lyric", lrc: "[00:01.00]夜に駆ける", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hasNonChineseLyrics(tt.lrc); got != tt.want {
+				t.Fatalf("hasNonChineseLyrics(%q) = %v, want %v", tt.lrc, got, tt.want)
+			}
+		})
+	}
+}
+
 // fakeProvider 是可编程的源，不发请求。
 type fakeProvider struct {
 	name   music.Source

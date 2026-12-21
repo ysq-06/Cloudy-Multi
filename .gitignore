@@ -18,6 +18,9 @@
 /cloudy-android/local.properties
 .mygo/
 node_modules/
+/docs/*.pdf
+/cloudy-local/plugins/addons/dist/
+/cloudy-local/plugins/examples/dist/
 
 # ---- 本机/编辑器 ----
 .idea/

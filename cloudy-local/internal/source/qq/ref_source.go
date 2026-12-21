@@ -2,10 +2,12 @@ package qq
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	legacymusic "netease-music-mygo/internal/legacymusic"
 	refmusic "netease-music-mygo/internal/music"
@@ -18,19 +20,21 @@ type RefSource struct {
 	refmusic.Unsupported
 	client *Client
 
-	mu      sync.RWMutex
-	tracks  map[string]legacymusic.Track
-	artists map[string]Artist
-	albums  map[string]SearchAlbumItem
+	mu           sync.RWMutex
+	tracks       map[string]legacymusic.Track
+	artists      map[string]Artist
+	albums       map[string]SearchAlbumItem
+	playlistDirs map[string]int64
 }
 
 // NewRefSource wraps client as a native refmusic.Source.
 func NewRefSource(client *Client) *RefSource {
 	return &RefSource{
-		client:  client,
-		tracks:  make(map[string]legacymusic.Track),
-		artists: make(map[string]Artist),
-		albums:  make(map[string]SearchAlbumItem),
+		client:       client,
+		tracks:       make(map[string]legacymusic.Track),
+		artists:      make(map[string]Artist),
+		albums:       make(map[string]SearchAlbumItem),
+		playlistDirs: make(map[string]int64),
 	}
 }
 
@@ -54,7 +58,7 @@ func (r *RefSource) Info() refmusic.Info {
 
 func (r *RefSource) Can(what string) bool {
 	switch what {
-	case "search", "stream", "lyrics", "playlists", "playlist", "artist", "album", "account", "signOut":
+	case "search", "stream", "lyrics", "playlists", "playlist", "artist", "album", "account", "signOut", "like", "addToPlaylist", "removeFromPlaylist":
 		return true
 	default:
 		return false
@@ -67,6 +71,67 @@ func (r *RefSource) Ext() *refmusic.Ext {
 	}
 }
 
+func (r *RefSource) IsLiked(ctx context.Context, ids []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = false
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	liked, err := r.LikedIDs(ctx)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	for _, id := range ids {
+		out[id] = liked[id]
+	}
+	return out, nil
+}
+
+func (r *RefSource) LikedIDs(ctx context.Context) (map[string]bool, error) {
+	playlists, err := r.client.UserPlaylists(ctx)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	var liked UserPlaylist
+	for _, pl := range playlists {
+		if pl.IsLiked {
+			liked = pl
+			break
+		}
+	}
+	out := make(map[string]bool)
+	if liked.TID <= 0 {
+		return out, nil
+	}
+	const pageSize = 100
+	for offset := 0; offset < liked.Count; offset += pageSize {
+		_, tracks, err := r.client.playlistPage(ctx, strconv.FormatInt(liked.TID, 10), offset, min(pageSize, liked.Count-offset))
+		if err != nil {
+			return nil, mapQQRefError(err)
+		}
+		for _, tr := range tracks {
+			out[tr.ID] = true
+		}
+		if len(tracks) == 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (r *RefSource) Like(ctx context.Context, id string, on bool) error {
+	tr := r.lookupTrack(id)
+	if tr.ID == "" {
+		tr.ID = id
+	}
+	if on {
+		return mapQQRefError(r.client.AddSongsToPlaylist(ctx, LikedDirID, []legacymusic.Track{tr}))
+	}
+	return mapQQRefError(r.client.RemoveSongsFromPlaylist(ctx, LikedDirID, []legacymusic.Track{tr}))
+}
+
 func (r *RefSource) Suggest(ctx context.Context, query string) ([]string, error) {
 	items, err := r.client.Suggestions(ctx, query)
 	if err != nil {
@@ -75,13 +140,31 @@ func (r *RefSource) Suggest(ctx context.Context, query string) ([]string, error)
 	return items, nil
 }
 
+type qqCommentCursorKey struct {
+	thread string
+	limit  int
+}
+
+type qqCommentCursor struct {
+	lastOffset int
+	nextPage   int
+	cursor     string
+}
+
 type qqThreads struct {
 	r *RefSource
+
+	mu      sync.Mutex
+	cursors map[qqCommentCursorKey]qqCommentCursor
 }
 
 func (t *qqThreads) Comments(ctx context.Context, thread string, offset, limit int) (*refmusic.CommentPage, error) {
 	if t == nil || t.r == nil || t.r.client == nil || strings.TrimSpace(thread) == "" {
 		return nil, refmusic.ErrUnsupported
+	}
+	reqLimit := limit
+	if reqLimit <= 0 || reqLimit > CommentPageSize {
+		reqLimit = CommentPageSize
 	}
 	tr := t.r.lookupTrack(thread)
 	if tr.Source == "" {
@@ -90,13 +173,51 @@ func (t *qqThreads) Comments(ctx context.Context, thread string, offset, limit i
 	if tr.ID == "" {
 		tr.ID = thread
 	}
-	res, err := t.r.client.Comments(ctx, tr, offset, limit)
+
+	key := qqCommentCursorKey{thread: thread, limit: reqLimit}
+	apiOffset := 0
+	apiPage := 1
+	cursor := ""
+	if offset > 0 {
+		t.mu.Lock()
+		st, ok := t.cursors[key]
+		t.mu.Unlock()
+		if !ok || st.cursor == "" || offset <= st.lastOffset {
+			return &refmusic.CommentPage{More: false}, nil
+		}
+		apiOffset = st.nextPage * reqLimit
+		apiPage = st.nextPage + 1
+		cursor = st.cursor
+	}
+
+	res, err := t.r.client.CommentsPage(ctx, tr, apiOffset, reqLimit, cursor)
 	if err != nil {
 		return nil, mapQQRefError(err)
 	}
 	if res == nil {
 		return &refmusic.CommentPage{}, nil
 	}
+
+	more := res.More && res.Cursor != "" && res.Cursor != cursor && len(res.Latest) > 0
+	t.mu.Lock()
+	if t.cursors == nil {
+		t.cursors = make(map[qqCommentCursorKey]qqCommentCursor)
+	}
+	if len(t.cursors) > 512 {
+		clear(t.cursors)
+	}
+	if more {
+		storedOffset := max(offset, 0)
+		t.cursors[key] = qqCommentCursor{
+			lastOffset: storedOffset,
+			nextPage:   apiPage,
+			cursor:     res.Cursor,
+		}
+	} else {
+		delete(t.cursors, key)
+	}
+	t.mu.Unlock()
+
 	conv := func(src []Comment) []refmusic.Comment {
 		if len(src) == 0 {
 			return nil
@@ -119,7 +240,7 @@ func (t *qqThreads) Comments(ctx context.Context, thread string, offset, limit i
 		Comments: conv(res.Latest),
 		Hot:      conv(res.Hot),
 		Total:    res.Total,
-		More:     res.More,
+		More:     more,
 	}, nil
 }
 
@@ -312,9 +433,17 @@ func (r *RefSource) Playlists(ctx context.Context) ([]refmusic.Playlist, error) 
 		return nil, mapQQRefError(err)
 	}
 	out := make([]refmusic.Playlist, 0, len(pls))
+	r.mu.Lock()
+	if r.playlistDirs == nil {
+		r.playlistDirs = make(map[string]int64, len(pls))
+	}
 	for _, pl := range pls {
+		tid := strconv.FormatInt(pl.TID, 10)
+		if pl.DirID > 0 {
+			r.playlistDirs[tid] = pl.DirID
+		}
 		out = append(out, refmusic.Playlist{
-			ID:         strconv.FormatInt(pl.TID, 10),
+			ID:         tid,
 			Name:       pl.Name,
 			ImageURL:   pl.Cover,
 			TrackCount: pl.Count,
@@ -322,7 +451,73 @@ func (r *RefSource) Playlists(ctx context.Context) ([]refmusic.Playlist, error) 
 			Fixed:      pl.IsLiked,
 		})
 	}
+	r.mu.Unlock()
 	return out, nil
+}
+
+func (r *RefSource) resolvePlaylistDirID(ctx context.Context, playlistID string) (int64, error) {
+	id := strings.TrimSpace(playlistID)
+	if id == "" {
+		return 0, refmusic.ErrUnavailable
+	}
+	r.mu.RLock()
+	dirID := r.playlistDirs[id]
+	r.mu.RUnlock()
+	if dirID > 0 {
+		return dirID, nil
+	}
+	pls, err := r.client.UserPlaylists(ctx)
+	if err != nil {
+		return 0, mapQQRefError(err)
+	}
+	r.mu.Lock()
+	if r.playlistDirs == nil {
+		r.playlistDirs = make(map[string]int64, len(pls))
+	}
+	for _, pl := range pls {
+		tid := strconv.FormatInt(pl.TID, 10)
+		if pl.DirID > 0 {
+			r.playlistDirs[tid] = pl.DirID
+		}
+		if tid == id && pl.DirID > 0 {
+			dirID = pl.DirID
+		}
+	}
+	r.mu.Unlock()
+	if dirID > 0 {
+		return dirID, nil
+	}
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 && n < 100000 {
+		return n, nil
+	}
+	return 0, refmusic.ErrUnavailable
+}
+
+func (r *RefSource) AddToPlaylist(ctx context.Context, playlistID string, trackIDs []string) error {
+	return r.editRefPlaylist(ctx, playlistID, trackIDs, true)
+}
+
+func (r *RefSource) RemoveFromPlaylist(ctx context.Context, playlistID string, trackIDs []string) error {
+	return r.editRefPlaylist(ctx, playlistID, trackIDs, false)
+}
+
+func (r *RefSource) editRefPlaylist(ctx context.Context, playlistID string, trackIDs []string, add bool) error {
+	dirID, err := r.resolvePlaylistDirID(ctx, playlistID)
+	if err != nil {
+		return err
+	}
+	tracks := make([]legacymusic.Track, 0, len(trackIDs))
+	for _, id := range trackIDs {
+		tr := r.lookupTrack(id)
+		if tr.ID == "" {
+			tr.ID = id
+		}
+		tracks = append(tracks, tr)
+	}
+	if add {
+		return mapQQRefError(r.client.AddSongsToPlaylist(ctx, dirID, tracks))
+	}
+	return mapQQRefError(r.client.RemoveSongsFromPlaylist(ctx, dirID, tracks))
 }
 
 func (r *RefSource) Playlist(ctx context.Context, id string) (*refmusic.Playlist, error) {
@@ -463,7 +658,16 @@ func (r *RefSource) Account(context.Context) (*refmusic.Account, error) {
 	if !ok || strings.TrimSpace(uin) == "" {
 		return nil, refmusic.ErrSignIn
 	}
-	return &refmusic.Account{ID: uin, Name: uin}, nil
+	sess := r.client.Session()
+	name := strings.TrimSpace(sess.Nick)
+	if name == "" {
+		name = uin
+	}
+	avatar := strings.TrimSpace(sess.AvatarURL)
+	if avatar == "" {
+		avatar = DefaultAvatarURL(uin)
+	}
+	return &refmusic.Account{ID: uin, Name: name, ImageURL: avatar}, nil
 }
 
 func (r *RefSource) SignOut(context.Context) error {
@@ -479,6 +683,27 @@ func (r *RefSource) DailyTracks(ctx context.Context) ([]refmusic.Track, error) {
 	}
 	r.rememberTracks(items)
 	return convertLegacyTracksToRef("qq", items), nil
+}
+
+// GuessYouLike fetches one QQ radio page and caches the legacy track details
+// needed by later stream requests.
+func (r *RefSource) GuessYouLike(ctx context.Context, offset, limit int, seedSongIDs []string) ([]refmusic.Track, error) {
+	if r == nil || r.client == nil {
+		return nil, refmusic.ErrUnsupported
+	}
+	items, err := r.client.GuessYouLike(ctx, offset, limit, seedSongIDs)
+	if err != nil {
+		return nil, mapQQRefError(err)
+	}
+	r.rememberTracks(items)
+	tracks := convertLegacyTracksToRef("qq", items)
+	for i := range tracks {
+		if i >= len(items) {
+			break
+		}
+		tracks[i].Extra, _ = json.Marshal(items[i].Extra)
+	}
+	return tracks, nil
 }
 
 // RecommendedPlaylists returns QQ Music's recommended playlists adapted to refmusic.Playlist.
@@ -581,7 +806,7 @@ func convertLegacyLyricsToRef(ly *legacymusic.Lyrics) *refmusic.Lyrics {
 		return &refmusic.Lyrics{}
 	}
 	lines := make([]refmusic.LyricLine, 0, len(ly.Lines))
-	for _, ln := range ly.Lines {
+	for i, ln := range ly.Lines {
 		var words []refmusic.LyricWord
 		for _, w := range ln.Words {
 			start := w.At.Milliseconds()
@@ -592,8 +817,20 @@ func convertLegacyLyricsToRef(ly *legacymusic.Lyrics) *refmusic.Lyrics {
 				Text:  w.Text,
 			})
 		}
+		startMs := ln.At.Milliseconds()
+		endMs := startMs
+		if n := len(words); n > 0 && words[n-1].End > startMs {
+			endMs = words[n-1].End
+		} else {
+			end := ln.At + 6*time.Second
+			if i+1 < len(ly.Lines) && ly.Lines[i+1].At > ln.At {
+				end = min(end, ly.Lines[i+1].At)
+			}
+			endMs = end.Milliseconds()
+		}
 		lines = append(lines, refmusic.LyricLine{
-			Start:       ln.At.Milliseconds(),
+			Start:       startMs,
+			End:         endMs,
 			Text:        ln.Text,
 			Translation: ln.Trans,
 			Words:       words,

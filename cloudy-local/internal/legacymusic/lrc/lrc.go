@@ -116,8 +116,8 @@ func AttachTranslation(l *music.Lyrics, raw string) {
 			}
 		}
 	}
-	// Pass 2: fuzzy match within ±150ms for lines still missing translation.
-	const maxDrift = 150 * time.Millisecond
+	// Pass 2: fuzzy match within ±1500ms for lines whose translation timestamps drift.
+	const maxDrift = 1500 * time.Millisecond
 	for i := range l.Lines {
 		if l.Lines[i].Trans != "" {
 			continue

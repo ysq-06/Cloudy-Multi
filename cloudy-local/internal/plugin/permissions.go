@@ -161,6 +161,22 @@ var permissionRegistry = []PermissionInfo{
 		Description: "读取外观主题、默认音质、搜索模式等只读设置摘要（不可修改任何宿主设置）。",
 		Since:       "1.2",
 	},
+	{
+		ID:          PermUIBackdrop,
+		Group:       "ui",
+		Risk:        RiskMedium,
+		Title:       "设置首页与播放页背景",
+		Description: "通过宿主受控管线渲染自定义 GPU Shader、图片/GIF 或视频壁纸背景（不含 DOM 注入，停用或异常时自动恢复默认）。",
+		Since:       "1.3",
+	},
+	{
+		ID:          PermFSMediaRead,
+		Group:       "data",
+		Risk:        RiskMedium,
+		Title:       "只读扫描授权媒体目录",
+		Description: "仅限只读扫描用户在插件设置中显式授权的目录（如 Wallpaper Engine 创意工坊目录）及其中的 project.json 与白名单媒体文件。",
+		Since:       "1.3",
+	},
 }
 
 var permissionByID = func() map[string]PermissionInfo {

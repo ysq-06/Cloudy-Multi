@@ -95,3 +95,26 @@ func TestFetchLimitedLocal(t *testing.T) {
 		t.Fatalf("ordinary local fetch changed: %v", err)
 	}
 }
+
+func TestSizedPreservesNonNetEaseAndQueryURLs(t *testing.T) {
+	cases := []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"http://p1.music.126.net/abc.jpg", 78, "https://p1.music.126.net/abc.jpg?param=78y78"},
+		{"https://p1.music.126.net/abc.jpg?param=96y96", 78, "https://p1.music.126.net/abc.jpg?param=96y96"},
+		{"https://q1.qlogo.cn/g?b=qq&nk=10001&s=100", 78, "https://q1.qlogo.cn/g?b=qq&nk=10001&s=100"},
+		{"http://thirdqq.qlogo.cn/g?b=sdk&k=abc&s=100", 78, "https://thirdqq.qlogo.cn/g?b=sdk&k=abc&s=100"},
+		{"http://i0.hdslb.com/bfs/face/user.jpg", 78, "https://i0.hdslb.com/bfs/face/user.jpg"},
+		{"https://i0.biliimg.com/bfs/archive/cover.jpg", 300, "https://i0.biliimg.com/bfs/archive/cover.jpg"},
+		{"https://imge.kugou.com/stdmusic/avatar.jpg", 78, "https://imge.kugou.com/stdmusic/avatar.jpg"},
+		{"http://192.168.1.10:5666/api/v1/static/cover?coverId=alb_1", 120, "http://192.168.1.10:5666/api/v1/static/cover?coverId=alb_1"},
+		{"http://localhost:8080/avatar.png", 78, "http://localhost:8080/avatar.png"},
+	}
+	for _, tc := range cases {
+		if got := Sized(tc.in, tc.n); got != tc.want {
+			t.Errorf("Sized(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
+	}
+}

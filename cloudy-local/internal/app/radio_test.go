@@ -17,6 +17,8 @@ import (
 
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/picture"
+	"netease-music-mygo/internal/source/qq"
+	plugin "netease-music-mygo/internal/sourceplugin"
 )
 
 func TestCommentTime(t *testing.T) {
@@ -69,6 +71,129 @@ func TestExitHeartMode(t *testing.T) {
 	}
 	if a.pl.Radio() != "" || a.pl.Current().ID != "1" {
 		t.Fatalf("from Now Playing: radio %q, current %v", a.pl.Radio(), a.pl.Current())
+	}
+}
+
+func TestRecommendationCardsFollowVisibilitySettings(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	tt := ui.NewTester(a.fmPage, 1200, 900)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if tt.HasText("心动模式推荐卡片") || tt.HasText("QQ 音乐猜你喜欢推荐卡片") {
+		t.Fatalf("recommendation cards appeared without either account: %q", tt.Texts())
+	}
+
+	a.qqClient = qq.New("uin=123456; qm_keyst=test-key")
+	a.qqRef = a.qqClient.AsMusicSource()
+	tt.Frame()
+	if !a.sideAvailable("fm") {
+		t.Fatal("QQ login should make the Personal FM page available")
+	}
+	if _, ok := tt.Find("心动模式推荐卡片"); ok {
+		t.Fatalf("QQ login alone should not show NetEase heart card: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("QQ 音乐猜你喜欢推荐卡片"); !ok {
+		t.Fatalf("QQ login should expose QQ guess card: %q", tt.Texts())
+	}
+
+	a.profile = &music.Account{ID: "netease-user", Name: "听众"}
+	tt.Frame()
+	heart, heartOK := tt.Find("心动模式推荐卡片")
+	qqCard, qqOK := tt.Find("QQ 音乐猜你喜欢推荐卡片")
+	if !heartOK || !qqOK || qqCard.Y < heart.Y+heart.H+8 {
+		t.Fatalf("recommendation cards have insufficient vertical gap: heart=%+v qq=%+v", heart, qqCard)
+	}
+
+	a.settings.HideHeartMode = true
+	a.settings.HideQQGuessMode = true
+	tt.Frame()
+	if _, ok := tt.Find("QQ 音乐猜你喜欢推荐卡片"); ok {
+		t.Fatalf("hidden QQ card is still visible: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("心动模式推荐卡片"); ok {
+		t.Fatalf("hidden heart card is still visible: %q", tt.Texts())
+	}
+
+	a.pl.Cue([]music.Track{namedSong(1, "当前推荐")})
+	a.pl.AttachRadio(qqGuessRadio, func(func([]music.Track)) {})
+	tt.Frame()
+	if _, ok := tt.Find("QQ 音乐猜你喜欢推荐卡片"); !ok {
+		t.Fatalf("active QQ mode became inaccessible after hiding its entry: %q", tt.Texts())
+	}
+	a.pl.AttachRadio(heartRadio, func(func([]music.Track)) {})
+	tt.Frame()
+	if _, ok := tt.Find("心动模式推荐卡片"); !ok {
+		t.Fatalf("active heart mode became inaccessible after hiding its entry: %q", tt.Texts())
+	}
+	if !tt.HasText("当前推荐") {
+		t.Fatal("heart mode should display the active track in the top FM hero card")
+	}
+}
+
+func TestFMHeroCardUsesLeftTrashAsDislikeForQQGuess(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.qqClient = qq.New("uin=123456; qm_keyst=test-key")
+	a.qqRef = a.qqClient.AsMusicSource()
+	first := music.Track{Source: "qq", ID: "qq-first", Name: "第一首"}
+	second := music.Track{Source: "qq", ID: "qq-second", Name: "第二首"}
+	a.pl.Cue([]music.Track{first, second})
+	a.pl.AttachRadio(qqGuessRadio, func(func([]music.Track)) {})
+
+	tt := ui.NewTester(a.fmCard, 900, 360)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+
+	dislikeBtn, ok := tt.Find("不感兴趣")
+	if !ok {
+		t.Fatal("dislike trash button not found on FM hero card")
+	}
+	playBtn, ok := tt.Find("播放/暂停")
+	if !ok {
+		t.Fatal("play/pause button not found on FM hero card")
+	}
+	if dislikeBtn.X >= playBtn.X {
+		t.Fatalf("dislike button should be on the left of play/pause: dislike=%+v play=%+v", dislikeBtn, playBtn)
+	}
+	if err := tt.Click("不感兴趣"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.qqGuessDisliked["qq-first"] {
+		t.Fatal("clicked track was not recorded as disliked for the session")
+	}
+	if cur := a.pl.Current(); cur == nil || cur.ID != "qq-second" {
+		t.Fatalf("expected skip to qq-second, got %+v", cur)
+	}
+}
+
+func TestQQLoginKeepsHomeAndPersonalFMAvailableWithoutNetEase(t *testing.T) {
+	withSources(t)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.plugins.installed = map[string]*plugin.Plugin{}
+	a.qqClient = qq.New("uin=123456; qm_keyst=test-key")
+	a.qqRef = a.qqClient.AsMusicSource()
+	a.homeLoading = true
+
+	if !a.qqLoggedInState() {
+		t.Fatal("test QQ session is not recognized as logged in")
+	}
+	if got := a.missingPage(route{page: pageFM}); got != "" {
+		t.Fatalf("QQ login should make Personal FM available, got %q", got)
+	}
+
+	tt := ui.NewTester(a.homePage, 1200, 800)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if tt.HasText("开始之前") || tt.HasText("添加音源") {
+		t.Fatalf("home page treated a logged-in QQ source as missing: %q", tt.Texts())
+	}
+}
+
+func TestQQGuessRadioLabel(t *testing.T) {
+	if got := radioLabel(qqGuessRadio); got != "QQ 音乐 · 猜你喜欢" {
+		t.Fatalf("radio label = %q", got)
 	}
 }
 

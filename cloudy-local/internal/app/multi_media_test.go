@@ -9,6 +9,7 @@ import (
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/testmusic"
+	"netease-music-mygo/internal/wordlyrics"
 )
 
 type fallbackStubSource struct {
@@ -129,5 +130,78 @@ func TestV12PluginConfigPersistence(t *testing.T) {
 	loaded := loadSettingsFrom(a.settings.path)
 	if loaded.V12PluginConfigs[officialMultisourcePluginID]["enableKugou"] != true {
 		t.Fatal("expected enableKugou reloaded from settings.json")
+	}
+}
+
+type peerLyricStub struct {
+	testmusic.Source
+	searchRes *music.SearchResult
+	lyricsBy  map[string]*music.Lyrics
+}
+
+func (s *peerLyricStub) Can(what string) bool { return what == "search" || what == "lyrics" }
+func (s *peerLyricStub) Search(context.Context, string, music.SearchKind, int, int) (*music.SearchResult, error) {
+	return s.searchRes, nil
+}
+func (s *peerLyricStub) Lyrics(_ context.Context, id string) (*music.Lyrics, error) {
+	return s.lyricsBy[id], nil
+}
+
+func TestCrossFetchPeerLyricsTriesNetEaseWhenQQLacksTranslation(t *testing.T) {
+	withSources(t)
+	sources.Set(&peerLyricStub{
+		Source: testmusic.Source{ID: "qq"},
+		searchRes: &music.SearchResult{Tracks: []music.Track{
+			{Source: "qq", ID: "qq-hype", Name: "Hype Boy", Artists: []music.Artist{{Name: "NewJeans"}}, Duration: 179000},
+		}},
+		lyricsBy: map[string]*music.Lyrics{
+			"qq-hype": {LRC: "[00:01.00]사랑해\n[00:03.00]너만 보여"},
+		},
+	})
+	sources.Set(&peerLyricStub{
+		Source: testmusic.Source{ID: music.NetEase},
+		searchRes: &music.SearchResult{Tracks: []music.Track{
+			{Source: music.NetEase, ID: "999999", Name: "Hype Boy (Remix)", Artists: []music.Artist{{Name: "Other"}}, Duration: 220000},
+			{Source: music.NetEase, ID: "1969519579", Name: "Hype Boy", Artists: []music.Artist{{Name: "NewJeans"}}, Duration: 179000},
+		}},
+		lyricsBy: map[string]*music.Lyrics{
+			"1969519579": {
+				LRC:         "[00:01.00]사랑해\n[00:03.00]너만 보여",
+				Translation: "[00:01.00]我爱你\n[00:03.00]只看得到你",
+			},
+		},
+	})
+
+	played := music.Track{
+		Source:   "kugou",
+		ID:       "kg-1",
+		Name:     "Hype Boy",
+		Artists:  []music.Artist{{Name: "NewJeans"}},
+		Duration: 179000,
+	}
+	lines, src := crossFetchPeerLyrics(context.Background(), played, nil)
+	if src != "网易云交叉" || len(lines) != 2 || lines[0].Translation != "我爱你" || lines[1].Translation != "只看得到你" {
+		t.Fatalf("expected NetEase peer translation fallback matching exact track, got src=%q lines=%+v", src, lines)
+	}
+}
+
+func TestCrossFetchPeerLyricsRetriesOtherMatchingTracks(t *testing.T) {
+	withSources(t)
+	src := &peerLyricStub{
+		Source: testmusic.Source{ID: "qq"},
+		searchRes: &music.SearchResult{Tracks: []music.Track{
+			{Source: "qq", ID: "empty", Name: "Hype Boy", Artists: []music.Artist{{Name: "NewJeans"}}, Duration: 179000},
+			{Source: "qq", ID: "has-lyrics", Name: "Hype Boy", Artists: []music.Artist{{Name: "NewJeans"}}, Duration: 179000},
+		}},
+		lyricsBy: map[string]*music.Lyrics{
+			"has-lyrics": {LRC: "[00:01.00]사랑해"},
+		},
+	}
+	sources.Set(src)
+	played := music.Track{Source: "kugou", ID: "kg-1", Name: "Hype Boy", Artists: []music.Artist{{Name: "NewJeans"}}, Duration: 179000}
+	song := new(wordlyrics.Song)
+	lines, source := crossFetchPeerLyrics(context.Background(), played, song)
+	if source != "QQ交叉" || len(lines) != 1 || lines[0].Text != "사랑해" || song.QQMid != "has-lyrics" {
+		t.Fatalf("did not retry the next matching candidate: source=%q lines=%+v song=%+v", source, lines, song)
 	}
 }

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": "1.3",
+  "id": "cloudy.media.ffmpeg",
+  "name": "FFmpeg 精简解码组件",
+  "version": "1.0.0",
+  "description": "可选前置解码插件：为动态壁纸插件（如映幕 · Wallpaper Engine）提供精简 LGPL 版 FFmpeg，支持 WebM / MKV / MOV / H.264 / HEVC / VP8 / VP9 背景视频解码。无此插件时 MP4 与 scene.pkg 内嵌视频仍可走 Windows 原生解码。",
+  "author": "Cloudy Multi",
+  "license": "LGPL-2.1-or-later",
+  "engines": {
+    "cloudy": ">=1.13.0"
+  },
+  "main": "index.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "permissions": [
+    "ui:commands",
+    "ui:notify"
+  ]
+}

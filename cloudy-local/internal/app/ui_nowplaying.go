@@ -771,6 +771,8 @@ func (a *app) radioChip(c *ui.Context, name string) {
 	switch {
 	case name == heartRadio:
 		icon, exit = iconHeartFill, "退出心动模式"
+	case name == qqGuessRadio:
+		exit = "退出猜你喜欢"
 	case isRoam(name):
 		exit = "退出风格漫游"
 	}
@@ -950,13 +952,14 @@ func (a *app) lyricsPane(c *ui.Context, tr *music.Track, h float32) lyricToolSet
 	if a.settings.LyricPerspective && !drum {
 		scroll.Effect(scrollEdgeFade{depth: 72, top: easeRange(a.lyricScroll.Y, 0, 16), bottom: 1})
 	}
-	st := linesStyle{size: 30 * a.lyricScale() * npLyricGrow(a.more.npPaneW), weight: 800, lineHeight: 1.25, shift: shift,
+	st := linesStyle{size: 30 * a.lyricScale() * npLyricGrow(a.more.npPaneW), weight: a.lyricWeight(), lineHeight: a.lyricLineHeight(), shift: shift,
 		furigana: a.settings.LyricFurigana && furigana.Ready() && furigana.IsJapaneseLyrics(lines),
 		edges:    !a.settings.LyricPerspective || drum, scrolled: a.lyricScroll.Y - beforeY,
 		// Tall, the flat lyrics have the width of the view under the cover:
 		// set from the left, they left its right half empty. The perspective
 		// ones keep to their arc, which turns about their left ends.
-		center: a.more.npPortrait && !a.settings.LyricPerspective}
+		center: (a.more.npPortrait || a.settings.LyricAlign == "center") && !a.settings.LyricPerspective,
+		theme:  a.npLyricTheme(a.backdropCache.art)}
 	if st.furigana {
 		st.lineHeight = max(st.lineHeight, 1.55)
 	}
@@ -1028,6 +1031,7 @@ type linesStyle struct {
 	dots      bool // three dots stand through a long break (#428)
 	furigana  bool
 	shift     time.Duration // how early they run, as a line clicked seeks
+	theme     npLyricTheme
 }
 
 // lineEdge is how much of a line shows by the lyrics pane's top and foot,
@@ -1120,11 +1124,15 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				// for the one to come.
 				on := i == cur && !dotsOn
 				hovered := line.Hovered()
-				alpha := float32(0.28)
+				th := st.theme
+				if th.base.A == 0 {
+					th = computeNPLyricTheme("", false, 0.28, nil, white, 0)
+				}
+				alpha := th.restAlpha
 				if on {
 					alpha = 1
 				} else if hovered {
-					alpha = 0.55
+					alpha = max(0.55, th.restAlpha+0.15)
 				}
 				blur := float32(0)
 				if st.blur && cur >= 0 && !on && !hovered && !line.FocusVisible() {
@@ -1138,7 +1146,11 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 					alpha *= quietFaded
 				}
 				if hovered {
-					line.Background(white.Alpha(0.06))
+					hcol := white.Alpha(0.06)
+					if th.onLight {
+						hcol = ui.RGBA(0, 0, 0, 0.06)
+					}
+					line.Background(hcol)
 				}
 				// The line sung stands up out of the rest (#354): they are
 				// drawn smaller, it at its size, 1.25 times theirs,
@@ -1188,7 +1200,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 								}
 								words.Children(func() {
 									for wi, wd := range l.Words {
-										ui.Text(c.Key(wi), wd.Text).TextColor(white)
+										ui.Text(c.Key(wi), wd.Text).TextColor(th.base)
 									}
 								})
 								if on {
@@ -1200,20 +1212,20 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 									})
 								}
 							} else {
-								t := ui.Text(c, l.Text).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(npLyricSpacing).TextColor(white)
+								t := ui.Text(c, l.Text).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(npLyricSpacing).TextColor(th.base)
 								if st.center {
 									t.TextAlign(ui.Center)
 								}
 							}
 						})
 						if l.Translation != "" && a.settings.LyricTrans {
-							t := ui.Text(c, l.Translation).FontSize(17).FontWeight(600).TextColor(white.Alpha(0.7))
+							t := ui.Text(c, l.Translation).FontSize(17).FontWeight(600).TextColor(th.subColor)
 							if st.center {
 								t.TextAlign(ui.Center)
 							}
 						} else if l.Roman != "" && a.settings.LyricRoman {
 							// How it reads, where the translation goes (1.4.0).
-							t := ui.Text(c.Key("roman"), l.Roman).FontSize(17).FontWeight(600).TextColor(white.Alpha(0.7))
+							t := ui.Text(c.Key("roman"), l.Roman).FontSize(17).FontWeight(600).TextColor(th.subColor)
 							if st.center {
 								t.TextAlign(ui.Center)
 							}
@@ -1255,7 +1267,7 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 	// The regular view too: the comments drawer narrows and widens the
 	// pane, the lines wrap again, and the offset kept would show lines not
 	// sung yet until the next one came (#56).
-	focus := lyricFocus{st.focusY, box.W, box.H, st.size, st.tilt, a.lyricFamily(), a.settings.LyricTrans, a.settings.LyricRoman}
+	focus := lyricFocus{st.focusY, box.W, box.H, st.size, st.tilt, a.lyricFamily(), a.settings.LyricTrans, a.settings.LyricRoman, st.weight, st.lineHeight, st.center}
 	// Wait for layout to take the new padding or type size before measuring the target.
 	if focus != a.lyricGlide.focus {
 		a.lyricGlide.focus = focus
@@ -1312,6 +1324,9 @@ type lyricFocus struct {
 	y, width, height, size, tilt float32
 	font                         string
 	translation, roman           bool
+	weight                       int
+	lineHeight                   float32
+	center                       bool
 }
 
 // lyricGlide scrolls the lyrics to the line sung with a damped spring.

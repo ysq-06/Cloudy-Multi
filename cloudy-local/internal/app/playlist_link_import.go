@@ -434,7 +434,7 @@ func (a *app) playlistLinkImportDialog(c *ui.Context) {
 					Label("筛选歌曲").FontSize(12.5)
 
 				q := strings.ToLower(strings.TrimSpace(d.filter))
-				listBox := ui.Box(c.Key("link-tracks-box")).Height(260).Radius(12).
+				listBox := ui.Box(c.Key("link-tracks-box")).Height(260).Radius(14).
 					Background(p.hover).Border(1, ink.muted.Alpha(0.18))
 				listBox.Children(func() {
 					ui.Scroll(c.Key("link-tracks-scroll")).TrackScroll(&d.scroll).Fill().Padding(6).Gap(2).Children(func() {

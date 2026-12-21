@@ -137,6 +137,9 @@ func (a *app) addSourcePage(c *ui.Context) {
 			if pillButton(c.Key("add-plugin"), iconPuzzle, "添加其他插件…", a.pal.hover.Over(a.pal.bg), a.pal.text).Clicked() {
 				a.pluginUI.adding, a.pluginUI.asked = true, false
 			}
+			if pillButton(c.Key("manage-sources"), iconLibrary, "音源管理", a.pal.hover.Over(a.pal.bg), a.pal.text).Clicked() {
+				a.openSettingsAt(settingsSources)
+			}
 		})
 	})
 }

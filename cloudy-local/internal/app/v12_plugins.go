@@ -26,19 +26,23 @@ type v12RegistryItem struct {
 }
 
 type v12PluginView struct {
-	qqCookieDraft string
-	proxyURLDraft string
-	proxyErr      string
-	showQQCookie  bool
-	qqBrowserBusy bool
-	qqQR          qqQRState
-	mountedLXIDs  []string
-	fieldDrafts   map[string]string
-	regURLDraft   string
-	regFetching   bool
-	regInstalling string
-	regErr        string
-	regEntries    []v12RegistryItem
+	qqCookieDraft       string
+	proxyURLDraft       string
+	proxyErr            string
+	showQQCookie        bool
+	qqBrowserBusy       bool
+	qqProfileCheckedUIN string
+	qqProfileChecking   bool
+	qqProfileCheckedAt  time.Time
+	qqQR                qqQRState
+	mountedLXIDs        []string
+	fieldDrafts         map[string]string
+	regURLDraft         string
+	regFetching         bool
+	regInstalling       string
+	regErr              string
+	regEntries          []v12RegistryItem
+	studio              pluginStudioState
 }
 
 var executablePath = os.Executable
@@ -211,6 +215,7 @@ func (a *app) stopV12Plugins() {
 	if a.v12Plugins != nil {
 		a.v12Plugins.UnloadAll()
 	}
+	a.stopPluginBackdrops()
 }
 
 func (a *app) isV12PluginDisabled(id string) bool {
@@ -311,7 +316,10 @@ func (a *app) setV12PluginConfig(pluginID, key string, val any) {
 	cfg[key] = val
 	a.settings.V12PluginConfigs[pluginID] = cfg
 	if a.v12Plugins != nil {
-		a.v12Plugins.SetPluginConfig(pluginID, map[string]any{key: val})
+		mgr := a.v12Plugins
+		pid := pluginID
+		snapshot := map[string]any{key: val}
+		go mgr.SetPluginConfig(pid, snapshot)
 	}
 	a.changed()
 	a.redraw()
@@ -399,6 +407,29 @@ func (a *app) refreshV12Registries() {
 	}()
 }
 
+func (a *app) installLocalV12Plugin(path string) error {
+	m := a.ensureV12Manager()
+	targetRoot, dataDir := a.v12PluginsDir(), a.v12PluginDataDir()
+	return a.pluginJob(func() (func(), error) {
+		manifest, err := v12plugin.InstallLocalPackage(path, v12plugin.LocalInstallOptions{
+			TargetRoot: targetRoot, DataDir: dataDir, HostVersion: v12plugin.CurrentHostVersion,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := m.ScanAndLoad(); err != nil {
+			return nil, err
+		}
+		_ = m.Enable(manifest.ID)
+		return func() {
+			a.setV12PluginDisabledSetting(manifest.ID, false)
+			a.changed()
+			a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version
+			a.redraw()
+		}, nil
+	})
+}
+
 func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 	if a.v12Plugins == nil || a.v12UI.regInstalling != "" {
 		return
@@ -412,10 +443,11 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		manifest, err := v12plugin.InstallRegistryEntry(ctx, v12plugin.RegistryInstallOptions{
-			RegistryURL: item.RegistryURL,
-			TargetRoot:  targetRoot,
-			DataDir:     dataDir,
-			HostVersion: v12plugin.CurrentHostVersion,
+			RegistryURL:       item.RegistryURL,
+			TargetRoot:        targetRoot,
+			DataDir:           dataDir,
+			HostVersion:       v12plugin.CurrentHostVersion,
+			TrustedPublicKeys: v12plugin.DefaultTrustedPublicKeys(),
 		}, item.Entry)
 		if err == nil {
 			_ = a.v12Plugins.ScanAndLoad()

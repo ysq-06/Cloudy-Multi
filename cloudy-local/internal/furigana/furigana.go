@@ -28,11 +28,13 @@ type Span struct {
 const maxCachedLines = 2048
 
 var (
-	mu       sync.RWMutex
-	dictPath string
-	tokInst  *tokenizer.Tokenizer
-	loadAttempted bool
-	cache    = make(map[string][]Span)
+	mu             sync.RWMutex
+	dictPath       string
+	tokInst        *tokenizer.Tokenizer
+	loadAttempted  bool
+	loadPending    bool
+	loadGeneration uint64
+	cache          = make(map[string][]Span)
 )
 
 // Init sets the path of the optional external dictionary file (e.g. ipa.dict).
@@ -44,6 +46,8 @@ func Init(path string) {
 		dictPath = path
 		tokInst = nil
 		loadAttempted = false
+		loadPending = false
+		loadGeneration++
 		clear(cache)
 	}
 }
@@ -59,10 +63,15 @@ func DictPath() string {
 func Ready() bool {
 	mu.RLock()
 	tok := tokInst
+	pending := loadPending
+	attempted := loadAttempted
 	p := dictPath
 	mu.RUnlock()
-	if tok != nil {
+	if tok != nil || pending {
 		return true
+	}
+	if attempted {
+		return false
 	}
 	if p == "" {
 		return false
@@ -89,7 +98,7 @@ func DictFileSize() int64 {
 // LoadFile opens and validates an external zipped kagome dictionary at path,
 // activating it for subsequent AnnotateLine calls.
 func LoadFile(path string) error {
-	tok, err := openTokenizerFile(path)
+	tok, err := tokenizerLoader(path)
 	if err != nil {
 		return err
 	}
@@ -97,9 +106,66 @@ func LoadFile(path string) error {
 	dictPath = path
 	tokInst = tok
 	loadAttempted = true
+	loadPending = false
+	loadGeneration++
 	clear(cache)
 	mu.Unlock()
 	return nil
+}
+
+// Preload initializes the tokenizer off the UI thread. While it runs,
+// AnnotateLine returns no spans rather than loading the archive during drawing.
+func Preload(path string, done func(error)) {
+	mu.Lock()
+	if path == "" {
+		path = dictPath
+	}
+	if path == "" {
+		mu.Unlock()
+		if done != nil {
+			done(errors.New("未指定日语词典路径"))
+		}
+		return
+	}
+	if dictPath != path {
+		dictPath = path
+		tokInst = nil
+		loadAttempted = false
+		loadPending = false
+		loadGeneration++
+		clear(cache)
+	}
+	if tokInst != nil {
+		mu.Unlock()
+		if done != nil {
+			done(nil)
+		}
+		return
+	}
+	if loadPending {
+		mu.Unlock()
+		return
+	}
+	loadPending = true
+	loadAttempted = true
+	generation := loadGeneration
+	mu.Unlock()
+
+	go func() {
+		tok, err := tokenizerLoader(path)
+		mu.Lock()
+		if loadGeneration == generation && dictPath == path {
+			if err == nil {
+				tokInst = tok
+			}
+			loadPending = false
+			clear(cache)
+		}
+		mu.Unlock()
+		if done != nil {
+			done(err)
+		}
+	}()
 }
 
 // RemoveDict unloads the tokenizer, clears cached spans, and removes the dict file on disk.
@@ -108,6 +174,8 @@ func RemoveDict() error {
 	p := dictPath
 	tokInst = nil
 	loadAttempted = false
+	loadPending = false
+	loadGeneration++
 	clear(cache)
 	mu.Unlock()
 	if p == "" {
@@ -132,6 +200,8 @@ func openTokenizerFile(path string) (*tokenizer.Tokenizer, error) {
 	return tokenizer.New(d, tokenizer.OmitBosEos())
 }
 
+var tokenizerLoader = openTokenizerFile
+
 func activeTokenizer() *tokenizer.Tokenizer {
 	mu.RLock()
 	tok := tokInst
@@ -150,7 +220,7 @@ func activeTokenizer() *tokenizer.Tokenizer {
 		mu.Unlock()
 		return nil
 	}
-	loaded, err := openTokenizerFile(p)
+	loaded, err := tokenizerLoader(p)
 	mu.Lock()
 	loadAttempted = true
 	if err == nil {

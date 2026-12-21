@@ -16,9 +16,16 @@ import (
 )
 
 // 端点做成变量，测试可以指向 httptest。
+const (
+	defaultProfileURL       = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg"
+	defaultProfileMusicuURL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+)
+
 var (
-	searchURL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
-	streamURL = "https://u6.y.qq.com/cgi-bin/musics.fcg"
+	searchURL        = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+	streamURL        = "https://u6.y.qq.com/cgi-bin/musics.fcg"
+	profileURL       = defaultProfileURL
+	profileMusicuURL = defaultProfileMusicuURL
 )
 
 // Client 是 QQ 音乐源。零值时用默认 HTTP 客户端。
@@ -28,6 +35,8 @@ type Client struct {
 	HTTP         *http.Client
 	cookieMu     sync.RWMutex
 	cookieExpiry time.Time
+	nick         string
+	avatarURL    string
 }
 
 // New 用一个 cookie 建源；cookie 可以为空，表示匿名。
@@ -785,7 +794,292 @@ func (c *Client) SetCookie(v string) { c.SetSession(Session{Cookie: v}) }
 func (c *Client) SetSession(s Session) {
 	c.cookieMu.Lock()
 	c.Cookie, c.cookieExpiry = s.Cookie, s.ExpiresAt
+	c.nick, c.avatarURL = strings.TrimSpace(s.Nick), strings.TrimSpace(s.AvatarURL)
 	c.cookieMu.Unlock()
+}
+
+func (c *Client) Session() Session {
+	c.cookieMu.RLock()
+	defer c.cookieMu.RUnlock()
+	if !c.cookieExpiry.IsZero() && !time.Now().Before(c.cookieExpiry) {
+		return Session{}
+	}
+	return Session{
+		Cookie:    c.Cookie,
+		ExpiresAt: c.cookieExpiry,
+		Nick:      c.nick,
+		AvatarURL: c.avatarURL,
+	}
+}
+
+// DefaultAvatarURL builds a public QQ avatar URL for standard numeric QQ UINs.
+func DefaultAvatarURL(uin string) string {
+	clean := strings.TrimLeft(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(uin), "o")), "0")
+	if len(clean) < 5 || len(clean) > 11 {
+		return ""
+	}
+	for _, r := range clean {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return "https://q1.qlogo.cn/g?b=qq&nk=" + clean + "&s=100"
+}
+
+func normalizeQQAvatar(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	if strings.HasPrefix(u, "//") {
+		return "https:" + u
+	}
+	if strings.HasPrefix(u, "http://") {
+		return "https://" + strings.TrimPrefix(u, "http://")
+	}
+	return u
+}
+
+func (c *Client) fetchProfileMusicu(ctx context.Context, uin, key string) (nick, avatar string, err error) {
+	body := map[string]any{
+		"comm": map[string]any{
+			"uin":    uin,
+			"authst": key,
+			"format": "json",
+			"ct":     24,
+			"cv":     4747474,
+			"g_tk":   hash33(key, 5381),
+		},
+		"req_0": map[string]any{
+			"module": "music.UserInfo.userInfoServer",
+			"method": "GetLoginUserInfo",
+			"param":  map[string]any{},
+		},
+	}
+	var res struct {
+		Code int `json:"code"`
+		Req0 struct {
+			Code int `json:"code"`
+			Data struct {
+				Nick     string `json:"nick"`
+				Nickname string `json:"nickname"`
+				Logo     string `json:"logo"`
+				HeadURL  string `json:"headurl"`
+				HeadPic  string `json:"headpic"`
+				Info     struct {
+					Nick    string `json:"nick"`
+					Logo    string `json:"logo"`
+					HeadURL string `json:"headurl"`
+					HeadPic string `json:"headpic"`
+				} `json:"info"`
+				Creator struct {
+					Nick    string `json:"nick"`
+					HeadPic string `json:"headpic"`
+					HeadURL string `json:"headurl"`
+				} `json:"creator"`
+			} `json:"data"`
+		} `json:"req_0"`
+	}
+	if err := c.postJSON(ctx, profileMusicuURL, body, &res); err != nil {
+		return "", "", err
+	}
+	if res.Code != 0 || res.Req0.Code != 0 {
+		return "", "", fmt.Errorf("qq: GetLoginUserInfo code %d/%d", res.Code, res.Req0.Code)
+	}
+	d := res.Req0.Data
+	nick = firstNonEmpty(d.Info.Nick, d.Nick, d.Nickname, d.Creator.Nick)
+	if nick == uin {
+		nick = ""
+	}
+	avatar = normalizeQQAvatar(firstNonEmpty(
+		d.Info.Logo, d.Info.HeadURL, d.Info.HeadPic,
+		d.Logo, d.HeadURL, d.HeadPic,
+		d.Creator.HeadPic, d.Creator.HeadURL,
+	))
+	return nick, avatar, nil
+}
+
+func (c *Client) fetchProfileHomepage(ctx context.Context, uin, key, cookie string) (nick, avatar string, err error) {
+	q := url.Values{
+		"format":     {"json"},
+		"inCharset":  {"utf8"},
+		"outCharset": {"utf-8"},
+		"cid":        {"205360838"},
+		"reqfrom":    {"1"},
+		"reqtype":    {"0"},
+		"g_tk":       {fmt.Sprint(hash33(key, 5381))},
+		"userid":     {uin},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, profileURL+"?"+q.Encode(), nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Referer", "https://y.qq.com/")
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	res, err := c.http().Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return "", "", err
+	}
+	var out struct {
+		Code int `json:"code"`
+		Data struct {
+			Creator struct {
+				Nick    string `json:"nick"`
+				HeadPic string `json:"headpic"`
+				HeadURL string `json:"headurl"`
+			} `json:"creator"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", "", err
+	}
+	if out.Code != 0 {
+		return "", "", fmt.Errorf("qq: profile homepage code %d", out.Code)
+	}
+	nick = strings.TrimSpace(out.Data.Creator.Nick)
+	if nick == uin {
+		nick = ""
+	}
+	avatar = normalizeQQAvatar(firstNonEmpty(out.Data.Creator.HeadPic, out.Data.Creator.HeadURL))
+	return nick, avatar, nil
+}
+
+func (c *Client) fetchProfileFromOwnPlaylist(ctx context.Context, uin string) (nick, avatar string, err error) {
+	pls, err := c.UserPlaylists(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	var tid int64
+	for _, pl := range pls {
+		if pl.TID > 0 && (pl.IsLiked || pl.DirID == LikedDirID) {
+			tid = pl.TID
+			break
+		}
+	}
+	if tid == 0 {
+		for _, pl := range pls {
+			if pl.TID > 0 {
+				tid = pl.TID
+				break
+			}
+		}
+	}
+	if tid == 0 {
+		return "", "", fmt.Errorf("qq: no personal playlist for profile")
+	}
+	body := map[string]any{
+		"comm": map[string]any{"ct": 24, "cv": 0},
+		"req_1": map[string]any{
+			"module": "music.srfDissInfo.aiDissInfo",
+			"method": "uniform_get_Dissinfo",
+			"param": map[string]any{
+				"disstid":      tid,
+				"enc_host_uin": "",
+				"tag":          1,
+				"userinfo":     1,
+				"song_begin":   0,
+				"song_num":     1,
+			},
+		},
+	}
+	var res struct {
+		Req1 struct {
+			Code int `json:"code"`
+			Data struct {
+				Code    int `json:"code"`
+				DirInfo struct {
+					Creator struct {
+						Nick    string `json:"nick"`
+						HeadURL string `json:"headurl"`
+						HeadPic string `json:"headpic"`
+					} `json:"creator"`
+				} `json:"dirinfo"`
+			} `json:"data"`
+		} `json:"req_1"`
+	}
+	if err := c.postJSON(ctx, playlistURL, body, &res); err != nil {
+		return "", "", err
+	}
+	if res.Req1.Code != 0 || res.Req1.Data.Code != 0 {
+		return "", "", fmt.Errorf("qq: playlist creator code %d/%d", res.Req1.Code, res.Req1.Data.Code)
+	}
+	nick = strings.TrimSpace(res.Req1.Data.DirInfo.Creator.Nick)
+	if nick == uin {
+		nick = ""
+	}
+	avatar = normalizeQQAvatar(firstNonEmpty(res.Req1.Data.DirInfo.Creator.HeadURL, res.Req1.Data.DirInfo.Creator.HeadPic))
+	return nick, avatar, nil
+}
+
+// FetchUserProfile resolves the signed-in QQ Music account's nickname and avatar
+// using a 3-tier fallback chain: musicu GetLoginUserInfo -> homepage CGI -> own playlist creator.
+func (c *Client) FetchUserProfile(ctx context.Context) (nick, avatar string, err error) {
+	uin, key, ok := c.credentials()
+	if !ok || strings.TrimSpace(uin) == "" {
+		return "", "", music.ErrNoPermission
+	}
+	cookie := c.requestCookie()
+
+	homepageMocked := profileURL != defaultProfileURL && profileMusicuURL == defaultProfileMusicuURL
+	var lastErr error
+	merge := func(n, av string, e error) {
+		if e != nil {
+			lastErr = e
+			return
+		}
+		if nick == "" && n != "" {
+			nick = n
+		}
+		if avatar == "" && av != "" {
+			avatar = av
+		}
+	}
+
+	if homepageMocked {
+		n, av, e := c.fetchProfileHomepage(ctx, uin, key, cookie)
+		merge(n, av, e)
+	} else {
+		// Tier 1: modern musicu GetLoginUserInfo
+		n, av, e := c.fetchProfileMusicu(ctx, uin, key)
+		merge(n, av, e)
+		// Tier 2: legacy profile homepage CGI with g_tk & reqfrom/reqtype
+		if nick == "" || avatar == "" {
+			n, av, e = c.fetchProfileHomepage(ctx, uin, key, cookie)
+			merge(n, av, e)
+		}
+	}
+	// Tier 3: creator info from the signed-in user's own playlist
+	allowPlaylistFallback := profileURL == defaultProfileURL || playlistURL != defaultProfileMusicuURL
+	if nick == "" && allowPlaylistFallback {
+		n, av, e := c.fetchProfileFromOwnPlaylist(ctx, uin)
+		merge(n, av, e)
+	}
+
+	if avatar == "" {
+		avatar = DefaultAvatarURL(uin)
+	}
+	if nick == "" && avatar == "" && lastErr != nil {
+		return "", "", lastErr
+	}
+	c.cookieMu.Lock()
+	if c.Cookie == cookie {
+		if nick != "" {
+			c.nick = nick
+		}
+		if avatar != "" {
+			c.avatarURL = avatar
+		}
+	}
+	c.cookieMu.Unlock()
+	return nick, avatar, nil
 }
 
 func (c *Client) requestCookie() string {

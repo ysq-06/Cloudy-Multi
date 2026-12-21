@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"time"
@@ -192,7 +193,11 @@ func (a *app) openLogin() {
 				l.err = "无法获取二维码，请检查网络"
 			default:
 				diag.Note("netease signIn failed: %v", err)
-				l.err = cmp.Or(refusal(err), err.Error(), "登录失败，请稍后再试")
+				msg := cmp.Or(refusal(err), err.Error(), "登录失败，请稍后再试")
+				if strings.Contains(strings.ToLower(msg), "operation was aborted") || strings.Contains(strings.ToLower(msg), "aborterror") {
+					msg = "登录确认超时或请求被中断，请点击重试（或改用 Cookie 登录）"
+				}
+				l.err = msg
 			}
 		})
 	}()
@@ -505,6 +510,14 @@ func (a *app) accountRow(c *ui.Context) {
 		return
 	}
 	if !installedSource(accountSource) && a.profile == nil {
+		b := ui.ButtonBase(c.Key("manage-sources")).Height(40).PaddingX(8).Gap(10).AlignItems(ui.Center).Label("音源管理")
+		b.Children(func() {
+			ui.Icon(c, iconLibrary).Size(18, 18).TextColor(a.pal.muted)
+			ui.Text(c, "音源管理").FontSize(13).TextColor(a.pal.muted)
+		})
+		if b.Clicked() {
+			a.openSettingsAt(settingsSources)
+		}
 		return
 	}
 	p := a.pal
@@ -762,6 +775,90 @@ func cookieSignIn(text string) (*music.Account, error) {
 	ctx, cancel := sourceContext()
 	defer cancel()
 	return m.ImportCookie(ctx, text)
+}
+
+func (a *app) qqPlaylistsSection(c *ui.Context, title string) {
+	lists := a.qqPlaylists
+	if len(lists) == 0 {
+		return
+	}
+	p := a.pal
+	ui.Row(c.Key("qq-playlists")).AlignItems(ui.Center).Margin(18, 0, 6, 0).Children(func() {
+		b := ui.ButtonBase(c.Key("toggle")).Grow(1).Height(28).PaddingX(10).Gap(6).Radius(8).
+			AlignItems(ui.Center).Justify(ui.Start).Role(ui.RoleDisclosure).Label(title)
+		if b.Clicked() {
+			a.qqPlCollapsed = !a.qqPlCollapsed
+		}
+		a.contextMenu(b, false, func() [][]menuAction { return a.sideMenu(title) }, nil)
+		b.Expanded(!a.qqPlCollapsed)
+		if b.Hovered() {
+			b.Background(p.hover)
+		}
+		b.Children(func() {
+			ui.Text(c, title).FontSize(a.side().title).FontWeight(600).TextColor(p.faint).Grow(1)
+			turn := float32(0)
+			if a.qqPlCollapsed {
+				turn = -90
+			}
+			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.faint).Rotate(b.AnimateTo("turn", turn, motionFast))
+		})
+	})
+	if a.qqPlCollapsed {
+		return
+	}
+	if a.settings.SidebarRecent {
+		lists = a.recentPlaylists(lists, func(pl *music.Playlist) music.Ref { return music.Ref{Source: "qq", ID: pl.ID} })
+	}
+	expanded := a.settings.SidebarAll
+	if a.qqPlExpanded != nil {
+		expanded = *a.qqPlExpanded
+	}
+	total := len(lists)
+	shown := total
+	if !expanded {
+		shown = min(shown, sidebarShown)
+	}
+	rows := ui.Column(c.Key("qq-playlists-rows")).Gap(sidePlaylistGap)
+	if a.motion > motionOff {
+		rows.Transition(ui.ElementTransition{Animation: &motionPane, Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}})
+	}
+	rows.Children(func() {
+		d := a.side()
+		for i := range lists[:shown] {
+			pl := &lists[i]
+			ref := music.Ref{Source: "qq", ID: pl.ID}
+			selected := a.route.page == pagePlaylist && a.route.ref == ref && !a.nowPlaying
+			b := ui.ButtonBase(c.Key("qq-" + pl.ID)).Height(d.row).Radius(8).FocusRing(false).Label(pl.Name)
+			bg := ui.Transparent
+			if (b.Hovered() || a.menuHeld(b)) && !selected {
+				bg = p.hover
+			}
+			b.Background(b.AnimateColor("bg", bg, motionHover))
+			a.navRowContent(c, b, selected, 8, func() {
+				a.cover(c, a.playlistCover(ref, pl), 96, d.cover, d.coverRadius)
+				label := ui.Text(c, pl.Name).FontSize(d.text).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+				if selected {
+					label.FontWeight(600)
+				}
+			})
+			a.contextMenu(b, false, func() [][]menuAction {
+				return [][]menuAction{a.ownCoverActions(ownPlaylistKey(ref), "")}
+			}, a.playlistDetailsHead(ref, pl))
+			if b.Clicked() {
+				a.open(route{page: pagePlaylist, ref: ref})
+			}
+		}
+		if total > sidebarShown {
+			more, arrow := fmt.Sprintf("向下展开 %d 个", total), iconDown
+			if expanded {
+				more, arrow = "收起", iconUp
+			}
+			toggle := a.sideMoreButton(c, "qq-expand", more, more, arrow).Role(ui.RoleDisclosure).Expanded(expanded).Tooltip(more)
+			if toggle.Clicked() {
+				a.qqPlExpanded = new(!expanded)
+			}
+		}
+	})
 }
 
 func (a *app) aggPlaylistsSection(c *ui.Context) {

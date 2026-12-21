@@ -5,10 +5,65 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/ikawaha/kagome/v2/tokenizer"
 	"netease-music-mygo/internal/lyrics"
 )
+
+// Preload keeps archive loading off the lyric-rendering path.
+func TestPreloadDefersTokenizerLoad(t *testing.T) {
+	oldLoader := tokenizerLoader
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	tokenizerLoader = func(string) (*tokenizer.Tokenizer, error) {
+		close(started)
+		<-release
+		return &tokenizer.Tokenizer{}, nil
+	}
+	t.Cleanup(func() {
+		unblock()
+		tokenizerLoader = oldLoader
+		Init("")
+	})
+
+	Init("test-dictionary")
+	done := make(chan error, 1)
+	Preload("test-dictionary", func(err error) { done <- err })
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("preload did not start")
+	}
+	if !Ready() {
+		t.Fatal("dictionary should be marked ready while its tokenizer loads")
+	}
+	if spans := AnnotateLine("東京"); len(spans) != 0 {
+		t.Fatalf("annotation should wait for preload to finish, got %+v", spans)
+	}
+
+	select {
+	case err := <-done:
+		t.Fatalf("preload returned before the loader was released: %v", err)
+	default:
+	}
+	unblock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("preload did not finish")
+	}
+	if !Ready() {
+		t.Fatal("dictionary should be ready after preload")
+	}
+}
 
 func TestIsJapaneseLyrics(t *testing.T) {
 	ja := []lyrics.Line{

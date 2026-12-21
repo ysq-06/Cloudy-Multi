@@ -38,12 +38,13 @@ type nameDialog struct {
 
 // deleteDialog asks whether to delete a playlist or remove songs from it.
 type deleteDialog struct {
-	open  bool
-	id    music.Ref
-	name  string
-	songs []music.Ref
-	gen   int
-	busy  bool
+	open    bool
+	id      music.Ref
+	name    string
+	songs   []music.Ref
+	aggKeys []music.TrackKey
+	gen     int
+	busy    bool
 }
 
 // myID is the listener's ID at their account's source; "" signed out.
@@ -196,8 +197,8 @@ func (a *app) startRename(pl *music.Playlist) {
 	a.naming = nameDialog{open: true, name: pl.Name, rename: listRef(pl)}
 }
 
-func (a *app) openNewAggPlaylist(tr *music.Track) {
-	a.naming = nameDialog{open: true, agg: true, add: tr}
+func (a *app) openNewAggPlaylist(tr *music.Track, all ...music.Track) {
+	a.naming = nameDialog{open: true, agg: true, add: tr, addAll: slices.Clone(all)}
 }
 
 func (a *app) openRenameAggPlaylist(id, name string) {
@@ -412,25 +413,66 @@ func (a *app) addAllTo(list music.Ref, tracks []music.Track) {
 	}()
 }
 
-// addAllMenu opens, under b, the listener's playlists tracks can all be
-// added to, and 新建歌单; signed out, it asks the listener to sign in.
-func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
-	if a.profile == nil {
-		a.toast = "登录后才能添加到歌单"
-		a.openLogin()
+func (a *app) addAllToAgg(id string, tracks []music.Track) {
+	if len(tracks) == 0 {
 		return
 	}
+	a.addToAggPlaylist(id, tracks...)
+}
+
+// addAllMenu opens, under b, the listener's playlists tracks can all be
+// added to, and 新建歌单 / 聚合歌单.
+func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
 	tracks = slices.Clone(tracks)
-	var to []menuAction
-	for i := range a.mine {
-		if pl := &a.mine[i]; !pl.Fixed {
-			ref := listRef(pl)
-			to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: a.playlistCover(ref, pl), key: menuPlaylist(ref), do: func() { a.addAllTo(ref, tracks) }})
-		}
+	if len(tracks) == 0 {
+		return
 	}
-	groups := [][]menuAction{{{label: "新建歌单…", icon: iconPlus, do: func() { a.newPlaylistOf(tracks) }}}}
-	if len(to) > 0 {
-		groups = append(groups, to)
+	curRef := a.openPlaylist()
+	curAgg := ""
+	if isAggRef(curRef) {
+		curAgg = curRef.ID
+	}
+	aggGroup := []menuAction{{
+		label: "新建聚合歌单…",
+		icon:  iconPlus,
+		do:    func() { a.openNewAggPlaylist(nil, tracks...) },
+	}}
+	for _, apl := range a.aggList() {
+		id := apl.ID
+		if id == "" || id == curAgg {
+			continue
+		}
+		apl := apl
+		ref := aggRef(id)
+		aggGroup = append(aggGroup, menuAction{
+			label:    apl.Name,
+			icon:     iconNote,
+			pictured: true,
+			cover:    a.playlistCover(ref, &apl),
+			key:      menuPlaylist(ref),
+			do:       func() { a.addAllToAgg(id, tracks) },
+		})
+	}
+
+	var groups [][]menuAction
+	if a.profile != nil && len(addableSongs(music.Ref{}, tracks)) > 0 {
+		var to []menuAction
+		for i := range a.mine {
+			if pl := &a.mine[i]; !pl.Fixed && listRef(pl) != curRef {
+				ref := listRef(pl)
+				to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: a.playlistCover(ref, pl), key: menuPlaylist(ref), do: func() { a.addAllTo(ref, tracks) }})
+			}
+		}
+		groups = append(groups, []menuAction{{label: "新建歌单…", icon: iconPlus, do: func() { a.newPlaylistOf(tracks) }}})
+		if len(to) > 0 {
+			groups = append(groups, to)
+		}
+		groups = append(groups, []menuAction{{label: "添加到聚合歌单", icon: iconPlus, sub: [][]menuAction{aggGroup}}})
+	} else {
+		groups = append(groups, []menuAction{aggGroup[0]})
+		if len(aggGroup) > 1 {
+			groups = append(groups, aggGroup[1:])
+		}
 	}
 	a.menuBelow(b, onDark, groups, nil)
 }
@@ -473,7 +515,21 @@ var postPlaylistRemoval = (*app).post
 // removeChosen removes all the songs named in the dialog in one request.
 func (a *app) removeChosen() {
 	d := &a.deleting
-	list, songs, gen := d.id, d.songs, d.gen
+	list, songs, aggKeys, gen := d.id, d.songs, d.aggKeys, d.gen
+	if isAggRef(list) {
+		if err := a.aggStore().RemoveTracks(a.aggFallbackDir(), list.ID, aggKeys...); err != nil {
+			a.toast = "移除失败：" + err.Error()
+			return
+		}
+		d.busy = false
+		d.open = false
+		a.refreshAggPlaylistCache(list.ID)
+		if a.batchActive(list) {
+			a.cancelBatch()
+		}
+		a.say("playlist-remove", fmt.Sprintf("已从聚合歌单移除 %d 首", len(aggKeys)))
+		return
+	}
 	d.busy = true
 	remove, post := removeFromPlaylist, postPlaylistRemoval
 	go func() {
@@ -509,26 +565,77 @@ func (a *app) removeChosen() {
 // listener's playlists, or take it out of list, the one it is listed in,
 // if set.
 func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
-	if a.profile == nil {
+	if t == nil {
 		return nil
 	}
 	// The list can move under the menu; the song it names cannot.
 	song := *t
 	tr := &song
-	var to []menuAction
-	for i := range a.mine {
-		if pl := &a.mine[i]; !pl.Fixed && listRef(pl) != list {
-			ref := listRef(pl)
-			to = append(to, menuAction{label: pl.Name, icon: iconNote, pictured: true, cover: a.playlistCover(ref, pl), key: menuPlaylist(ref), do: func() { a.addTo(ref, tr) }})
+	canNetEase := t.Source == accountSource
+	neLocked := ""
+	if !canNetEase {
+		srcName := "该音源"
+		if t.Source == "qq" {
+			srcName = "QQ 音乐"
+		}
+		neLocked = srcName + "歌曲尚未聚合到网易云，暂不可添加到网易云歌单；可添加到聚合歌单"
+	}
+	var sub [][]menuAction
+	if a.profile != nil {
+		var to []menuAction
+		for i := range a.mine {
+			if pl := &a.mine[i]; !pl.Fixed && listRef(pl) != list {
+				ref := listRef(pl)
+				to = append(to, menuAction{
+					label:    pl.Name,
+					icon:     iconNote,
+					pictured: true,
+					cover:    a.playlistCover(ref, pl),
+					key:      menuPlaylist(ref),
+					locked:   neLocked,
+					do:       func() { a.addTo(ref, tr) },
+				})
+			}
+		}
+		sub = append(sub, []menuAction{{label: "新建歌单…", icon: iconPlus, locked: neLocked, do: func() { a.newPlaylist(tr) }}})
+		if len(to) > 0 {
+			sub = append(sub, to)
 		}
 	}
-	sub := [][]menuAction{{{label: "新建歌单…", icon: iconPlus, do: func() { a.newPlaylist(tr) }}}}
-	if len(to) > 0 {
-		sub = append(sub, to)
+	if len(a.qqPlaylists) > 0 && !t.IsEpisode() {
+		qqLocked := ""
+		if t.Source != "qq" {
+			qqLocked = "非 QQ 音乐歌曲暂不可添加到 QQ 音乐歌单；可添加到聚合歌单"
+		}
+		qqSub := make([]menuAction, 0, len(a.qqPlaylists))
+		for i := range a.qqPlaylists {
+			pl := a.qqPlaylists[i]
+			if pl.Fixed {
+				continue
+			}
+			ref := listRef(&pl)
+			if ref == list {
+				continue
+			}
+			qqID, qqName := pl.ID, pl.Name
+			qqSub = append(qqSub, menuAction{
+				label:    qqName,
+				icon:     iconNote,
+				pictured: true,
+				cover:    a.playlistCover(ref, &pl),
+				key:      menuPlaylist(ref),
+				locked:   qqLocked,
+				do:       func() { a.addToQQPlaylist(qqID, qqName, song) },
+			})
+		}
+		if len(qqSub) > 0 {
+			sub = append(sub, qqSub)
+		}
 	}
-	if aggLists := a.aggList(); len(aggLists) > 0 && !t.IsEpisode() {
+	if !t.IsEpisode() {
+		aggLists := a.aggList()
 		aggSub := make([]menuAction, 0, len(aggLists)+1)
-		aggSub = append(aggSub, menuAction{label: "新建聚合歌单…", icon: iconPlus, do: func() { a.openNewAggPlaylist(&song) }})
+		aggSub = append(aggSub, menuAction{label: "新建聚合歌单…", icon: iconPlus, pictured: true, do: func() { a.openNewAggPlaylist(&song) }})
 		for i := range aggLists {
 			pl := aggLists[i]
 			ref := aggRef(pl.ID)
@@ -545,6 +652,9 @@ func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
 			})
 		}
 		sub = append(sub, aggSub)
+	}
+	if len(sub) == 0 {
+		return nil
 	}
 	acts := []menuAction{{label: "添加到歌单", icon: iconPlus, sub: sub}}
 	if a.editable(list) != nil {
@@ -596,7 +706,8 @@ func (a *app) playlistNameDialog(c *ui.Context) {
 // deletePlaylistDialog asks before a playlist or its songs are removed.
 func (a *app) deletePlaylistDialog(c *ui.Context) {
 	d := &a.deleting
-	removing := len(d.songs) > 0
+	count := max(len(d.songs), len(d.aggKeys))
+	removing := count > 0
 	if removing && d.gen != a.accountGen {
 		d.open, d.busy = false, false
 	}
@@ -608,7 +719,7 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 		title, body, label := "删除歌单", "确定删除歌单“"+d.name+"”吗？删除后无法恢复。", "删除"
 		if removing {
 			width = 420
-			title, body, label = "从歌单移除", fmt.Sprintf("确定从歌单移除选中的 %d 首吗？", len(d.songs)), "确认移除"
+			title, body, label = "从歌单移除", fmt.Sprintf("确定从歌单移除选中的 %d 首吗？", count), "确认移除"
 		}
 		if d.busy {
 			label = "正在移除…"

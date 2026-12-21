@@ -444,7 +444,7 @@ func (a *app) menuOverlay(c *ui.Context) {
 			}
 			flyY := max(8, min(anchorY-8, h-flyH-8))
 			flyPanel := ui.Column(c.Key("menu-flyout-"+m.flyoutKey)).Absolute().Left(flyX).Top(flyY).
-				Width(flyW).Padding(6).Gap(1).Radius(16).TextColor(ink.text).
+				Width(flyW).Padding(6).Gap(1).Radius(14).TextColor(ink.text).
 				Shadow(0, 14, 32, -8, ui.RGBA(0, 0, 0, 0.35)).Role(ui.RoleMenu)
 			a.frostPane(flyPanel, m.onDark, 14)
 			flyPanel.Children(func() {
@@ -731,23 +731,38 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 	open := sel.Open()
 	grown := a.growK(c, key, open, growOpen)
 	from := sel.Trigger.Bounds()
+	// Long option lists need their own bounded viewport. A bare Column made
+	// the popup taller than the settings pane and clipped its later rows,
+	// leaving those choices unreachable by pointer or wheel.
+	maxRows := 8
+	maxListHeight := float32(maxRows*(rowH+rowGap) - rowGap)
+	if room := a.winHeight(c) - 180; room > 0 {
+		maxListHeight = min(maxListHeight, room)
+	}
 	list := func(item func(o string) ui.Element, after func()) func(body ui.Element) {
 		return func(body ui.Element) {
 			body.Padding(pad).Gap(rowGap)
 			body.Children(func() {
-				for _, o := range options {
-					row := item(o).Height(rowH).PaddingX(10).Gap(8).Radius(14).AlignItems(ui.Center)
-					row.Children(func() {
-						font(ui.Text(c, o).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0), o)
-						needsTag(c, o)
-						if o == *selected {
-							ui.Icon(c, iconCheck).Size(14, 14).Shrink(0).TextColor(a.pal.accent)
-						}
-					})
+				rows := func() {
+					for _, o := range options {
+						row := item(o).Height(rowH).PaddingX(10).Gap(8).Radius(14).AlignItems(ui.Center)
+						row.Children(func() {
+							font(ui.Text(c, o).FontSize(13).SingleLine().Grow(1).Shrink(1).MinWidth(0), o)
+							needsTag(c, o)
+							if o == *selected {
+								ui.Icon(c, iconCheck).Size(14, 14).Shrink(0).TextColor(a.pal.accent)
+							}
+						})
+					}
+					if after != nil {
+						after()
+					}
 				}
-				if after != nil {
-					after()
+				if len(options) > maxRows {
+					ui.Scroll(c.Key(key + "-options")).Height(maxListHeight).Gap(rowGap).Children(rows)
+					return
 				}
+				rows()
 			})
 		}
 	}
@@ -757,7 +772,7 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 			// The highlight slides from row to row under the pointer,
 			// rising into a lens of liquid glass on its way, or as its row
 			// is held, and landing as it gets there.
-			liquid := a.liquidOK()
+			liquid := len(options) <= maxRows && a.liquidOK()
 			hl, held, i := -1, false, 0
 			var pos, lift float32
 			if liquid {

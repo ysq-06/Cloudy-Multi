@@ -1,0 +1,1451 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	v12plugin "netease-music-mygo/internal/plugin"
+	sourceplugin "netease-music-mygo/internal/sourceplugin"
+)
+
+type wpThumbEntry struct {
+	bmp *ui.Bitmap
+	w   int
+	h   int
+}
+
+type pluginStudioState struct {
+	marketMode     bool
+	selectedKey    string // "v12:<id>" or "up:<id>"
+	detailTab      int    // 0: 设置, 1: 权限与来源, 2: 管理
+	filterQuery    string
+	filterCat      int // 0: 全部, 1: 音源, 2: 外观, 3: 工具
+	adjustExpanded bool
+
+	// BetterNCM-style market state
+	marketTab    int    // 0: 扩展, 1: 主题, 2: 已安装, 3: 有更新
+	marketQuery  string // search box in market
+	marketSort   int    // 0: 默认, 1: 推荐, 2: 最新, 3: 名称
+	showRegInput bool
+
+	// Cached Wallpaper Engine preview metadata (lightweight local index: image & video only)
+	wpDir          string
+	wpScanning     bool
+	wpItems        []v12plugin.WorkshopItem
+	wpSkipped      int
+	wpPreviewPath  string
+	wpPreviewBmp   *ui.Bitmap
+	wpPreviewW     int
+	wpPreviewH     int
+	wpPreviewTried map[string]bool
+	wpThumbs       map[string]wpThumbEntry
+	wpThumbLoading map[string]bool
+	listScroll     ui.ScrollState
+	detailScroll   ui.ScrollState
+	marketScroll   ui.ScrollState
+}
+
+type pluginStudioItem struct {
+	key        string // "v12:<id>" or "up:<id>"
+	id         string
+	name       string
+	version    string
+	subtitle   string
+	category   string // "音源", "外观", "工具"
+	enabled    bool
+	badge      string
+	color      ui.Color
+	glyph      string
+	isUpstream bool
+	hasUpdate  bool
+	up         *installedPlugin
+	v12        *v12plugin.PluginInfo
+}
+
+func pluginBadgeColor(id, category string) ui.Color {
+	switch id {
+	case "community.wallpaper-engine", "example.wallpaper-engine-backdrop":
+		return ui.Hex("#6366f1")
+	case "example.aurora-backdrop":
+		return ui.Hex("#14b8a6")
+	case "qq":
+		return ui.Hex("#1db954")
+	case "kugou":
+		return ui.Hex("#2b7de9")
+	case "bilibili":
+		return ui.Hex("#fb7299")
+	case "bodian":
+		return ui.Hex("#475569")
+	case "fnos":
+		return ui.Hex("#d97706")
+	case "lx":
+		return ui.Hex("#3b82f6")
+	case "netease":
+		return ui.Hex("#e5484d")
+	}
+	switch category {
+	case "外观":
+		return ui.Hex("#6366f1")
+	case "音源":
+		return ui.Hex("#2563eb")
+	default:
+		return ui.Hex("#64748b")
+	}
+}
+
+func pluginBadgeGlyph(name, id string) string {
+	switch id {
+	case "community.wallpaper-engine", "example.wallpaper-engine-backdrop":
+		return "◐"
+	case "example.aurora-backdrop":
+		return "✦"
+	case "qq":
+		return "♪"
+	case "kugou":
+		return "K"
+	case "bilibili":
+		return "B"
+	case "bodian":
+		return "◉"
+	case "fnos":
+		return "F"
+	case "lx":
+		return "❄"
+	case "netease":
+		return "云"
+	}
+	r := []rune(strings.TrimSpace(name))
+	if len(r) > 0 {
+		return strings.ToUpper(string(r[0]))
+	}
+	return "P"
+}
+
+func classifyV12Plugin(info v12plugin.PluginInfo) (cat, subtitle string) {
+	if strings.Contains(info.Manifest.ID, "wallpaper") {
+		return "外观", "Wallpaper Engine"
+	}
+	if len(info.Manifest.Contributes.Backdrops) > 0 || info.Manifest.HasPermission(v12plugin.PermUIBackdrop) {
+		return "外观", "外观"
+	}
+	if len(info.Manifest.Contributes.Sources) > 0 || info.Manifest.HasPermission(v12plugin.PermSourceRegister) {
+		return "音源", "音源"
+	}
+	return "工具", "扩展"
+}
+
+func (a *app) collectStudioPlugins() []pluginStudioItem {
+	var items []pluginStudioItem
+	if a.v12Plugins != nil {
+		for _, info := range a.v12Plugins.List() {
+			info := info
+			id := info.Manifest.ID
+			name := info.Manifest.Name
+			if name == "" {
+				name = id
+			}
+			cat, sub := classifyV12Plugin(info)
+			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
+			items = append(items, pluginStudioItem{
+				key:      "v12:" + id,
+				id:       id,
+				name:     name,
+				version:  strings.TrimPrefix(info.Manifest.Version, "v"),
+				subtitle: sub,
+				category: cat,
+				enabled:  on,
+				badge:    v12ProvenanceBadge(info),
+				color:    pluginBadgeColor(id, cat),
+				glyph:    pluginBadgeGlyph(name, id),
+				v12:      &info,
+			})
+		}
+	}
+	for _, p := range a.pluginList() {
+		p := p
+		id := p.Info.ID
+		name := p.Info.Name
+		if name == "" {
+			name = id
+		}
+		badge := "本地"
+		if p.Info.Official {
+			badge = "官方"
+		} else if inst := a.plugins.installed[id]; inst != nil && inst.Repository() != "" && !strings.Contains(inst.Repository(), ":") {
+			badge = "远程"
+		}
+		items = append(items, pluginStudioItem{
+			key:        "up:" + id,
+			id:         id,
+			name:       name,
+			version:    strings.TrimPrefix(p.Info.Version, "v"),
+			subtitle:   "音源",
+			category:   "音源",
+			enabled:    p.Active,
+			badge:      badge,
+			color:      pluginBadgeColor(id, "音源"),
+			glyph:      pluginBadgeGlyph(name, id),
+			isUpstream: true,
+			hasUpdate:  p.Update != nil,
+			up:         &p,
+		})
+	}
+	slices.SortFunc(items, func(x, y pluginStudioItem) int {
+		// Float Wallpaper Engine / backdrop plugins near the top as in Image 1.
+		xr, yr := 1, 1
+		if strings.Contains(x.id, "wallpaper") {
+			xr = 0
+		}
+		if strings.Contains(y.id, "wallpaper") {
+			yr = 0
+		}
+		if xr != yr {
+			return xr - yr
+		}
+		if x.category != y.category {
+			return strings.Compare(x.category, y.category)
+		}
+		return strings.Compare(strings.ToLower(x.name), strings.ToLower(y.name))
+	})
+	return items
+}
+
+func (a *app) ensureWorkshopPreview(pluginID, dir string) ([]v12plugin.WorkshopItem, *v12plugin.WorkshopItem, *ui.Bitmap, int, int) {
+	st := &a.v12UI.studio
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, nil, nil, 0, 0
+	}
+	if st.wpDir != dir {
+		st.wpDir = dir
+		st.wpScanning = true
+		st.wpItems = nil
+		st.wpSkipped = 0
+		st.wpPreviewPath = ""
+		st.wpPreviewBmp = nil
+		st.wpPreviewW = 0
+		st.wpPreviewH = 0
+		st.wpPreviewTried = map[string]bool{}
+		st.wpThumbs = map[string]wpThumbEntry{}
+		st.wpThumbLoading = map[string]bool{}
+		scanDir := dir
+		go func() {
+			var filtered []v12plugin.WorkshopItem
+			skipped := 0
+			if items, err := v12plugin.ScanWorkshopDir(scanDir, []string{scanDir}); err == nil {
+				filtered = make([]v12plugin.WorkshopItem, 0, len(items))
+				for _, it := range items {
+					if it.DirectMediaKind() == "" {
+						skipped++
+						continue
+					}
+					filtered = append(filtered, it)
+				}
+				slices.SortFunc(filtered, func(x, y v12plugin.WorkshopItem) int {
+					if len(x.ID) != len(y.ID) {
+						return len(x.ID) - len(y.ID)
+					}
+					return strings.Compare(x.ID, y.ID)
+				})
+			}
+			a.post(func() {
+				if st.wpDir != scanDir {
+					return
+				}
+				st.wpScanning = false
+				st.wpItems = filtered
+				st.wpSkipped = skipped
+				a.redraw()
+			})
+		}()
+	}
+	if st.wpScanning || len(st.wpItems) == 0 {
+		return nil, nil, nil, 0, 0
+	}
+	sel := ""
+	if cfg := a.settings.V12PluginConfigs[pluginID]; cfg != nil {
+		if s, ok := cfg["selectedId"].(string); ok {
+			sel = strings.TrimSpace(s)
+		}
+	}
+	var chosen *v12plugin.WorkshopItem
+	if sel != "" {
+		for i := range st.wpItems {
+			if st.wpItems[i].ID == sel {
+				chosen = &st.wpItems[i]
+				break
+			}
+		}
+		if chosen == nil {
+			low := strings.ToLower(sel)
+			for i := range st.wpItems {
+				if strings.Contains(strings.ToLower(st.wpItems[i].Title), low) {
+					chosen = &st.wpItems[i]
+					break
+				}
+			}
+		}
+	}
+	if chosen == nil {
+		chosen = &st.wpItems[0]
+	}
+	thumb, hasThumb := a.ensureWorkshopThumb(*chosen)
+	if hasThumb {
+		return st.wpItems, chosen, thumb.bmp, thumb.w, thumb.h
+	}
+	return st.wpItems, chosen, nil, 0, 0
+}
+
+func (a *app) ensureWorkshopThumb(wp v12plugin.WorkshopItem) (wpThumbEntry, bool) {
+	st := &a.v12UI.studio
+	if st.wpThumbs == nil {
+		st.wpThumbs = map[string]wpThumbEntry{}
+	}
+	if st.wpThumbLoading == nil {
+		st.wpThumbLoading = map[string]bool{}
+	}
+	prevPath := wp.PreviewPath
+	if prevPath == "" && wp.FilePath != "" {
+		ext := strings.ToLower(filepath.Ext(wp.FilePath))
+		if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" {
+			prevPath = wp.FilePath
+		}
+	}
+	if prevPath == "" {
+		return wpThumbEntry{}, false
+	}
+	if ent, ok := st.wpThumbs[prevPath]; ok {
+		return ent, ent.bmp != nil
+	}
+	if !st.wpThumbLoading[prevPath] {
+		st.wpThumbLoading[prevPath] = true
+		path := prevPath
+		dir := st.wpDir
+		go func() {
+			var ent wpThumbEntry
+			if img, _, _, err := decodePreviewPosterImage(path); err == nil && img != nil {
+				scaled, w, h := downscaleImageMax(img, 640, 480)
+				ent = wpThumbEntry{bmp: ui.NewBitmap(scaled), w: w, h: h}
+			}
+			a.post(func() {
+				if st.wpDir != dir {
+					return
+				}
+				if st.wpThumbs == nil {
+					st.wpThumbs = map[string]wpThumbEntry{}
+				}
+				st.wpThumbs[path] = ent
+				delete(st.wpThumbLoading, path)
+				a.redraw()
+			})
+		}()
+	}
+	return wpThumbEntry{}, false
+}
+
+func workshopItemTag(wp v12plugin.WorkshopItem) string {
+	switch {
+	case wp.DirectMediaKind() == "video":
+		return "视频"
+	case strings.EqualFold(filepath.Ext(wp.FilePath), ".gif"):
+		return "GIF"
+	default:
+		return "图片"
+	}
+}
+
+func studioIconBadge(c *ui.Context, glyph string, bg ui.Color, size, radius, fontSize float32) {
+	ui.Box(c).Size(size, size).Radius(radius).Background(bg).Center().Shrink(0).Children(func() {
+		ui.Text(c, glyph).FontSize(fontSize).FontWeight(700).TextColor(white).SingleLine()
+	})
+}
+
+func (a *app) settingsPluginsStudio(k *settingsKit) {
+	c, ink := k.c, k.ink
+	st := &a.v12UI.studio
+	allItems := a.collectStudioPlugins()
+
+	// Sync external showPlugin(id) navigation into master-detail selection.
+	if a.pluginUI.detail != "" {
+		st.selectedKey = "up:" + a.pluginUI.detail
+		st.marketMode = false
+		a.pluginUI.detail = ""
+	}
+
+	// Header row (matches Image 1: 插件 · 已安装 N · 插件市场 · + 添加插件)
+	ui.Row(c.Key("studio-header")).Gap(10).AlignItems(ui.Center).Margin(0, 44, 14, 2).Children(func() {
+		ui.Text(c, "插件").FontSize(26).FontWeight(700).Shrink(0)
+		ui.Text(c, fmt.Sprintf("已安装 %d", len(allItems))).FontSize(12.5).TextColor(ink.muted).Shrink(0).Margin(6, 0, 0, 2)
+
+		modeLabel := "插件市场"
+		if st.marketMode {
+			modeLabel = "已安装"
+		}
+		pillBg := ink.hover
+		pillFg := ink.text
+		if st.marketMode {
+			pillBg = a.pal.accent.Alpha(0.16)
+			pillFg = a.pal.accent
+		}
+		btn := ui.ButtonBase(c.Key("studio-mode-toggle")).Height(28).PaddingX(12).Radius(14).
+			Background(pillBg).Center().Shrink(0).Cursor(ui.CursorPointer).Children(func() {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconPuzzle).Size(12, 12).TextColor(pillFg)
+				ui.Text(c, modeLabel).FontSize(12.5).FontWeight(600).TextColor(pillFg).SingleLine()
+			})
+		})
+		if btn.Clicked() {
+			st.marketMode = !st.marketMode
+		}
+
+		addBtn := ui.ButtonBase(c.Key("studio-add-plugin")).Height(30).PaddingX(14).Radius(8).
+			Background(a.pal.accent).Center().Shrink(0).Cursor(ui.CursorPointer).Children(func() {
+			ui.Text(c, "+ 添加插件").FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+		})
+		if addBtn.Clicked() {
+			a.pluginUI.adding, a.pluginUI.asked = true, false
+		}
+	})
+
+	if st.marketMode {
+		a.settingsPluginMarketView(k, allItems)
+		return
+	}
+
+	// Master-Detail two-column layout (matches Image 1)
+	catLabels := []string{"全部", "音源", "外观", "工具"}
+	if st.filterCat < 0 || st.filterCat >= len(catLabels) {
+		st.filterCat = 0
+	}
+	fq := strings.ToLower(strings.TrimSpace(st.filterQuery))
+	filtered := make([]pluginStudioItem, 0, len(allItems))
+	for _, it := range allItems {
+		if st.filterCat > 0 && it.category != catLabels[st.filterCat] {
+			continue
+		}
+		if fq != "" && !strings.Contains(strings.ToLower(it.name+" "+it.id+" "+it.subtitle), fq) {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	var selected *pluginStudioItem
+	for i := range filtered {
+		if filtered[i].key == st.selectedKey {
+			selected = &filtered[i]
+			break
+		}
+	}
+	if selected == nil && len(filtered) > 0 {
+		selected = &filtered[0]
+		st.selectedKey = selected.key
+	}
+
+	winW, _ := c.Size()
+	pw, _ := a.settingsPanelSize(winW, 760)
+	navW := a.settingsNavWidth(pw)
+	listW := a.pluginListWidth(pw, navW)
+	minListW := float32(160)
+	maxListW := max(minListW, min(float32(400), pw-navW-280))
+	sv := &a.settingsView
+
+	ui.Row(c.Key("studio-split")).Gap(0).Grow(1).MinHeight(360).AlignItems(ui.Stretch).Children(func() {
+		// Left Master Column
+		ui.Column(c.Key("studio-left")).Width(listW).Shrink(0).Gap(8).Children(func() {
+			ui.TextInput(c.Key("studio-search-in"), &st.filterQuery).
+				Placeholder("搜索已安装插件").FontSize(12.5).Grow(0).MinWidth(0)
+			k.choose("studio-cat-filter", "分类筛选", catLabels[st.filterCat], catLabels, func(idx int) {
+				st.filterCat = idx
+			})
+			ui.Column(c.Key("studio-list")).Gap(6).Margin(4, 0, 0, 0).Children(func() {
+				for _, it := range filtered {
+					it := it
+					active := selected != nil && selected.key == it.key
+					bg := ui.Transparent
+					border := ink.line.Alpha(0.0)
+					if active {
+						bg = a.pal.accent.Alpha(0.10)
+						border = a.pal.accent
+					}
+					row := ui.ButtonBase(c.Key("studio-item-"+it.key)).
+						Padding(8, 10).Radius(14).Background(bg).Border(1, border).Cursor(ui.CursorPointer)
+					row.Children(func() {
+						ui.Row(c).Gap(10).AlignItems(ui.Center).Grow(1).Children(func() {
+							studioIconBadge(c, it.glyph, it.color, 34, 9, 14)
+							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, it.name).FontSize(13.5).FontWeight(600).TextColor(ink.text).SingleLine()
+								ui.Text(c, it.subtitle).FontSize(11.5).TextColor(ink.muted).SingleLine()
+							})
+							dotColor := ink.faint
+							if it.enabled {
+								dotColor = ui.Hex("#22c55e")
+							}
+							ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
+						})
+					})
+					if row.Clicked() {
+						st.selectedKey = it.key
+						st.detailTab = 0
+					}
+				}
+				if len(filtered) == 0 {
+					ui.Box(c).Padding(20, 8).Center().Children(func() {
+						ui.Text(c, "没有匹配的插件").FontSize(12.5).TextColor(ink.muted)
+					})
+				}
+			})
+		})
+
+		// Draggable divider between plugin master list and detail pane (Arrow 2).
+		sdiv := ui.Box(c.Key("studio-split-resize")).Width(18).Shrink(0).
+			Cursor(ui.CursorResizeEW).Label("调整插件列表宽度")
+		if sdiv.DoubleClicked() {
+			a.settings.PluginListWidth = 0
+			a.settings.save()
+		} else if dx, _, ok := sdiv.Dragged(); ok {
+			if dx != 0 {
+				a.settings.PluginListWidth = int(min(max(listW+dx, minListW), maxListW))
+				sv.resizeMode = "plist"
+			}
+		} else if sv.resizeMode == "plist" {
+			sv.resizeMode = ""
+			a.settings.save()
+		}
+		sdivActive := sdiv.Hovered() || sv.resizeMode == "plist"
+		sdiv.Draw(func(p *ui.Painter, r ui.Rect) {
+			if sdivActive {
+				p.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y + 4, W: 2, H: max(0, r.H-8)}, a.pal.accent.Alpha(0.65), 1)
+			} else {
+				p.Fill(ui.Rect{X: r.X + r.W/2, Y: r.Y + 4, W: 1, H: max(0, r.H-8)}, ink.line.Alpha(0.45), 0)
+			}
+		})
+
+		// Right Detail Pane
+		ui.Column(c.Key("studio-right")).Grow(1).Shrink(1).MinWidth(0).Gap(12).Children(func() {
+			if selected == nil {
+				ui.Box(c).Padding(60, 20).Center().Children(func() {
+					ui.Text(c, "暂无已安装插件，可点击右上角「+ 添加插件」或前往「插件市场」").FontSize(13).TextColor(ink.muted)
+				})
+				return
+			}
+			a.studioDetailPane(k, *selected)
+		})
+	})
+}
+
+func (a *app) studioDetailPane(k *settingsKit, it pluginStudioItem) {
+	c, ink := k.c, k.ink
+	st := &a.v12UI.studio
+
+	// Detail header
+	ui.Row(c.Key("studio-detail-head-" + it.key)).Gap(12).AlignItems(ui.Center).Children(func() {
+		studioIconBadge(c, it.glyph, it.color, 44, 12, 18)
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, it.name).FontSize(20).FontWeight(700).SingleLine()
+				if it.badge != "" {
+					ui.Box(c).Padding(1, 7).Radius(8).Background(ink.hover).Children(func() {
+						ui.Text(c, it.badge).FontSize(10.5).FontWeight(600).TextColor(ink.muted).SingleLine()
+					})
+				}
+			})
+			ui.Text(c, fmt.Sprintf("%s · %s", it.subtitle, it.version)).FontSize(12.5).TextColor(ink.muted).SingleLine()
+		})
+		stateText := "已停用"
+		if it.enabled {
+			stateText = "已启用"
+		}
+		ui.Text(c, stateText).FontSize(12.5).TextColor(ink.muted).Shrink(0)
+		if !it.isUpstream && it.v12 != nil {
+			on := it.enabled
+			if settingSwitch(c.Key("studio-enable-"+it.id), &on).
+				Label("启用 " + it.name).
+				Disabled(it.v12.Status == "incompatible").
+				Changed() {
+				a.toggleV12Plugin(it.id, on)
+			}
+		}
+	})
+
+	// Sub-tabs: 设置 | 权限与来源 | 管理
+	tabs := []string{"设置", "权限与来源", "管理"}
+	ui.Row(c.Key("studio-subtabs")).Gap(20).AlignItems(ui.Center).Padding(4, 0, 8, 0).Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, ink.line.Alpha(0.4), 0)
+	}).Children(func() {
+		for idx, lbl := range tabs {
+			idx := idx
+			active := st.detailTab == idx
+			fg := ink.muted
+			if active {
+				fg = ink.text
+			}
+			tb := ui.ButtonBase(c.Key("studio-tab-"+lbl)).Padding(4, 2, 8, 2).Cursor(ui.CursorPointer)
+			if active {
+				tb.Draw(func(p *ui.Painter, r ui.Rect) {
+					p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W, H: 2}, a.pal.accent, 1)
+				})
+			}
+			tb.Children(func() {
+				w := 500
+				if active {
+					w = 700
+				}
+				ui.Text(c, lbl).FontSize(13.5).FontWeight(w).TextColor(fg).SingleLine()
+			})
+			if tb.Clicked() {
+				st.detailTab = idx
+			}
+		}
+	})
+
+	switch st.detailTab {
+	case 0:
+		a.studioDetailSettings(k, it)
+	case 1:
+		a.studioDetailPermissions(k, it)
+	case 2:
+		a.studioDetailManage(k, it)
+	}
+}
+
+func (a *app) studioDetailSettings(k *settingsKit, it pluginStudioItem) {
+	c, ink := k.c, k.ink
+	st := &a.v12UI.studio
+
+	if it.isUpstream {
+		p := a.plugins.installed[it.id]
+		if p == nil {
+			return
+		}
+		a.studioUpstreamAuthBlock(k, it.id, p)
+		a.pluginSettings(k, p)
+		return
+	}
+	if it.v12 == nil {
+		return
+	}
+	info := *it.v12
+	id := info.Manifest.ID
+
+	// Wallpaper Engine / Backdrop rich preview card when workshopDir is configured
+	if strings.Contains(id, "wallpaper") || info.Manifest.HasPermission(v12plugin.PermFSMediaRead) {
+		wsDir := ""
+		if cfg := a.settings.V12PluginConfigs[id]; cfg != nil {
+			if s, ok := cfg["workshopDir"].(string); ok {
+				wsDir = strings.TrimSpace(s)
+			}
+		}
+		if wsDir != "" {
+			items, chosen, bmp, bw, bh := a.ensureWorkshopPreview(id, wsDir)
+			if st.wpScanning {
+				ui.Text(c, "正在扫描本地工坊目录…").FontSize(12).TextColor(ink.muted).Margin(0, 0, 4, 2)
+			} else if chosen == nil && st.wpSkipped > 0 {
+				ui.Text(c, fmt.Sprintf("未在工坊目录检测到图片或动态视频壁纸（已跳过 %d 个场景/网页项目）。", st.wpSkipped)).
+					FontSize(12).TextColor(ink.muted).Margin(0, 0, 4, 2)
+			} else if chosen != nil {
+				ui.Box(c.Key("wp-preview-card")).Height(168).Radius(14).Clip().Background(ui.Hex("#1e1f26")).Children(func() {
+					if bmp != nil && bw > 0 && bh > 0 {
+						ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+							p.ImageRegion(bmp, ui.Rect{}, coverRect(r, float32(bw), float32(bh)), ui.ImageOptions{})
+							p.FillGradient(r, ui.LinearGradient{Angle: 180, From: ui.RGBA(0, 0, 0, 0.05), To: ui.RGBA(0, 0, 0, 0.72)}, 0)
+						})
+					}
+					badgeText := "Image · 图片"
+					switch {
+					case chosen.DirectMediaKind() == "video":
+						badgeText = "Video · 动态视频"
+					case strings.EqualFold(filepath.Ext(chosen.FilePath), ".gif"):
+						badgeText = "GIF · 动态图"
+					}
+					ui.Box(c).Absolute().Top(12).Left(12).Padding(3, 10).Radius(8).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
+						ui.Text(c, badgeText).FontSize(11).FontWeight(600).TextColor(white).SingleLine()
+					})
+					ui.Column(c).Absolute().Bottom(12).Left(14).Right(82).Gap(2).Children(func() {
+						ui.Text(c, chosen.Title).FontSize(18).FontWeight(700).TextColor(white).SingleLine()
+						dimTxt := chosen.ID
+						if bw > 0 && bh > 0 {
+							dimTxt = fmt.Sprintf("%s · %d × %d", chosen.ID, bw, bh)
+						}
+						ui.Text(c, dimTxt).FontSize(11.5).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
+					})
+					ui.Row(c).Absolute().Bottom(12).Right(12).Gap(6).Children(func() {
+						prev := ui.ButtonBase(c.Key("wp-prev")).Size(28, 28).Radius(14).Background(ui.RGBA(0, 0, 0, 0.55)).Center().Cursor(ui.CursorPointer)
+						prev.Children(func() { ui.Text(c, "‹").FontSize(16).FontWeight(700).TextColor(white) })
+						if prev.Clicked() {
+							a.runV12PluginCommand(id+":prev", "上一张")
+						}
+						next := ui.ButtonBase(c.Key("wp-next")).Size(28, 28).Radius(14).Background(ui.RGBA(0, 0, 0, 0.55)).Center().Cursor(ui.CursorPointer)
+						next.Children(func() { ui.Text(c, "›").FontSize(16).FontWeight(700).TextColor(white) })
+						if next.Clicked() {
+							a.runV12PluginCommand(id+":next", "下一张")
+						}
+					})
+				})
+				note := "已识别本地静态图片壁纸。"
+				switch {
+				case chosen.DirectMediaKind() == "video":
+					note = "支持 D3D11/DXGI 零拷贝硬解、FFmpeg 或 Windows Media Foundation 循环播放（仅检测图片与视频）。"
+				case strings.EqualFold(filepath.Ext(chosen.FilePath), ".gif"):
+					note = "已识别本地 GIF 动态图片，支持循环播放。"
+				}
+				ui.Text(c, note).FontSize(12).TextColor(ink.muted).Margin(0, 0, 2, 2)
+
+				// Compact wallpaper selector + scope + collapsible adjustments
+				imageCnt, videoCnt := 0, 0
+				labels := make([]string, len(items))
+				chosenLabel := chosen.Title
+				for idx, wp := range items {
+					tag := workshopItemTag(wp)
+					if wp.DirectMediaKind() == "video" {
+						videoCnt++
+					} else {
+						imageCnt++
+					}
+					labels[idx] = wp.Title + " · " + tag
+					if wp.ID == chosen.ID {
+						chosenLabel = labels[idx]
+					}
+				}
+				k.group("", func() {
+					k.row("工坊壁纸", "快速切换已索引的图片与视频壁纸", func() {
+						k.choose("wp-picker-"+id, "工坊壁纸", chosenLabel, labels, func(idx int) {
+							a.setV12PluginConfig(id, "selectedId", items[idx].ID)
+						})
+					})
+					for _, field := range info.Manifest.ConfigSchema {
+						if field.Key == "target" {
+							a.renderV12ConfigField(k, id, field, it.enabled)
+						}
+					}
+					adjLabel := "▸ 画面调整"
+					if st.adjustExpanded {
+						adjLabel = "▾ 画面调整"
+					}
+					hdr := ui.ButtonBase(c.Key("wp-adj-toggle")).Padding(10, 14).Cursor(ui.CursorPointer)
+					hdr.Children(func() {
+						ui.Text(c, adjLabel).FontSize(13).FontWeight(600).TextColor(a.pal.accent).SingleLine()
+					})
+					if hdr.Clicked() {
+						st.adjustExpanded = !st.adjustExpanded
+					}
+					if st.adjustExpanded {
+						for _, field := range info.Manifest.ConfigSchema {
+							if field.Key == "target" || field.Key == "selectedId" {
+								continue
+							}
+							a.renderV12ConfigField(k, id, field, it.enabled)
+						}
+					}
+				})
+				summary := fmt.Sprintf("本地工坊 · %d 个视频, %d 个图片", videoCnt, imageCnt)
+				if st.wpSkipped > 0 {
+					summary += fmt.Sprintf("（已跳过 %d 个场景/网页）", st.wpSkipped)
+				}
+				ui.Text(c, summary).FontSize(11.5).TextColor(ink.muted).Margin(0, 0, 0, 4)
+				a.studioPluginCommandsBlock(k, id)
+				a.studioWorkshopGrid(k, id, items, chosen.ID)
+				return
+			}
+		}
+	}
+
+	// Standard ConfigSchema block
+	if len(info.Manifest.ConfigSchema) > 0 {
+		k.group("", func() {
+			for _, field := range info.Manifest.ConfigSchema {
+				a.renderV12ConfigField(k, id, field, it.enabled)
+			}
+		})
+	} else {
+		ui.Box(c).Padding(18, 12).Children(func() {
+			ui.Text(c, "该插件没有可配置项。").FontSize(13).TextColor(ink.muted)
+		})
+	}
+	a.studioPluginCommandsBlock(k, id)
+}
+
+func (a *app) renderV12ConfigField(k *settingsKit, id string, field v12plugin.ConfigField, enabled bool) {
+	c := k.c
+	fLabel := field.Label
+	if fLabel == "" {
+		fLabel = field.Key
+	}
+	k.sub(fLabel, field.Description, enabled, func() {
+		switch field.Type {
+		case "boolean":
+			if authID := pluginFieldAuthSourceID(field.Key); authID != "" && a.v12Plugins != nil && a.v12Plugins.HasAuth(authID) {
+				a.refreshPluginAuthStatus(authID)
+				st := a.sourcesUI.authCache[authID]
+				srcTitle := strings.TrimPrefix(fLabel, "启用")
+				if srcTitle == "" {
+					srcTitle = authID
+				}
+				if st.loggedIn {
+					lbl := "已登录"
+					if st.accountName != "" {
+						lbl = "已登录：" + st.accountName
+					}
+					ui.Text(c, lbl).FontSize(12).TextColor(k.ink.muted).SingleLine().Shrink(0).Margin(0, 4, 0, 0)
+					if k.button("v12-auth-out-"+id+"-"+authID, "退出", nil, false, true).Clicked() {
+						a.logoutPluginAuth(authID)
+					}
+				}
+				qrLbl := "扫码登录"
+				if st.loggedIn {
+					qrLbl = "重扫"
+				}
+				if k.button("v12-auth-qr-"+id+"-"+authID, qrLbl, nil, false, false).Clicked() {
+					a.openPluginQRLogin(authID, srcTitle)
+				}
+			}
+			val := a.v12PluginConfigBool(id, field)
+			if settingSwitch(c.Key("v12-cfg-"+id+"-"+field.Key), &val).Label(fLabel).Changed() {
+				a.setV12PluginConfig(id, field.Key, val)
+			}
+		case "select":
+			if len(field.Options) == 0 {
+				return
+			}
+			curVal := a.v12PluginConfigString(id, field)
+			labels := make([]string, len(field.Options))
+			chosen := field.Options[0].Label
+			for idx, opt := range field.Options {
+				labels[idx] = opt.Label
+				if opt.Value == curVal {
+					chosen = opt.Label
+				}
+			}
+			k.choose("v12-cfg-"+id+"-"+field.Key, fLabel, chosen, labels, func(idx int) {
+				a.setV12PluginConfig(id, field.Key, field.Options[idx].Value)
+			})
+		default:
+			draftKey := id + ":" + field.Key
+			if a.v12UI.fieldDrafts == nil {
+				a.v12UI.fieldDrafts = make(map[string]string)
+			}
+			draft, ok := a.v12UI.fieldDrafts[draftKey]
+			if !ok {
+				draft = a.v12PluginConfigString(id, field)
+			}
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("v12-cfg-in-"+draftKey), &draft).
+					Placeholder(field.Placeholder).Label(fLabel).FontSize(12.5).Width(180)
+				if field.Type == "secret" {
+					in.Password()
+				}
+				a.v12UI.fieldDrafts[draftKey] = draft
+				if in.Submitted() {
+					a.setV12PluginConfig(id, field.Key, draft)
+				}
+				if k.button("v12-cfg-save-"+draftKey, "保存", nil, false, false).Clicked() {
+					a.setV12PluginConfig(id, field.Key, draft)
+				}
+			})
+		}
+	})
+}
+
+func (a *app) studioWorkshopGrid(k *settingsKit, pluginID string, items []v12plugin.WorkshopItem, activeID string) {
+	c, ink := k.c, k.ink
+	if len(items) == 0 {
+		return
+	}
+	winW, _ := c.Size()
+	pw, _ := a.settingsPanelSize(winW, 760)
+	navW := a.settingsNavWidth(pw)
+	listW := a.pluginListWidth(pw, navW)
+	detailW := max(float32(280), pw-navW-listW-84)
+	cols := max(2, min(5, int(detailW/126)))
+
+	ui.Row(c.Key("wp-grid-head")).AlignItems(ui.Center).Margin(14, 2, 6, 2).Children(func() {
+		ui.Text(c, "已识别壁纸").FontSize(13.5).FontWeight(700).TextColor(ink.text).Grow(1)
+		ui.Text(c, fmt.Sprintf("共 %d 项 · 点击卡片切换并应用", len(items))).FontSize(11.5).TextColor(ink.muted).Shrink(0)
+	})
+	ui.Column(c.Key("wp-thumb-grid")).Gap(8).Margin(0, 0, 8, 0).Children(func() {
+		for rowIdx := 0; rowIdx < len(items); rowIdx += cols {
+			end := min(len(items), rowIdx+cols)
+			ui.Row(c.Key(fmt.Sprintf("wp-grid-row-%d", rowIdx))).Gap(8).AlignItems(ui.Stretch).Children(func() {
+				for _, wp := range items[rowIdx:end] {
+					wp := wp
+					selected := wp.ID == activeID
+					thumb, hasThumb := a.ensureWorkshopThumb(wp)
+					borderCol := ink.line.Alpha(0.35)
+					var borderW float32 = 1
+					if selected {
+						borderCol = ui.Hex("#38bdf8")
+						borderW = 2
+					}
+					tile := ui.ButtonBase(c.Key("wp-tile-"+wp.ID)).Height(112).Grow(1).Shrink(1).MinWidth(0).
+						Radius(6).Clip().Border(borderW, borderCol).Background(ui.Hex("#1b1d24")).Cursor(ui.CursorPointer)
+					tile.Children(func() {
+						if hasThumb && thumb.bmp != nil && thumb.w > 0 && thumb.h > 0 {
+							ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+								p.ImageRegion(thumb.bmp, ui.Rect{}, coverRect(r, float32(thumb.w), float32(thumb.h)), ui.ImageOptions{})
+							})
+						} else {
+							ui.Box(c).Fill().Center().Children(func() {
+								ui.Text(c, "预览加载中").FontSize(10.5).TextColor(ui.RGBA(255, 255, 255, 0.45)).SingleLine()
+							})
+						}
+						// Top-left type badge (matches Image 3 badge corner placement)
+						ui.Box(c).Absolute().Top(5).Left(5).Padding(1, 5).Radius(4).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
+							ui.Text(c, workshopItemTag(wp)).FontSize(9.5).FontWeight(600).TextColor(white).SingleLine()
+						})
+						// Bottom title strip (matches Wallpaper Engine Image 3 tile caption bar)
+						ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Padding(4, 6).Background(ui.RGBA(0, 0, 0, 0.66)).Children(func() {
+							ui.Text(c, wp.Title).FontSize(10.5).FontWeight(500).TextColor(white).SingleLine()
+						})
+					})
+					if tile.Clicked() {
+						a.setV12PluginConfig(pluginID, "selectedId", wp.ID)
+					}
+				}
+				for pad := end - rowIdx; pad < cols; pad++ {
+					ui.Box(c.Key(fmt.Sprintf("wp-grid-pad-%d-%d", rowIdx, pad))).Grow(1).Shrink(1).MinWidth(0)
+				}
+			})
+		}
+	})
+}
+
+func (a *app) studioPluginCommandsBlock(k *settingsKit, pluginID string) {
+	if a.v12Plugins == nil {
+		return
+	}
+	var mine []v12plugin.PluginCommand
+	for _, cmd := range a.v12Plugins.Commands() {
+		if cmd.PluginID == pluginID {
+			mine = append(mine, cmd)
+		}
+	}
+	if len(mine) == 0 {
+		return
+	}
+	k.group("扩展命令", func() {
+		for _, cmd := range mine {
+			cmd := cmd
+			title := cmd.Title
+			if title == "" {
+				title = cmd.ID
+			}
+			k.row(title, cmd.Description, func() {
+				if k.button("v12-cmd-"+cmd.FullID, "执行", nil, false, false).Clicked() {
+					a.runV12PluginCommand(cmd.FullID, title)
+				}
+			})
+		}
+	})
+}
+
+func (a *app) studioUpstreamAuthBlock(k *settingsKit, id string, p *sourceplugin.Plugin) {
+	if !pluginActive(p) || !p.Can("signIn") {
+		return
+	}
+	a.refreshUpstreamPluginAccount(id)
+	st := a.sourcesUI.upstreamAuthCache[id]
+	acctDesc := "未登录"
+	acctBadge := "未登录"
+	acctAvatar := st.avatarURL
+	if id == "qq" {
+		if _, qName, qAvatar, qOk := a.qqAccountInfo(); qOk {
+			st.loggedIn = true
+			if qName != "" {
+				st.accountName = qName
+			}
+			if qAvatar != "" {
+				acctAvatar = qAvatar
+			}
+		}
+	}
+	if st.checking && !st.loaded && !st.loggedIn {
+		acctDesc = "正在检查登录状态…"
+	} else if st.loggedIn {
+		acctBadge = "已登录"
+		if st.accountName != "" {
+			acctDesc = "已登录：" + st.accountName
+		} else {
+			acctDesc = "已登录"
+		}
+	}
+	k.group("账号", func() {
+		k.rowOf(settingRow{label: "账号状态", desc: acctDesc, badge: acctBadge, avatar: acctAvatar}, func() {
+			if id == "qq" {
+				if k.button(id+"-qq-qr", "QQ 扫码", nil, false, false).Clicked() {
+					a.openQQQRLogin("qq")
+				}
+				if k.button(id+"-wx-qr", "微信扫码", nil, false, false).Clicked() {
+					a.openQQQRLogin("wechat")
+				}
+				if st.loggedIn && p.Can("signOut") {
+					if k.button(id+"-upstream-signout", "退出登录", nil, false, true).Clicked() {
+						a.signOutQQ()
+					}
+				}
+				return
+			}
+			lbl := "扫码登录"
+			if st.loggedIn {
+				lbl = "重新扫码"
+			}
+			if k.button(id+"-upstream-signin", lbl, nil, false, false).Clicked() {
+				a.openUpstreamPluginLogin(id)
+			}
+			if st.loggedIn && p.Can("signOut") {
+				if k.button(id+"-upstream-signout", "退出登录", nil, false, true).Clicked() {
+					a.signOutUpstreamPlugin(id)
+				}
+			}
+		})
+	})
+}
+
+func (a *app) studioDetailPermissions(k *settingsKit, it pluginStudioItem) {
+	if it.isUpstream {
+		p := a.plugins.installed[it.id]
+		if p == nil {
+			return
+		}
+		repo := p.Repository()
+		if repo == "" || strings.Contains(repo, ":") {
+			repo = "本地安装"
+		}
+		k.group("来源与权限", func() {
+			k.stateRow("来源仓库", repo, func() {})
+			perms := p.Permissions()
+			hosts := "未申请网络访问"
+			if len(perms.Network) > 0 {
+				hosts = strings.Join(perms.Network, ", ")
+			}
+			k.stateRow("网络域名", hosts, func() {})
+			if len(perms.Process) > 0 {
+				k.stateRow("本地进程", strings.Join(perms.Process, ", "), func() {})
+			}
+			k.rowOf(settingRow{label: "权限控制说明", desc: "当前不支持单独撤销某项声明权限；如需收回授权可停用或卸载插件。", warn: true}, func() {})
+		})
+		return
+	}
+	if it.v12 == nil {
+		return
+	}
+	info := *it.v12
+	k.group("来源与签名", func() {
+		k.stateRow("来源分类", v12ProvenanceBadge(info), func() {})
+		k.stateRow("判断依据", string(info.Provenance.Basis), func() {})
+		sigText := "无签名数据"
+		switch info.Provenance.SignatureStatus {
+		case v12plugin.SignatureVerified:
+			sigText = "Ed25519 已验签"
+			if info.Provenance.SignerID != "" {
+				sigText += "（" + info.Provenance.SignerID + "）"
+			}
+		case v12plugin.SignatureUnverified:
+			sigText = "未验证签名数据，仅供展示"
+		case v12plugin.SignatureInvalid:
+			sigText = "签名无效"
+		}
+		k.stateRow("签名状态", sigText, func() {})
+		if info.Provenance.SHA256 != "" {
+			k.stateRow("包校验和 (SHA-256)", info.Provenance.SHA256, func() {})
+		}
+		if len(info.Manifest.AllowedHosts) > 0 {
+			k.stateRow("允许访问域名", strings.Join(info.Manifest.AllowedHosts, ", "), func() {})
+		}
+	})
+	k.group("声明权限", func() {
+		perms := v12plugin.ManifestPermissions(info.Manifest)
+		if len(perms) == 0 {
+			k.stateRow("权限列表", "未申请任何敏感权限", func() {})
+		}
+		for _, pm := range perms {
+			badge := "低风险"
+			warn := false
+			switch pm.Risk {
+			case v12plugin.RiskHigh:
+				badge, warn = "高风险", true
+			case v12plugin.RiskMedium:
+				badge = "中风险"
+			}
+			k.rowOf(settingRow{label: pm.Title + " (" + pm.ID + ")", desc: pm.Description, badge: badge, warn: warn}, func() {})
+		}
+		k.rowOf(settingRow{label: "权限控制说明", desc: "当前不支持单独撤销单项权限；可通过停用、清除数据或卸载插件收回全部权限。", warn: true}, func() {})
+	})
+}
+
+func (a *app) studioDetailManage(k *settingsKit, it pluginStudioItem) {
+	if it.isUpstream {
+		p := a.plugins.installed[it.id]
+		if p == nil {
+			return
+		}
+		id := it.id
+		repo := p.Repository()
+		if repo == "" || strings.Contains(repo, ":") {
+			repo = "本地安装"
+		}
+		k.group("插件管理", func() {
+			k.stateRow("插件 ID", id, func() {})
+			k.stateRow("版本", p.Info().Version, func() {})
+			k.stateRow("目录", p.Dir(), func() {
+				if k.button("up-open-"+id, "打开目录", nil, false, false).Clicked() {
+					mygo.Shell.ShowItemInFolder(p.Dir())
+				}
+			})
+			if rel, checked := a.plugins.updates[id]; rel != nil {
+				k.row("插件更新", "发现新版本 "+rel.Version, func() {
+					if k.button("up-upd-"+id, "更新到 "+rel.Version, nil, false, false).Clicked() {
+						if err := a.preparePluginUpdate(id); err != nil {
+							a.say("plugin", pluginError(err))
+						}
+					}
+				})
+			} else if repo != "本地安装" {
+				lbl := "检查更新"
+				if checked {
+					lbl = "重新检查"
+				}
+				k.row("插件更新", "", func() {
+					if k.button("up-chk-"+id, lbl, nil, false, false).Clicked() {
+						if err := a.checkPluginUpdate(id); err != nil {
+							a.say("plugin", pluginError(err))
+						}
+					}
+				})
+			}
+			if len(p.Permissions().Process) > 0 {
+				on := !p.Granted()
+				lbl := "允许运行程序"
+				if !on {
+					lbl = "不再允许运行程序"
+				}
+				k.row("程序权限", "", func() {
+					if k.button("up-grant-"+id, lbl, nil, false, false).Clicked() {
+						if err := a.grantPlugin(id, on); err != nil {
+							a.say("plugin", pluginError(err))
+						}
+					}
+				})
+			}
+			k.row("卸载", "移除该插件及其运行时挂载", func() {
+				if k.button("up-rm-"+id, "卸载插件", nil, false, true).Clicked() {
+					a.pluginUI.removing, a.pluginUI.clearLogin, a.pluginUI.removeTarget = true, false, p
+				}
+			})
+		})
+		return
+	}
+	if it.v12 == nil {
+		return
+	}
+	info := *it.v12
+	id := info.Manifest.ID
+	k.group("插件管理", func() {
+		k.stateRow("插件 ID", id, func() {})
+		k.stateRow("版本 / API", fmt.Sprintf("v%s · API %s", info.Manifest.Version, info.Manifest.APIVersion), func() {})
+		k.stateRow("目录", a.v12PluginsDir(), func() {
+			if k.button("v12-open-dir", "打开目录", nil, false, false).Clicked() {
+				mygo.Shell.ShowItemInFolder(a.v12PluginsDir())
+			}
+			if k.button("v12-rescan", "重新扫描", nil, false, false).Clicked() {
+				go func() {
+					_ = a.v12Plugins.ScanAndLoad()
+					a.post(a.redraw)
+				}()
+			}
+		})
+		k.row("运行时操作", "重载插件或清空该插件本地存储与加密凭据", func() {
+			if k.button("v12-reload-"+id, "重载", nil, false, false).Clicked() {
+				a.reloadV12Plugin(id)
+			}
+			if k.button("v12-clear-"+id, "清除数据", nil, false, true).Clicked() {
+				a.clearV12PluginData(id)
+			}
+		})
+	})
+}
+
+type marketCardItem struct {
+	id         string
+	name       string
+	author     string
+	version    string
+	desc       string
+	category   string // "扩展" or "主题"
+	installed  bool
+	enabled    bool
+	hasUpdate  bool
+	isNew      bool
+	color      ui.Color
+	studioKey  string
+	regItem    *v12RegistryItem
+}
+
+func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioItem) {
+	c, ink := k.c, k.ink
+	st := &a.v12UI.studio
+
+	// Build unified BetterNCM-style market items from installed + subscribed registries.
+	installedByID := make(map[string]pluginStudioItem, len(installed))
+	for _, it := range installed {
+		installedByID[it.id] = it
+	}
+	var cards []marketCardItem
+	hasUpdates := false
+	for _, it := range installed {
+		cat := "扩展"
+		if it.category == "外观" {
+			cat = "主题"
+		}
+		if it.hasUpdate {
+			hasUpdates = true
+		}
+		cards = append(cards, marketCardItem{
+			id:        it.id,
+			name:      it.name,
+			author:    it.subtitle,
+			version:   it.version,
+			category:  cat,
+			installed: true,
+			enabled:   it.enabled,
+			hasUpdate: it.hasUpdate,
+			color:     it.color,
+			studioKey: it.key,
+		})
+	}
+	for i := range a.v12UI.regEntries {
+		ri := a.v12UI.regEntries[i]
+		ent := ri.Entry
+		cat := "扩展"
+		if strings.Contains(strings.ToLower(ent.ID+" "+ent.Name+" "+ent.Description), "theme") ||
+			strings.Contains(ent.ID+" "+ent.Name, "背景") || strings.Contains(ent.ID+" "+ent.Name, "wallpaper") {
+			cat = "主题"
+		}
+		inst, ok := installedByID[ent.ID]
+		upd := ok && inst.version != strings.TrimPrefix(ent.Version, "v")
+		if upd {
+			hasUpdates = true
+		}
+		author := ent.Author
+		if author == "" {
+			author = "社区插件"
+		}
+		if ok {
+			continue
+		}
+		cards = append(cards, marketCardItem{
+			id:        ent.ID,
+			name:      ent.Name,
+			author:    author,
+			version:   strings.TrimPrefix(ent.Version, "v"),
+			desc:      ent.Description,
+			category:  cat,
+			installed: false,
+			hasUpdate: upd,
+			isNew:     true,
+			color:     pluginBadgeColor(ent.ID, cat),
+			regItem:   &ri,
+		})
+	}
+
+	// BetterNCM-style top toolbar: 扩展 | 主题 | 已安装 | 有更新  ...  search + sort + source
+	tabNames := []string{"扩展", "主题", "已安装", "有更新"}
+	ui.Row(c.Key("market-bar")).Gap(12).AlignItems(ui.Center).Margin(0, 0, 12, 0).Children(func() {
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Grow(1).Children(func() {
+			for idx, lbl := range tabNames {
+				idx := idx
+				active := st.marketTab == idx
+				fg := ink.muted
+				if active {
+					fg = ink.text
+				}
+				tb := ui.ButtonBase(c.Key("mkt-tab-"+lbl)).Padding(4, 2, 7, 2).Cursor(ui.CursorPointer)
+				if active {
+					tb.Draw(func(p *ui.Painter, r ui.Rect) {
+						p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W, H: 2}, a.pal.accent, 1)
+					})
+				}
+				tb.Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, lbl).FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
+						if idx == 3 && hasUpdates {
+							ui.Box(c).Size(6, 6).Radius(3).Background(dangerColor)
+						}
+					})
+				})
+				if tb.Clicked() {
+					st.marketTab = idx
+				}
+			}
+		})
+		ui.TextInput(c.Key("mkt-search"), &st.marketQuery).Placeholder("搜索市场").FontSize(12).Width(132)
+		sortLabels := []string{"默认", "推荐", "最新", "名称"}
+		for sIdx, sLbl := range sortLabels {
+			sIdx := sIdx
+			bg := ink.hover
+			fg := ink.muted
+			if st.marketSort == sIdx {
+				bg = a.pal.accent
+				fg = white
+			}
+			sb := ui.ButtonBase(c.Key("mkt-sort-" + sLbl)).Height(26).PaddingX(8).Radius(8).Background(bg).Center().Cursor(ui.CursorPointer)
+			sb.Children(func() { ui.Text(c, sLbl).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine() })
+			if sb.Clicked() {
+				st.marketSort = sIdx
+			}
+		}
+		if k.button("mkt-reg-toggle", "源", nil, false, false).Clicked() {
+			st.showRegInput = !st.showRegInput
+		}
+	})
+
+	if st.showRegInput || len(a.settings.V12PluginRegistries) == 0 && len(a.v12UI.regEntries) == 0 {
+		k.group("订阅远程插件源（Registry JSON）", func() {
+			k.row("添加插件源", "支持聚合版 RegistryIndex JSON 与上游数组索引", func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					in := ui.TextInput(c.Key("v12-reg-url"), &a.v12UI.regURLDraft).
+						Placeholder("https://.../registry.json").Label("插件源地址").FontSize(12.5).Width(190)
+					if in.Submitted() {
+						a.addV12Registry(a.v12UI.regURLDraft)
+					}
+					if k.button("v12-reg-add", "订阅", nil, a.v12UI.regFetching, false).Clicked() {
+						a.addV12Registry(a.v12UI.regURLDraft)
+					}
+					lbl := "刷新"
+					if a.v12UI.regFetching {
+						lbl = "拉取中…"
+					}
+					if k.button("v12-reg-refresh", lbl, nil, a.v12UI.regFetching || len(a.settings.V12PluginRegistries) == 0, false).Clicked() {
+						a.refreshV12Registries()
+					}
+				})
+			})
+			if a.v12UI.regErr != "" {
+				k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, warn: true}, func() {})
+			}
+			for _, regURL := range a.settings.V12PluginRegistries {
+				regURL := regURL
+				k.row("已订阅", regURL, func() {
+					if k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {
+						a.removeV12Registry(regURL)
+					}
+				})
+			}
+		})
+	}
+
+	// Filter & sort market cards
+	mq := strings.ToLower(strings.TrimSpace(st.marketQuery))
+	shown := make([]marketCardItem, 0, len(cards))
+	for _, mc := range cards {
+		switch st.marketTab {
+		case 0:
+			if mc.category != "扩展" {
+				continue
+			}
+		case 1:
+			if mc.category != "主题" {
+				continue
+			}
+		case 2:
+			if !mc.installed {
+				continue
+			}
+		case 3:
+			if !mc.hasUpdate {
+				continue
+			}
+		}
+		if mq != "" && !strings.Contains(strings.ToLower(mc.name+" "+mc.author+" "+mc.id), mq) {
+			continue
+		}
+		shown = append(shown, mc)
+	}
+	if st.marketSort == 3 {
+		slices.SortFunc(shown, func(x, y marketCardItem) int {
+			return strings.Compare(strings.ToLower(x.name), strings.ToLower(y.name))
+		})
+	}
+
+	// Responsive card grid (BetterNCM-style multi-column cards)
+	winW, _ := c.Size()
+	pw, _ := a.settingsPanelSize(winW, 760)
+	availW := pw - a.settingsNavWidth(pw) - 56
+	cols := max(2, min(5, int(availW/172)))
+
+	if len(shown) == 0 {
+		ui.Box(c).Padding(48, 12).Center().Children(func() {
+			ui.Text(c, "该分类下暂无插件").FontSize(13).TextColor(ink.muted)
+		})
+		return
+	}
+	ui.Column(c.Key("market-grid")).Gap(10).Children(func() {
+		for rowIdx := 0; rowIdx < len(shown); rowIdx += cols {
+			end := min(len(shown), rowIdx+cols)
+			ui.Row(c.Key(fmt.Sprintf("mkt-row-%d", rowIdx))).Gap(10).AlignItems(ui.Stretch).Children(func() {
+				for _, mc := range shown[rowIdx:end] {
+					mc := mc
+					card := ui.ButtonBase(c.Key("mkt-card-"+mc.id)).Height(108).Grow(1).Shrink(1).MinWidth(0).
+						Radius(11).Clip().Cursor(ui.CursorPointer)
+					cTop := mc.color.Alpha(0.55)
+					cBot := ui.Hex("#16171d")
+					edgeCol := ui.Transparent
+					if mc.hasUpdate {
+						edgeCol = ui.Hex("#f59e0b")
+					} else if mc.installed && mc.enabled {
+						edgeCol = ui.Hex("#84cc16")
+					}
+					card.Draw(func(p *ui.Painter, r ui.Rect) {
+						p.FillGradient(r, ui.LinearGradient{Angle: 145, From: cTop, To: cBot}, 11)
+						p.FillGradient(r, ui.LinearGradient{Angle: 180, From: ui.RGBA(0, 0, 0, 0.08), To: ui.RGBA(0, 0, 0, 0.72)}, 11)
+						if edgeCol.A > 0 {
+							p.Fill(ui.Rect{X: r.X + r.W - 4, Y: r.Y, W: 4, H: r.H}, edgeCol, 0)
+						}
+					})
+					card.Children(func() {
+						ui.Row(c).Absolute().Top(9).Left(9).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, iconPuzzle).Size(12, 12).TextColor(white.Alpha(0.85))
+							if mc.isNew {
+								ui.Box(c).Padding(1, 6).Radius(4).Background(ui.Hex("#eab308")).Children(func() {
+									ui.Text(c, "NEW").FontSize(9.5).FontWeight(800).TextColor(ui.Hex("#111")).SingleLine()
+								})
+							} else if mc.hasUpdate {
+								ui.Box(c).Padding(1, 6).Radius(4).Background(ui.Hex("#f59e0b")).Children(func() {
+									ui.Text(c, "更新").FontSize(9.5).FontWeight(800).TextColor(ui.Hex("#111")).SingleLine()
+								})
+							}
+						})
+						ui.Column(c).Absolute().Bottom(10).Left(10).Right(10).Gap(2).Children(func() {
+							ui.Text(c, mc.name).FontSize(13.5).FontWeight(700).TextColor(white).SingleLine()
+							sub := mc.author
+							if mc.version != "" {
+								sub += " · v" + mc.version
+							}
+							ui.Text(c, sub).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.72)).SingleLine()
+						})
+					})
+					if card.Clicked() {
+						if mc.installed && mc.studioKey != "" {
+							st.selectedKey = mc.studioKey
+							st.marketMode = false
+							st.detailTab = 0
+						} else if mc.regItem != nil {
+							a.installV12RegistryEntry(*mc.regItem)
+						}
+					}
+				}
+				// Fill empty trailing slots so cards keep uniform width.
+				for pad := end - rowIdx; pad < cols; pad++ {
+					ui.Box(c.Key(fmt.Sprintf("mkt-pad-%d-%d", rowIdx, pad))).Grow(1).Shrink(1).MinWidth(0)
+				}
+			})
+		}
+	})
+}
+
+var _ = time.Now
+var _ = context.Background

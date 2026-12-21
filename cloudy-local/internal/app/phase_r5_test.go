@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/sourceplugin"
 	"netease-music-mygo/internal/testmusic"
@@ -45,6 +48,19 @@ func TestPhaseR5SettingsCategoriesAndAuthFieldMap(t *testing.T) {
 		if got := pluginFieldAuthSourceID(k); got != want {
 			t.Fatalf("pluginFieldAuthSourceID(%q) = %q, want %q", k, got, want)
 		}
+	}
+}
+
+func TestSourcesManagementOpensWithoutNetEasePlugin(t *testing.T) {
+	withSources(t)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settingsView.open = true
+	a.settingsView.tab = settingsSources
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Frame()
+	if !tt.HasText("音源优先级与平台分类") {
+		t.Fatal("source management page did not render without the NetEase plugin")
 	}
 }
 
@@ -381,7 +397,253 @@ func TestFuriganaDictDescStates(t *testing.T) {
 	if got := furiganaDictDesc(&furiganaDownloadState{}, true, 12<<20); !strings.HasPrefix(got, "已下载，占用 ") {
 		t.Fatalf("ready desc = %q", got)
 	}
-	if got := furiganaDictDesc(&furiganaDownloadState{errText: "network timeout"}, false, 0); got != "下载失败：network timeout" {
+	if got := furiganaDictDesc(&furiganaDownloadState{errText: "network timeout"}, false, 0); got != "无法使用：network timeout" {
 		t.Fatalf("error desc = %q", got)
+	}
+}
+
+func TestQualityDowngradeAndPreviewTriggerCrossSourceUpgrade(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+
+	primaryStream := &music.Stream{URL: "https://ne/128.mp3", Type: "mp3", Quality: "standard", BitRate: 128000, Size: 4_000_000}
+	sources.Set(&tierCapStubSource{
+		id:   music.NetEase,
+		name: "网易云音乐",
+		streamFn: func(_, _ string) (*music.Stream, error) {
+			return primaryStream, nil
+		},
+	})
+	sources.Set(&searchAndStreamStub{
+		id:   "alt",
+		name: "社区高音质源",
+		qualities: []music.Quality{
+			{ID: "standard", Label: "128k"},
+			{ID: "exhigh", Label: "320k"},
+			{ID: "lossless", Label: "FLAC"},
+		},
+		searchFn: func(_ context.Context, _ string) (*music.SearchResult, error) {
+			return &music.SearchResult{
+				Tracks: []music.Track{{Source: "alt", ID: "alt-1", Name: "晴天", Duration: 240000}},
+			}, nil
+		},
+		streamFn: func(_ context.Context, id, q string) (*music.Stream, error) {
+			if id == "alt-1" && q == "lossless" {
+				return &music.Stream{URL: "https://alt/lossless.flac", Type: "flac", Quality: "lossless", BitRate: 900000, Size: 27_000_000}, nil
+			}
+			return nil, errors.New("unexpected")
+		},
+	})
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.CrossSourceFallback = true
+	a.settings.LXQualityBestMatch = true
+	a.pl = player.New(func(fn func()) { fn() })
+	tr := music.Track{Source: music.NetEase, ID: "1001", Name: "晴天", Duration: 240000}
+	a.pl.Cue([]music.Track{tr})
+	fm := a.ensureMediaBridge()
+
+	// 1. Downgraded primary stream upgrades to candidate lossless when LXQualityBestMatch is enabled.
+	st, err := fm.Stream(context.Background(), tr.Ref(), "lossless")
+	if err != nil || st == nil || st.URL != "https://alt/lossless.flac" {
+		t.Fatalf("expected upgrade from standard to alt lossless, got st=%+v err=%v", st, err)
+	}
+
+	// 2. When LXQualityBestMatch is disabled, keep primary downgraded stream.
+	a.settings.LXQualityBestMatch = false
+	st, err = fm.Stream(context.Background(), tr.Ref(), "lossless")
+	if err != nil || st == nil || st.URL != "https://ne/128.mp3" {
+		t.Fatalf("expected primary stream when LXQualityBestMatch=false, got st=%+v err=%v", st, err)
+	}
+
+	// 3. Preview clip (~30s for a 240s track) triggers upgrade when LXQualityBestMatch is enabled.
+	a.settings.LXQualityBestMatch = true
+	primaryStream = &music.Stream{URL: "https://ne/preview.flac", Type: "flac", Quality: "lossless", BitRate: 900000, Size: 3_375_000}
+	if !isLikelyPreviewStream(primaryStream, tr) {
+		t.Fatalf("expected 30s/240s flac stream to be detected as preview")
+	}
+	st, err = fm.Stream(context.Background(), tr.Ref(), "lossless")
+	if err != nil || st == nil || st.URL != "https://alt/lossless.flac" {
+		t.Fatalf("expected preview stream to upgrade to full-length alt stream, got st=%+v err=%v", st, err)
+	}
+}
+
+func TestLXFallbackCrossPlatformPeerIDResolution(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+
+	sources.Set(&tierCapStubSource{
+		id:   music.NetEase,
+		name: "网易云音乐",
+		streamFn: func(_, _ string) (*music.Stream, error) {
+			return nil, music.ErrNoCopyright
+		},
+	})
+	sources.Set(&searchAndStreamStub{
+		id:   "qq",
+		name: "QQ 音乐",
+		searchFn: func(_ context.Context, _ string) (*music.SearchResult, error) {
+			return &music.SearchResult{
+				Tracks: []music.Track{{Source: "qq", ID: "qq-mid-999", Name: "晴天", Duration: 269000}},
+			}, nil
+		},
+		streamFn: func(_ context.Context, _, _ string) (*music.Stream, error) {
+			return nil, errors.New("qq stream unavailable")
+		},
+	})
+	sources.Set(&tierCapStubSource{
+		id:   "lx.qqonly",
+		name: "仅QQ洛雪源",
+		qualities: []music.Quality{
+			{ID: "standard", Label: "128k"},
+			{ID: "lossless", Label: "FLAC"},
+		},
+		streamFn: func(id, _ string) (*music.Stream, error) {
+			if id == "qq-mid-999" {
+				return &music.Stream{URL: "https://lx/qq-mid-999.flac", Type: "flac", Quality: "lossless"}, nil
+			}
+			return nil, errors.New("wrong id: " + id)
+		},
+	})
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.CrossSourceFallback = true
+	a.settings.LXSourceEnabled = true
+	a.settings.LXSources = []lx.Entry{{
+		ID:        "qqonly",
+		Name:      "仅QQ洛雪源",
+		Platforms: []string{lx.SourceQQ},
+		Enabled:   true,
+	}}
+	a.pl = player.New(func(fn func()) { fn() })
+	tr := music.Track{Source: music.NetEase, ID: "1001", Name: "晴天", Duration: 269000}
+	a.pl.Cue([]music.Track{tr})
+
+	st, err := a.ensureMediaBridge().Stream(context.Background(), tr.Ref(), "lossless")
+	if err != nil || st == nil || st.URL != "https://lx/qq-mid-999.flac" {
+		t.Fatalf("expected lx.qqonly fallback to resolve qq-mid-999, got st=%+v err=%v", st, err)
+	}
+}
+
+func TestMapQualityForSourceDynamicDeclaration(t *testing.T) {
+	communitySrc := &tierCapStubSource{
+		id:   "community.custom",
+		name: "社区插件源",
+		qualities: []music.Quality{
+			{ID: "128k", Label: "标准"},
+			{ID: "320k", Label: "极高"},
+			{ID: "flac", Label: "无损"},
+		},
+	}
+	if got := mapQualityForSource(communitySrc, "hires", ""); got != "flac" {
+		t.Fatalf("hires -> %q, want flac", got)
+	}
+	if got := mapQualityForSource(communitySrc, "higher", ""); got != "128k" {
+		t.Fatalf("higher -> %q, want 128k", got)
+	}
+	if got := mapQualityForSource(communitySrc, "exhigh", ""); got != "320k" {
+		t.Fatalf("exhigh -> %q, want 320k", got)
+	}
+
+	customIDsSrc := &tierCapStubSource{
+		id:   "community.opaque",
+		name: "自定义档位源",
+		qualities: []music.Quality{
+			{ID: "lo", Label: "低"},
+			{ID: "mid", Label: "中"},
+			{ID: "hi", Label: "高"},
+		},
+	}
+	if got := mapQualityForSource(customIDsSrc, "lossless", "mid"); got != "mid" {
+		t.Fatalf("opaque sourceDefault -> %q, want mid", got)
+	}
+}
+
+func TestSelectTrackSourceOptionDoesNotMutateGlobalQualityAndTierRowAutoSwitches(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+
+	var gotRawLevel string
+	sources.Set(&tierCapStubSource{
+		id:   music.NetEase,
+		name: "网易云音乐",
+		streamFn: func(_, _ string) (*music.Stream, error) {
+			return &music.Stream{URL: "https://ne/std.mp3", Type: "mp3", Quality: "standard"}, nil
+		},
+	})
+	sources.Set(&tierCapStubSource{
+		id:   "alt",
+		name: "替代源",
+		streamFn: func(_, q string) (*music.Stream, error) {
+			gotRawLevel = q
+			return &music.Stream{URL: "https://alt/hi.flac", Type: "flac", Quality: "lossless"}, nil
+		},
+	})
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.Quality = "exhigh"
+	a.settings.QQQuality = "standard"
+	a.settings.LXQualityBestMatch = true
+	a.pl = player.New(func(fn func()) { fn() })
+	tr := music.Track{Source: music.NetEase, ID: "1001", Name: "晴天"}
+	a.pl.Cue([]music.Track{tr})
+
+	// 1. selectTrackSourceOption must not mutate global Quality/QQQuality, and must pass RawLevel.
+	a.selectTrackSourceOption(tr, sourceQualityOption{
+		SourceID:   "alt",
+		SourceName: "替代源",
+		TrackID:    "alt-99",
+		Level:      "lossless",
+		RawLevel:   "flac24bit",
+		Format:     "flac",
+		Verified:   true,
+	})
+	if a.settings.Quality != "exhigh" || a.settings.QQQuality != "standard" {
+		t.Fatalf("selectTrackSourceOption mutated global settings: Quality=%q QQQuality=%q", a.settings.Quality, a.settings.QQQuality)
+	}
+	st, err := a.ensureMediaBridge().Stream(context.Background(), tr.Ref(), "exhigh")
+	if err != nil || st == nil || st.URL != "https://alt/hi.flac" || gotRawLevel != "flac24bit" {
+		t.Fatalf("expected override Stream to pass flac24bit, got st=%+v err=%v raw=%q", st, err, gotRawLevel)
+	}
+
+	// 2. Clicking a tier row when primary source does not provide it pins tierOpts[0] and updates global Quality.
+	m := a.ensureMediaBridge()
+	m.clearOverride(tr.Ref())
+	m.mu.Lock()
+	m.probes = map[music.Ref]*trackQualityProbe{
+		tr.Ref(): {
+			done:      true,
+			checkedAt: time.Now(),
+			options: []sourceQualityOption{
+				{SourceID: "alt", SourceName: "替代源", TrackID: "alt-99", Level: "lossless", RawLevel: "flac24bit", Format: "flac", Verified: true},
+			},
+		},
+	}
+	m.mu.Unlock()
+
+	sub, _ := a.qualitySubGroups(&tr)
+	var losslessRow *menuAction
+	for i := range sub[0] {
+		if strings.Contains(sub[0][i].label, "无损") {
+			losslessRow = &sub[0][i]
+			break
+		}
+	}
+	if losslessRow == nil || losslessRow.do == nil {
+		t.Fatalf("expected lossless tier row in qualitySubGroups, got %+v", sub[0])
+	}
+	losslessRow.do()
+	if a.settings.Quality != "lossless" {
+		t.Fatalf("expected tier row click to update global Quality to lossless, got %q", a.settings.Quality)
+	}
+	ov, ok := m.getOverride(tr.Ref())
+	if !ok || ov.sourceID != "alt" || ov.rawLevel != "flac24bit" {
+		t.Fatalf("expected tier row click to auto-pin alt/flac24bit, got ov=%+v ok=%v", ov, ok)
 	}
 }

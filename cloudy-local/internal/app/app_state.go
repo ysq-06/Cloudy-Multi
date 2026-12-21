@@ -91,6 +91,7 @@ type settingsView struct {
 	query        string
 	searchBox    ui.Handle
 	searchScroll ui.ScrollState
+	resizeMode   string // "", "w", "h", "wh"
 	dirty        bool                   // a slider moved, and the settings are not kept yet
 	accentDraft  accentPick             // the color well open, and the color it shows
 	fontPick     fontPicker             // the dialog of the system's fonts

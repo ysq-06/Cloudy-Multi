@@ -22,13 +22,40 @@ func FromSource(l *music.Lyrics) []Line {
 			for _, w := range s.Words {
 				line.Words = append(line.Words, Word{Text: w.Text, Start: ms(w.Start), End: ms(w.End)})
 			}
-		} else {
-			line.Words = SpreadWords(line.Text, line.At, line.End)
+			if line.End <= line.At {
+				if last := line.Words[len(line.Words)-1].End; last > line.At {
+					line.End = last
+				}
+			}
 		}
 		lines = append(lines, line)
 	}
+	for i := range lines {
+		if lines[i].End <= lines[i].At {
+			end := lines[i].At + 6*time.Second
+			if i+1 < len(lines) && lines[i+1].At > lines[i].At {
+				end = min(end, lines[i+1].At)
+			}
+			lines[i].End = end
+		}
+		if !lines[i].Timed {
+			lines[i].Words = SpreadWords(lines[i].Text, lines[i].At, lines[i].End)
+		}
+	}
 	if len(lines) == 0 {
 		lines = Build(l.LRC, l.Translation, "")
+		if wl := parseWordLRC(l.LRC); len(wl) > 0 {
+			hasWord := false
+			for _, w := range wl {
+				if w.Timed {
+					hasWord = true
+					break
+				}
+			}
+			if hasWord {
+				lines = KeepTranslations(wl, lines)
+			}
+		}
 	}
 	return AddRoman(lines, l.Roman)
 }

@@ -14,6 +14,7 @@ type likeEdit struct {
 	confirmed, desired, busy bool
 	positions                map[music.Ref]int
 	timer                    *time.Timer
+	qqGen                    int
 }
 
 const (
@@ -24,7 +25,10 @@ const (
 // newLikeEdit is the edit of the heart of tr, a song of the account's
 // source.
 func (a *app) newLikeEdit(tr *music.Track) *likeEdit {
-	e := &likeEdit{track: *tr, confirmed: a.liked[tr.Ref()], positions: map[music.Ref]int{}}
+	e := &likeEdit{track: *tr, confirmed: a.isLiked(tr), positions: map[music.Ref]int{}}
+	if tr.Source == "qq" {
+		e.qqGen = a.qqGen
+	}
 	for ref, pl := range a.playlists {
 		if a.isLikedPlaylist(ref) {
 			e.positions[ref] = slices.IndexFunc(pl.Tracks, func(t music.Track) bool { return t.Ref() == tr.Ref() && !t.IsEpisode() })
@@ -43,7 +47,7 @@ func (a *app) editLike(tr *music.Track) {
 		e = a.newLikeEdit(tr)
 		a.likeEdits[id] = e
 	}
-	e.desired = !a.liked[id]
+	e.desired = !a.isLiked(tr)
 	a.applyLike(e, e.desired)
 	a.sendLike(id, e)
 }
@@ -62,10 +66,10 @@ func (a *app) sendLike(id music.Ref, e *likeEdit) {
 	}
 	// A burst is one desired state, rather than a string of requests that
 	// can rate-limit the account. The heart still responds immediately.
-	gen := a.accountGen
+	gen := a.likeGeneration(id)
 	e.timer = time.AfterFunc(likeDebounce, func() {
 		a.post(func() {
-			if gen == a.accountGen {
+			if gen == a.likeGeneration(id) {
 				a.flushLike(id, e, time.Now())
 			}
 		})
@@ -85,10 +89,10 @@ func (a *app) flushLike(id music.Ref, e *likeEdit, now time.Time) {
 		return
 	}
 	if wait := a.likeNext.Sub(now); wait > 0 {
-		gen := a.accountGen
+		gen := a.likeGeneration(id)
 		e.timer = time.AfterFunc(wait, func() {
 			a.post(func() {
-				if gen == a.accountGen {
+				if gen == a.likeGeneration(id) {
 					a.flushLike(id, e, time.Now())
 				}
 			})
@@ -97,21 +101,43 @@ func (a *app) flushLike(id music.Ref, e *likeEdit, now time.Time) {
 	}
 	e.busy = true
 	a.likeNext = now.Add(likeRequestGap)
-	gen, like := a.accountGen, e.desired
+	gen, like := a.likeGeneration(id), e.desired
 	go func() {
 		err := likeSong(id, like)
 		a.post(func() {
-			if a.likeEdits[id] == e {
+			if a.likeEdits[id] == e && gen == a.likeGeneration(id) {
 				a.likeAnswered(gen, id, like, err)
 			}
 		})
 	}()
 }
 
+func (a *app) likeGeneration(id music.Ref) int {
+	if id.Source == "qq" {
+		return a.qqGen
+	}
+	return a.accountGen
+}
+
+func (a *app) clearQQLikeEdits() {
+	for id, e := range a.likeEdits {
+		if id.Source == "qq" {
+			if e.timer != nil {
+				e.timer.Stop()
+			}
+			delete(a.likeEdits, id)
+		}
+	}
+}
+
 // applyLike changes just the liked lists' songs. Their object, route,
 // scroll state, sorting and search survive, as does the player's queue.
 func (a *app) applyLike(e *likeEdit, like bool) {
 	id, song := e.track.Ref(), e.track.ID
+	if id.Source == "qq" {
+		a.setLiked(id, like)
+		return
+	}
 	if id.Source != accountSource || a.liked[id] == like {
 		return
 	}

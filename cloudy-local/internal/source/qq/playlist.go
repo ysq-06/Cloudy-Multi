@@ -132,8 +132,14 @@ func (s qqSong) track() music.Track {
 		}
 	}
 	var extra map[string]string
+	if albumMid != "" {
+		extra = map[string]string{"album_mid": albumMid}
+	}
 	if hasMid {
-		extra = map[string]string{"artist_mids": strings.Join(mids, "\x1f")}
+		if extra == nil {
+			extra = make(map[string]string)
+		}
+		extra["artist_mids"] = strings.Join(mids, "\x1f")
 	}
 	return music.Track{
 		Source:   "qq",
@@ -149,6 +155,10 @@ func (s qqSong) track() music.Track {
 
 // Playlist 取歌单信息与前 limit 首歌（music.PlaylistSource）。
 func (c *Client) Playlist(ctx context.Context, id string, limit int) (*music.Playlist, []music.Track, error) {
+	return c.playlistPage(ctx, id, 0, limit)
+}
+
+func (c *Client) playlistPage(ctx context.Context, id string, offset, limit int) (*music.Playlist, []music.Track, error) {
 	disstid, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return nil, nil, fmt.Errorf("qq: 歌单 ID 不是数字：%q", id)
@@ -168,7 +178,7 @@ func (c *Client) Playlist(ctx context.Context, id string, limit int) (*music.Pla
 			"method": "uniform_get_Dissinfo",
 			"param": map[string]any{
 				"disstid": disstid, "enc_host_uin": "", "tag": 1,
-				"userinfo": 1, "song_begin": 0, "song_num": limit,
+				"userinfo": 1, "song_begin": offset, "song_num": limit,
 			},
 		},
 	}

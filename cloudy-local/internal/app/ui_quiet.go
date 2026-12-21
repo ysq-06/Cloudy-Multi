@@ -30,8 +30,10 @@ const (
 // comment shown in one, kept as it fades away.
 type quietState struct {
 	track  music.TrackKey
-	lines  int  // how many lines they were found among
-	all    bool // the whole song is one quiet (settings.HotAll)
+	lines  int          // how many lines they were found among
+	first  *lyrics.Line // detects enhanced lyric replacement with same line count
+	loaded bool         // whether lyrics had finished loading
+	all    bool         // the whole song is one quiet (settings.HotAll)
 	quiets []lyrics.Quiet
 	cm     *music.Comment
 }
@@ -44,8 +46,12 @@ func (a *app) quietComment(tr *music.Track, lines []lyrics.Line, loaded bool, po
 	}
 	qs := &a.quiet
 	all := a.settings.HotAll
-	if qs.track != tr.Key() || qs.lines != len(lines) || qs.all != all || qs.quiets == nil {
-		qs.track, qs.lines, qs.all = tr.Key(), len(lines), all
+	var first *lyrics.Line
+	if len(lines) > 0 {
+		first = &lines[0]
+	}
+	if qs.track != tr.Key() || qs.lines != len(lines) || qs.first != first || qs.loaded != loaded || qs.all != all || qs.quiets == nil {
+		qs.track, qs.lines, qs.first, qs.loaded, qs.all = tr.Key(), len(lines), first, loaded, all
 		qs.quiets = lyrics.Quiets(lines, tr.Length(), quietLeast)
 		if (all || len(lines) == 0 && loaded) && tr.Length() >= quietLeast {
 			qs.quiets = []lyrics.Quiet{{From: 0, To: tr.Length()}}

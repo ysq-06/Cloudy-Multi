@@ -51,6 +51,14 @@ func (r route) neteaseID() int64 {
 // sourceLike takes the episode's own reference when liking a show episode.
 func sourceLike(ref music.Ref, episode, on bool) error {
 	src, err := sources.Of(ref)
+	if ref.Source == "qq" && nativeQQRef != nil {
+		native := nativeQQRef()
+		chosen := sourceForLike(ref, src, native)
+		if chosen != src {
+			src = chosen
+			err = nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -63,6 +71,13 @@ func sourceLike(ref music.Ref, episode, on bool) error {
 		return src.LikeEpisode(ctx, ref.ID, on)
 	}
 	return src.Like(ctx, ref.ID, on)
+}
+
+func sourceForLike(ref music.Ref, registered, native music.Source) music.Source {
+	if ref.Source == "qq" && (registered == nil || !registered.Can("like")) && native != nil && native.Can("like") {
+		return native
+	}
+	return registered
 }
 
 // sourceEditTracks checks the whole selection before handing any IDs to the playlist's source.
@@ -167,16 +182,30 @@ func sourceExtensions(ref music.Ref) music.Ext {
 // sourcePlaylist resolves the owner before sending its opaque playlist ID.
 // Stamp the result at the boundary, even when a source returns foreign tags.
 func sourcePlaylist(ref music.Ref) (*music.Playlist, error) {
-	src, err := sources.Of(ref)
-	if err != nil {
-		return nil, err
-	}
 	if ref.IsZero() {
 		return nil, music.ErrUnavailable
+	}
+	src, err := sources.Of(ref)
+	if err != nil {
+		if ref.Source == "qq" && nativeQQRef != nil {
+			if nat := nativeQQRef(); nat != nil {
+				src, err = nat, nil
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	pl, err := src.Playlist(ctx, ref.ID)
+	if (err != nil || pl == nil || pl.ID != ref.ID) && ref.Source == "qq" && nativeQQRef != nil {
+		if nat := nativeQQRef(); nat != nil && nat != src {
+			if natPl, natErr := nat.Playlist(ctx, ref.ID); natErr == nil && natPl != nil && natPl.ID == ref.ID {
+				pl, err = natPl, nil
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -358,10 +358,14 @@ func (a *app) keepMinePlaylistOrder(lists []music.Playlist, from, to int) {
 // where each was left says (resume.go); those never played after, in their
 // own order. 我喜欢的音乐 stays at the top.
 func (a *app) recentMine(lists []music.Playlist) []music.Playlist {
+	return a.recentPlaylists(lists, listRef)
+}
+
+func (a *app) recentPlaylists(lists []music.Playlist, refOf func(*music.Playlist) music.Ref) []music.Playlist {
 	a.loadResume()
 	r := &a.resume
 	when := func(pl music.Playlist) int64 {
-		id := listRef(&pl)
+		id := refOf(&pl)
 		if id == r.from && !r.from.IsZero() {
 			return math.MaxInt64
 		}

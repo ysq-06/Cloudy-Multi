@@ -180,15 +180,27 @@ func Build(lrc, translation, yrc string) []Line {
 // sources' offset taken off (align), in place of more's own (Kugou's are
 // often a machine's). Without any in from, more keeps its own.
 func KeepTranslations(more, from []Line) []Line {
-	has := false
+	fromTrans, moreTrans := 0, 0
 	for _, f := range from {
-		has = has || f.Translation != ""
+		if strings.TrimSpace(f.Translation) != "" {
+			fromTrans++
+		}
 	}
-	if !has {
+	if fromTrans == 0 {
 		return KeepRoman(more, from)
 	}
-	for i := range more {
-		more[i].Translation = ""
+	for _, m := range more {
+		if strings.TrimSpace(m.Translation) != "" {
+			moreTrans++
+		}
+	}
+	// Preserve an existing rich translation set when the base source only has
+	// sparse/partial translations; otherwise prefer the base source's aligned translations.
+	replace := moreTrans == 0 || fromTrans*2 >= moreTrans
+	if replace {
+		for i := range more {
+			more[i].Translation = ""
+		}
 	}
 	pair, _, _ := align(more, from)
 	for i, f := range from {
@@ -372,7 +384,11 @@ func Quiets(lines []Line, length, least time.Duration) []Quiet {
 			continue
 		}
 		add(at, l.At)
-		at, sung = max(at, l.End), true
+		end := l.End
+		if end < l.At {
+			end = l.At
+		}
+		at, sung = max(at, end), true
 	}
 	if sung && length > 0 {
 		add(at, length)

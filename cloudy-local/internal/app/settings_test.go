@@ -14,6 +14,58 @@ import (
 	"netease-music-mygo/internal/music"
 )
 
+func TestRecommendationVisibilitySettings(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settingsView.open = true
+	a.settingsView.tab = settingsPlayback
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	scrollTo := func(label string) {
+		t.Helper()
+		for range 6 {
+			if _, ok := tt.Find(label); ok {
+				return
+			}
+			pane, ok := tt.Find("播放设置项")
+			if !ok {
+				t.Fatal("playback settings pane is missing")
+			}
+			tt.Scroll(pane.X+40, pane.Y+pane.H/2, 0, 440)
+			tt.Advance(time.Second)
+			tt.Frame()
+		}
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("setting %q is not visible", label)
+		}
+	}
+	if a.settings.HideHeartMode || a.settings.HideQQGuessMode {
+		t.Fatal("recommendation cards should be visible by default")
+	}
+	scrollTo("显示心动模式")
+	if err := tt.Click("显示心动模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settings.HideHeartMode {
+		t.Fatal("heart mode visibility was not updated")
+	}
+	scrollTo("显示 QQ 音乐猜你喜欢")
+	if err := tt.Click("显示 QQ 音乐猜你喜欢"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settings.HideQQGuessMode {
+		t.Fatal("QQ guess visibility was not updated")
+	}
+	stored := loadSettingsFrom(a.settings.path)
+	if !stored.HideHeartMode || !stored.HideQQGuessMode {
+		t.Fatalf("visibility settings were not persisted: heart=%v qq=%v", stored.HideHeartMode, stored.HideQQGuessMode)
+	}
+}
+
 // Global glass takes effect only after confirmation, and can be turned off
 // directly. Cancelling the prompt keeps the previous setting.
 func TestGlobalGlassRequiresConfirmation(t *testing.T) {

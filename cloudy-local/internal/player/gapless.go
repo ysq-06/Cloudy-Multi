@@ -186,7 +186,7 @@ func (p *Player) showLyrics(t music.Track, from *lyricsLoad) {
 		if EnhanceLyrics != nil && online(t) && !t.IsEpisode() && len(ownLyrics(t)) == 0 && !lyrics.IsPlain(lines) {
 			needWords := !anyTimed(lines)
 			needBilingual := NeedsBilingualLyrics != nil && NeedsBilingualLyrics(lines)
-			missingAll := len(lines) == 0 && (t.Source != music.NetEase || t.HasBadge(music.BadgeCloud))
+			missingAll := len(lines) == 0
 			if (len(lines) > 0 && (needWords || needBilingual)) || missingAll {
 				if better := EnhanceLyrics(t, lines); len(better) > 0 && (len(lines) == 0 || lyrics.Agrees(better, lines)) {
 					show(lyrics.KeepTranslations(better, lines), true)
@@ -302,12 +302,28 @@ func wantsFoundLyrics(t music.Track, lines []lyrics.Line) bool {
 }
 
 func anyTimed(lines []lyrics.Line) bool {
+	sung, timed := 0, 0
 	for _, l := range lines {
+		if strings.TrimSpace(l.Text) == "" || lyrics.IsCredit(l.Text) {
+			continue
+		}
+		sung++
 		if l.Timed {
-			return true
+			timed++
 		}
 	}
-	return false
+	if sung == 0 {
+		for _, l := range lines {
+			if l.Timed {
+				return true
+			}
+		}
+		return false
+	}
+	if timed*2 >= sung {
+		return true
+	}
+	return lyrics.Uneven(lines)
 }
 
 // CoverSize is how many pixels across the cover the system's media

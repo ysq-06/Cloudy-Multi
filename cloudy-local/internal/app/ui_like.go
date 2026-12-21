@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -54,6 +55,17 @@ func (a *app) toggleLike(tr *music.Track) {
 	if heartless(tr) {
 		return
 	}
+	if tr.Source == "qq" {
+		if _, ok := a.qqLoggedIn(); !ok {
+			a.openSettingsAt(settingsSources)
+			return
+		}
+		if a.liked == nil {
+			a.liked = map[music.Ref]bool{}
+		}
+		a.editLike(tr)
+		return
+	}
 	if a.profile == nil {
 		a.showMain()
 		a.openLogin()
@@ -87,12 +99,21 @@ func (a *app) toggleProgramLike(id music.Ref) {
 // file found on NetEase, is NetEase's song still, and can be liked, as in
 // NetEase's own apps (1.3.9 gave no heart to any file).
 func heartless(tr *music.Track) bool {
+	if tr == nil {
+		return true
+	}
+	if tr.Source == "qq" {
+		return tr.ID == "" || tr.IsEpisode()
+	}
 	return tr.Source != accountSource || !installedSource(tr.Source)
 }
 
 func (a *app) isLiked(tr *music.Track) bool {
 	if heartless(tr) {
 		return false
+	}
+	if tr.Source == "qq" {
+		return a.liked[tr.Ref()] || a.qqLiked[tr.Ref()]
 	}
 	if tr.IsEpisode() {
 		return a.likedPrograms[tr.EpisodeRef()]
@@ -108,6 +129,17 @@ func (a *app) likeCurrent() {
 		return
 	}
 	a.toggleLike(tr)
+	if tr.Source == "qq" {
+		if !a.qqLoggedInState() {
+			return
+		}
+		if a.isLiked(tr) {
+			a.say("like", "已添加到 QQ 我喜欢")
+		} else {
+			a.say("like", "已取消喜欢")
+		}
+		return
+	}
 	switch {
 	case a.profile == nil:
 		return // asked to sign in
@@ -121,6 +153,16 @@ func (a *app) likeCurrent() {
 }
 
 func (a *app) setLiked(id music.Ref, like bool) {
+	if id.Source == "qq" {
+		if a.qqLiked == nil {
+			a.qqLiked = map[music.Ref]bool{}
+		}
+		a.qqLiked[id] = like
+		if a.liked != nil {
+			delete(a.liked, id)
+		}
+		return
+	}
 	if like {
 		if a.liked == nil {
 			a.liked = map[music.Ref]bool{}
@@ -201,6 +243,9 @@ func (a *app) heartButton(c *ui.Context, tr *music.Track, size float32, color, l
 	if heartless(tr) {
 		return ui.Box(c).Size(size+16, size+16)
 	}
+	if tr.Source == "qq" {
+		a.loadQQHearts()
+	}
 	if tr.IsEpisode() {
 		a.askProgramLikes([]music.Ref{tr.EpisodeRef()})
 	}
@@ -218,7 +263,7 @@ func (a *app) heartButton(c *ui.Context, tr *music.Track, size float32, color, l
 	burst := ui.Local(wrap, "burst", func() time.Time { return time.Time{} })
 	if b.Clicked() {
 		switch {
-		case a.profile == nil:
+		case a.profile == nil && tr.Source != "qq":
 		case liked:
 			b.Jump("pop", 0.8)
 		default:
@@ -290,26 +335,28 @@ func drawBurst(p *ui.Painter, r ui.Rect, size float32, elapsed time.Duration, ac
 
 // likeAnswered applies a reply only to the login that requested it.
 func (a *app) likeAnswered(gen int, id music.Ref, like bool, err error) {
-	if gen != a.accountGen || a.profile == nil {
+	if gen != a.likeGeneration(id) || (id.Source == "qq" && !a.qqLoggedInState()) || (id.Source != "qq" && a.profile == nil) {
 		return
 	}
 	e := a.likeEdits[id]
 	if e == nil {
 		if err != nil {
 			a.setLiked(id, !like)
-			a.toast = likeFailed(err, "操作失败，请稍后再试")
+			a.toast = likeFailedForSource(id, err, "操作失败，请稍后再试")
 		}
 		return
 	}
 	e.busy = false
 	if err == nil {
 		e.confirmed = like
-		a.heartMade(id, like, time.Now())
-		a.redCountChanged(id)
+		if id.Source != "qq" {
+			a.heartMade(id, like, time.Now())
+			a.redCountChanged(id)
+		}
 	} else if e.desired == like {
 		e.desired = e.confirmed
 		a.applyLike(e, e.confirmed)
-		a.say("like", likeFailed(err, "操作失败，已恢复原状态，请稍后重试"))
+		a.say("like", likeFailedForSource(id, err, "操作失败，已恢复原状态，请稍后重试"))
 	}
 	if err != nil {
 		a.likeNext = time.Now().Add(2 * time.Second)
@@ -328,6 +375,24 @@ func likeFailed(err error, fallback string) string {
 		return "操作失败：" + r
 	}
 	return fallback
+}
+
+func likeFailedForSource(ref music.Ref, err error, fallback string) string {
+	if ref.Source != "qq" || err == nil {
+		return likeFailed(err, fallback)
+	}
+	message := strings.TrimSpace(strings.TrimPrefix(err.Error(), "qq: "))
+	if message == "" {
+		return fallback
+	}
+	if strings.Contains(message, "code 2001") || strings.Contains(message, "/2001/") {
+		return "QQ 音乐暂未接受这次收藏请求（错误码 2001），请稍后重试"
+	}
+	const maxMessage = 140
+	if len(message) > maxMessage {
+		message = message[:maxMessage-1] + "…"
+	}
+	return "QQ 音乐收藏失败：" + message
 }
 
 // programLikeAnswered applies a reply only to the login that requested it.

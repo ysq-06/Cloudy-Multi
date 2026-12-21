@@ -97,7 +97,7 @@ func (a *app) shortcutsGroup(k *settingsKit) {
 			k.toggle("global-keys", "全局快捷键", &s.GlobalKeys, false, a.applyGlobalKeys)
 		})
 		for _, act := range shortcutActions {
-			if act.id != "like" || installedSource(accountSource) {
+			if act.id != "like" || installedSource(accountSource) || installedSource("qq") {
 				a.shortcutRow(k, act)
 			}
 		}

@@ -242,23 +242,31 @@ func TestDownloadedSongsHaveHearts(t *testing.T) {
 	}
 }
 
-// Standing, an English line lies word by word, each word a piece, so that
-// a long one goes on into the next column rather than being cut short with
-// an ellipsis, as one piece longer than the column was (1.3.9).
+// Standing, English characters stand upright rune by rune like CJK glyphs,
+// spaces become gap pieces, and every piece fits within a column's height.
 func TestStandingEnglishWraps(t *testing.T) {
 	var pieces []deskPiece
 	tt := ui.NewTester(func(c *ui.Context) {
-		pieces = deskPieces([]rune("I don't want to play around 我们"), 32, 800, "")
+		pieces = deskPieces([]rune("I don't want 我们"), 32, 800, "")
 	}, 300, 300)
 	tt.Frame()
-	var words []string
+	var chars []string
+	gaps := 0
 	for _, p := range pieces {
 		if p.sideways {
-			words = append(words, p.text)
+			t.Errorf("piece %q should stand upright, not sideways", p.text)
+		}
+		if p.text == "" {
+			gaps++
+		} else {
+			chars = append(chars, p.text)
 		}
 	}
-	if !slices.Equal(words, []string{"I", "don't", "want", "to", "play", "around"}) {
-		t.Errorf("words %q", words)
+	if !slices.Equal(chars, []string{"I", "d", "o", "n", "'", "t", "w", "a", "n", "t", "我", "们"}) {
+		t.Errorf("chars %q", chars)
+	}
+	if gaps != 3 {
+		t.Errorf("gaps = %d, want 3", gaps)
 	}
 	room := float32(deskVH - deskToolsRoom - 8)
 	for _, p := range pieces {

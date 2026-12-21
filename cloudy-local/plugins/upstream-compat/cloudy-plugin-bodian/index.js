@@ -97,6 +97,24 @@ async function getSession() {
   return sess;
 }
 
+async function getLoginStatus() {
+  if (host.storage && typeof host.storage.get === "function") {
+    try {
+      const s = await host.storage.get("bodian_login_status");
+      if (typeof s === "string") return s.trim();
+    } catch (_) {}
+  }
+  return "";
+}
+
+async function setLoginStatus(msg) {
+  if (host.storage && typeof host.storage.set === "function") {
+    try {
+      await host.storage.set("bodian_login_status", String(msg || "").trim());
+    } catch (_) {}
+  }
+}
+
 async function saveSession(sess) {
   if (host.storage && typeof host.storage.set === "function") {
     await host.storage.set("bodian_session", sess);
@@ -251,6 +269,7 @@ export async function signIn() {
         avatar: normalizeImageUrl(user.headImg || user.avatar || "")
       };
       await saveSession(sess);
+      await setLoginStatus("二维码登录成功（" + sess.nickname + "）");
       return {
         id: sess.uid,
         name: sess.nickname,
@@ -269,9 +288,24 @@ export async function signOut() {
     try { await host.storage.remove("bodian_session"); } catch (_) {}
     try { await host.storage.remove("bodian_cookie"); } catch (_) {}
   }
+  await setLoginStatus("已退出登录");
 }
 
 export async function setSetting({ key, value }) {
+  if (key === "checkStatus") {
+    const acct = await account();
+    const sess = await getSession();
+    const status = await getLoginStatus();
+    let summary = "";
+    if (sess.uid && sess.token) {
+      summary = "已登录：" + (acct ? acct.name : ("波点用户 " + sess.uid)) + "（UID: " + sess.uid + "）" + (status ? " | " + status : "");
+    } else if (sess.cookie) {
+      summary = "已配置波点 Cookie（未解析到 UID/Token）" + (status ? " | " + status : "");
+    } else {
+      summary = "当前未登录" + (status ? " | 最近状态：" + status : " | 请开启下方扫码登录开关（请使用酷我账号登录或手机号快捷登录）或填写 Cookie");
+    }
+    throw new Error(summary);
+  }
   if (key === "webLogin") {
     if (String(value) === "true") {
       const res = await host.webSignIn({
@@ -289,6 +323,7 @@ export async function setSetting({ key, value }) {
       if (host.storage && typeof host.storage.set === "function") {
         try { await host.storage.set("bodian_cookie", res.cookie); } catch (_) {}
       }
+      await setLoginStatus("网页登录成功");
     } else {
       await signOut();
     }

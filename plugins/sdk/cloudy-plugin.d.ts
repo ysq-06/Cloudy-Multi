@@ -1,5 +1,5 @@
 /**
- * Cloudy Multi Plugin SDK Type Definitions (API v1.2, backward-compatible with v1.0 / v1.1)
+ * Cloudy Multi Plugin SDK Type Definitions (API v1.3, backward-compatible with v1.0 / v1.1 / v1.2)
  *
  * Plugins run inside an isolated goja JavaScript sandbox and communicate
  * exclusively through the global `cloudy` object and exported lifecycle hooks.
@@ -22,7 +22,9 @@ export type Permission =
   | 'settings:read'
   | 'lyrics:register'
   | 'importer:register'
-  | 'auth:register';
+  | 'auth:register'
+  | 'ui:backdrop'
+  | 'fs:media.read';
 
 export type ErrorCode =
   | 'RATE_LIMITED'
@@ -423,6 +425,50 @@ export interface PluginTrackActionDescriptor {
   label: string;
 }
 
+export type BackdropTarget = 'home' | 'nowplaying';
+export type BackdropKind = 'image' | 'video' | 'shader';
+export type BackdropFit = 'cover' | 'contain';
+
+export interface BackdropContribution {
+  id: string;
+  name: string;
+  description?: string;
+  targets?: BackdropTarget[];
+}
+
+export interface HostBackdropSpec {
+  id: string;
+  targets: BackdropTarget[];
+  kind: BackdropKind;
+  /** Absolute media path strictly inside user-allowed directories (for image/video). */
+  path?: string;
+  /** Optional fallback image/GIF path used when ffmpeg is unavailable for video. */
+  previewPath?: string;
+  /** GPU shader source (<= 32 KiB) compiled by the host (for shader). */
+  shaderSource?: string;
+  /** Opacity clamped to [0.05, 1.0] (default 0.85). */
+  opacity?: number;
+  /** Dark scrim veil clamped to [0.0, 0.9] (default 0.2). */
+  dim?: number;
+  /** Target decode/animation FPS clamped to [1, 30] (default 24). */
+  fps?: number;
+  /** Fit mode ('cover' | 'contain', default 'cover'). */
+  fit?: BackdropFit;
+  pauseWhenAudioPaused?: boolean;
+}
+
+export interface WorkshopItem {
+  id: string;
+  title: string;
+  type: string;
+  dir: string;
+  filePath?: string;
+  previewPath?: string;
+  scenePkgPath?: string;
+  hasScenePkg?: boolean;
+  tags?: string[];
+}
+
 export interface RegistryEntry {
   id: string;
   name: string;
@@ -449,7 +495,7 @@ export interface RegistryEntry {
 }
 
 export interface CloudyHostAPI {
-  readonly apiVersion: '1.0' | '1.1' | '1.2';
+  readonly apiVersion: '1.0' | '1.1' | '1.2' | '1.3';
   readonly hostVersion: string;
   readonly capabilities: {
     has(name: string): boolean;
@@ -572,6 +618,11 @@ export interface CloudyHostAPI {
       descriptor: PluginTrackActionDescriptor,
       handler: (track: HostTrack) => unknown | Promise<unknown>
     ): Disposable;
+    setBackdrop(spec: HostBackdropSpec): Disposable;
+    clearBackdrop(id?: string): void;
+  };
+  readonly fs: {
+    scanWorkshop(rootDir: string): WorkshopItem[];
   };
   readonly settings: {
     getSnapshot(): HostSettingsSnapshot;

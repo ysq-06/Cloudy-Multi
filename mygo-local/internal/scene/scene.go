@@ -460,6 +460,18 @@ type Image struct {
 	// nil for images that keep their pixels.
 	Restore func() []byte
 	Dropped func()
+	// SharedHandle is an optional OS GPU shared texture handle (e.g. a DXGI
+	// legacy shared HANDLE on Windows for an ID3D11Texture2D readable as an
+	// SRV). Renderers open it directly on the GPU with zero CPU upload.
+	SharedHandle uintptr
+	// SharedMutex enables IDXGIKeyedMutex (key 0) acquire/release around draws.
+	SharedMutex bool
+}
+
+// NewSharedImage returns a w×h image backed directly by an OS GPU shared texture
+// handle (zero-copy). Call Changed whenever the GPU texture receives a new frame.
+func NewSharedImage(handle uintptr, w, h int, keyedMutex bool) *Image {
+	return &Image{id: lastImageID.Add(1), version: 1, W: w, H: h, SharedHandle: handle, SharedMutex: keyedMutex}
 }
 
 // NewCanvas returns a w×h image that renderers draw from a scene of its
@@ -517,6 +529,8 @@ func (m *Image) Uploaded() {
 func (m *Image) Resize(w, h int) {
 	m.W, m.H = w, h
 	switch {
+	case m.SharedHandle != 0:
+		// GPU-shared texture: no CPU pixels to allocate or resize.
 	case m.Scene != nil && m.Pix == nil:
 		// A canvas no renderer drew in memory: its pixels are made when
 		// one does.

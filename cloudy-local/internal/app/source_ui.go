@@ -45,7 +45,10 @@ func (a *app) missingPage(r route) string {
 		nat := qqFallbackSource(target)
 		action, ok = "搜索", (err == nil && src.Can("search")) || (nat != nil && nat.Can("search"))
 	case pageFM:
-		action, ok = "收听私人 FM", ext.Radio != nil
+		// QQ's "猜你喜欢" is an independent radio source. It does not
+		// implement the NetEase account Radio extension, so checking only
+		// ext.Radio would incorrectly mark the page unavailable.
+		action, ok = "收听私人 FM", ext.Radio != nil || a.qqLoggedInState()
 	case pageCharts:
 		action, ok = "查看排行榜", publicSource("charts") != ""
 	case pageDaily, pageHistoryDaily, pageStyle:
@@ -131,7 +134,9 @@ func (a *app) sideAvailable(id string) bool {
 	case "charts", "podcasts":
 		return publicSource(id) != ""
 	case "fm": // plays signed out too, as in 1.x
-		return accountExtensions().Radio != nil
+		return accountExtensions().Radio != nil || a.qqLoggedInState()
+	case "qq":
+		return a.qqSideAvailable()
 	}
 	if a.profile == nil {
 		return false

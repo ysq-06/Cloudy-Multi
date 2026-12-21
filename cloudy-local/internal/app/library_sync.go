@@ -53,6 +53,7 @@ type libraryReply struct {
 func (a *app) freshenPersonal() {
 	a.freshenHome()
 	a.refreshLibrary(time.Now())
+	a.refreshQQPlaylists(time.Now())
 	if a.route.page == pagePlaylist {
 		a.loadPlaylist(a.route.ref, false)
 	}

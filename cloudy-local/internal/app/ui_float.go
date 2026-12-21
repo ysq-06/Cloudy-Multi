@@ -681,33 +681,17 @@ func upright(r rune) bool {
 }
 
 // deskPieces cuts chars into what stands as one, at size.
+// Every non-space glyph stands upright top-to-bottom so Latin/English and
+// other non-CJK lyrics are no longer rotated 90° clockwise in vertical mode.
 func deskPieces(chars []rune, size float32, weight int, family string) []deskPiece {
+	_, _ = weight, family
 	var out []deskPiece
-	for i := 0; i < len(chars); {
-		if upright(chars[i]) {
-			out = append(out, deskPiece{text: string(chars[i]), at: i, h: size * deskStep})
-			i++
+	for i := 0; i < len(chars); i++ {
+		if unicode.IsSpace(chars[i]) {
+			out = append(out, deskPiece{at: i, h: size * 0.45})
 			continue
 		}
-		// A run of others lies word by word, each a piece of its own, the
-		// spaces between them room: a long English line, one piece, was
-		// longer than a column and cut short with an ellipsis (1.3.9); now
-		// its words go on into the next column as characters do.
-		j := i
-		for j < len(chars) && !upright(chars[j]) && !unicode.IsSpace(chars[j]) {
-			j++
-		}
-		if j == i {
-			out = append(out, deskPiece{at: i, h: size * 0.4}) // a space between
-			i++
-			continue
-		}
-		// Measured in the font it shows in: in the app's, a serif lyric
-		// font's words came out longer than their room, and were cut to
-		// an ellipsis (1.3.10 test.2).
-		w, _ := ui.ShapeText(string(chars[i:j]), ui.Font{Family: family, Size: size, Weight: weight}, 0).Size()
-		out = append(out, deskPiece{text: string(chars[i:j]), at: i, sideways: true, h: w + size*0.3})
-		i = j
+		out = append(out, deskPiece{text: string(chars[i]), at: i, h: size * deskStep})
 	}
 	return out
 }
@@ -729,8 +713,14 @@ func (a *app) deskColumns(c *ui.Context, key string, chars []rune, color func(in
 	var cols [][]deskPiece
 	var h float32
 	for _, p := range pieces {
+		if h == 0 && p.text == "" {
+			continue
+		}
 		if len(cols) == 0 || h+p.h > room {
 			cols, h = append(cols, nil), 0
+			if p.text == "" {
+				continue
+			}
 		}
 		cols[len(cols)-1] = append(cols[len(cols)-1], p)
 		h += p.h

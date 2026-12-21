@@ -40,7 +40,7 @@ func (a *app) sectionLarge(c *ui.Context, title string) ui.Element {
 }
 
 func (a *app) homePage(c *ui.Context) {
-	if a.noSource() && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0 {
+	if a.noSource() && !a.qqLoggedInState() && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0 {
 		a.addSourcePage(c)
 		return
 	}
@@ -410,7 +410,7 @@ func (a *app) playlistHeader(c *ui.Context, ref music.Ref, pl *music.Playlist) {
 						if more.Clicked() {
 							groups := a.playlistDetailsMenu(ref, pl)
 							if agg {
-								groups = a.aggPlaylistMenu(ref, pl)
+								groups = append([][]menuAction{{{label: "批量操作", icon: iconCheck, do: func() { a.startBatch(ref) }}}}, a.aggPlaylistMenu(ref, pl)...)
 							}
 							a.menuBelow(more, false, groups, a.playlistDetailsHead(ref, pl))
 						}

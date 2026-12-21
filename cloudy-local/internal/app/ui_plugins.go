@@ -147,6 +147,9 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 								srcTitle = authID
 							}
 							if st.loggedIn {
+								if st.avatarURL != "" {
+									a.avatar(c, st.avatarURL, 22, k.ink.press)
+								}
 								lbl := "已登录"
 								if st.accountName != "" {
 									lbl = "已登录：" + st.accountName
@@ -345,7 +348,19 @@ func (a *app) pluginDetails(k *settingsKit, id string) {
 			st := a.sourcesUI.upstreamAuthCache[id]
 			acctDesc := "未登录"
 			acctBadge := "未登录"
-			if st.checking && !st.loaded {
+			acctAvatar := st.avatarURL
+			if id == "qq" {
+				if _, qName, qAvatar, qOk := a.qqAccountInfo(); qOk {
+					st.loggedIn = true
+					if qName != "" {
+						st.accountName = qName
+					}
+					if qAvatar != "" {
+						acctAvatar = qAvatar
+					}
+				}
+			}
+			if st.checking && !st.loaded && !st.loggedIn {
 				acctDesc = "正在检查登录状态…"
 			} else if st.loggedIn {
 				acctBadge = "已登录"
@@ -355,7 +370,7 @@ func (a *app) pluginDetails(k *settingsKit, id string) {
 					acctDesc = "已登录"
 				}
 			}
-			k.rowOf(settingRow{label: "账号状态", desc: acctDesc, badge: acctBadge}, func() {
+			k.rowOf(settingRow{label: "账号状态", desc: acctDesc, badge: acctBadge, avatar: acctAvatar}, func() {
 				if id == "qq" {
 					if k.button(id+"-qq-qr", "QQ 扫码", nil, false, false).Clicked() {
 						a.openQQQRLogin(qq.QRChannelQQ)

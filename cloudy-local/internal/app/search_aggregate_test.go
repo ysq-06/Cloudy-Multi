@@ -521,3 +521,54 @@ func TestMissingPageQQFallbackAllowsArtistAndAlbum(t *testing.T) {
 		}
 	}
 }
+
+func TestOriginalFirstRejectsMisattributedCoverOverRealOriginal(t *testing.T) {
+	oldSources := sources
+	sources = &music.Sources{}
+	defer func() { sources = oldSources }()
+	sources.Set(&searchSourceStub{})
+
+	ref := func(id string) *music.Ref {
+		r := music.Ref{Source: music.NetEase, ID: id}
+		return &r
+	}
+
+	// 1. Single CoverOf vote must not promote a non-original track.
+	fakeOrig := music.Track{Source: music.NetEase, ID: "900", Name: "愿与愁", Artists: []music.Artist{{Name: "琰琰"}}, Duration: 200_000}
+	oneCover := music.Track{Source: music.NetEase, ID: "901", Name: "愿与愁 (翻唱)", Duration: 231_000, CoverOf: ref("900")}
+	realQQ := music.Track{Source: "qq", ID: "qq-1", Name: "愿与愁", Artists: []music.Artist{{Name: "林俊杰"}}, Duration: 231_000}
+	songs, orig := originalFirstForQuery([]music.Track{realQQ, fakeOrig, oneCover}, "愿与愁")
+	if !orig.IsZero() || songs[0].Ref() != realQQ.Ref() {
+		t.Fatalf("single cover vote should not promote fakeOrig: orig=%v first=%+v", orig, songs[0])
+	}
+
+	// 2. Short-duration cover (90s) with 2 full-length covers (231s) pointing to it must be rejected.
+	shortCover := music.Track{Source: music.NetEase, ID: "900", Name: "愿与愁", Artists: []music.Artist{{Name: "琰琰"}}, Duration: 90_000}
+	c1 := music.Track{Source: music.NetEase, ID: "901", Name: "愿与愁 (氛围版)", Duration: 231_000, CoverOf: ref("900")}
+	c2 := music.Track{Source: music.NetEase, ID: "902", Name: "愿与愁", Artists: []music.Artist{{Name: "十二"}}, Duration: 228_000, CoverOf: ref("900")}
+	songs, orig = originalFirstForQuery([]music.Track{realQQ, shortCover, c1, c2}, "愿与愁")
+	if !orig.IsZero() || songs[0].Ref() != realQQ.Ref() {
+		t.Fatalf("short 90s cover must not demote QQ real original: orig=%v first=%+v", orig, songs[0])
+	}
+
+	// 3. A track whose own title marks it as a cover/remix/version (or has CoverOf) is never marked 原唱.
+	ambTrack := music.Track{Source: music.NetEase, ID: "903", Name: "愿与愁 (氛围版)", Duration: 231_000}
+	ac1 := music.Track{Source: music.NetEase, ID: "904", Name: "愿与愁", Duration: 231_000, CoverOf: ref("903")}
+	ac2 := music.Track{Source: music.NetEase, ID: "905", Name: "愿与愁 钢琴", Duration: 231_000, CoverOf: ref("903")}
+	songs, orig = originalFirstForQuery([]music.Track{realQQ, ambTrack, ac1, ac2}, "愿与愁")
+	if !orig.IsZero() || songs[0].Ref() != realQQ.Ref() {
+		t.Fatalf("version-tagged track must never be promoted as original: orig=%v first=%+v", orig, songs[0])
+	}
+	if !isLikelyNonOriginalTitle("愿与愁 钢琴") || isLikelyNonOriginalTitle("晴天 (Sunny Day)") || isLikelyNonOriginalTitle("愿与愁") {
+		t.Fatal("isLikelyNonOriginalTitle classification mismatch")
+	}
+
+	// 4. Valid original (269s, 2+ covers pointing to it) still promotes to index 0.
+	jay := music.Track{Source: music.NetEase, ID: "186016", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269_000}
+	jc1 := music.Track{Source: music.NetEase, ID: "c1", Name: "晴天 (翻唱)", Duration: 269_000, CoverOf: ref("186016")}
+	jc2 := music.Track{Source: music.NetEase, ID: "c2", Name: "晴天 (吉他)", Duration: 265_000, CoverOf: ref("186016")}
+	songs, orig = originalFirstForQuery([]music.Track{jc1, jay, jc2}, "晴天")
+	if orig != jay.Ref() || songs[0].Ref() != jay.Ref() {
+		t.Fatalf("valid original should promote to index 0: orig=%v first=%+v", orig, songs[0])
+	}
+}

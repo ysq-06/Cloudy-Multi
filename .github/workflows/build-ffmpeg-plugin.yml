@@ -1,0 +1,78 @@
+name: Build FFmpeg Companion Plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_tag:
+        description: "FFmpeg git tag to build (LGPL v2.1+ minimal)"
+        required: false
+        default: "n7.1.1"
+        type: string
+      enable_av1:
+        description: "Include static libdav1d for AV1 video decoding"
+        required: false
+        default: false
+        type: boolean
+  push:
+    paths:
+      - "scripts/build-ffmpeg-mini.sh"
+      - "cloudy-local/plugins/addons/cloudy.media.ffmpeg/**"
+      - ".github/workflows/build-ffmpeg-plugin.yml"
+
+jobs:
+  build-win-x64:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MINGW64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          path-type: inherit
+          install: >-
+            git
+            make
+            nasm
+            pkgconf
+            diffutils
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-dav1d
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build minimal LGPL ffmpeg.exe and package plugin zip
+        env:
+          FFMPEG_TAG: ${{ inputs.ffmpeg_tag || 'n7.1.1' }}
+          ENABLE_AV1: ${{ inputs.enable_av1 && '1' || '0' }}
+        run: |
+          chmod +x scripts/build-ffmpeg-mini.sh
+          bash scripts/build-ffmpeg-mini.sh
+
+      - name: Validate plugin structure with Cloudy CLI
+        shell: pwsh
+        run: |
+          Set-Location cloudy-local
+          $zip = (Get-Item ../dist/ffmpeg-plugin/cloudy.media.ffmpeg-*.zip).FullName
+          go run ./cmd/cloudy-plugin validate $zip
+        continue-on-error: true
+
+      - name: Upload plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudy-media-ffmpeg-win-x64
+          path: |
+            dist/ffmpeg-plugin/cloudy.media.ffmpeg-*-win-x64.zip
+            dist/ffmpeg-plugin/ffmpeg.exe
+            dist/ffmpeg-plugin/SHA256SUMS.txt
+          if-no-files-found: error

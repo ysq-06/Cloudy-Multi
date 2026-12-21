@@ -36,6 +36,7 @@ type pluginAuthCacheEntry struct {
 	loaded      bool
 	loggedIn    bool
 	accountName string
+	avatarURL   string
 	checkedAt   time.Time
 }
 
@@ -51,6 +52,7 @@ type pluginQRState struct {
 	status      string
 	waitHint    string
 	accountName string
+	avatarURL   string
 	errMsg      string
 	finished    bool
 	cookieMode  bool
@@ -669,6 +671,7 @@ func (a *app) refreshPluginAuthStatus(sourceID string) {
 			if err == nil {
 				entry.loggedIn = st.LoggedIn
 				entry.accountName = strings.TrimSpace(st.AccountName)
+				entry.avatarURL = strings.TrimSpace(st.AvatarURL)
 			}
 			a.sourcesUI.authCache[sourceID] = entry
 			a.redraw()
@@ -743,8 +746,12 @@ func (a *app) refreshUpstreamPluginAccount(id string) {
 				if entry.accountName == "" {
 					entry.accountName = strings.TrimSpace(acct.ID)
 				}
+				entry.avatarURL = strings.TrimSpace(acct.ImageURL)
 			}
 			a.sourcesUI.upstreamAuthCache[id] = entry
+			if id == "qq" && entry.loggedIn && len(a.qqPlaylists) == 0 {
+				a.loadQQPlaylists()
+			}
 			a.redraw()
 		})
 	}()
@@ -799,9 +806,14 @@ func (a *app) openUpstreamPluginLogin(id string) {
 					q.waitHint = ""
 				} else if strings.TrimSpace(pr.Text) != "" {
 					q.waitHint = strings.TrimSpace(pr.Text)
-				} else if strings.TrimSpace(pr.Name) != "" {
+				} else if strings.TrimSpace(pr.Name) != "" || strings.TrimSpace(pr.Avatar) != "" {
 					q.status = "scanned"
-					q.accountName = strings.TrimSpace(pr.Name)
+					if strings.TrimSpace(pr.Name) != "" {
+						q.accountName = strings.TrimSpace(pr.Name)
+					}
+					if strings.TrimSpace(pr.Avatar) != "" {
+						q.avatarURL = strings.TrimSpace(pr.Avatar)
+					}
 				}
 				a.redraw()
 			})
@@ -825,6 +837,7 @@ func (a *app) openUpstreamPluginLogin(id string) {
 				if q.accountName == "" {
 					q.accountName = strings.TrimSpace(acct.ID)
 				}
+				q.avatarURL = strings.TrimSpace(acct.ImageURL)
 			}
 			if a.sourcesUI.upstreamAuthCache == nil {
 				a.sourcesUI.upstreamAuthCache = make(map[string]pluginAuthCacheEntry)
@@ -833,7 +846,11 @@ func (a *app) openUpstreamPluginLogin(id string) {
 				loaded:      true,
 				loggedIn:    true,
 				accountName: q.accountName,
+				avatarURL:   q.avatarURL,
 				checkedAt:   time.Now(),
+			}
+			if id == "qq" {
+				a.loadQQPlaylists()
 			}
 			a.toast = displayName + " 登录成功"
 			a.redraw()
@@ -875,6 +892,13 @@ func (a *app) signOutUpstreamPlugin(id string) {
 				loaded:    true,
 				loggedIn:  false,
 				checkedAt: time.Now(),
+			}
+			if id == "qq" {
+				if _, ok := a.qqLoggedIn(); !ok {
+					a.qqPlGen++
+					a.qqPlaylists = nil
+					a.qqPlExpanded = nil
+				}
 			}
 			a.redraw()
 		})
@@ -980,6 +1004,9 @@ func (a *app) pollPluginQR(parent context.Context, gen int, sourceID, ticket str
 				}
 				if res.AccountName != "" {
 					q.accountName = res.AccountName
+				}
+				if res.AvatarURL != "" {
+					q.avatarURL = res.AvatarURL
 				}
 				switch {
 				case res.Status == "confirmed" || res.Done && res.Status != "expired":
@@ -1148,6 +1175,9 @@ func (a *app) pluginQRDialog(c *ui.Context) {
 				qrSkeleton(c, s, 14).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 			}
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(16, 16, 16, 16).Gap(10).Children(func() {
+				if (q.finished || q.status == "scanned") && q.avatarURL != "" {
+					a.avatar(c, q.avatarURL, 44, ui.RGBA(0, 0, 0, 0.08))
+				}
 				switch {
 				case q.finished:
 					ui.Text(c, "登录成功").FontSize(15).FontWeight(700).TextColor(ui.Hex("#1d1d1f"))
@@ -1190,11 +1220,14 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 
 	// 1. 音源总览
 	k.group("音源总览", func() {
-		neDesc, neBadge := "未登录（可浏览公开榜单与搜索）", ""
-		if a.profile != nil {
-			neDesc, neBadge = "已登录："+a.profile.Name, "已登录"
+		neDesc, neBadge, neAvatar := "未登录（可浏览公开榜单与搜索）", "", ""
+		if !installedSource(accountSource) {
+			neDesc = "网易云音源插件未安装"
 		}
-		k.rowOf(settingRow{label: "网易云音乐", desc: neDesc, badge: neBadge}, func() {
+		if a.profile != nil {
+			neDesc, neBadge, neAvatar = "已登录："+a.profile.Name, "已登录", a.profile.ImageURL
+		}
+		k.rowOf(settingRow{label: "网易云音乐", desc: neDesc, badge: neBadge, avatar: neAvatar}, func() {
 			if a.profile != nil {
 				if k.button("overview-ne-out", "退出", nil, false, true).Clicked() {
 					a.signingOut = true
@@ -1207,26 +1240,36 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			}
 		})
 
-		uin, qqLogged := a.qqLoggedIn()
+		uin, qqName, qqAvatar, qqLogged := a.qqAccountInfo()
+		if qqLogged {
+			a.refreshQQProfile()
+		}
 		qqDesc, qqBadge := "未登录（支持匿名搜歌）", ""
 		if qqLogged {
-			qqDesc, qqBadge = "已登录 QQ 账号："+uin, "已登录"
+			qqDesc, qqBadge = "已登录："+qqName, "已登录"
 		}
 		if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
 			a.refreshUpstreamPluginAccount("qq")
 			upSt := a.sourcesUI.upstreamAuthCache["qq"]
 			qqBadge = "上游插件"
 			qqDesc = "已由上游适配插件接管（支持独立配置与音源管理协同）"
-			if upSt.loggedIn {
+			if upSt.loggedIn || qqLogged {
 				qqBadge = "已登录"
-				if upSt.accountName != "" {
-					qqDesc = "上游插件 · 已登录：" + upSt.accountName
+				shown := qqName
+				if upSt.loggedIn && strings.TrimSpace(upSt.accountName) != "" && (shown == "" || shown == "QQ "+uin) {
+					shown = strings.TrimSpace(upSt.accountName)
+				}
+				if upSt.loggedIn && upSt.avatarURL != "" && qqAvatar == "" {
+					qqAvatar = upSt.avatarURL
+				}
+				if shown != "" {
+					qqDesc = "上游插件 · 已登录：" + shown
 				} else {
 					qqDesc = "上游插件 · 已登录"
 				}
 			}
 		}
-		k.rowOf(settingRow{label: "QQ 音乐", desc: qqDesc, badge: qqBadge}, func() {
+		k.rowOf(settingRow{label: "QQ 音乐", desc: qqDesc, badge: qqBadge, avatar: qqAvatar}, func() {
 			if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
 				upSt := a.sourcesUI.upstreamAuthCache["qq"]
 				qrLbl := "扫码登录"
@@ -1308,7 +1351,13 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 					badge = "未登录"
 				}
 			}
-			k.rowOf(settingRow{label: title, desc: desc, badge: badge}, func() {
+			avatarURL := ""
+			if isUpstream && upAuthSt.loggedIn {
+				avatarURL = upAuthSt.avatarURL
+			} else if hasAuth && authSt.loggedIn {
+				avatarURL = authSt.avatarURL
+			}
+			k.rowOf(settingRow{label: title, desc: desc, badge: badge, avatar: avatarURL}, func() {
 				if isUpstream {
 					if upstreamPl.Can("signIn") {
 						lbl := "扫码登录"
@@ -1454,7 +1503,11 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		})
 
 		k.block("音源优先级与平台分类 网易云 QQ 洛雪 插件 拖拽排序 测速", func() {
-			order := a.normalizedSourceOrder()
+			fullOrder := a.normalizedSourceOrder()
+			order := fullOrder
+			if !installedSource(accountSource) {
+				order = slices.DeleteFunc(slices.Clone(fullOrder), func(id string) bool { return id == lx.SourceNetease })
+			}
 			lxByID := make(map[string]lx.Entry, len(s.LXSources))
 			for _, ent := range s.LXSources {
 				lxByID[ent.ID] = ent
@@ -1482,7 +1535,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			if filterKey == "" {
 				filterKey = "all"
 			}
-			if filterKey == "plugin" && countPl == 0 {
+			if (filterKey == "plugin" && countPl == 0) || (filterKey == lx.SourceNetease && countNE == 0) {
 				filterKey = "all"
 				a.sourcesUI.sourceFilter = "all"
 			}
@@ -1517,6 +1570,9 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 					{id: "all", label: fmt.Sprintf("全部 (%d)", countAll)},
 					{id: lx.SourceNetease, label: fmt.Sprintf("网易云 (%d)", countNE)},
 					{id: lx.SourceQQ, label: fmt.Sprintf("QQ 音乐 (%d)", countQQ)},
+				}
+				if countNE == 0 {
+					tabs = slices.Delete(tabs, 1, 2)
 				}
 				if countPl > 0 {
 					tabs = append(tabs, filterTab{id: "plugin", label: fmt.Sprintf("插件 (%d)", countPl)})
@@ -1562,7 +1618,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 					}
 				}
 				if len(visible) == 0 {
-					ui.Box(c).Padding(18, 12, 18, 12).Radius(12).Background(k.ink.hover).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Padding(18, 12, 18, 12).Radius(14).Background(k.ink.hover).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "当前分类下暂无音源").FontSize(12.5).TextColor(k.ink.muted)
 					})
 					return
@@ -1611,7 +1667,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 					}
 
 					r := ui.Row(c.Key("src-row-"+sid)).Absolute().Top(0).Left(0).Right(0).Height(rowH).
-						Gap(10).Padding(8, 12, 8, 12).Radius(12).Background(k.ink.hover).
+						Gap(10).Padding(8, 12, 8, 12).Radius(14).Background(k.ink.hover).
 						Border(0.5, k.ink.line).AlignItems(ui.Center)
 					dragged := d.dragging && d.id == sid
 
@@ -1645,7 +1701,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 						}
 						if _, _, ok := dragZone.DragEnded(); ok && d.dragging && d.id == sid {
 							if from >= 0 && to != from {
-								a.settings.SourceOrder = reorderSourceOrder(order, visible, from, to)
+								a.settings.SourceOrder = reorderSourceOrder(fullOrder, visible, from, to)
 								a.syncLXRefSources()
 								a.changed()
 							}

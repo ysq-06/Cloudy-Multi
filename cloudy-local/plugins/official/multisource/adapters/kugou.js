@@ -440,7 +440,7 @@ exports.createAuth = function (config, onAuthChanged) {
       return {
         loggedIn: true,
         accountName: sess.nickname || ('酷狗用户 ' + sess.userid),
-        avatarUrl: sess.avatar || '',
+        avatarUrl: normalizeCover(sess.avatar || ''),
         supportsCookie: true,
         supportsQr: true,
       };

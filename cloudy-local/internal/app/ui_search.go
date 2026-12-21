@@ -176,7 +176,7 @@ func (a *app) moreResults(r route, d *searchData) {
 		n := res.Len()
 		var original music.Ref
 		if err == nil && offset == 0 && r.kind == music.SearchTracks {
-			res.Tracks, original = originalFirst(res.Tracks)
+			res.Tracks, original = originalFirstForQuery(res.Tracks, r.query)
 		}
 		a.post(func() {
 			d.page.loading = false
@@ -210,6 +210,70 @@ func (a *app) moreResults(r route, d *searchData) {
 	}()
 }
 
+// isLikelyNonOriginalTitle reports whether a song title indicates a cover,
+// remix, live, instrumental, or derivative version rather than a studio original.
+func isLikelyNonOriginalTitle(name string) bool {
+	t := aggSongTitle(name)
+	if t == "" {
+		return false
+	}
+	// Check parenthetical suffixes (without rejecting plain bilingual subtitles like "(Sunny Day)").
+	scan := t
+	for {
+		open, closeChar := -1, byte(')')
+		if idx := strings.LastIndexByte(scan, '('); idx > 0 && strings.HasSuffix(scan, ")") {
+			open, closeChar = idx, ')'
+		} else if idx := strings.LastIndex(scan, "（"); idx > 0 && strings.HasSuffix(scan, "）") {
+			open, closeChar = idx, 0
+		}
+		if open <= 0 {
+			break
+		}
+		var inner string
+		if closeChar == ')' {
+			inner = scan[open+1 : len(scan)-1]
+		} else {
+			inner = strings.TrimPrefix(scan[open:], "（")
+			inner = strings.TrimSuffix(inner, "）")
+		}
+		if aggIsVersionTag(inner) || strings.Contains(inner, "钢琴") || strings.Contains(inner, "吉他") || strings.Contains(inner, "氛围") {
+			return true
+		}
+		trimmed := strings.TrimSpace(scan[:open])
+		if trimmed == "" {
+			break
+		}
+		scan = trimmed
+	}
+	// Check trailing non-parenthetical version tokens (e.g. "愿与愁 钢琴", "晴天 DJ版").
+	fields := strings.Fields(scan)
+	if len(fields) >= 2 {
+		last := fields[len(fields)-1]
+		for _, kw := range []string{
+			"钢琴", "吉他", "dj", "remix", "live", "cover",
+			"翻唱", "伴奏", "纯音乐", "氛围版", "慢放", "加速",
+		} {
+			if last == kw || strings.Contains(last, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLikelyNonOriginalTrack(tr music.Track) bool {
+	return (tr.CoverOf != nil && !tr.CoverOf.IsZero()) || isLikelyNonOriginalTitle(tr.Name)
+}
+
+func medianPositiveDuration(durs []int64) int64 {
+	if len(durs) == 0 {
+		return 0
+	}
+	cp := slices.Clone(durs)
+	slices.Sort(cp)
+	return cp[len(cp)/2]
+}
+
 // originalFirst puts first among a search's songs the one most of the
 // covers found are of, as NetEase says each is, the first named where
 // as many are of two (#484): Jay Chou's 「晴天」 rather than the covers
@@ -217,21 +281,63 @@ func (a *app) moreResults(r route, d *searchData) {
 // out, it is added, unless it can't be had. It says which song it put
 // first, if any.
 func originalFirst(songs []music.Track) (_ []music.Track, original music.Ref) {
+	return originalFirstForQuery(songs, "")
+}
+
+func originalFirstForQuery(songs []music.Track, query string) (_ []music.Track, original music.Ref) {
 	covers := map[music.Ref]int{}
+	coverDurs := map[music.Ref][]int64{}
 	for _, tr := range songs {
-		if tr.CoverOf == nil || tr.CoverOf.IsZero() || tr.CoverOf.Source != tr.Source {
+		if tr.CoverOf == nil || tr.CoverOf.IsZero() || tr.CoverOf.Source != tr.Source || *tr.CoverOf == tr.Ref() {
 			continue
 		}
 		id := *tr.CoverOf
 		covers[id]++
+		if tr.Duration > 0 {
+			coverDurs[id] = append(coverDurs[id], tr.Duration)
+		}
 		if covers[id] > covers[original] {
 			original = id
 		}
 	}
-	if original.IsZero() {
+	if original.IsZero() || covers[original] < 2 {
 		return songs, music.Ref{}
 	}
+
+	rejectCandidate := func(cand music.Track) bool {
+		if isLikelyNonOriginalTrack(cand) {
+			return true
+		}
+		// Short-snippet guard: a <2m track whose pointing covers (or the top clean track)
+		// are >=45s longer is likely a short cover/excerpt rather than the full original.
+		if cand.Duration > 0 && cand.Duration < 120_000 {
+			if med := medianPositiveDuration(coverDurs[original]); med >= cand.Duration+45_000 {
+				return true
+			}
+			if len(songs) > 0 && songs[0].Ref() != cand.Ref() && !isLikelyNonOriginalTrack(songs[0]) && songs[0].Duration >= cand.Duration+45_000 {
+				return true
+			}
+		}
+		// Cross-source top exact-title guard: avoid letting a mislinked CoverOf target
+		// from one source demote a clean, playable full-length exact-title track from another.
+		if len(songs) > 0 && songs[0].Ref() != cand.Ref() && !sameTrackAcrossSources(songs[0], cand) &&
+			!isLikelyNonOriginalTrack(songs[0]) && songs[0].Source != cand.Source {
+			topBase := aggBaseTitle(songs[0].Name)
+			if query != "" && topBase != "" && topBase == aggBaseTitle(query) {
+				return true
+			}
+			candBase := aggBaseTitle(cand.Name)
+			if topBase != "" && candBase != "" && topBase == candBase && songs[0].Duration >= 120_000 && covers[original] < 4 {
+				return true
+			}
+		}
+		return false
+	}
+
 	if i := slices.IndexFunc(songs, func(t music.Track) bool { return t.Ref() == original }); i >= 0 {
+		if rejectCandidate(songs[i]) {
+			return songs, music.Ref{}
+		}
 		tr := songs[i]
 		copy(songs[1:i+1], songs[:i])
 		songs[0] = tr
@@ -245,8 +351,11 @@ func originalFirst(songs []music.Track) (_ []music.Track, original music.Ref) {
 		if err == nil && len(found) > 0 && found[0].ID == original.ID {
 			music.FromSource(original.Source, found)
 			orig := found[0]
+			if rejectCandidate(orig) {
+				return songs, music.Ref{}
+			}
 			for j := range songs {
-				if sameTrackAcrossSources(songs[j], orig) {
+				if !isLikelyNonOriginalTrack(songs[j]) && sameTrackAcrossSources(songs[j], orig) {
 					picked := songs[j]
 					if preferAggTrack(picked, orig) {
 						picked = orig

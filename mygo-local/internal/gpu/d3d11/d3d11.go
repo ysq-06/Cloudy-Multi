@@ -51,6 +51,7 @@ var (
 	iidIDXGIFactory2   = guid{0x50c83a1c, 0xe072, 0x4c48, [8]byte{0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}}
 	iidIDXGISwapChain2 = guid{0xa8be2ac4, 0x199f, 0x4946, [8]byte{0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7}}
 	iidID3D11Texture2D = guid{0x6f15aaf2, 0xd208, 0x4e89, [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
+	iidIDXGIKeyedMutex = guid{0x9d8e1289, 0xd7b3, 0x465f, [8]byte{0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d}}
 	// ID3D11DeviceContext1 (Direct3D 11.1), whose ClearView clears a
 	// rectangle.
 	iidID3D11DeviceContext1 = guid{0xbb2c6faa, 0xb5fb, 0x4082, [8]byte{0x8e, 0x6b, 0x38, 0x8b, 0x8c, 0xfa, 0x90, 0xe1}}
@@ -73,6 +74,11 @@ const (
 	devCreateBlendState         = 20
 	devCreateRasterizerState    = 22
 	devCreateSamplerState       = 23
+	devOpenSharedResource       = 28
+
+	// IDXGIKeyedMutex
+	kmAcquireSync = 8
+	kmReleaseSync = 9
 
 	// ID3D11DeviceContext
 	viewGetResource            = 7 // ID3D11View
@@ -257,11 +263,14 @@ const (
 )
 
 type texture struct {
-	tex, srv  uintptr
-	rtv       uintptr // of a texture drawn into
-	w, h      int
-	gen, ver  uint64
-	lastFrame uint64
+	tex, srv     uintptr
+	rtv          uintptr // of a texture drawn into
+	sharedHandle uintptr
+	keyedMutex   uintptr
+	mutexHeld    bool
+	w, h         int
+	gen, ver     uint64
+	lastFrame    uint64
 }
 
 // canvasTexture is the texture a canvas (scene.NewCanvas) is drawn into,
@@ -321,6 +330,7 @@ type Renderer struct {
 
 	mask, color texture
 	images      map[uint64]*texture
+	heldMutexes []*texture
 	frame       uint64
 	// canvases are the textures canvases are drawn into, and drawing the
 	// render target drawn into now: the back buffer's, or a canvas's.
@@ -710,6 +720,7 @@ func (r *Renderer) Release() {
 		call(r.ctx, ctxFlush)
 	}
 	for _, t := range r.images {
+		free(&t.keyedMutex)
 		free(&t.srv)
 		free(&t.tex)
 	}
@@ -790,6 +801,44 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint32) error {
 	return nil
 }
 
+func (r *Renderer) openSharedTexture(t *texture, handle uintptr, w, h int, keyed bool) error {
+	free(&t.keyedMutex)
+	free(&t.srv)
+	free(&t.tex)
+	t.sharedHandle = 0
+	t.mutexHeld = false
+	if hr := call(r.device, devOpenSharedResource, handle, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&t.tex))); failed(hr) || t.tex == 0 {
+		return fmt.Errorf("d3d11: OpenSharedResource failed: %#x", uint32(hr))
+	}
+	if hr := call(r.device, devCreateShaderResourceView, t.tex, 0, uintptr(unsafe.Pointer(&t.srv))); failed(hr) || t.srv == 0 {
+		free(&t.tex)
+		return fmt.Errorf("d3d11: cannot create shared texture SRV: %#x", uint32(hr))
+	}
+	if keyed {
+		var km uintptr
+		if hr := call(t.tex, 0, uintptr(unsafe.Pointer(&iidIDXGIKeyedMutex)), uintptr(unsafe.Pointer(&km))); !failed(hr) && km != 0 {
+			t.keyedMutex = km
+		}
+	}
+	t.sharedHandle = handle
+	t.w, t.h = w, h
+	return nil
+}
+
+func (r *Renderer) releaseSharedMutexes() {
+	if len(r.heldMutexes) == 0 {
+		return
+	}
+	call(r.ctx, ctxFlush)
+	for _, t := range r.heldMutexes {
+		if t.mutexHeld && t.keyedMutex != 0 {
+			call(t.keyedMutex, kmReleaseSync, 0)
+			t.mutexHeld = false
+		}
+	}
+	r.heldMutexes = r.heldMutexes[:0]
+}
+
 // imageView returns the texture view of an image, uploading it when new or
 // changed.
 func (r *Renderer) imageView(img *scene.Image) uintptr {
@@ -799,6 +848,30 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
 			return c.srv
 		}
 		return 0
+	}
+	if img.SharedHandle != 0 {
+		t := r.images[img.ID()]
+		if t == nil || t.sharedHandle != img.SharedHandle {
+			if t == nil {
+				t = &texture{}
+				r.images[img.ID()] = t
+			}
+			if err := r.openSharedTexture(t, img.SharedHandle, img.W, img.H, img.SharedMutex); err != nil {
+				return 0
+			}
+		}
+		if t.keyedMutex != 0 && !t.mutexHeld {
+			// AcquireSync(0, 2ms): keep UI responsive on alt-tab/focus restore if decoder holds the mutex.
+			if hr := call(t.keyedMutex, kmAcquireSync, 0, 2); failed(hr) || hr == 0x00000102 {
+				t.lastFrame = r.frame
+				return t.srv
+			}
+			t.mutexHeld = true
+			r.heldMutexes = append(r.heldMutexes, t)
+		}
+		t.ver = img.Version()
+		t.lastFrame = r.frame
+		return t.srv
 	}
 	t := r.images[img.ID()]
 	if t == nil {
@@ -892,6 +965,7 @@ func (r *Renderer) draw(s *scene.Scene) error {
 // changed since the last frame when the swap chain shows that one, and
 // reports whether it drew: a frame that changed nothing draws nothing.
 func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+	defer r.releaseSharedMutexes()
 	r.frame++
 	r.used = 0
 	if err := r.resize(s.Width, s.Height); err != nil {
@@ -1561,6 +1635,7 @@ func (r *Renderer) trimImages(limit int) {
 			break
 		}
 		total -= e.t.w * e.t.h * 4
+		free(&e.t.keyedMutex)
 		free(&e.t.srv)
 		free(&e.t.tex)
 		delete(r.images, e.id)
@@ -1672,6 +1747,7 @@ func (r *Renderer) FrameInfo() string {
 func (r *Renderer) sweep() {
 	for id, t := range r.images {
 		if r.frame-t.lastFrame > 240 {
+			free(&t.keyedMutex)
 			free(&t.srv)
 			free(&t.tex)
 			delete(r.images, id)

@@ -21,7 +21,7 @@ import (
 // albumCounts loads how many saved an album, and the like, from the
 // threads of its source; tests replace it.
 var albumCounts = func(ref music.Ref, thread string) (music.Counts, error) {
-	th := sourceExtensions(ref).Threads
+	th := threadsForSource(ref.Source)
 	if th == nil || thread == "" {
 		return music.Counts{}, music.ErrUnsupported
 	}
@@ -59,7 +59,7 @@ type pageSocial struct {
 // song's, or those of what the page is about.
 func (a *app) drawerThread() string {
 	if s := &a.more.social; s.songOn {
-		return s.song.Thread
+		return trackThread(&s.song)
 	}
 	return a.pageThread()
 }
@@ -95,9 +95,10 @@ func (a *app) toggleSongComments(tr music.Track) {
 // those loaded, for the login signed in.
 func (a *app) loadDrawerComments() {
 	s := &a.more.social
+	source := a.drawerSource()
 	thread := a.drawerThread()
-	if s.cs.thread != thread || s.gen != a.accountGen {
-		s.cs, s.gen = commentState{source: a.drawerSource(), thread: thread}, a.accountGen
+	if s.cs.source != source || s.cs.thread != thread || s.gen != a.accountGen {
+		s.cs, s.gen = commentState{source: source, thread: thread}, a.accountGen
 		a.loadComments(&s.cs)
 	}
 }

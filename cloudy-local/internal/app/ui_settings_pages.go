@@ -292,6 +292,117 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 				a.changed()
 			})
 		})
+		k.row("歌词智能反差", "根据动态壁纸或封面背景明暗自动调整歌词配色与柔边阴影，避免与背景融为一体", func() {
+			k.toggle("lyric-auto-contrast", "歌词智能反差", &s.LyricAutoContrast, false, nil)
+		})
+		k.row("歌词颜色", "开启「歌词智能反差」后，与背景撞色时仍会自动提亮或压暗", func() {
+			labels := make([]string, len(lyricColorPresets))
+			chosen := lyricColorPresets[0].label
+			for i, p := range lyricColorPresets {
+				labels[i] = p.label
+				if p.id == s.LyricColor || (s.LyricColor == "" && p.id == "white") {
+					chosen = p.label
+				}
+			}
+			k.choose("lyric-color", "歌词颜色", chosen, labels, func(i int) {
+				id := lyricColorPresets[i].id
+				if id == "white" {
+					id = ""
+				}
+				s.LyricColor = id
+				a.changed()
+			})
+		})
+		k.row("歌词粗细", "调整播放页歌词字形粗细", func() {
+			wIdx := 2
+			switch a.lyricWeight() {
+			case 500:
+				wIdx = 0
+			case 700:
+				wIdx = 1
+			}
+			if k.pick("lyric-weight", "歌词粗细", &wIdx, "常规", "适中", "加粗") {
+				switch wIdx {
+				case 0:
+					s.LyricWeight = 500
+				case 1:
+					s.LyricWeight = 700
+				default:
+					s.LyricWeight = 0
+				}
+				a.changed()
+			}
+		})
+		k.row("歌词行距", "调整多行歌词的垂直呼吸感", func() {
+			opts := []struct {
+				val   float64
+				label string
+			}{
+				{1.10, "紧凑 (1.10)"},
+				{0, "标准 (1.25)"},
+				{1.45, "宽松 (1.45)"},
+				{1.65, "舒展 (1.65)"},
+			}
+			labels := make([]string, len(opts))
+			chosen := opts[1].label
+			cur := float32(a.lyricLineHeight())
+			for i, o := range opts {
+				labels[i] = o.label
+				target := float32(o.val)
+				if target == 0 {
+					target = 1.25
+				}
+				if abs32(cur-target) < 0.03 {
+					chosen = o.label
+				}
+			}
+			k.choose("lyric-line-height", "歌词行距", chosen, labels, func(i int) {
+				s.LyricLineHeight = opts[i].val
+				a.changed()
+			})
+		})
+		k.row("未唱歌词亮度", "提高亮度可让上下文歌词更易看清", func() {
+			opts := []struct {
+				val   float64
+				label string
+			}{
+				{0.20, "柔和 (20%)"},
+				{0, "默认 (28%)"},
+				{0.42, "清晰 (42%)"},
+				{0.58, "明亮 (58%)"},
+			}
+			labels := make([]string, len(opts))
+			chosen := opts[1].label
+			cur := a.lyricRestAlpha()
+			for i, o := range opts {
+				labels[i] = o.label
+				target := float32(o.val)
+				if target == 0 {
+					target = 0.28
+				}
+				if abs32(cur-target) < 0.03 {
+					chosen = o.label
+				}
+			}
+			k.choose("lyric-rest-alpha", "未唱歌词亮度", chosen, labels, func(i int) {
+				s.LyricRestAlpha = opts[i].val
+				a.changed()
+			})
+		})
+		k.row("歌词对齐", "切换播放页滚动歌词的横向对齐方式", func() {
+			alIdx := 0
+			if s.LyricAlign == "center" {
+				alIdx = 1
+			}
+			if k.pick("lyric-align", "歌词对齐", &alIdx, "默认", "居中") {
+				if alIdx == 1 {
+					s.LyricAlign = "center"
+				} else {
+					s.LyricAlign = ""
+				}
+				a.changed()
+			}
+		})
 	})
 }
 
@@ -719,9 +830,7 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 
 func (a *app) settingsHomePage(k *settingsKit) {
 	s := &a.settings
-	if accountExtensions().Discover != nil || a.qqRef != nil || len(a.qqDaily) > 0 {
-		a.deckSettings(k)
-	}
+	a.deckSettings(k)
 	k.group("侧边栏", func() {
 		a.sideSettings(k)
 		k.row("侧边栏底部账号", "设置左侧边栏左下角展示的账号平台；「自动」优先显示已登录音源（如 QQ、网易云、酷狗等）", func() {
@@ -756,9 +865,12 @@ func (a *app) settingsHomePage(k *settingsKit) {
 				a.changed()
 			}
 		})
-		if accountExtensions().Library != nil {
+		if accountExtensions().Library != nil || a.qqSideAvailable() {
 			k.row("列出全部歌单", "关闭时每组只列出前 8 个，其余在「我的主页」里", func() {
-				k.toggle("sidebar-all", "侧边栏列出全部歌单", &s.SidebarAll, false, func() { a.mineSidebar.expanded = nil })
+				k.toggle("sidebar-all", "侧边栏列出全部歌单", &s.SidebarAll, false, func() {
+					a.mineSidebar.expanded = nil
+					a.qqPlExpanded = nil
+				})
 			})
 			k.row("歌单按最近播放排序", "「我喜欢的音乐」固定在最前，其余按在这台电脑上最近播放的先后排列；打开时不能拖动调整顺序", func() {
 				k.toggle("sidebar-recent", "侧边栏歌单按最近播放排序", &s.SidebarRecent, false, nil)

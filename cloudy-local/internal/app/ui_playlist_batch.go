@@ -119,7 +119,7 @@ func (a *app) setLikedAll(tracks []music.Track, like bool) {
 	var ids []music.Ref
 	for i := range tracks {
 		tr := &tracks[i]
-		if heartless(tr) || tr.IsEpisode() {
+		if heartless(tr) || tr.Source != accountSource || tr.IsEpisode() {
 			continue
 		}
 		id := tr.Ref()
@@ -464,7 +464,8 @@ func (a *app) songsBar(c *ui.Context, tracks []music.Track, liked bool, foregrou
 	chosenN, foreign := a.batchStats(tracks)
 	all := len(tracks) > 0 && chosenN == len(tracks)
 	pid := a.openPlaylist()
-	canRemove := !foreign && a.batchActive(pid) && a.profile != nil && a.editable(pid) != nil
+	isAgg := isAggRef(pid)
+	canRemove := a.batchActive(pid) && (isAgg || (!foreign && a.profile != nil && a.editable(pid) != nil))
 	w, _ := c.Size()
 	page := w - a.sideWidth(w)
 	compact, narrow := canRemove && page < 960, canRemove && page < 740
@@ -512,10 +513,8 @@ func (a *app) songsBar(c *ui.Context, tracks []music.Track, liked bool, foregrou
 		next := pill("batch-next", iconNext, "下一首播放", pal.hover.Over(pal.bg), pal.text, compact)
 		queue := pill("batch-queue", iconQueue, "加入队列", pal.hover.Over(pal.bg), pal.text, compact)
 		buttons = append(buttons, next, queue)
-		if !foreign {
-			toList = pill("batch-playlist", iconPlus, "加入歌单", pal.hover.Over(pal.bg), pal.text, compact)
-			buttons = append(buttons, toList)
-		}
+		toList = pill("batch-playlist", iconPlus, "加入歌单", pal.hover.Over(pal.bg), pal.text, compact)
+		buttons = append(buttons, toList)
 		// Songs leave the drive or the listener's playlist after a dialog.
 		var cloudDel, remove ui.Element
 		onCloud := !foreign && a.route.page == pageCloud
@@ -552,7 +551,7 @@ func (a *app) songsBar(c *ui.Context, tracks []music.Track, liked bool, foregrou
 			a.playNext(take())
 		case queue.Clicked():
 			a.addAllToQueue(take())
-		case !foreign && toList.Clicked():
+		case toList.Clicked():
 			// The choice stays until a playlist is picked: the menu may
 			// be closed without one.
 			a.addAllMenu(toList, false, a.chosenOf(tracks))
@@ -560,14 +559,23 @@ func (a *app) songsBar(c *ui.Context, tracks []music.Track, liked bool, foregrou
 			// The choice stays until the songs are deleted.
 			a.confirmCloudDelete(a.chosenOf(tracks))
 		case canRemove && remove.Clicked():
-			ids := make([]music.Ref, 0, chosenN)
-			for _, tr := range a.chosenOf(tracks) {
-				if !tr.IsEpisode() {
-					ids = append(ids, tr.Ref())
-				}
-			}
 			a.growFrom("playlist-delete", remove, 999)
-			a.deleting = deleteDialog{open: true, id: pid, songs: ids, gen: a.accountGen}
+			if isAgg {
+				chosen := a.chosenOf(tracks)
+				keys := make([]music.TrackKey, 0, len(chosen))
+				for _, tr := range chosen {
+					keys = append(keys, tr.Key())
+				}
+				a.deleting = deleteDialog{open: true, id: pid, aggKeys: keys, gen: a.accountGen}
+			} else {
+				ids := make([]music.Ref, 0, chosenN)
+				for _, tr := range a.chosenOf(tracks) {
+					if !tr.IsEpisode() {
+						ids = append(ids, tr.Ref())
+					}
+				}
+				a.deleting = deleteDialog{open: true, id: pid, songs: ids, gen: a.accountGen}
+			}
 		}
 		if pillButton(c.Key("batch-cancel"), nil, "取消", pal.hover.Over(pal.bg), pal.text).Clicked() {
 			a.cancelBatch()

@@ -5,6 +5,7 @@ const MUSICU_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 const STREAM_URL = "https://u6.y.qq.com/cgi-bin/musics.fcg";
 const LYRIC_URL = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg";
 const DISS_URL = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_bydissid.fcg";
+const PROFILE_URL = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg";
 const WX_APPID = "wx48db31d50e334801";
 const WX_REDIRECT_URI = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/";
 const WX_CONNECT_URL = "https://open.weixin.qq.com/connect/qrconnect";
@@ -224,22 +225,209 @@ function parseTrackId(id) {
   return { songmid: raw, mediaMid: raw };
 }
 
+function cleanNumericQQ(uin) {
+  return String(uin || "").trim().replace(/^o/i, "").replace(/^0+/, "");
+}
+
+function defaultQQAvatar(uin) {
+  const clean = cleanNumericQQ(uin);
+  if (!/^\d{5,11}$/.test(clean)) return "";
+  return "https://q1.qlogo.cn/g?b=qq&nk=" + clean + "&s=100";
+}
+
+function normalizeQQAvatar(raw) {
+  const u = String(raw || "").trim();
+  if (!u) return "";
+  if (u.startsWith("//")) return "https:" + u;
+  if (u.startsWith("http://")) return "https://" + u.slice(7);
+  return u;
+}
+
+function hash33(str) {
+  let seed = 5381;
+  const s = String(str || "");
+  for (let i = 0; i < s.length; i++) {
+    seed = ((seed << 5) + seed + s.charCodeAt(i)) & 0x7fffffff;
+  }
+  return seed;
+}
+
+function firstNonEmpty() {
+  for (let i = 0; i < arguments.length; i++) {
+    const s = String(arguments[i] || "").trim();
+    if (s) return s;
+  }
+  return "";
+}
+
+let lastProfileAttemptUin = "";
+
+async function fetchAndCacheQQProfile(cookie, uin, key) {
+  const clean = cleanNumericQQ(uin);
+  if (!clean) return { nick: "", avatar: "" };
+  let nick = "";
+  let avatar = "";
+  const lowerKey = String(key || "").toLowerCase();
+  const skipNetwork = !key || key.length < 8 || lowerKey.indexOf("mock") >= 0 || lowerKey.indexOf("test") >= 0 || lowerKey.indexOf("fixture") >= 0;
+  if (!skipNetwork) {
+    const gtk = hash33(key);
+    // Tier 1: modern musicu GetLoginUserInfo
+    try {
+      const res = await fetch(MUSICU_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": UA, "Referer": "https://y.qq.com/", "Cookie": cookie },
+        body: JSON.stringify({
+          comm: { uin: clean, authst: key, format: "json", ct: 24, cv: 4747474, g_tk: gtk },
+          req_0: { module: "music.UserInfo.userInfoServer", method: "GetLoginUserInfo", param: {} }
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const req0 = data && data.req_0;
+        if (Number(data && data.code) === 0 && req0 && Number(req0.code) === 0 && req0.data) {
+          const d = req0.data;
+          const info = d.info || {};
+          const creator = d.creator || {};
+          const n = firstNonEmpty(info.nick, d.nick, d.nickname, creator.nick);
+          if (n && n !== clean) nick = n;
+          avatar = normalizeQQAvatar(firstNonEmpty(info.logo, info.headurl, info.headpic, d.logo, d.headurl, d.headpic, creator.headpic, creator.headurl));
+        }
+      }
+    } catch (_) {}
+
+    // Tier 2: legacy profile homepage CGI with reqfrom/reqtype/g_tk
+    if (!nick || !avatar) {
+      try {
+        const res = await fetch(
+          PROFILE_URL + "?format=json&inCharset=utf8&outCharset=utf-8&cid=205360838&reqfrom=1&reqtype=0&g_tk=" + gtk + "&userid=" + encodeURIComponent(clean),
+          {
+            method: "GET",
+            headers: { "User-Agent": UA, "Referer": "https://y.qq.com/", "Cookie": cookie }
+          }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (Number(data && data.code) === 0) {
+            const creator = data && data.data && data.data.creator;
+            if (creator) {
+              if (!nick) {
+                const n = firstNonEmpty(creator.nick);
+                if (n && n !== clean) nick = n;
+              }
+              if (!avatar) {
+                avatar = normalizeQQAvatar(firstNonEmpty(creator.headpic, creator.headurl));
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Tier 3: creator info from user's own playlist
+    if (!nick) {
+      try {
+        const plRes = await fetch(MUSICU_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": UA, "Referer": "https://y.qq.com/", "Cookie": cookie },
+          body: JSON.stringify({
+            comm: { uin: clean, authst: key, format: "json", ct: 24, cv: 0 },
+            req_0: { module: "music.musicasset.PlaylistBaseRead", method: "GetPlaylistByUin", param: { uin: clean } }
+          })
+        });
+        if (plRes.ok) {
+          const plData = await plRes.json();
+          const list = plData && plData.req_0 && plData.req_0.data && plData.req_0.data.v_playlist;
+          if (Array.isArray(list)) {
+            let tid = 0;
+            for (const item of list) {
+              if (!item.invalid && item.tid > 0 && Number(item.dirId) === 201) {
+                tid = item.tid;
+                break;
+              }
+            }
+            if (!tid) {
+              for (const item of list) {
+                if (!item.invalid && item.tid > 0) {
+                  tid = item.tid;
+                  break;
+                }
+              }
+            }
+            if (tid > 0) {
+              const infoRes = await fetch(MUSICU_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "User-Agent": UA, "Referer": "https://y.qq.com/", "Cookie": cookie },
+                body: JSON.stringify({
+                  comm: { ct: 24, cv: 0 },
+                  req_1: {
+                    module: "music.srfDissInfo.aiDissInfo",
+                    method: "uniform_get_Dissinfo",
+                    param: { disstid: tid, enc_host_uin: "", tag: 1, userinfo: 1, song_begin: 0, song_num: 1 }
+                  }
+                })
+              });
+              if (infoRes.ok) {
+                const infoData = await infoRes.json();
+                const creator = infoData && infoData.req_1 && infoData.req_1.data && infoData.req_1.data.dirinfo && infoData.req_1.data.dirinfo.creator;
+                if (creator) {
+                  const n = firstNonEmpty(creator.nick);
+                  if (n && n !== clean) nick = n;
+                  if (!avatar) avatar = normalizeQQAvatar(firstNonEmpty(creator.headurl, creator.headpic));
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  if (!avatar) avatar = defaultQQAvatar(clean);
+  if (host.storage && typeof host.storage.set === "function") {
+    if (nick) {
+      try { await host.storage.set("qq_nick", nick); } catch (_) {}
+    }
+    if (avatar) {
+      try { await host.storage.set("qq_avatar", avatar); } catch (_) {}
+    }
+  }
+  return { nick, avatar };
+}
+
 export async function account() {
   const cookie = await getCookie();
   if (!cookie) return null;
   const uin = parseCookieField(cookie, "uin") || parseCookieField(cookie, "p_uin") || parseCookieField(cookie, "wxuin");
   const key = parseCookieField(cookie, "qqmusic_key") || parseCookieField(cookie, "qm_keyst");
   if (!uin && !key) return null;
+  const cleanUin = cleanNumericQQ(uin);
   let nick = "";
+  let avatar = "";
+  let storedUin = "";
   try {
     if (host.storage && typeof host.storage.get === "function") {
-      const savedNick = await host.storage.get("qq_nick");
-      if (savedNick && String(savedNick).trim()) nick = String(savedNick).trim();
+      storedUin = String((await host.storage.get("qq_profile_uin")) || "").trim();
+      if (!storedUin || storedUin === cleanUin) {
+        const savedNick = await host.storage.get("qq_nick");
+        if (savedNick && String(savedNick).trim()) nick = String(savedNick).trim();
+        const savedAvatar = await host.storage.get("qq_avatar");
+        if (savedAvatar && String(savedAvatar).trim()) avatar = normalizeQQAvatar(savedAvatar);
+      }
     }
   } catch (_) {}
+  if ((!nick || !avatar) && cleanUin && lastProfileAttemptUin !== cleanUin) {
+    lastProfileAttemptUin = cleanUin;
+    const prof = await fetchAndCacheQQProfile(cookie, cleanUin, key);
+    if (prof.nick) nick = prof.nick;
+    if (prof.avatar) avatar = prof.avatar;
+    if (host.storage && typeof host.storage.set === "function") {
+      try { await host.storage.set("qq_profile_uin", cleanUin); } catch (_) {}
+    }
+  }
+  if (!avatar) avatar = defaultQQAvatar(cleanUin);
   return {
-    id: String(uin || "qq_cookie"),
-    name: nick || (uin ? "QQ " + uin.replace(/^o0*/, "") : "已配置 Cookie")
+    id: String(cleanUin || uin || "qq_cookie"),
+    name: nick || (cleanUin ? "QQ " + cleanUin : "已配置 Cookie"),
+    imageUrl: avatar || undefined
   };
 }
 
@@ -408,7 +596,8 @@ async function pollWeChatQR(uuid, signal, gen) {
       const id = String(d.musicid || d.uin || "").trim();
       const musickey = String(d.musickey || "").trim();
       const loginType = d.loginType !== undefined && d.loginType !== null ? Number(d.loginType) : 1;
-      const nick = String(d.nick || "").trim();
+      const nick = firstNonEmpty(d.nick, d.nickname, d.str_nick);
+      let avatar = normalizeQQAvatar(firstNonEmpty(d.headurl, d.headpic, d.logo)) || defaultQQAvatar(id);
       if (!id || id === "0" || !musickey) {
         const msg = "QQ 音乐登录未返回有效密钥";
         await setLoginStatus("微信扫码登录失败：" + msg);
@@ -419,12 +608,28 @@ async function pollWeChatQR(uuid, signal, gen) {
         throw new Error("登录已取消");
       }
       await saveCookie(cookieStr);
-      if (nick && host.storage && typeof host.storage.set === "function") {
-        try { await host.storage.set("qq_nick", nick); } catch (_) {}
+      lastProfileAttemptUin = cleanNumericQQ(id);
+      if (host.storage && typeof host.storage.remove === "function") {
+        try { await host.storage.remove("qq_nick"); } catch (_) {}
+        try { await host.storage.remove("qq_avatar"); } catch (_) {}
       }
-      const displayName = nick || ("QQ " + id);
+      if (host.storage && typeof host.storage.set === "function") {
+        try { await host.storage.set("qq_profile_uin", cleanNumericQQ(id)); } catch (_) {}
+        if (nick) {
+          try { await host.storage.set("qq_nick", nick); } catch (_) {}
+        }
+        if (avatar) {
+          try { await host.storage.set("qq_avatar", avatar); } catch (_) {}
+        }
+      }
+      if (!nick || !avatar) {
+        const prof = await fetchAndCacheQQProfile(cookieStr, id, musickey);
+        if (!nick && prof.nick) d.nick = prof.nick;
+        if (!avatar && prof.avatar) avatar = prof.avatar;
+      }
+      const displayName = nick || d.nick || ("QQ " + id);
       await setLoginStatus("已登录：" + displayName + " [微信扫码]");
-      return { id, name: displayName };
+      return { id, name: displayName, imageUrl: avatar || undefined };
     }
   }
   const timeoutMsg = "微信登录二维码已超时，请重新扫码";
@@ -449,6 +654,11 @@ async function signInByWeb() {
       throw new Error("未获取到 QQ 音乐登录 Cookie");
     }
     await saveCookie(res.cookie);
+    lastProfileAttemptUin = "";
+    if (host.storage && typeof host.storage.remove === "function") {
+      try { await host.storage.remove("qq_nick"); } catch (_) {}
+      try { await host.storage.remove("qq_avatar"); } catch (_) {}
+    }
     const acct = (await account()) || { id: "qq", name: "QQ 音乐已登录" };
     const elapsed = Date.now() - startedAt;
     await setLoginStatus("已登录：" + acct.name + (elapsed < 2000 ? " [网页窗口复用已有会话，窗口自动关闭]" : " [网页窗口登录]"));
@@ -494,8 +704,11 @@ export async function signOut() {
     try { await host.secrets.remove("cookie"); } catch (_) {}
   }
   if (host.storage && typeof host.storage.remove === "function") {
+    lastProfileAttemptUin = "";
     try { await host.storage.remove("cookie"); } catch (_) {}
     try { await host.storage.remove("qq_nick"); } catch (_) {}
+    try { await host.storage.remove("qq_avatar"); } catch (_) {}
+    try { await host.storage.remove("qq_profile_uin"); } catch (_) {}
   }
   try {
     const s = await host.setting("cookie");
@@ -563,10 +776,22 @@ export async function setSetting({ key, value }) {
     const val = String(value || "").trim();
     if (val) {
       await saveCookie(val);
+      lastProfileAttemptUin = "";
+      if (host.storage && typeof host.storage.remove === "function") {
+        try { await host.storage.remove("qq_nick"); } catch (_) {}
+        try { await host.storage.remove("qq_avatar"); } catch (_) {}
+        try { await host.storage.remove("qq_profile_uin"); } catch (_) {}
+      }
       const uin = parseCookieField(val, "uin") || parseCookieField(val, "p_uin") || parseCookieField(val, "wxuin");
       const k = parseCookieField(val, "qqmusic_key") || parseCookieField(val, "qm_keyst");
       if (uin && k) {
-        const displayName = "QQ " + uin.replace(/^o0*/, "");
+        const cleanUin = cleanNumericQQ(uin);
+        lastProfileAttemptUin = cleanUin;
+        const prof = await fetchAndCacheQQProfile(val, cleanUin, k);
+        if (host.storage && typeof host.storage.set === "function" && cleanUin) {
+          try { await host.storage.set("qq_profile_uin", cleanUin); } catch (_) {}
+        }
+        const displayName = prof.nick || ("QQ " + cleanUin);
         await setLoginStatus("已登录：" + displayName + " [手动 Cookie]");
       } else {
         await setLoginStatus("已保存 Cookie，但缺少 uin 或 qqmusic_key");

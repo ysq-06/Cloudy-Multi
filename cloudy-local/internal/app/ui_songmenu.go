@@ -214,8 +214,8 @@ func (a *app) withPluginTrackActions(groups [][]menuAction, t *music.Track) [][]
 // title or link, and opening its artists' and album's pages there.
 func (a *app) sourceSongActions(song music.Track, pid music.Ref, next []menuAction) [][]menuAction {
 	var groups [][]menuAction
-	if len(next) > 0 {
-		groups = append(groups, next)
+	if first := a.withComments(next, song); len(first) > 0 {
+		groups = append(groups, first)
 	}
 	copies := []menuAction{
 		{label: "复制歌名", icon: iconCopy, do: func() { copyText(song.Name) }},
@@ -393,6 +393,7 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 	cloud := tr != nil && tr.HasBadge(music.BadgeCloud)
 	var probed []sourceQualityOption
 	var activeSrc string
+	activeTier := a.settings.Quality
 	if tr != nil {
 		if a.settings.LXQualityBestMatch {
 			a.ensureTrackQualityProbe(tr)
@@ -400,13 +401,16 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 		m := a.ensureMediaBridge()
 		probed = m.probeOptionsFor(tr.Ref())
 		activeSrc = m.activeSourceFor(tr.Ref())
+		if ov, hasOv := m.getOverride(tr.Ref()); hasOv && ov.level != "" {
+			activeTier = normalizeQualityTier(ov.level)
+		}
 	}
 
 	var levels []menuAction
 	note := ""
 	for _, q := range qualityLevels {
 		q := q
-		on := q.level == a.settings.Quality
+		on := q.level == activeTier
 		if on {
 			note = qualityShort(q.label)
 		}
@@ -417,10 +421,14 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 
 		var tierOpts []sourceQualityOption
 		seenSrc := map[string]bool{}
+		primaryHasTier := false
 		for _, opt := range probed {
 			if normalizeQualityTier(opt.Level) == q.level && !seenSrc[opt.SourceID] {
 				seenSrc[opt.SourceID] = true
 				tierOpts = append(tierOpts, opt)
+				if tr != nil && opt.SourceID == tr.Source {
+					primaryHasTier = true
+				}
 			}
 		}
 
@@ -446,7 +454,11 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 				flyoutLeft:  flyRows,
 				flyoutTitle: qualityShort(q.label) + " · 可用音源",
 				do: func() {
-					if locked != "" {
+					if locked != "" || !primaryHasTier {
+						if a.settings.Quality != q.level {
+							a.settings.Quality = q.level
+							a.changed()
+						}
 						a.selectTrackSourceOption(trCopy, firstOpt)
 					} else {
 						a.setQuality(q.level)

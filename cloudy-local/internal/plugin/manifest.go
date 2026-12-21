@@ -16,9 +16,9 @@ import (
 
 const (
 	// CurrentAPIVersion is the version of the host `cloudy` JS contract.
-	CurrentAPIVersion = "1.2"
+	CurrentAPIVersion = "1.3"
 	// CurrentHostVersion is the host SemVer used when evaluating `engines.cloudy`.
-	CurrentHostVersion = "1.12.0"
+	CurrentHostVersion = "1.15.0"
 )
 
 // Permission identifiers declared in manifest.json.
@@ -40,6 +40,8 @@ const (
 	PermLyricsRegister   = "lyrics:register"
 	PermImporterRegister = "importer:register"
 	PermAuthRegister     = "auth:register"
+	PermUIBackdrop       = "ui:backdrop"
+	PermFSMediaRead      = "fs:media.read"
 )
 
 var validPermissions = map[string]bool{
@@ -60,11 +62,13 @@ var validPermissions = map[string]bool{
 	PermLyricsRegister:   true,
 	PermImporterRegister: true,
 	PermAuthRegister:     true,
+	PermUIBackdrop:       true,
+	PermFSMediaRead:      true,
 }
 
 func isSupportedAPIVersion(v string) bool {
 	switch strings.TrimSpace(v) {
-	case "1.0", "1.1", "1.2":
+	case "1.0", "1.1", "1.2", "1.3":
 		return true
 	default:
 		return false
@@ -118,11 +122,20 @@ type ImporterContribution struct {
 	Patterns []string `json:"patterns,omitempty"`
 }
 
+// BackdropContribution declares a custom home/now-playing backdrop scene contributed by the plugin.
+type BackdropContribution struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Targets     []string `json:"targets,omitempty"` // "home" | "nowplaying"
+}
+
 // Contributions groups declarative extension points.
 type Contributions struct {
 	Sources   []SourceContribution   `json:"sources,omitempty"`
 	Lyrics    []LyricContribution    `json:"lyrics,omitempty"`
 	Importers []ImporterContribution `json:"importers,omitempty"`
+	Backdrops []BackdropContribution `json:"backdrops,omitempty"`
 }
 
 // Manifest is the declarative descriptor (`manifest.json`) of a Cloudy plugin.
@@ -174,7 +187,7 @@ func ValidateManifest(m Manifest) error {
 		return fmt.Errorf("%w: unsupported schemaVersion %d (expected 1)", ErrInvalidManifest, m.SchemaVersion)
 	}
 	if !isSupportedAPIVersion(m.APIVersion) {
-		return fmt.Errorf("%w: unsupported apiVersion %q (expected 1.0, 1.1 or 1.2)", ErrInvalidManifest, m.APIVersion)
+		return fmt.Errorf("%w: unsupported apiVersion %q (expected 1.0, 1.1, 1.2 or 1.3)", ErrInvalidManifest, m.APIVersion)
 	}
 	if !idRegexp.MatchString(m.ID) {
 		return fmt.Errorf("%w: invalid id %q", ErrInvalidManifest, m.ID)
@@ -206,6 +219,24 @@ func ValidateManifest(m Manifest) error {
 			return fmt.Errorf("%w: duplicate source id %q", ErrInvalidManifest, src.ID)
 		}
 		seenSrc[src.ID] = true
+	}
+	seenBd := make(map[string]bool)
+	for _, bd := range m.Contributes.Backdrops {
+		bdID := strings.TrimSpace(bd.ID)
+		if bdID == "" || strings.TrimSpace(bd.Name) == "" {
+			return fmt.Errorf("%w: backdrop contribution missing id or name", ErrInvalidManifest)
+		}
+		if seenBd[bdID] {
+			return fmt.Errorf("%w: duplicate backdrop id %q", ErrInvalidManifest, bdID)
+		}
+		seenBd[bdID] = true
+		for _, tgt := range bd.Targets {
+			switch strings.ToLower(strings.TrimSpace(tgt)) {
+			case "home", "nowplaying":
+			default:
+				return fmt.Errorf("%w: invalid backdrop target %q (expected home or nowplaying)", ErrInvalidManifest, tgt)
+			}
+		}
 	}
 	return nil
 }

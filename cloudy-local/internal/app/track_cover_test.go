@@ -137,12 +137,13 @@ func TestTrackCoverKeepsDisplayedImageAcrossPlaylistRefresh(t *testing.T) {
 	checkColor("while replacement loads", green)
 
 	// Finish loading both sizes (96px row + 240px stack) and confirm both update.
-	for range 2 {
+	deadline := time.After(5 * time.Second)
+	for bitmap(a.art.peek(sizedImage(newPath, 96))) == nil || bitmap(a.art.peek(sizedImage(newPath, 240))) == nil {
 		select {
 		case apply := <-artPosts:
 			apply()
-		case <-time.After(5 * time.Second):
-			t.Fatal("replacement cover image did not load")
+		case <-deadline:
+			t.Fatalf("replacement cover image did not load: %v, busy %v", a.art.art, a.art.busy)
 		}
 	}
 	tt.Frame()

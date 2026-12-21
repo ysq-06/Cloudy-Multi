@@ -588,13 +588,33 @@ exports.createAuth = function (config, onAuthChanged) {
       }
       return { done: false, status: 'waiting' };
     },
-    setCookie: function (rawCookie) {
+    setCookie: async function (rawCookie) {
       var cleaned = String(rawCookie || '').trim();
       if (!cleaned) {
         throw { code: 'INVALID_ARGUMENT', message: 'B 站 Cookie 不能为空' };
       }
       cloudy.secrets.set('bilibili_cookie', cleaned);
       cloudy.secrets.delete('bilibili_profile');
+      if (cleaned.length > 24 && cleaned.toLowerCase().indexOf('mock') < 0) {
+        try {
+          var navResp = await cloudy.http.request({
+            url: apiOrigin + '/x/web-interface/nav',
+            method: 'GET',
+            headers: { 'User-Agent': UA, Referer: REFERER, Cookie: cleaned },
+            timeoutMs: 2500,
+          });
+          if (navResp.status === 200) {
+            var navJson = JSON.parse(navResp.body || '{}');
+            var nd = (navJson && navJson.data) || {};
+            if (nd.uname || nd.face) {
+              cloudy.secrets.set('bilibili_profile', JSON.stringify({
+                name: String(nd.uname || 'B 站已登录'),
+                avatar: normalizeUrl(nd.face || ''),
+              }));
+            }
+          }
+        } catch (e) {}
+      }
       if (cloudy.cache) cloudy.cache.clear();
       notifyAuthChanged();
     },

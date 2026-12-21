@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"testing"
 	"time"
+
+	"netease-music-mygo/internal/music"
 )
 
 func TestParseTTML(t *testing.T) {
@@ -73,6 +75,32 @@ func TestUneven(t *testing.T) {
 	}
 }
 
+func TestFromSourceFillsMissingEnd(t *testing.T) {
+	got := FromSource(&music.Lyrics{
+		Lines: []music.LyricLine{
+			{Start: 15000, Text: "第一句"},
+			{Start: 20000, Text: "第二句"},
+			{Start: 40000, Text: "第三句"},
+		},
+	})
+	if len(got) != 3 {
+		t.Fatalf("expected 3 lines, got %d", len(got))
+	}
+	if got[0].End != 20*time.Second || got[1].End != 26*time.Second || got[2].End != 46*time.Second {
+		t.Fatalf("unexpected filled End times: %+v", got)
+	}
+	q := Quiets(got, 60*time.Second, 8*time.Second)
+	want := []Quiet{{0, 15 * time.Second}, {26 * time.Second, 40 * time.Second}, {46 * time.Second, 60 * time.Second}}
+	if len(q) != len(want) {
+		t.Fatalf("Quiets got %v, want %v", q, want)
+	}
+	for i := range want {
+		if q[i] != want[i] {
+			t.Errorf("quiet %d: got %v, want %v", i, q[i], want[i])
+		}
+	}
+}
+
 func TestKeepTranslations(t *testing.T) {
 	from := []Line{{At: time.Second, Translation: "网易"}}
 	more := []Line{{At: 1100 * time.Millisecond, Translation: "机器"}, {At: 5 * time.Second}}
@@ -83,5 +111,33 @@ func TestKeepTranslations(t *testing.T) {
 	own := KeepTranslations([]Line{{At: 0, Translation: "自带"}}, []Line{{At: 0}})
 	if own[0].Translation != "自带" {
 		t.Fatal("a source's own translation dropped though NetEase has none")
+	}
+
+	// Sparse partial translation in from (1 out of 4 lines) must not wipe a full
+	// 4-line translation set in more.
+	partialFrom := []Line{
+		{At: 1 * time.Second, Translation: "第一句译"},
+		{At: 2 * time.Second},
+		{At: 3 * time.Second},
+		{At: 4 * time.Second},
+	}
+	richMore := []Line{
+		{At: 1 * time.Second, Translation: "一句"},
+		{At: 2 * time.Second, Translation: "二句"},
+		{At: 3 * time.Second, Translation: "三句"},
+		{At: 4 * time.Second, Translation: "四句"},
+	}
+	kept := KeepTranslations(richMore, partialFrom)
+	if kept[1].Translation != "二句" || kept[2].Translation != "三句" || kept[3].Translation != "四句" {
+		t.Fatalf("rich translations wiped by sparse base: %+v", kept)
+	}
+
+	// FromSource parses enhanced word-LRC tags while attaching Translation.
+	fromWordLRC := FromSource(&music.Lyrics{
+		LRC:         "[00:01.00]<00:01.00>Hype <00:01.40>Boy\n",
+		Translation: "[00:01.00]炒作男孩\n",
+	})
+	if len(fromWordLRC) != 1 || !fromWordLRC[0].Timed || len(fromWordLRC[0].Words) != 2 || fromWordLRC[0].Translation != "炒作男孩" {
+		t.Fatalf("FromSource enhanced word LRC failed: %+v", fromWordLRC)
 	}
 }

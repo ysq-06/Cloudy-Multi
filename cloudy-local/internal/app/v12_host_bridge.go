@@ -366,6 +366,48 @@ func (a *app) v12HostBridge() *v12plugin.HostBridge {
 				return v12plugin.HostTrack{}, false
 			},
 		},
+		Backdrop: &v12plugin.HostBackdrop{
+			SetBackdrop: func(pluginID string, spec v12plugin.HostBackdropSpec) error {
+				return a.ensurePluginBackdrops().Set(pluginID, spec)
+			},
+			ClearBackdrop: func(pluginID, id string) {
+				if a.pluginBackdrops != nil {
+					a.pluginBackdrops.Clear(pluginID, id)
+				}
+			},
+			ClearPluginBackdrops: func(pluginID string) {
+				if a.pluginBackdrops != nil {
+					a.pluginBackdrops.ClearPlugin(pluginID)
+				}
+			},
+		},
+		MediaFS: &v12plugin.HostMediaFS{
+			AllowedRoots: func(pluginID string) []string {
+				var roots []string
+				if cfg := a.settings.V12PluginConfigs[pluginID]; len(cfg) > 0 {
+					for _, k := range []string{"workshopDir", "mediaDir", "wallpaperDir"} {
+						if s, ok := cfg[k].(string); ok && strings.TrimSpace(s) != "" {
+							roots = append(roots, strings.TrimSpace(s))
+						}
+					}
+					if arr, ok := cfg["allowedMediaDirs"].([]any); ok {
+						for _, item := range arr {
+							if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+								roots = append(roots, strings.TrimSpace(s))
+							}
+						}
+					}
+					if arr, ok := cfg["allowedMediaDirs"].([]string); ok {
+						for _, s := range arr {
+							if strings.TrimSpace(s) != "" {
+								roots = append(roots, strings.TrimSpace(s))
+							}
+						}
+					}
+				}
+				return roots
+			},
+		},
 	}
 }
 

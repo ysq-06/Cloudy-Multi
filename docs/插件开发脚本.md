@@ -1,0 +1,572 @@
+# Cloudy Multi 插件开发与 API 接口指南（API v1.1 / 宿主 v1.11.0）
+
+本文档整理了 Cloudy Multi 当前版本（宿主 `1.11.0`，契约 `apiVersion: "1.1"`，向下兼容 `"1.0"`）开放给插件与社区开发者的全部目录规范、Manifest 声明、生命周期、`cloudy` 运行时接口、错误码约定、动态挂载模式与远程仓库（`RegistryIndex`）发布标准。
+
+- **TypeScript 类型定义**：[cloudy-plugin.d.ts](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/sdk/cloudy-plugin.d.ts)
+- **最小示例插件**：[hello-source](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/examples/hello-source/index.js)
+- **官方多音源插件参考**：[multisource](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/official/multisource/index.js)
+
+---
+
+## 一、运行模型与目录位置
+
+### 1.1 沙箱隔离原则
+
+- **独立 `goja` JavaScript 引擎**：每个启用的插件运行在独立的 VM 工作协程中，禁止任何 DOM 注入、宿主文件劫持（Hijack）或 Monkey Patching，仅通过全局对象 `cloudy` 与导出的生命周期钩子通信。
+- **动态挂载原则**：宿主「音源管理」（排序 / 优先级调度）与搜索来源标签页**严格以插件当前实际调用 `cloudy.sources.register(...)` 且未 `dispose()` 的实例为准**。插件完全可以通过用户配置或登录态自行决定何时注册 / 注销音源，无需改动宿主代码。
+- **官方内置扩展状态**：自 `v1.11` 起，官方内置多音源插件（`cloudy.official.multisource`）默认关闭，需用户在「设置 → 插件与扩展」中手动启用后才加载。
+
+### 1.2 默认磁盘目录（`v1.11+`）
+
+| 用途 | 默认路径规则 | 说明 |
+|---|---|---|
+| **插件安装目录** | 优先 `<程序安装目录>/plugins`；若不可写则回退至 `<用户数据目录>/plugins` | 每个插件为一个子目录，例如 `<plugins>/<plugin-id>/manifest.json` |
+| **插件持久化数据与加密凭据** | `<用户数据目录>/plugin-data/` | 包含 `<plugin-id>.json`（`storage`）与 `<plugin-id>.secrets.bin`（`secrets`）；升级/重装不丢失 |
+| **插件启用与表单配置** | 用户配置目录 `settings.json`（`disabledPlugins`、`pluginConfigs`、`pluginRegistries`） | 与安装包目录隔离持久化 |
+
+> 提示：可在应用内「设置 → 插件与扩展 → 插件目录与隔离」中一键打开当前实际使用的本地插件目录或触发重新扫描。
+
+---
+
+## 二、插件结构与 `manifest.json` 规范
+
+一个合法的插件目录结构示例：
+
+```text
+my.custom.plugin/
+├── manifest.json
+├── index.js
+└── lib/
+    └── helper.js   # 支持 CommonJS require('./lib/helper.js')
+```
+
+### 2.1 `manifest.json` 字段说明
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `schemaVersion` | `number` | 是 | 固定填 `1` |
+| `apiVersion` | `string` | 是 | `"1.0"` 或 `"1.1"`（建议 `"1.1"`） |
+| `id` | `string` | 是 | 插件唯一 ID，需匹配正则 `^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$` |
+| `name` | `string` | 是 | 插件显示名称 |
+| `version` | `string` | 是 | SemVer 版本号，如 `"1.2.1"` |
+| `main` | `string` | 是 | 入口 JS 相对路径（禁止绝对路径或 `..` 路径穿越），通常为 `"index.js"` |
+| `description` | `string` | 否 | 简介 |
+| `author` | `string` | 否 | 作者名称 |
+| `license` | `string` | 否 | 开源协议，如 `"MIT"` |
+| `homepage` | `string` | 否 | 主页或仓库地址 |
+| `kind` | `string` | 否 | `"community"`（社区插件）或 `"official"` |
+| `engines.cloudy` | `string` | 否 | 兼容宿主版本 SemVer 范围，如 `">=1.10.0 <2.0.0"` |
+| `activationEvents` | `string[]` | 否 | 按需激活时机，见下表；留空则默认按需或在启动后管理 |
+| `permissions` | `string[]` | 否 | 声明所需受控权限，未声明调用将抛出权限错误 |
+| `allowedHosts` | `string[]` | 否 | 允许 `cloudy.http.request` 访问的域名/通配符列表（支持 `*.example.com`） |
+| `contributes` | `object` | 否 | 声明提供的音源/歌词/导入器元信息（用于「音源总览」卡片与未登录门控展示） |
+| `configSchema` | `ConfigField[]` | 否 | 设置页自动生成动态配置表单 |
+
+#### `activationEvents` 支持值
+
+- `"onStartup"`：宿主启动加载插件时立即激活（调用 `onEnable`）
+- `"onSearch"`：用户发起搜索时按需激活
+- `"onSource:<sourceId>"`：使用对应音源（或触发对应登录）时按需激活
+- `"*"`：任意激活事件均激活
+
+#### 声明式权限（`permissions` 全部 9 项）
+
+| 权限标识 | 解锁能力 |
+|---|---|
+| `"network:http"` | 调用 `cloudy.http.request`（受 `allowedHosts` 与 SSRF 防护约束） |
+| `"source:register"` | 调用 `cloudy.sources.register` 向搜索、跨源调度与音源管理注册音源 |
+| `"storage:local"` | 读写 `cloudy.storage` 本地 KV JSON 存储 |
+| `"secrets:local"` | 读写 `cloudy.secrets` 加密凭据存储（Windows 使用 DPAPI，非 Windows 使用 AES-256-GCM） |
+| `"events:subscribe"` | 使用 `cloudy.events.on` / `emit` |
+| `"player:read"` | 读取 `cloudy.player` 播放状态与订阅切歌/播放态事件 |
+| `"lyrics:register"` | 调用 `cloudy.lyrics.registerProvider` 注册外部歌词源 |
+| `"importer:register"` | 调用 `cloudy.importers.register` 注册外部链接导入器 |
+| `"auth:register"` | 调用 `cloudy.auth.register` 注册认证/扫码/Cookie 登录适配器 |
+
+#### `contributes` 声明结构
+
+```json
+"contributes": {
+  "sources": [
+    {
+      "id": "demo",
+      "name": "示例音乐",
+      "label": "DEMO",
+      "detail": "搜索 · 播放 · 逐字歌词",
+      "qualities": ["standard", "high", "lossless", "hires"],
+      "capabilities": ["search", "stream", "lyrics"]
+    }
+  ],
+  "lyrics": [
+    { "id": "demo-lyrics", "name": "示例歌词源" }
+  ],
+  "importers": [
+    { "id": "demo-link", "name": "示例链接导入", "patterns": ["demo.fm/track/"] }
+  ]
+}
+```
+
+> 注意：`contributes.sources[].id` 不得使用宿主保留 ID `"netease"` 或 `"qq"`，同一插件内不可重复；仅在 `contributes.sources` 声明而**未在代码中调用 `cloudy.sources.register`** 时，音源不会进入「音源管理」与搜索来源栏，但若同时注册了 `cloudy.auth.register`，概览卡片仍可展示「扫码登录 / 登录」入口，便于实现“登录后才挂载音源”。
+
+#### `configSchema` 动态表单字段
+
+```json
+"configSchema": [
+  {
+    "key": "requireLoginToEnable",
+    "type": "boolean",
+    "label": "仅登录后挂载到音源管理",
+    "description": "开启后，需完成登录才会出现在音源管理与搜索栏中",
+    "default": false
+  },
+  {
+    "key": "preferredQuality",
+    "type": "select",
+    "label": "默认请求音质",
+    "default": "lossless",
+    "options": [
+      { "value": "hires", "label": "Hi-Res" },
+      { "value": "lossless", "label": "无损 FLAC" },
+      { "value": "high", "label": "320k" },
+      { "value": "standard", "label": "128k" }
+    ]
+  },
+  { "key": "apiBase", "type": "string", "label": "接口地址", "placeholder": "https://..." },
+  { "key": "timeoutSec", "type": "number", "label": "超时(秒)", "default": 8 },
+  { "key": "apiToken", "type": "secret", "label": "私有令牌" }
+]
+```
+
+支持的 `type`：`boolean` | `string` | `number` | `select` | `secret`。
+
+---
+
+## 三、插件生命周期与资源管理
+
+入口 JS 文件使用 CommonJS 导出以下 4 个可选生命周期钩子：
+
+```js
+'use strict';
+
+exports.onLoad = function (ctx) {
+  // 插件加载进 VM 时触发；适合读取持久化状态、打日志，不要在此长期占用资源
+};
+
+exports.onEnable = function (ctx) {
+  // 插件激活时触发；在此注册音源/鉴权/监听，并把返回的 Disposable 放入 ctx.subscriptions
+  var disp = cloudy.config.onChange(function (newCfg) {
+    // 响应设置页配置热更新（dispose 仅移除当前回调，不会影响其他监听器）
+  });
+  ctx.subscriptions.push(disp);
+};
+
+exports.onDisable = function () {
+  // 停用前触发；ctx.subscriptions 中的全部 Disposable 会被宿主自动清理（且支持幂等多次调用）
+};
+
+exports.onUnload = function () {
+  // 卸载/重载/退出前触发，彻底释放状态
+};
+```
+
+### `PluginContext`（`ctx`）成员
+
+- `ctx.pluginId`：`string`，清单中的插件 ID
+- `ctx.version`：`string`，插件版本号
+- `ctx.subscriptions.push(...disposables)`：将实现了 `dispose()` 的句柄托管给当前激活周期，停用或卸载时自动逆序清理，防止内存与事件泄漏。
+
+---
+
+## 四、`cloudy` 全局 API 完整参考
+
+### 4.1 基础与日志
+
+- `cloudy.apiVersion`：`"1.0"` 或 `"1.1"`
+- `cloudy.hostVersion`：宿主版本（当前 `"1.11.0"`）
+- `cloudy.log.log(...args)` / `info(...args)` / `warn(...args)` / `error(...args)`
+
+### 4.2 受控 HTTP 客户端（`network:http` + `allowedHosts`）
+
+```js
+var resp = await cloudy.http.request({
+  url: 'https://api.example.com/search',
+  method: 'GET',                // 'GET' | 'POST' | 'HEAD' | 'PUT' | 'DELETE'
+  query: { q: '稻香', page: '1' },
+  headers: { 'User-Agent': '...' },
+  body: '',                     // POST 等请求体字符串
+  timeoutMs: 8000,              // 默认 10000ms，上限 20000ms
+  followRedirects: true,        // 默认 true；设为 false 可手工检查 302 Location/Cookie
+  responseType: 'text',         // 'text' (默认) | 'base64' (二进制响应体推荐)
+});
+// resp: { status, headers, rawHeaders, cookies, body, url }
+```
+
+- **安全与资源约束**：单响应体上限 **4 MiB**，最大请求超时 **20 秒**；内置 DNS Rebinding / 私有及环回 IP 段拦截（SSRF 防护）；宿主代理设置（系统代理/自定义代理）自动透传；插件超时或停用时会自动中断在途请求。
+- `resp.cookies` 会保留全部原始 `Set-Cookie` 条目，适合扫码或鉴权接口抓取多 Cookie。
+
+### 4.3 加解密与编解码工具（`cloudy.crypto`）
+
+无需外部依赖，由宿主 Go 原生高效实现：
+
+| 方法 | 说明 |
+|---|---|
+| `cloudy.crypto.md5(text)` | 返回小写 32 位 Hex MD5 |
+| `cloudy.crypto.sha256(text)` | 返回小写 64 位 Hex SHA-256 |
+| `cloudy.crypto.hmacSha256(key, message)` | HMAC-SHA256，返回小写 Hex |
+| `cloudy.crypto.base64Encode(text)` / `base64Decode(encoded)` | 标准 Base64 编解码 |
+| `cloudy.crypto.hexEncode(text)` / `hexDecode(hexText)` | Hex 与 UTF-8 字符串互转 |
+| `cloudy.crypto.aesEncrypt(plain, key, iv?, mode?)` | AES 加密（支持 `'cbc'` / `'ecb'`），返回 Base64 |
+| `cloudy.crypto.aesDecrypt(cipherBase64, key, iv?, mode?)` | AES 解密（支持 `'cbc'` / `'ecb'`），返回明文 |
+| `cloudy.crypto.zlibInflate(base64Data)` | zlib 解压（输入为 Base64） |
+| `cloudy.crypto.gzipDecompress(base64Data)` | gzip 解压（输入为 Base64） |
+| `cloudy.crypto.xorBase64(plain, key)` | 与指定密钥逐字节 XOR 后做 Base64 编码 |
+| `cloudy.crypto.randomHex(bytes?)` | 生成安全随机十六进制串 |
+| `cloudy.crypto.krcDecode(raw)` | 解码酷狗 KRC 压缩加密逐字歌词为明文逐字格式 |
+
+### 4.4 本地存储、加密凭据、缓存与配置
+
+1. **`cloudy.storage`**（需权限 `storage:local`）
+   - `get(key)` / `set(key, value)` / `delete(key)` — 存为 JSON，适用于普通插件偏好与非敏感状态。
+2. **`cloudy.secrets`**（需权限 `secrets:local`）
+   - `get(key)` / `has(key)` / `set(key, value)` / `delete(key)` — 专用于存放 Cookie、Refresh Token 等敏感字符串凭据（上限 128 条；Windows DPAPI / 非 Windows AES-256-GCM 加密）。
+3. **`cloudy.cache`**（进程内有界 TTL 缓存，无需额外权限）
+   - `get(key)` / `set(key, value, ttlMs?)` / `delete(key)` / `clear()` — 默认 TTL 5 分钟，最大 24 小时，单插件上限 512 条，适合缓存 WBI 密钥、临时签名盐等。
+4. **`cloudy.config`**
+   - `get(key, fallback?)`：读取单个配置项（优先用户修改值，未设置回退 `configSchema.default`，再回退 `fallback`）
+   - `all()`：返回当前生效配置完整浅拷贝对象
+   - `onChange(cb)`：订阅用户在设置页保存的配置变更，返回独立的 `Disposable`（`dispose()` 只移除自身监听）。宿主同步等待回调完成以确保依赖配置的 `register`/`dispose` 即时反映到界面。
+
+### 4.5 音源扩展点 `cloudy.sources.register(descriptor, adapter)`（需权限 `source:register`）
+
+```js
+var reg = cloudy.sources.register(
+  {
+    id: 'demo',
+    name: '示例音乐',
+    label: 'DEMO',
+    detail: '搜索 · 无损解析 · KRC 逐字歌词',
+    qualities: ['standard', 'high', 'lossless', 'hires'],
+  },
+  adapter
+);
+```
+
+#### `MusicSourceAdapter` 接口定义
+
+- **`search(query, kind, limit, offset?)`**（必填）
+  - `kind`: `'song' | 'album' | 'artist' | 'playlist'`
+  - 返回 `TrackItem[]` 或分页对象 `{ items: TrackItem[], total?: number, hasMore?: boolean }`
+  - `TrackItem`:
+    ```js
+    {
+      id: 'track-123',
+      name: '歌名',
+      artists: ['歌手A', '歌手B'],
+      album: '专辑名',
+      durationMs: 245000,
+      cover: 'https://...',
+      extra: { hash: '...', bvid: '...' } // 透传回 getStream / getLyrics
+    }
+    ```
+- **`getStream(track, quality)`**（必填）
+  - `track` 包含上述 `TrackItem` 全部字段（含 `extra`）以及 `source`
+  - `quality`: `'standard' | 'high' | 'lossless' | 'hires'`
+  - 返回：
+    ```js
+    {
+      url: 'https://cdn.example.com/audio.flac',
+      format: 'flac',                 // mp3 | flac | m4a | ogg 等
+      quality: 'lossless',            // 实际解析到的音质档位
+      bitrate: 960,                   // 可选 kbps
+      size: 31457280,                 // 可选字节数
+      expiresAt: Date.now() + 600000, // 可选时间戳(ms)
+      isPreview: false,               // 若 true：跳过永久歌曲缓存，且跨源可用时继续优选完整版
+      headers: { Referer: 'https://www.bilibili.com/' } // 透传给音频流下载与播放器
+    }
+    ```
+- **`getLyrics(track)`**（可选）
+  - 返回 `{ lrc?, trans?, krc?, lines? }` 或 `null`。
+  - 支持标准 LRC 文本 `lrc`、译文 `trans`、解码后的酷狗逐字 `krc`，或结构化逐字行 `lines`:
+    ```js
+    lines: [
+      {
+        atMs: 12000,
+        text: '原词',
+        trans: '译文',
+        roma: '罗马音',
+        words: [{ atMs: 12000, durationMs: 320, text: '原' }]
+      }
+    ]
+    ```
+- **可选扩展列表方法**：
+  - `getUserPlaylists()` -> `Promise<PlaylistItem[]> | PlaylistItem[]`
+  - `getPlaylistTracks(playlist)` -> `Promise<TrackItem[]> | TrackItem[]`
+  - `getCharts()` -> `Promise<PlaylistItem[]> | PlaylistItem[]`
+
+### 4.6 认证与原生扫码扩展点 `cloudy.auth.register(sourceId, adapter)`（需权限 `auth:register`）
+
+注册后，即便该 `sourceId` 尚未通过 `cloudy.sources.register` 挂载到「音源管理」，在「设置 → 插件与扩展 → 音源总览」卡片仍会展示对应的「扫码登录 / 登录 / 退出」按钮。
+
+```js
+cloudy.auth.register('demo', {
+  getStatus: function () {
+    var ck = cloudy.secrets.get('demo_cookie') || '';
+    return {
+      loggedIn: Boolean(ck),
+      accountName: ck ? '用户昵称' : '',
+      avatarUrl: '',
+      supportsCookie: true,
+      supportsQr: true,
+    };
+  },
+  startQrLogin: async function () {
+    return { url: 'https://...', ticket: 'session-key', pollIntervalMs: 1500 };
+  },
+  pollQrLogin: async function (ticket) {
+    // status: 'waiting' | 'scanned' | 'confirmed' | 'expired'
+    return { done: true, status: 'confirmed', accountName: '用户昵称', avatarUrl: 'https://...' };
+  },
+  setCookie: function (rawCookie) {
+    if (!String(rawCookie || '').trim()) {
+      throw { code: 'INVALID_ARGUMENT', message: 'Cookie 不能为空' };
+    }
+    cloudy.secrets.set('demo_cookie', String(rawCookie).trim());
+  },
+  logout: function () {
+    cloudy.secrets.delete('demo_cookie');
+  },
+});
+```
+
+> **最佳实践**：可在扫码确认（`pollQrLogin` `confirmed`）、`setCookie` 与 `logout` 内部回调 `syncSources()`，配合 `config.onChange` 实现“仅登录后挂载到音源管理，退出登录即刻从音源管理与搜索栏移除”的纯插件端逻辑。
+
+### 4.7 外置歌词源与链接导入器
+
+1. **`cloudy.lyrics.registerProvider(descriptor, adapter)`**（需权限 `lyrics:register`）
+   - 接入宿主逐字/多语歌词增强管道（`wordlyrics.Enhance`）：
+   ```js
+   cloudy.lyrics.registerProvider(
+     { id: 'demo-lrc', name: '扩展歌词' },
+     {
+       getLyrics: async function (song) {
+         // song: { id, qqMid, name, artists, durationMs }
+         return { lrc: '...', trans: '...' }; // 或 return null 表示未命中
+       },
+     }
+   );
+   ```
+2. **`cloudy.importers.register(descriptor, adapter)`**（需权限 `importer:register`）
+   - 接管歌单/链接导入弹窗中的外部链接识别：
+   ```js
+   cloudy.importers.register(
+     { id: 'demo-importer', name: '示例链接导入' },
+     {
+       canHandle: function (rawInput) { return /demo\.fm\/video\//i.test(rawInput); },
+       resolve: async function (rawInput) {
+         return { matched: true, source: 'demo', sourceLabel: 'DEMO', playlistId: 'p1', name: '解析结果', tracks: [ /* TrackItem[] */ ] };
+       },
+     }
+   );
+   ```
+
+### 4.8 只读播放状态订阅、事件总线与定时器
+
+- **`cloudy.player`**（需权限 `player:read`）
+  - `getCurrentTrack()` -> `PlayerSnapshot | null`
+  - `getState()` -> `PlayerSnapshot`（`{ trackId, title, artist, album, source, durationMs, positionMs, playing, loading, paused }`）
+  - `onTrackChange(cb)` / `onStateChange(cb)` -> 返回 `Disposable`
+- **`cloudy.events`**（需权限 `events:subscribe`）
+  - `on(eventName, handler)` -> `Disposable`，`emit(eventName, payload?)`
+- **`cloudy.timers`**
+  - `setTimeout(fn, delayMs)` / `setInterval(fn, intervalMs)` -> 返回 `Disposable`（支持 `clear(disp)` 或随 `ctx.subscriptions` 自动销毁）
+
+---
+
+## 五、结构化错误码与熔断机制
+
+宿主对致命运行时错误（语法异常、未知崩溃、超时）执行 **连续 3 次自动熔断隔离（`quarantined`）**；但对于接口明确抛出的**结构化业务错误码**，宿主会正确识别状态（如提示限流/需登录/回退其他源）而**绝不误触发熔断**：
+
+| `code` 值 | 语义 | 宿主映射行为 |
+|---|---|---|
+| `"RATE_LIMITED"` | 接口限流 / 风控（可附带 `retryAfterMs`） | 正常业务返回，不熔断 |
+| `"AUTH_REQUIRED"` | 需要登录 / Cookie 过期 | 映射为 `music.ErrNeedLogin`，提示认证需要 |
+| `"COPYRIGHT_RESTRICTED"` | 版权受限 / VIP 限制 | 映射为 `music.ErrNoPermission`，可触发跨源自动换源 |
+| `"GEO_BLOCKED"` | 地区版权限制 | 映射为 `music.ErrNoPermission` |
+| `"NOT_FOUND"` | 资源不存在或已下架 | 正常业务错误，不熔断 |
+| `"UPSTREAM_ERROR"` | 上游服务响应异常 | 正常业务错误，不熔断 |
+| `"INVALID_ARGUMENT"` | 入参校验失败（如空 Cookie） | 返回提示文本给界面 |
+
+推荐抛出方式：
+
+```js
+throw { code: 'AUTH_REQUIRED', message: '请先扫码登录后播放高音质' };
+// 或限流带退避建议：
+throw { code: 'RATE_LIMITED', message: '请求过于频繁，请稍后重试', retryAfterMs: 3000 };
+```
+
+---
+
+## 六、完整最小模板（支持按配置与登录状态动态挂载音源）
+
+### 6.1 `manifest.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "apiVersion": "1.1",
+  "id": "community.example.source",
+  "name": "社区扩展音源模板",
+  "version": "1.0.0",
+  "description": "展示音源注册、配置开关、登录门控与受控 HTTP 请求",
+  "author": "Community",
+  "license": "MIT",
+  "kind": "community",
+  "engines": { "cloudy": ">=1.11.0 <2.0.0" },
+  "main": "index.js",
+  "activationEvents": ["onStartup"],
+  "permissions": [
+    "network:http",
+    "source:register",
+    "auth:register",
+    "secrets:local"
+  ],
+  "allowedHosts": ["api.example.com"],
+  "contributes": {
+    "sources": [
+      {
+        "id": "examplesrc",
+        "name": "示例曲库",
+        "label": "EXAMPLE",
+        "detail": "支持开关控制与登录后挂载",
+        "qualities": ["standard", "high"]
+      }
+    ]
+  },
+  "configSchema": [
+    { "key": "enableExample", "type": "boolean", "label": "启用示例曲库", "default": true },
+    { "key": "requireLogin", "type": "boolean", "label": "仅登录后挂载到音源管理", "default": false }
+  ]
+}
+```
+
+### 6.2 `index.js`
+
+```js
+'use strict';
+
+var ctxRef = null;
+var sourceReg = null;
+
+function isLoggedIn() {
+  return Boolean(String(cloudy.secrets.get('token') || '').trim());
+}
+
+function syncMount() {
+  var cfg = cloudy.config.all();
+  var shouldMount = cfg.enableExample !== false && (!cfg.requireLogin || isLoggedIn());
+  if (!shouldMount) {
+    if (sourceReg) {
+      sourceReg.dispose();
+      sourceReg = null;
+    }
+    return;
+  }
+  if (sourceReg) return;
+  sourceReg = cloudy.sources.register(
+    { id: 'examplesrc', name: '示例曲库', label: 'EXAMPLE', qualities: ['standard', 'high'] },
+    {
+      search: async function (query, kind, limit) {
+        if (kind !== 'song' || !query) return [];
+        var r = await cloudy.http.request({
+          url: 'https://api.example.com/search',
+          method: 'GET',
+          query: { q: query, limit: String(limit || 20) },
+          timeoutMs: 8000,
+        });
+        if (r.status !== 200) throw { code: 'UPSTREAM_ERROR', message: 'HTTP ' + r.status };
+        var data = JSON.parse(r.body || '{}');
+        return { items: data.items || [], total: data.total || 0, hasMore: false };
+      },
+      getStream: async function (track, quality) {
+        if (!isLoggedIn()) throw { code: 'AUTH_REQUIRED', message: '请先配置登录凭据' };
+        return { url: 'https://api.example.com/play/' + encodeURIComponent(track.id), format: 'mp3', quality: quality };
+      },
+    }
+  );
+  if (ctxRef && ctxRef.subscriptions && sourceReg) {
+    ctxRef.subscriptions.push(sourceReg);
+  }
+}
+
+exports.onEnable = function (ctx) {
+  ctxRef = ctx;
+  ctx.subscriptions.push(
+    cloudy.auth.register('examplesrc', {
+      getStatus: function () {
+        var ok = isLoggedIn();
+        return { loggedIn: ok, accountName: ok ? '已授权' : '', supportsCookie: true, supportsQr: false };
+      },
+      setCookie: function (raw) {
+        var v = String(raw || '').trim();
+        if (!v) throw { code: 'INVALID_ARGUMENT', message: '令牌不能为空' };
+        cloudy.secrets.set('token', v);
+        syncMount();
+      },
+      logout: function () {
+        cloudy.secrets.delete('token');
+        syncMount();
+      },
+    })
+  );
+  syncMount();
+  ctx.subscriptions.push(cloudy.config.onChange(syncMount));
+};
+
+exports.onDisable = function () {
+  if (sourceReg) {
+    try { sourceReg.dispose(); } catch (e) {}
+    sourceReg = null;
+  }
+  ctxRef = null;
+};
+```
+
+---
+
+## 七、社区分发与远程插件市场规范（`RegistryIndex` JSON）
+
+可在 GitHub / GitLab / 静态站点托管社区插件索引 JSON，用户将其 URL 填入宿主「设置 → 插件与扩展 → 远程插件市场」即可校验 SHA-256 并一键安全安装（防 Zip-Slip 解压）。
+
+### 7.1 `index.json` 格式
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "Cloudy Multi Community Plugins",
+  "updatedAt": "2026-12-17",
+  "plugins": [
+    {
+      "id": "community.example.source",
+      "name": "社区扩展音源模板",
+      "version": "1.0.0",
+      "description": "支持开关控制与登录后挂载的扩展曲库",
+      "author": "Community",
+      "engines": { "cloudy": ">=1.11.0 <2.0.0" },
+      "downloadUrl": "https://github.com/<user>/<repo>/releases/download/v1.0.0/community.example.source.zip",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "permissions": ["network:http", "source:register", "auth:register", "secrets:local"],
+      "sources": ["示例曲库"]
+    }
+  ]
+}
+```
+
+### 7.2 插件 ZIP 打包要求
+
+- ZIP 包内可直接包含 `manifest.json` + `index.js`（或整体包在一层目录内），宿主会自动校验 `manifest.json` 合法性并拒绝任何 `..` 路径穿越条目；最大下载体积上限 **16 MiB**。
+- Windows PowerShell 生成 ZIP 并计算 `sha256`：
+
+```powershell
+Compress-Archive -Path .\community.example.source\* -DestinationPath .\community.example.source.zip -Force
+(Get-FileHash -Algorithm SHA256 .\community.example.source.zip).Hash.ToLower()
+```

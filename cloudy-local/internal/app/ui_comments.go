@@ -28,9 +28,25 @@ var (
 	}
 )
 
+func threadsForSource(source string) music.Threads {
+	if th := sourceExtensions(music.Ref{Source: source}).Threads; th != nil {
+		return th
+	}
+	if nat := qqFallbackSource(source); nat != nil {
+		if ext := nat.Ext(); ext != nil {
+			return ext.Threads
+		}
+	}
+	return nil
+}
+
+func sourceOrFallbackInstalled(source string) bool {
+	return installedSource(source) || qqFallbackSource(source) != nil
+}
+
 // sourceThreads gives f the Threads of source, and a while.
 func sourceThreads(source string, f func(context.Context, music.Threads) error) error {
-	th := sourceExtensions(music.Ref{Source: source}).Threads
+	th := threadsForSource(source)
 	if th == nil {
 		return music.ErrUnsupported
 	}
@@ -87,7 +103,7 @@ const commentPage = 30
 func (a *app) commentsFor(tr *music.Track) *commentState {
 	cs := &a.comments
 	if cs.track != tr.Key() {
-		*cs = commentState{track: tr.Key(), source: tr.Source, thread: tr.Thread}
+		*cs = commentState{track: tr.Key(), source: tr.Source, thread: trackThread(tr)}
 		a.loadComments(cs)
 	}
 	return cs
@@ -95,7 +111,7 @@ func (a *app) commentsFor(tr *music.Track) *commentState {
 
 // loadComments loads the next page of comments of cs.
 func (a *app) loadComments(cs *commentState) {
-	if cs.loading || !installedSource(cs.source) {
+	if cs.loading || !sourceOrFallbackInstalled(cs.source) {
 		return
 	}
 	source, thread, offset := cs.source, cs.thread, len(cs.latest)
@@ -103,7 +119,7 @@ func (a *app) loadComments(cs *commentState) {
 	go func() {
 		page, err := threadComments(source, thread, offset, commentPage)
 		a.post(func() {
-			if cs.thread != thread {
+			if cs.source != source || cs.thread != thread {
 				return
 			}
 			cs.loading = false
@@ -125,7 +141,10 @@ func (a *app) loadComments(cs *commentState) {
 					cs.latest = append(cs.latest, cm)
 				}
 			}
-			cs.total, cs.more = page.Total, page.More && len(page.Comments) > 0
+			if page.Total >= 0 || offset == 0 {
+				cs.total = page.Total
+			}
+			cs.more = page.More && len(page.Comments) > 0
 		})
 	}()
 }
@@ -226,9 +245,9 @@ type commentKey struct {
 // in the drawer's ink.
 func (a *app) commentsPane(c *ui.Context, cs *commentState) {
 	ink := a.cmInk()
-	if cs.source != "" && sourceExtensions(music.Ref{Source: cs.source}).Threads == nil {
+	if cs.source != "" && threadsForSource(cs.source) == nil {
 		msg := "还没有可用音源，装一个插件才能查看评论"
-		if !installedSource(cs.source) && (cs == &a.comments || a.more.social.songOn) {
+		if !sourceOrFallbackInstalled(cs.source) && (cs == &a.comments || a.more.social.songOn) {
 			msg = music.MissingSongSource(cs.source)
 		}
 		ui.Column(c).Grow(1).Center().Gap(14).Children(func() {
@@ -401,8 +420,14 @@ func (a *app) commentRow(c *ui.Context, cs *commentState, cm *music.Comment, now
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, cm.Author).FontSize(13).FontWeight(600).TextColor(ink.Alpha(0.6)).SingleLine().Shrink(1).MinWidth(0)
 				ui.Spacer(c)
-				a.commentDelete(c, cs, cm)
-				a.commentLike(c.Key("like"), cs, cm)
+				if cs.source == "qq" {
+					if cm.Likes > 0 {
+						ui.Text(c, count(cm.Likes)+" 赞").FontSize(12).TextColor(ink.Alpha(0.55))
+					}
+				} else {
+					a.commentDelete(c, cs, cm)
+					a.commentLike(c.Key("like"), cs, cm)
+				}
 			})
 			ui.Text(c, cm.Text).FontSize(15).LineHeight(1.55).TextColor(ink.Alpha(0.92))
 			if len(cm.Replied) > 0 {
@@ -458,6 +483,9 @@ func (a *app) commentLike(c *ui.Context, cs *commentState, cm *music.Comment) {
 // then with its source, which may refuse: it goes back then. Signed out,
 // it asks the listener to sign in.
 func (a *app) toggleCommentLike(cs *commentState, id string) {
+	if cs.source == "qq" {
+		return
+	}
 	if a.profile == nil {
 		a.openLogin()
 		return

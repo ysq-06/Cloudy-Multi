@@ -358,6 +358,11 @@ func qrExchange(ctx context.Context, channel QRChannel, code string) (*QRPollRes
 				UIN       json.Number
 				MusicKey  string
 				Nick      string
+				Nickname  string `json:"nickname"`
+				StrNick   string `json:"str_nick"`
+				HeadURL   string `json:"headurl"`
+				HeadPic   string `json:"headpic"`
+				Logo      string `json:"logo"`
 				LoginType *int
 				ExpiredAt int64
 				ExpiresIn int64 `json:"expires_in"`
@@ -384,7 +389,16 @@ func qrExchange(ctx context.Context, channel QRChannel, code string) (*QRPollRes
 	if d.LoginType != nil {
 		loginType = *d.LoginType
 	}
-	s := Session{Cookie: fmt.Sprintf("uin=%s; qm_keyst=%s; qqmusic_key=%s; tmeLoginType=%d", id, d.MusicKey, d.MusicKey, loginType)}
+	nick := firstNonEmpty(d.Nick, d.Nickname, d.StrNick)
+	avatar := normalizeQQAvatar(firstNonEmpty(d.HeadURL, d.HeadPic, d.Logo))
+	if avatar == "" {
+		avatar = DefaultAvatarURL(id)
+	}
+	s := Session{
+		Cookie:    fmt.Sprintf("uin=%s; qm_keyst=%s; qqmusic_key=%s; tmeLoginType=%d", id, d.MusicKey, d.MusicKey, loginType),
+		Nick:      nick,
+		AvatarURL: avatar,
+	}
 	switch {
 	case d.ExpiredAt >= 1e12:
 		s.ExpiresAt = time.UnixMilli(d.ExpiredAt)
@@ -393,8 +407,9 @@ func qrExchange(ctx context.Context, channel QRChannel, code string) (*QRPollRes
 	case d.ExpiresIn > 0:
 		s.ExpiresAt = time.Now().Add(time.Duration(d.ExpiresIn) * time.Second)
 	}
-	if d.Nick == "" {
-		d.Nick = id
+	account := nick
+	if account == "" {
+		account = id
 	}
-	return &QRPollResult{Status: QRConfirmed, Session: s, Account: d.Nick}, nil
+	return &QRPollResult{Status: QRConfirmed, Session: s, Account: account}, nil
 }

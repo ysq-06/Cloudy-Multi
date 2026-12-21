@@ -64,7 +64,7 @@ type PluginProvenance struct {
 var ErrInvalidProvenancePath = errors.New("plugin: host provenance data directory is required")
 
 func hostProvenancePath(dataDir, pluginID string) (string, error) {
-	if strings.TrimSpace(dataDir) == "" || !idRegexp.MatchString(pluginID) {
+	if strings.TrimSpace(dataDir) == "" || !mygoIDRegexp.MatchString(pluginID) || strings.Contains(pluginID, "..") {
 		return "", ErrInvalidProvenancePath
 	}
 	return filepath.Join(dataDir, "provenance", pluginID+".json"), nil

@@ -42,6 +42,10 @@ type settings struct {
 	// Quality is the level of the streams: standard, higher, exhigh,
 	// lossless or hires.
 	Quality string `json:"quality"`
+	// HideHeartMode and HideQQGuessMode control recommendation cards on the
+	// personal FM page. Their zero value keeps both cards visible.
+	HideHeartMode   bool `json:"hideHeartMode,omitempty"`
+	HideQQGuessMode bool `json:"hideQQGuessMode,omitempty"`
 	// SourceQuality is the level of each other source's songs, by the
 	// source's own name for it: Quality is the account source's.
 	SourceQuality map[string]string `json:"sourceQuality,omitempty"`
@@ -191,6 +195,20 @@ type settings struct {
 	Shortcuts map[string]string `json:"shortcuts,omitempty"`
 	// LyricScale is the size of lyrics, of their size as designed: 0 for 1.
 	LyricScale float64 `json:"lyricScale,omitempty"`
+	// LyricAutoContrast ("歌词智能反差") shifts Now Playing lyric colors and adds
+	// a subtle opposite-polarity shadow when the backdrop would swallow them.
+	LyricAutoContrast bool `json:"lyricAutoContrast,omitempty"`
+	// LyricColor is the preferred Now Playing lyric color preset id:
+	// ""/"white", "warm", "silver", "ice", "sakura", "cover", "ink".
+	LyricColor string `json:"lyricColor,omitempty"`
+	// LyricWeight is the font weight of Now Playing lyrics: 0 for 800.
+	LyricWeight int `json:"lyricWeight,omitempty"`
+	// LyricLineHeight is the line-height multiplier of Now Playing lyrics: 0 for 1.25.
+	LyricLineHeight float64 `json:"lyricLineHeight,omitempty"`
+	// LyricRestAlpha is the opacity of unsung lines in Now Playing: 0 for 0.28.
+	LyricRestAlpha float64 `json:"lyricRestAlpha,omitempty"`
+	// LyricAlign overrides Now Playing lyric alignment: "" for layout default, "center" for centered.
+	LyricAlign string `json:"lyricAlign,omitempty"`
 	// LyricPerspective displays scrolling lyrics on an arc in Now Playing.
 	LyricPerspective bool `json:"lyricPerspective,omitempty"`
 	// LyricBlur blurs the lines of Now Playing's lyrics other than the one
@@ -498,6 +516,10 @@ type settings struct {
 	LXSourceKey             string                    `json:"lxSourceKey,omitempty"`
 	LXSourceName            string                    `json:"lxSourceName,omitempty"`
 	LXMirrorURL             string                    `json:"lxMirrorURL,omitempty"`
+	SettingsWidth           int                       `json:"settingsWidth,omitempty"`
+	SettingsHeight          int                       `json:"settingsHeight,omitempty"`
+	SettingsNavWidth        int                       `json:"settingsNavWidth,omitempty"`
+	PluginListWidth         int                       `json:"pluginListWidth,omitempty"`
 
 	path    string // where they were loaded from, and are saved to
 	pathErr error  // startup could not locate the profile, unlike deliberately unsaved defaults

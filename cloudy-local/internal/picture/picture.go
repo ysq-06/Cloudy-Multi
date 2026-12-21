@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +20,42 @@ const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/6
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
+func isPrivateOrLocalHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	lower := strings.ToLower(host)
+	if lower == "localhost" || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".lan") || strings.HasSuffix(lower, ".internal") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+	}
+	return false
+}
+
+func skipsNetEaseSizeParam(host string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	switch {
+	case isPrivateOrLocalHost(lower):
+		return true
+	case lower == "qlogo.cn" || strings.HasSuffix(lower, ".qlogo.cn"):
+		return true
+	case lower == "hdslb.com" || strings.HasSuffix(lower, ".hdslb.com"):
+		return true
+	case lower == "biliimg.com" || strings.HasSuffix(lower, ".biliimg.com"):
+		return true
+	case lower == "bilivideo.com" || strings.HasSuffix(lower, ".bilivideo.com"):
+		return true
+	case lower == "kugou.com" || strings.HasSuffix(lower, ".kugou.com"):
+		return true
+	case lower == "kuwo.cn" || strings.HasSuffix(lower, ".kuwo.cn"):
+		return true
+	default:
+		return false
+	}
+}
+
 // Sized asks the image CDN for a picture of n×n pixels. A local cover is
 // marked with the size wanted (LocalSize), which the cover cache makes it
 // down to: a song's embedded cover is often thousands of pixels, decoded
@@ -33,8 +70,29 @@ func Sized(pic string, n int) string {
 		}
 		return pic
 	}
-	pic = strings.Replace(pic, "http://", "https://", 1)
-	return fmt.Sprintf("%s?param=%dy%d", pic, n, n)
+	u, err := url.Parse(pic)
+	if err != nil {
+		return pic
+	}
+	host := u.Hostname()
+	port := u.Port()
+	localOrCustomPort := isPrivateOrLocalHost(host) || (port != "" && port != "80" && port != "443")
+	if u.Scheme == "http" && !localOrCustomPort {
+		u.Scheme = "https"
+	}
+	lowerHost := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lowerHost == "y.qq.com" || lowerHost == "y.gtimg.cn" {
+		s := u.String()
+		if n >= 400 {
+			s = strings.ReplaceAll(s, "T002R300x300M000", "T002R800x800M000")
+			s = strings.ReplaceAll(s, "T002R500x500M000", "T002R800x800M000")
+		}
+		return s
+	}
+	if u.RawQuery != "" || localOrCustomPort || skipsNetEaseSizeParam(host) {
+		return u.String()
+	}
+	return fmt.Sprintf("%s?param=%dy%d", u.String(), n, n)
 }
 
 // localSizeMark parts a local cover's path from the size Sized asked for,

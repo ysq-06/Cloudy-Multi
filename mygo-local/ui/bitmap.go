@@ -60,6 +60,33 @@ func NewBitmap(img image.Image) *Bitmap {
 	return &Bitmap{img: s, w: s.W, h: s.H}
 }
 
+// NewSharedBitmap wraps a GPU shared texture handle (e.g. a DXGI HANDLE on
+// Windows) for zero-copy rendering without any CPU pixel buffer or upload.
+func NewSharedBitmap(handle uintptr, w, h int, keyedMutex bool) *Bitmap {
+	s := scene.NewSharedImage(handle, w, h, keyedMutex)
+	return &Bitmap{img: s, w: w, h: h}
+}
+
+// SetSharedHandle updates the GPU shared texture backing this bitmap and marks
+// it changed for redraw without allocating or copying CPU pixels.
+func (b *Bitmap) SetSharedHandle(handle uintptr, w, h int, keyedMutex bool) {
+	if b.img.SharedHandle == handle && b.img.W == w && b.img.H == h && b.img.SharedMutex == keyedMutex {
+		b.img.Changed()
+		return
+	}
+	b.img.SharedHandle = handle
+	b.img.SharedMutex = keyedMutex
+	b.img.W, b.img.H = w, h
+	b.w, b.h = w, h
+	b.levels = nil
+	b.img.Changed()
+}
+
+// SharedUpdated signals that the shared GPU texture received a new frame.
+func (b *Bitmap) SharedUpdated() {
+	b.img.Changed()
+}
+
 // DecodeBitmap decodes a PNG, JPEG, GIF (its first frame), WebP or BMP
 // image. A JPEG photo shows upright, as its camera's EXIF orientation
 // says. The bitmap keeps data, without a copy, to decode it again after
@@ -187,8 +214,8 @@ func (b *Bitmap) imageSize() (float32, float32) {
 // sampling a bitmap far larger than it shows sees only some of its
 // pixels, which shimmer, where a level averages them all.
 func (b *Bitmap) smaller(shrink float32) *scene.Image {
-	if b.img.Scene != nil {
-		return b.img // a canvas, whose pixels the GPU keeps
+	if b.img.Scene != nil || b.img.SharedHandle != 0 {
+		return b.img // a canvas or GPU-shared texture, whose pixels stay on the GPU
 	}
 	if shrink < 2 {
 		return b.img

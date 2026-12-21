@@ -59,9 +59,10 @@ type app struct {
 	pluginUI      pluginView
 	qqClient      *qq.Client
 	qqRef         *qq.RefSource
-	v12Plugins    *v12plugin.Manager
-	v12UI         v12PluginView
-	sourcesUI     sourcesUIState
+	v12Plugins      *v12plugin.Manager
+	v12UI           v12PluginView
+	pluginBackdrops *pluginBackdropManager
+	sourcesUI       sourcesUIState
 	multiMedia    *fallbackMedia
 	furiganaState furiganaDownloadState
 	furiganaCache map[sweepKey][]furiganaRuby
@@ -228,6 +229,16 @@ type app struct {
 	mineCollapsed, savedCollapsed bool
 	mineSidebar                   mineSidebar
 	albumsCollapsed               bool
+	qqPlaylists                   []music.Playlist
+	qqLiked                       map[music.Ref]bool
+	qqLikesLoaded                 bool
+	qqLikesLoading                bool
+	qqGen                         int
+	qqGuessDisliked               map[string]bool
+	qqPlGen                       int
+	qqPlAt                        time.Time
+	qqPlCollapsed                 bool
+	qqPlExpanded                  *bool
 	mineView                      mineView // the search on the listener's page, and the kinds opened on it
 
 	query        string

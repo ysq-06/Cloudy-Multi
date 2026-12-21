@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"netease-music-mygo/internal/music"
+	v12plugin "netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/sourceplugin"
 )
 
@@ -95,6 +96,9 @@ func (a *app) preparePluginRepo(input string) error {
 func (a *app) preparePluginPath(path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("请选择插件目录或 zip 文件")
+	}
+	if isV12, err := v12plugin.DetectLocalManifest(path); err == nil && isV12 {
+		return a.installLocalV12Plugin(path)
 	}
 	return a.preparePlugin("", func(dir string) (*plugin.Pending, error) { return plugin.Open(path, dir) })
 }

@@ -81,6 +81,23 @@ func TestQuiets(t *testing.T) {
 	if q := Quiets(nil, 60*s, 8*s); len(q) != 0 {
 		t.Errorf("a song without lyrics: %v", q)
 	}
+	// Missing End (e.g. QQ / plugin sources that only provide Start) must never
+	// leave the cursor at 0 and turn the whole song into a fake quiet.
+	missingEnd := []Line{
+		{At: 20 * s, Text: "一"},
+		{At: 25 * s, Text: "二"},
+		{At: 30 * s, Text: "三"},
+	}
+	gotMissing := Quiets(missingEnd, 60*s, 8*s)
+	wantMissing := []Quiet{{0, 20 * s}, {30 * s, 60 * s}}
+	if len(gotMissing) != len(wantMissing) {
+		t.Fatalf("missing End: got %v, want %v", gotMissing, wantMissing)
+	}
+	for i := range wantMissing {
+		if gotMissing[i] != wantMissing[i] {
+			t.Errorf("missing End quiet %d: %v, want %v", i, gotMissing[i], wantMissing[i])
+		}
+	}
 }
 
 func TestIsCredit(t *testing.T) {

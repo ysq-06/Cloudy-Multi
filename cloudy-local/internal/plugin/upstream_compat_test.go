@@ -632,3 +632,85 @@ export async function playlist({ id }) { return { id, name: "P", tracks: [] }; }
 		t.Fatalf("expected restored builtin netease to handle search, hits=%d songs=%+v", builtin.hits.Load(), res2.Songs)
 	}
 }
+
+func TestMyGoShortIDQualitiesAndClearData(t *testing.T) {
+	for _, id := range []string{"qq", "lx"} {
+		dir := filepath.Join(t.TempDir(), id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw := fmt.Sprintf(`{
+			"id": %q,
+			"name": %q,
+			"version": "1.0.0",
+			"main": "index.js",
+			"permissions": {"network": ["api.example.com"]},
+			"requestHeaders": [
+				{"hosts": ["api.example.com"], "kinds": ["audio"], "headers": {"Referer": "https://audio.example/"}},
+				{"hosts": ["api.example.com"], "headers": {"X-All": "yes"}}
+			],
+			"cloudy": {
+				"api": 1,
+				"qualities": [
+					{"id": "standard", "label": "标准"},
+					{"id": "hires", "label": "Hi-Res"}
+				]
+			}
+		}`, id, "Plugin "+id)
+		pj := filepath.Join(dir, "plugin.json")
+		if err := os.WriteFile(pj, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, m, err := ParseMyGoManifest(pj)
+		if err != nil {
+			t.Fatalf("ParseMyGoManifest(%s): %v", id, err)
+		}
+		if len(m.Contributes.Sources) != 1 || len(m.Contributes.Sources[0].Qualities) != 2 || m.Contributes.Sources[0].Qualities[1] != "hires" {
+			t.Fatalf("unexpected qualities for %s: %+v", id, m.Contributes.Sources)
+		}
+
+		dataDir := t.TempDir()
+		if _, err := hostProvenancePath(dataDir, id); err != nil {
+			t.Fatalf("hostProvenancePath(%s): %v", id, err)
+		}
+		mgr := NewManager(ManagerConfig{DataDir: dataDir})
+		if err := mgr.ClearPluginData(id); err != nil {
+			t.Fatalf("ClearPluginData(%s): %v", id, err)
+		}
+	}
+
+	// Standard manifest.json IDs remain strict (>= 3 chars).
+	if err := ValidateManifest(Manifest{SchemaVersion: 1, APIVersion: "1.2", ID: "qq", Name: "QQ", Version: "1.0.0", Main: "index.js"}); err == nil {
+		t.Fatal("expected ValidateManifest to keep rejecting 2-char manifest.json id")
+	}
+
+	// Ensure mygoHeaderTransport skips image/audio-only rules on fetch requests.
+	mr := &MyGoRuntime{
+		mg: MyGoManifest{
+			RequestHeaders: []MyGoRequestHeaders{
+				{Hosts: []string{"api.example.com"}, Kinds: []string{"audio"}, Headers: map[string]string{"X-Audio-Only": "1"}},
+				{Hosts: []string{"api.example.com"}, Headers: map[string]string{"X-All": "2"}},
+			},
+		},
+	}
+	var seenAudioOnly, seenAll string
+	tr := &mygoHeaderTransport{
+		mr: mr,
+		base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenAudioOnly = r.Header.Get("X-Audio-Only")
+			seenAll = r.Header.Get("X-All")
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
+		}),
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/search", nil)
+	if _, err := tr.RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	if seenAudioOnly != "" || seenAll != "2" {
+		t.Fatalf("unexpected injected headers: audioOnly=%q all=%q", seenAudioOnly, seenAll)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

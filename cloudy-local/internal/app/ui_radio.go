@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -15,6 +17,7 @@ import (
 // "fm:<mode>", and the heart mode of the liked songs, as "heart".
 
 const heartRadio = "heart"
+const qqGuessRadio = "qq:guess"
 
 // The personal feed and heart mode are the account source's Radio; tests
 // replace them without signing in to a real account.
@@ -59,6 +62,9 @@ func radioLabel(name string) string {
 	if name == heartRadio {
 		return "心动模式"
 	}
+	if name == qqGuessRadio {
+		return "QQ 音乐 · 猜你喜欢"
+	}
 	if isRoam(name) {
 		return "风格漫游 · " + strings.ReplaceAll(strings.TrimPrefix(name, stylePrefix), "|", " · ")
 	}
@@ -94,6 +100,10 @@ func (a *app) likedPlaylist() music.Ref {
 // on a goroutine, and gives them to got on the main thread, none if it
 // cannot.
 func (a *app) radioFeed(name string) func(got func([]music.Track)) {
+	var qqFetch func() ([]music.Track, error)
+	if name == qqGuessRadio {
+		qqFetch = a.qqGuessFeed()
+	}
 	return func(got func([]music.Track)) {
 		var fetch func() ([]music.Track, error)
 		switch {
@@ -116,6 +126,12 @@ func (a *app) radioFeed(name string) func(got func([]music.Track)) {
 			}
 			start, last := accountTrackID(q[0]), accountTrackID(q[len(q)-1])
 			fetch = func() ([]music.Track, error) { return heartMode(last, start, pid.ID) }
+		case name == qqGuessRadio:
+			if qqFetch == nil {
+				got(nil)
+				return
+			}
+			fetch = qqFetch
 		default:
 			got(nil)
 			return
@@ -131,8 +147,88 @@ func (a *app) radioFeed(name string) func(got func([]music.Track)) {
 				}
 				tracks = playable(more)
 			}
-			a.post(func() { got(tracks) })
+			a.post(func() {
+				if name == qqGuessRadio && len(a.qqGuessDisliked) > 0 && len(tracks) > 0 {
+					kept := make([]music.Track, 0, len(tracks))
+					for _, tr := range tracks {
+						if !a.qqGuessDisliked[tr.ID] {
+							kept = append(kept, tr)
+						}
+					}
+					tracks = kept
+				}
+				got(tracks)
+			})
 		}()
+	}
+}
+
+// qqGuessFeed keeps a paging cursor and recent numeric song IDs for QQ's
+// recommendation endpoint. Each refill requests one bounded page and filters
+// songs already delivered to this queue.
+func (a *app) qqGuessFeed() func() ([]music.Track, error) {
+	var mu sync.Mutex
+	offset := 0
+	seeds := make([]string, 0, 20)
+	seen := make(map[string]struct{})
+	for id := range a.qqGuessDisliked {
+		seen[id] = struct{}{}
+	}
+	if a.pl.Radio() == qqGuessRadio {
+		for _, track := range a.pl.Queue() {
+			if track.Source != "qq" || track.ID == "" {
+				continue
+			}
+			seen[track.ID] = struct{}{}
+			offset++
+			var extra map[string]string
+			if len(track.Extra) > 0 {
+				_ = json.Unmarshal(track.Extra, &extra)
+			}
+			if raw := extra["song_id"]; raw != "" {
+				seeds = append(seeds, raw)
+				if len(seeds) > 20 {
+					seeds = append([]string(nil), seeds[len(seeds)-20:]...)
+				}
+			}
+		}
+	}
+	return func() ([]music.Track, error) {
+		if a.qqRef == nil {
+			return nil, music.ErrUnsupported
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		ctx, cancel := sourceContext()
+		defer cancel()
+		const pageSize = 20
+		batch, err := a.qqRef.GuessYouLike(ctx, offset, pageSize, seeds)
+		if err != nil {
+			return nil, err
+		}
+		offset += pageSize
+		out := make([]music.Track, 0, len(batch))
+		for _, track := range batch {
+			if track.ID == "" {
+				continue
+			}
+			if _, exists := seen[track.ID]; exists {
+				continue
+			}
+			seen[track.ID] = struct{}{}
+			out = append(out, track)
+			var extra map[string]string
+			if len(track.Extra) > 0 {
+				_ = json.Unmarshal(track.Extra, &extra)
+			}
+			if raw := extra["song_id"]; raw != "" {
+				seeds = append(seeds, raw)
+				if len(seeds) > pageSize {
+					seeds = append([]string(nil), seeds[len(seeds)-pageSize:]...)
+				}
+			}
+		}
+		return out, nil
 	}
 }
 
@@ -212,13 +308,54 @@ func (a *app) exitRadio() {
 	switch {
 	case isRoam(name):
 		label = "风格漫游"
+	case name == qqGuessRadio:
+		label = "QQ 音乐推荐"
 	case name != heartRadio:
 		label = "私人 FM"
 	}
 	a.toast = "已退出" + label
 }
 
-// trashFM skips the song playing on the FM, which plays it no more.
+// startQQGuess starts QQ Music's independent "猜你喜欢" continuous queue.
+func (a *app) startQQGuess() {
+	if a.pl.Radio() == qqGuessRadio {
+		if !a.pl.Playing() {
+			a.pl.TogglePlay()
+		}
+		return
+	}
+	a.startRadio(qqGuessRadio, "QQ 音乐猜你喜欢暂时无法获取，请稍后重试")
+}
+
+// dislikeQQGuess skips the current QQ Guess You Like track and filters it out
+// from subsequent batches during this session.
+func (a *app) dislikeQQGuess() {
+	tr := a.pl.Current()
+	if tr == nil {
+		return
+	}
+	if a.qqGuessDisliked == nil {
+		a.qqGuessDisliked = make(map[string]bool)
+	}
+	if tr.ID != "" {
+		a.qqGuessDisliked[tr.ID] = true
+	}
+	a.toast = "已标记不感兴趣，本次会话不再推荐"
+	a.pl.Next()
+}
+
+// dislikeFM handles the unified left-side trash ("不感兴趣") control on the FM hero card.
+func (a *app) dislikeFM() {
+	switch a.pl.Radio() {
+	case qqGuessRadio:
+		a.dislikeQQGuess()
+	case heartRadio:
+		a.toast = "已跳过这首歌"
+		a.pl.Next()
+	default:
+		a.trashFM()
+	}
+}
 func (a *app) trashFM() {
 	tr := a.pl.Current()
 	if tr == nil {
@@ -351,16 +488,94 @@ func (a *app) fmPage(c *ui.Context) {
 			})
 		})
 		a.fmCard(c)
-		a.sectionLarge(c, "心动模式")
-		a.heartCard(c, p)
+		heartActive := a.pl.Radio() == heartRadio || a.radioStarting == heartRadio
+		qqGuessActive := a.pl.Radio() == qqGuessRadio || a.radioStarting == qqGuessRadio
+		showHeart := a.profile != nil && !a.settings.HideHeartMode || heartActive
+		showQQGuess := a.qqLoggedInState() && !a.settings.HideQQGuessMode || qqGuessActive
+		showFM := accountExtensions().Radio != nil || strings.HasPrefix(chosen, "fm:") || isRoam(chosen) || strings.HasPrefix(a.radioStarting, "fm:")
+		if showFM || showHeart || showQQGuess {
+			a.sectionLarge(c, "连续推荐")
+			ui.Column(c.Key("fm-recommendations")).Gap(12).Children(func() {
+				if showFM {
+					a.fmModeCard(c, p)
+				}
+				if showHeart {
+					a.heartCard(c, p)
+				}
+				if showQQGuess {
+					a.qqGuessCard(c, p)
+				}
+			})
+		}
 		a.roamSection(c)
+	})
+}
+
+// fmModeCard places the built-in Personal FM inside the continuous recommendations list.
+func (a *app) fmModeCard(c *ui.Context, p palette) {
+	on := strings.HasPrefix(a.pl.Radio(), "fm:") || isRoam(a.pl.Radio())
+	row := ui.Row(c).Padding(18, 22).Gap(18).Radius(20).AlignItems(ui.Center).Background(p.hover).Border(0.5, p.hairline).Label("私人 FM 推荐卡片")
+	row.Children(func() {
+		ui.Box(c).Size(48, 48).Radius(14).Center().Shrink(0).Background(p.accent.Alpha(0.16)).
+			TextColor(p.accent).Children(func() { ui.Icon(c, iconRadio).Size(22, 22) })
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, "私人 FM").FontSize(16).FontWeight(700)
+			ui.Text(c, "根据你的口味，一首接一首，不停推荐").FontSize(13).TextColor(p.muted).LineHeight(1.4)
+		})
+		if on {
+			if pillButton(c.Key("exit-fm"), iconX, "退出私人 FM", p.press, p.text).Clicked() {
+				a.exitRadio()
+			}
+		}
+		label := "开始收听"
+		switch {
+		case on:
+			label = "正在播放"
+		case strings.HasPrefix(a.radioStarting, "fm:"):
+			label = "正在调频…"
+		}
+		if pillButton(c.Key("fm-start-card"), iconRadio, label, p.accent, p.onAccent).Clicked() {
+			a.playFM()
+		}
+	})
+}
+
+// qqGuessCard gives QQ's recommendation mode a distinct entry and status.
+func (a *app) qqGuessCard(c *ui.Context, p palette) {
+	on := a.pl.Radio() == qqGuessRadio
+	row := ui.Row(c).Padding(18, 22).Gap(18).Radius(20).AlignItems(ui.Center).Background(p.hover).Border(0.5, p.hairline).Label("QQ 音乐猜你喜欢推荐卡片")
+	row.Children(func() {
+		ui.Box(c).Size(48, 48).Radius(14).Center().Shrink(0).Background(p.accent.Alpha(0.16)).
+			TextColor(p.accent).Children(func() { ui.Icon(c, iconRadio).Size(22, 22) })
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "猜你喜欢").FontSize(16).FontWeight(700)
+				ui.Text(c, "QQ 音乐").FontSize(11.5).FontWeight(500).TextColor(p.muted)
+			})
+			ui.Text(c, "根据你常听和喜欢的歌曲，智能推荐风格相似的音乐，与你的喜欢穿插播放").FontSize(13).TextColor(p.muted).LineHeight(1.4)
+		})
+		if on {
+			if pillButton(c.Key("exit-qq-guess"), iconX, "退出推荐", p.press, p.text).Clicked() {
+				a.exitRadio()
+			}
+		}
+		label := "开始收听"
+		switch {
+		case on:
+			label = "正在播放"
+		case a.radioStarting == qqGuessRadio:
+			label = "正在获取…"
+		}
+		if pillButton(c.Key("qq-guess"), iconRadio, label, p.accent, p.onAccent).Clicked() {
+			a.startQQGuess()
+		}
 	})
 }
 
 // fmCard shows the song the FM plays, or how to start it.
 func (a *app) fmCard(c *ui.Context) {
 	pl := a.pl
-	onFM := strings.HasPrefix(pl.Radio(), "fm:") || isRoam(pl.Radio())
+	onFM := strings.HasPrefix(pl.Radio(), "fm:") || isRoam(pl.Radio()) || pl.Radio() == heartRadio || pl.Radio() == qqGuessRadio
 	var tr *music.Track
 	if onFM {
 		tr = pl.Current()
@@ -404,7 +619,11 @@ func (a *app) fmCard(c *ui.Context) {
 							label = "正在调频…"
 						}
 						if pillButton(c.Key("start"), iconPlay, label, white, ui.Hex("#1d1d1f")).Clicked() {
-							a.playFM()
+							if a.radioStarting == qqGuessRadio {
+								a.startQQGuess()
+							} else {
+								a.playFM()
+							}
 						}
 					})
 					return
@@ -419,10 +638,8 @@ func (a *app) fmCard(c *ui.Context) {
 					a.artistLinks(c, tr, white.Alpha(0.7), white, true).FontSize(14).SingleLine()
 				}
 				ui.Row(c).Gap(14).AlignItems(ui.Center).Margin(20, 0, 0, -8).Children(func() {
-					if a.profile != nil {
-						if iconButton(c.Key("trash"), iconTrash, 20, white.Alpha(0.8), "不喜欢").Clicked() {
-							a.trashFM()
-						}
+					if iconButton(c.Key("trash"), iconTrash, 20, white.Alpha(0.8), "不感兴趣").Clicked() {
+						a.dislikeFM()
 					}
 					a.likeButton(c.Key("like"), tr, 20, white.Alpha(0.8))
 					play := ui.ButtonBase(c.Key("play")).Size(56, 56).Center().Radius(999).Background(white).TextColor(ui.Hex("#1d1d1f")).Label("播放/暂停")
@@ -539,12 +756,15 @@ func (a *app) fmCovers(c *ui.Context, tr *music.Track) {
 func (a *app) heartCard(c *ui.Context, p palette) {
 	on := a.pl.Radio() == heartRadio
 	fill, edge := p.hover, p.hairline
-	row := ui.Row(c).Padding(18, 22).Gap(18).Radius(20).AlignItems(ui.Center).Background(fill).Border(0.5, edge)
+	row := ui.Row(c).Padding(18, 22).Gap(18).Radius(20).AlignItems(ui.Center).Background(fill).Border(0.5, edge).Label("心动模式推荐卡片")
 	row.Children(func() {
 		ui.Box(c).Size(48, 48).Radius(14).Center().Shrink(0).Background(p.accent.Alpha(0.16)).
 			TextColor(p.accent).Children(func() { ui.Icon(c, iconHeartFill).Size(22, 22) })
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, "从你喜欢的音乐出发").FontSize(16).FontWeight(700)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "心动模式").FontSize(16).FontWeight(700)
+				ui.Text(c, "网易云").FontSize(11.5).FontWeight(500).TextColor(p.muted)
+			})
 			ui.Text(c, "根据你红心过的歌曲，智能推荐风格相似的音乐，与你的喜欢穿插播放").FontSize(13).TextColor(p.muted).LineHeight(1.4)
 		})
 		if on {

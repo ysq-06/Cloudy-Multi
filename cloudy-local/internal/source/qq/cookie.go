@@ -26,10 +26,13 @@ var cookieFile = func() (string, error) {
 // CookieFile 是 QQ 登录态的落盘位置。
 func CookieFile() (string, error) { return cookieFile() }
 
-// Session stores the selected QQ music key and its browser-reported expiry.
+// Session stores the selected QQ music key and its browser-reported expiry
+// along with optional cached display nickname and avatar URL.
 type Session struct {
 	Cookie    string    `json:"cookie"`
 	ExpiresAt time.Time `json:"expiresAt,omitempty"`
+	Nick      string    `json:"nick,omitempty"`
+	AvatarURL string    `json:"avatarUrl,omitempty"`
 }
 
 // Expired reports expiry only when the browser supplied a non-zero expiry.
@@ -50,6 +53,8 @@ func LoadSession() Session {
 	var s Session
 	if json.Unmarshal(b, &s) == nil && s.Cookie != "" {
 		s.Cookie = strings.TrimSpace(s.Cookie)
+		s.Nick = strings.TrimSpace(s.Nick)
+		s.AvatarURL = strings.TrimSpace(s.AvatarURL)
 		return s
 	}
 	if strings.HasPrefix(strings.TrimSpace(string(b)), "{") {
@@ -75,7 +80,9 @@ func SaveSession(s Session) error {
 		return err
 	}
 	var b []byte
-	if s.ExpiresAt.IsZero() {
+	s.Nick = strings.TrimSpace(s.Nick)
+	s.AvatarURL = strings.TrimSpace(s.AvatarURL)
+	if s.ExpiresAt.IsZero() && s.Nick == "" && s.AvatarURL == "" {
 		b = []byte(s.Cookie)
 	} else {
 		b, err = json.Marshal(s)

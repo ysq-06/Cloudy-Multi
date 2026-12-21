@@ -118,21 +118,14 @@ func (a *app) sidebarAccountEntryFor(id string) sidebarAccountEntry {
 			sourceID:    "qq",
 			sourceLabel: "QQ 音乐",
 		}
-		if qqID, ok := a.qqLoggedIn(); ok {
-			ent.loggedIn = true
-			ent.accountName = "QQ " + strings.TrimSpace(qqID)
-		}
 		if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) && p.Can("account") {
 			a.refreshUpstreamPluginAccount("qq")
-			if st, ok := a.sourcesUI.upstreamAuthCache["qq"]; ok && st.loggedIn {
-				ent.loggedIn = true
-				if st.accountName != "" {
-					ent.accountName = st.accountName
-				}
-			}
 		}
-		if ent.loggedIn && ent.accountName == "" {
-			ent.accountName = "QQ 音乐"
+		if _, name, avatar, ok := a.qqAccountInfo(); ok {
+			ent.loggedIn = true
+			ent.accountName = name
+			ent.avatarURL = avatar
+			a.refreshQQProfile()
 		}
 		return ent
 	default:
@@ -146,6 +139,7 @@ func (a *app) sidebarAccountEntryFor(id string) sidebarAccountEntry {
 			if st, ok := a.sourcesUI.upstreamAuthCache[norm]; ok && st.loggedIn {
 				ent.loggedIn = true
 				ent.accountName = st.accountName
+				ent.avatarURL = st.avatarURL
 			}
 		}
 		if !ent.loggedIn && a.v12Plugins != nil && a.v12Plugins.HasAuth(norm) {
@@ -153,6 +147,7 @@ func (a *app) sidebarAccountEntryFor(id string) sidebarAccountEntry {
 			if st, ok := a.sourcesUI.authCache[norm]; ok && st.loggedIn {
 				ent.loggedIn = true
 				ent.accountName = st.accountName
+				ent.avatarURL = st.avatarURL
 			}
 		}
 		if ent.loggedIn && ent.accountName == "" {

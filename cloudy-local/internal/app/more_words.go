@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,16 +56,23 @@ func currentLyricPriority() wordlyrics.Priority {
 }
 
 func crossFetchPeerLyrics(ctx context.Context, played music.Track, s *wordlyrics.Song) ([]lyrics.Line, string) {
-	peerID := "qq"
-	peerLabel := "QQ交叉"
-	if played.Source == "qq" {
-		peerID = music.NetEase
-		peerLabel = "网易云交叉"
+	type peerSpec struct {
+		id    string
+		label string
 	}
-	src, err := sources.Of(music.Ref{Source: peerID})
-	if err != nil || !src.Can("search") || !src.Can("lyrics") {
-		return nil, ""
+	var peers []peerSpec
+	switch played.Source {
+	case music.NetEase, "":
+		peers = []peerSpec{{id: "qq", label: "QQ交叉"}}
+	case "qq":
+		peers = []peerSpec{{id: music.NetEase, label: "网易云交叉"}}
+	default:
+		peers = []peerSpec{
+			{id: "qq", label: "QQ交叉"},
+			{id: music.NetEase, label: "网易云交叉"},
+		}
 	}
+
 	q := strings.TrimSpace(played.Name)
 	if len(played.Artists) > 0 && strings.TrimSpace(played.Artists[0].Name) != "" {
 		q += " " + strings.TrimSpace(played.Artists[0].Name)
@@ -72,39 +80,107 @@ func crossFetchPeerLyrics(ctx context.Context, played music.Track, s *wordlyrics
 	if q == "" {
 		return nil, ""
 	}
-	res, err := src.Search(ctx, q, music.SearchTracks, 5, 0)
-	if err != nil || res == nil || len(res.Tracks) == 0 {
-		return nil, ""
-	}
 	wantName := strings.ToLower(strings.TrimSpace(played.Name))
-	var best *music.Track
-	for i := range res.Tracks {
-		cand := &res.Tracks[i]
-		if strings.EqualFold(strings.TrimSpace(cand.Name), wantName) || strings.Contains(strings.ToLower(cand.Name), wantName) {
-			best = cand
+	wantArtist := ""
+	if len(played.Artists) > 0 {
+		wantArtist = strings.ToLower(strings.TrimSpace(played.Artists[0].Name))
+	}
+
+	var fallbackLines []lyrics.Line
+	var fallbackLabel string
+	for _, peer := range peers {
+		src, err := sources.Of(music.Ref{Source: peer.id})
+		if err != nil || !src.Can("search") || !src.Can("lyrics") {
+			continue
+		}
+		pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+		res, err := src.Search(pCtx, q, music.SearchTracks, 5, 0)
+		if err != nil || res == nil || len(res.Tracks) == 0 {
+			pCancel()
+			continue
+		}
+		type scoredTrack struct {
+			track music.Track
+			score int
+			order int
+		}
+		ranked := make([]scoredTrack, 0, len(res.Tracks))
+		for i := range res.Tracks {
+			cand := &res.Tracks[i]
+			cName := strings.ToLower(strings.TrimSpace(cand.Name))
+			sc := 0
+			if cName == wantName {
+				sc += 4
+			} else if strings.Contains(cName, wantName) || strings.Contains(wantName, cName) {
+				sc += 2
+			}
+			if wantArtist != "" {
+				for _, ar := range cand.Artists {
+					an := strings.ToLower(strings.TrimSpace(ar.Name))
+					if an != "" && (strings.Contains(an, wantArtist) || strings.Contains(wantArtist, an)) {
+						sc += 3
+						break
+					}
+				}
+			}
+			if played.Duration > 0 && cand.Duration > 0 {
+				diff := cand.Duration - played.Duration
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff <= 3000 {
+					sc += 3
+				} else if diff <= 8000 {
+					sc += 1
+				}
+			}
+			ranked = append(ranked, scoredTrack{track: *cand, score: sc, order: i})
+		}
+		sort.SliceStable(ranked, func(i, j int) bool {
+			if ranked[i].score != ranked[j].score {
+				return ranked[i].score > ranked[j].score
+			}
+			return ranked[i].order < ranked[j].order
+		})
+		var lines []lyrics.Line
+		var selectedID string
+		for _, candidate := range ranked {
+			if pCtx.Err() != nil {
+				break
+			}
+			ly, lyricErr := src.Lyrics(pCtx, candidate.track.ID)
+			if lyricErr != nil || ly == nil {
+				continue
+			}
+			lines = lyrics.FromSource(ly)
+			if len(lines) == 0 {
+				continue
+			}
+			selectedID = candidate.track.ID
 			break
 		}
-	}
-	if best == nil {
-		best = &res.Tracks[0]
-	}
-	if s != nil {
-		if peerID == "qq" && s.QQMid == "" {
-			s.QQMid = best.ID
+		pCancel()
+		if len(lines) == 0 {
+			continue
 		}
-		if peerID == music.NetEase && s.ID <= 0 {
-			s.ID = neteaseNum(best.ID)
+		if s != nil {
+			if peer.id == "qq" && s.QQMid == "" {
+				s.QQMid = selectedID
+			}
+			if peer.id == music.NetEase && s.ID <= 0 {
+				s.ID = neteaseNum(selectedID)
+			}
+		}
+		if fallbackLines == nil {
+			fallbackLines, fallbackLabel = lines, peer.label
+		}
+		// If this peer already carries translations or it's the only peer, return immediately;
+		// otherwise let the next peer try to provide a translated version too.
+		if !wordlyrics.NeedsBilingual(lines) {
+			return lines, peer.label
 		}
 	}
-	ly, err := src.Lyrics(ctx, best.ID)
-	if err != nil || ly == nil {
-		return nil, ""
-	}
-	lines := lyrics.FromSource(ly)
-	if len(lines) == 0 {
-		return nil, ""
-	}
-	return lines, peerLabel
+	return fallbackLines, fallbackLabel
 }
 
 // useMoreWords has the player look for word-timed and bilingual lyrics across
@@ -158,7 +234,7 @@ func (a *app) useMoreWords() {
 		if !more && len(base) > 0 && !wordlyrics.NeedsBilingual(base) {
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		song := buildSong(played)
 		opts := wordlyrics.Options{

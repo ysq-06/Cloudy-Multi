@@ -211,6 +211,12 @@ func claimAccount(h plugin.Host, p *plugin.Plugin) error {
 func (a *app) startPlugins() {
 	a.initFurigana()
 	a.initQQSource()
+	if !isolatedProfile {
+		if _, ok := a.qqLoggedIn(); ok {
+			a.loadQQPlaylists()
+			a.refreshQQProfile()
+		}
+	}
 	a.initV12Plugins()
 	m := &a.plugins
 	root, err := mygo.App.Path(mygo.PathUserData)

@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": "1.3",
+  "id": "example.aurora-backdrop",
+  "name": "极光动态背景（示例）",
+  "version": "1.0.0",
+  "description": "API v1.3 动态背景示例插件：通过宿主 GPU Shader 管线为首页或播放页绘制柔和极光背景。",
+  "author": "Cloudy Multi",
+  "license": "MIT",
+  "engines": {
+    "cloudy": ">=1.13.0"
+  },
+  "main": "index.js",
+  "activationEvents": ["onStartup"],
+  "permissions": ["ui:backdrop"],
+  "contributes": {
+    "backdrops": [
+      {
+        "id": "aurora",
+        "name": "极光动态背景",
+        "description": "可作用于首页或播放页的 GPU Shader 背景示例",
+        "targets": ["home", "nowplaying"]
+      }
+    ]
+  },
+  "configSchema": [
+    {
+      "key": "target",
+      "type": "select",
+      "label": "应用范围",
+      "default": "nowplaying",
+      "options": [
+        { "value": "nowplaying", "label": "仅播放页" },
+        { "value": "home", "label": "仅首页" },
+        { "value": "both", "label": "首页 + 播放页" }
+      ]
+    },
+    {
+      "key": "opacity",
+      "type": "number",
+      "label": "不透明度（0.05 - 1.0）",
+      "default": 0.9
+    },
+    {
+      "key": "dim",
+      "type": "number",
+      "label": "压暗遮罩（0.0 - 0.9）",
+      "default": 0.18
+    }
+  ]
+}

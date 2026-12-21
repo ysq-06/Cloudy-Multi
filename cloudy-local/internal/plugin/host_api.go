@@ -89,6 +89,8 @@ type HostBridge struct {
 	UI            *HostUI
 	Settings      *HostSettings
 	AppInfo       *HostAppInfo
+	Backdrop      *HostBackdrop
+	MediaFS       *HostMediaFS
 }
 
 type HostPlayerControl struct {
@@ -384,6 +386,7 @@ func (r *Runtime) bindHostAPIs(vm *goja.Runtime, cloudy *goja.Object) {
 	})
 	nav("setNowPlaying", u.SetNowPlaying != nil, func(c goja.FunctionCall) (any, error) { return nil, u.SetNowPlaying(c.Argument(0).ToBoolean()) })
 	r.bindCommands(vm, ui)
+	r.bindBackdropAndMediaFS(vm, cloudy, ui)
 	s := optionalHost(h.Settings)
 	settings := r.hostBinder(vm, group("settings"), PermSettingsRead)
 	settings("getSnapshot", s.Snapshot != nil, func(goja.FunctionCall) (any, error) { return hostValue(s.Snapshot()), nil })
@@ -417,6 +420,7 @@ func (r *Runtime) capabilityList() []string {
 		"api:1.0",
 		"api:1.1",
 		"api:1.2",
+		"api:1.3",
 	}
 	if !r.opts.DisableNetwork {
 		if _, blocked := r.httpClient.(blockedHTTPClient); !blocked {
@@ -475,6 +479,12 @@ func (r *Runtime) capabilityList() []string {
 	}
 	if h.Settings != nil && h.Settings.Snapshot != nil {
 		caps = append(caps, "settings:read")
+	}
+	if h.Backdrop != nil && h.Backdrop.SetBackdrop != nil {
+		caps = append(caps, "ui:backdrop")
+	}
+	if h.MediaFS != nil && h.MediaFS.AllowedRoots != nil {
+		caps = append(caps, "fs:media.read")
 	}
 	return caps
 }

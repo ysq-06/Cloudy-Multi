@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"netease-music-mygo/internal/distprofile"
 	"netease-music-mygo/internal/legacymusic"
@@ -830,10 +831,21 @@ func (b *Bridge) Lyrics(id int64) (ncm.LyricTexts, error) {
 }
 
 func hasNonChineseLyrics(lrcText string) bool {
+	inTag := false
 	for _, r := range lrcText {
-		// Hangul (Korean) or Hiragana/Katakana (Japanese) or Latin letters outside ASCII LRC tags
+		if r == '[' {
+			inTag = true
+			continue
+		}
+		if inTag {
+			if r == ']' {
+				inTag = false
+			}
+			continue
+		}
+		// Hangul (Korean), Hiragana/Katakana (Japanese), or Latin-script lyrics.
 		if (r >= 0xAC00 && r <= 0xD7AF) || (r >= 0x1100 && r <= 0x11FF) ||
-			(r >= 0x3040 && r <= 0x30FF) {
+			(r >= 0x3040 && r <= 0x30FF) || (unicode.IsLetter(r) && unicode.In(r, unicode.Latin)) {
 			return true
 		}
 	}

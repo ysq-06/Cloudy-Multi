@@ -93,6 +93,8 @@ func (a *app) view(c *ui.Context) {
 			// colors behind both (#222).
 			image := a.pageImageOn()
 			switch {
+			case a.hasPluginBackdrop("home"):
+				a.pluginHomeBackdrop(page)
 			case image:
 				a.imagePageBackdrop(page)
 			case mainGlass || sideGlass:

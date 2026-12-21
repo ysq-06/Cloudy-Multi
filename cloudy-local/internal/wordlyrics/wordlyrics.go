@@ -111,18 +111,30 @@ type candidate struct {
 var client = &http.Client{Timeout: 8 * time.Second}
 
 // amllBases are where the AMLL TTML database's NetEase lyrics are read
-// from: GitHub, then mirrors of it for where GitHub is slow or blocked.
+// from: GitHub and fast mirrors for where GitHub is slow or blocked.
 var amllBases = []string{
 	"https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/",
 	"https://gh-proxy.com/https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/",
-	"https://ghfast.top/https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/",
+	"https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/",
 }
 
 var amllQQBases = []string{
 	"https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/qq-lyrics/",
 	"https://gh-proxy.com/https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/qq-lyrics/",
-	"https://ghfast.top/https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/qq-lyrics/",
+	"https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/qq-lyrics/",
 }
+
+const (
+	amllHostCooldownPeriod = 2 * time.Minute
+	amllAttemptTimeout     = 3500 * time.Millisecond
+	amllHedgeDelay         = 250 * time.Millisecond
+)
+
+var (
+	amllMirrorMu       sync.Mutex
+	amllHostCooldown   = map[string]time.Time{}
+	amllPreferredHost  string
+)
 
 // kugouBase is Kugou's lyrics server; tests replace it.
 var kugouBase = "http://lyrics.kugou.com"
@@ -243,7 +255,7 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 			}
 		}()
 	}
-	if s.Name != "" && s.Length > 0 {
+	if s.Name != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -388,10 +400,26 @@ func boolInt(b bool) int {
 }
 
 func hasWordTimed(lines []lyrics.Line) bool {
+	sung, timed := 0, 0
 	for _, l := range lines {
-		if l.Timed {
-			return true
+		if strings.TrimSpace(l.Text) == "" || lyrics.IsCredit(l.Text) {
+			continue
 		}
+		sung++
+		if l.Timed {
+			timed++
+		}
+	}
+	if sung == 0 {
+		for _, l := range lines {
+			if l.Timed {
+				return true
+			}
+		}
+		return lyrics.Uneven(lines)
+	}
+	if timed*2 >= sung {
+		return true
 	}
 	return lyrics.Uneven(lines)
 }
@@ -526,7 +554,7 @@ func lineNeedsTranslation(text string) bool {
 		}
 		total++
 		switch {
-		case (r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7AF) || (r >= 0x1100 && r <= 0x11FF):
+		case (r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7AF) || (r >= 0x1100 && r <= 0x11FF) || (r >= 0x3130 && r <= 0x318F) || (r >= 0xFFA0 && r <= 0xFFDC):
 			hasKanaOrHangul = true
 		case unicode.In(r, unicode.Latin):
 			latin++
@@ -567,19 +595,192 @@ func amllQQ(ctx context.Context, mid string) ([]lyrics.Line, error) {
 	return amllFromBases(ctx, amllQQBases, mid+".ttml")
 }
 
-func amllFromBases(ctx context.Context, bases []string, suffix string) ([]lyrics.Line, error) {
-	for _, base := range bases {
-		b, code, err := get(ctx, base+suffix)
-		if err != nil || code >= 500 || code == 403 || code == 429 {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
+func baseHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return strings.ToLower(u.Host)
+}
+
+func isLoopbackHost(host string) bool {
+	return strings.HasPrefix(host, "127.0.0.1") || strings.HasPrefix(host, "[::1]") || strings.HasPrefix(host, "localhost")
+}
+
+func orderAMLLBases(bases []string) []string {
+	if len(bases) <= 1 {
+		return bases
+	}
+	now := time.Now()
+	amllMirrorMu.Lock()
+	preferred := amllPreferredHost
+	cooled := make(map[string]bool, len(bases))
+	for _, b := range bases {
+		h := baseHost(b)
+		if h == "" || isLoopbackHost(h) {
 			continue
 		}
-		if code != http.StatusOK {
-			return nil, errNone
+		if until, ok := amllHostCooldown[h]; ok {
+			if now.Before(until) {
+				cooled[h] = true
+			} else {
+				delete(amllHostCooldown, h)
+			}
 		}
-		return lyrics.ParseTTML(b), nil
+	}
+	amllMirrorMu.Unlock()
+
+	var front, rest, late []string
+	for _, b := range bases {
+		h := baseHost(b)
+		switch {
+		case cooled[h]:
+			late = append(late, b)
+		case preferred != "" && h == preferred:
+			front = append(front, b)
+		default:
+			rest = append(rest, b)
+		}
+	}
+	out := make([]string, 0, len(bases))
+	out = append(out, front...)
+	out = append(out, rest...)
+	out = append(out, late...)
+	return out
+}
+
+func markAMLLHostSuccess(base string) {
+	h := baseHost(base)
+	if h == "" || isLoopbackHost(h) {
+		return
+	}
+	amllMirrorMu.Lock()
+	delete(amllHostCooldown, h)
+	amllPreferredHost = h
+	amllMirrorMu.Unlock()
+}
+
+func markAMLLHostFailure(base string) {
+	h := baseHost(base)
+	if h == "" || isLoopbackHost(h) {
+		return
+	}
+	amllMirrorMu.Lock()
+	amllHostCooldown[h] = time.Now().Add(amllHostCooldownPeriod)
+	if amllPreferredHost == h {
+		amllPreferredHost = ""
+	}
+	amllMirrorMu.Unlock()
+}
+
+func fetchAMLLSingle(ctx context.Context, base, suffix string) ([]lyrics.Line, int, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, amllAttemptTimeout)
+	defer cancel()
+	b, code, err := get(reqCtx, base+suffix)
+	if err != nil {
+		if ctx.Err() == nil {
+			markAMLLHostFailure(base)
+		}
+		return nil, 0, err
+	}
+	if code >= 500 || code == 403 || code == 429 {
+		markAMLLHostFailure(base)
+		return nil, code, errNone
+	}
+	if code != http.StatusOK {
+		return nil, code, errNone
+	}
+	markAMLLHostSuccess(base)
+	return lyrics.ParseTTML(b), code, nil
+}
+
+func amllFromBases(ctx context.Context, bases []string, suffix string) ([]lyrics.Line, error) {
+	ordered := orderAMLLBases(bases)
+	if len(ordered) == 0 {
+		return nil, errNone
+	}
+	if len(ordered) == 1 {
+		lines, _, err := fetchAMLLSingle(ctx, ordered[0], suffix)
+		if err != nil {
+			return nil, err
+		}
+		return lines, nil
+	}
+
+	// Hedge across active mirrors with a brief stagger so a slow or blocked host
+	// cannot consume the entire parent deadline across consecutive songs.
+	raceCtx, cancelRace := context.WithCancel(ctx)
+	defer cancelRace()
+
+	type attemptRes struct {
+		lines []lyrics.Line
+		code  int
+		err   error
+	}
+	resCh := make(chan attemptRes, len(ordered))
+	var activeWG sync.WaitGroup
+	launch := func(base string) {
+		activeWG.Add(1)
+		go func() {
+			defer activeWG.Done()
+			lines, code, err := fetchAMLLSingle(raceCtx, base, suffix)
+			resCh <- attemptRes{lines: lines, code: code, err: err}
+		}()
+	}
+
+	launch(ordered[0])
+	launched := 1
+	received := 0
+	var hedgeTimer *time.Timer
+	var hedgeC <-chan time.Time
+	if launched < len(ordered) {
+		hedgeTimer = time.NewTimer(amllHedgeDelay)
+		defer hedgeTimer.Stop()
+		hedgeC = hedgeTimer.C
+	}
+
+	for received < len(ordered) {
+		select {
+		case <-ctx.Done():
+			cancelRace()
+			return nil, ctx.Err()
+		case <-hedgeC:
+			if launched < len(ordered) {
+				launch(ordered[launched])
+				launched++
+			}
+			if launched < len(ordered) {
+				hedgeTimer.Reset(amllHedgeDelay)
+			} else {
+				hedgeC = nil
+			}
+		case res := <-resCh:
+			received++
+			if res.err == nil && len(res.lines) > 0 {
+				cancelRace()
+				return res.lines, nil
+			}
+			if launched < len(ordered) {
+				launch(ordered[launched])
+				launched++
+				if hedgeTimer != nil {
+					if !hedgeTimer.Stop() {
+						select {
+						case <-hedgeTimer.C:
+						default:
+						}
+					}
+					if launched < len(ordered) {
+						hedgeTimer.Reset(amllHedgeDelay)
+					} else {
+						hedgeC = nil
+					}
+				}
+			}
+			if received >= launched && launched >= len(ordered) {
+				return nil, errNone
+			}
+		}
 	}
 	return nil, errNone
 }
@@ -623,26 +824,53 @@ func kugouMulti(ctx context.Context, s Song, limit int) [][]lyrics.Line {
 }
 
 func searchKugou(ctx context.Context, s Song) ([]kugouCandidate, error) {
+	query := func(kw string) ([]kugouCandidate, error) {
+		q := url.Values{"ver": {"1"}, "man": {"yes"}, "client": {"pc"}, "keyword": {kw}, "hash": {""}}
+		if s.Length > 0 {
+			q.Set("duration", fmt.Sprint(s.Length.Milliseconds()))
+		}
+		b, code, err := get(ctx, kugouBase+"/search?"+q.Encode())
+		if err != nil {
+			return nil, err
+		}
+		if code != http.StatusOK {
+			return nil, errNone
+		}
+		var res struct {
+			Candidates []kugouCandidate `json:"candidates"`
+		}
+		if err := json.Unmarshal(b, &res); err != nil {
+			return nil, err
+		}
+		return res.Candidates, nil
+	}
+
 	keyword := s.Name
 	if len(s.Artists) > 0 {
 		keyword = strings.Join(s.Artists, "、") + " - " + s.Name
 	}
-	q := url.Values{"ver": {"1"}, "man": {"yes"}, "client": {"pc"}, "keyword": {keyword},
-		"duration": {fmt.Sprint(s.Length.Milliseconds())}, "hash": {""}}
-	b, code, err := get(ctx, kugouBase+"/search?"+q.Encode())
+	cs, err := query(keyword)
 	if err != nil {
 		return nil, err
 	}
-	if code != http.StatusOK {
-		return nil, errNone
+	if len(cs) > 0 {
+		return cs, nil
 	}
-	var res struct {
-		Candidates []kugouCandidate `json:"candidates"`
+	// Fallback query: primary artist + base title when Kugou returned zero
+	// candidates for multi-artist or versioned titles.
+	if len(s.Artists) > 1 || strings.ContainsAny(s.Name, "([（【-") {
+		altKW := cleanSearchTitle(s.Name)
+		if len(s.Artists) > 0 {
+			altKW = strings.TrimSpace(s.Artists[0]) + " " + altKW
+		}
+		altKW = strings.TrimSpace(altKW)
+		if altKW != "" && altKW != keyword {
+			if altCS, altErr := query(altKW); altErr == nil && len(altCS) > 0 {
+				return altCS, nil
+			}
+		}
 	}
-	if err := json.Unmarshal(b, &res); err != nil {
-		return nil, err
-	}
-	return res.Candidates, nil
+	return cs, nil
 }
 
 func downloadKugou(ctx context.Context, c kugouCandidate, s Song) ([]lyrics.Line, error) {
@@ -690,29 +918,73 @@ func pick(cs []kugouCandidate, s Song) *kugouCandidate {
 	return &all[0]
 }
 
+func cleanSearchTitle(s string) string {
+	if i := strings.IndexAny(s, "(（[【"); i > 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, " - "); i > 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}
+
+func baseTitleFold(s string) string {
+	if i := strings.Index(s, " - "); i > 0 {
+		s = s[:i]
+	}
+	return fold(s)
+}
+
 func pickAll(cs []kugouCandidate, s Song, limit int) []kugouCandidate {
 	if limit <= 0 {
 		return nil
 	}
 	name := fold(s.Name)
+	baseName := baseTitleFold(s.Name)
 	artists := append(featuredArtists(s.Name), s.Artists...)
-	var out []kugouCandidate
+
+	var tight, loose []kugouCandidate
 	for i := range cs {
 		c := &cs[i]
-		gap := time.Duration(c.Duration)*time.Millisecond - s.Length
-		if gap < -3*time.Second || gap > 3*time.Second || c.AccessKey == "" {
+		if c.AccessKey == "" {
 			continue
 		}
-		if fold(c.Song) != name {
+		var absGap time.Duration
+		hasDurationCheck := s.Length > 0 && c.Duration > 0
+		if hasDurationCheck {
+			gap := time.Duration(c.Duration)*time.Millisecond - s.Length
+			if gap < 0 {
+				absGap = -gap
+			} else {
+				absGap = gap
+			}
+			if absGap > 8*time.Second {
+				continue
+			}
+		}
+		titleMatched := fold(c.Song) == name
+		if !titleMatched && baseName != "" && baseTitleFold(c.Song) == baseName && len(s.Artists) > 0 && c.Singer != "" && sharesArtist(c.Singer, artists) {
+			titleMatched = true
+		}
+		if !titleMatched {
 			continue
 		}
 		if len(s.Artists) > 0 && c.Singer != "" && !sharesArtist(c.Singer, artists) {
 			continue
 		}
-		out = append(out, *c)
-		if len(out) >= limit {
-			break
+		if hasDurationCheck && absGap <= 3*time.Second {
+			tight = append(tight, *c)
+		} else {
+			loose = append(loose, *c)
 		}
+	}
+	out := make([]kugouCandidate, 0, min(limit, len(tight)+len(loose)))
+	out = append(out, tight...)
+	if len(out) < limit {
+		out = append(out, loose...)
+	}
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }

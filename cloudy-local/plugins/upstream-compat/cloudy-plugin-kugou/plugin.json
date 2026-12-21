@@ -40,6 +40,13 @@
   },
   "settings": [
     {
+      "key": "checkStatus",
+      "label": "查看当前登录状态（单击右侧开关获取登录状态）",
+      "help": "单击右侧开关获取登录状态：立即弹窗提示当前酷狗音乐登录账号、Token / UserID 状态及最近一次登录结果（开关会自动回弹）",
+      "type": "boolean",
+      "page": "sources"
+    },
+    {
       "key": "webLogin",
       "label": "网页扫码登录（兼容原版 Cloudy）",
       "help": "开启将弹出酷狗官网登录窗口，登录后自动提取 KugooID / Token；关闭则退出登录",

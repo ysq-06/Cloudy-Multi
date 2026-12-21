@@ -257,8 +257,11 @@ func (c *Client) editPlaylistSongs(ctx context.Context, dirID int64, tracks []mu
 	songInfos := make([]map[string]any, 0, len(tracks))
 	for _, tr := range tracks {
 		numID, err := c.resolveNumericSongID(ctx, tr)
-		if err != nil || numID <= 0 {
-			continue
+		if err != nil {
+			return fmt.Errorf("qq: 解析歌曲 %q 失败：%w", tr.ID, err)
+		}
+		if numID <= 0 {
+			return fmt.Errorf("qq: 歌曲 %q 缺少有效数字 ID", tr.ID)
 		}
 		songInfos = append(songInfos, map[string]any{
 			"songType": 0,
@@ -283,15 +286,66 @@ func (c *Client) editPlaylistSongs(ctx context.Context, dirID int64, tracks []mu
 		Code int `json:"code"`
 		Req0 struct {
 			Code int `json:"code"`
+			Data struct {
+				Code    int    `json:"code"`
+				RetCode int    `json:"retcode"`
+				Message string `json:"msg"`
+				ErrMsg  string `json:"errmsg"`
+			} `json:"data"`
 		} `json:"req_0"`
 	}
-	if err := c.postJSON(ctx, playlistURL, body, &res); err != nil {
-		return err
+	uin, key, ok := c.credentials()
+	if !ok {
+		return music.ErrNoPermission
 	}
-	if res.Code != 0 || res.Req0.Code != 0 {
-		return fmt.Errorf("qq: 歌单歌曲操作(%s)失败 code %d/%d", method, res.Code, res.Req0.Code)
+	hash := hash33(key, 5381)
+	body["comm"] = map[string]any{
+		"ct":                24,
+		"cv":                4747474,
+		"platform":          "yqq.json",
+		"uin":               uin,
+		"qq":                uin,
+		"authst":            key,
+		"g_tk":              hash,
+		"g_tk_new_20200303": hash,
+		"format":            "json",
+		"inCharset":         "utf-8",
+		"outCharset":        "utf-8",
+		"notice":            0,
+		"need_new_code":     1,
+	}
+	if loginType := qqLoginType(c.requestCookie()); loginType > 0 {
+		body["comm"].(map[string]any)["tmeLoginType"] = loginType
+	}
+	postErr := c.postSignedMutation(ctx, body, &res)
+	if postErr != nil {
+		return postErr
+	}
+	if res.Code != 0 || res.Req0.Code != 0 || res.Req0.Data.Code != 0 || res.Req0.Data.RetCode != 0 {
+		detail := strings.TrimSpace(res.Req0.Data.Message)
+		if detail == "" {
+			detail = strings.TrimSpace(res.Req0.Data.ErrMsg)
+		}
+		if detail != "" {
+			return fmt.Errorf("qq: 歌单歌曲操作(%s)失败 code %d/%d/%d/%d：%s", method, res.Code, res.Req0.Code, res.Req0.Data.Code, res.Req0.Data.RetCode, detail)
+		}
+		return fmt.Errorf("qq: 歌单歌曲操作(%s)失败 code %d/%d/%d/%d", method, res.Code, res.Req0.Code, res.Req0.Data.Code, res.Req0.Data.RetCode)
 	}
 	return nil
+}
+
+func qqLoginType(cookie string) int {
+	for _, part := range strings.Split(cookie, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok || (key != "tmeLoginType" && key != "login_type") {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
 }
 
 func (c *Client) resolveNumericSongID(ctx context.Context, tr music.Track) (int64, error) {

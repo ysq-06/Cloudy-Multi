@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -320,6 +321,48 @@ func TestSelectGrowsWhereItShowsAndGoesBack(t *testing.T) {
 	tt.Frame()
 	if g.ghost == a.mk.frame {
 		t.Error("the list stayed after it closed")
+	}
+}
+
+func TestLongSelectScrollsToLastOption(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	chosen := "壁纸 00"
+	options := make([]string, 40)
+	for i := range options {
+		options[i] = fmt.Sprintf("壁纸 %02d", i)
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.mk.frame++
+		a.motion = a.motionLevel(c)
+		ui.Column(c).Width(520).Height(620).Padding(24).Children(func() {
+			a.paneSelect(c.Key("wallpaper"), "工坊壁纸", &chosen, options)
+		})
+	}, 520, 620)
+	tt.Frame()
+	if err := tt.Click("工坊壁纸"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+
+	first, ok := tt.Find("壁纸 00")
+	if !ok {
+		t.Fatal("last wallpaper option was not built")
+	}
+	if _, ok := tt.Find("壁纸 39"); !ok {
+		t.Fatal("last wallpaper option was not built")
+	}
+	for range 24 {
+		tt.Scroll(first.X+first.W/2, first.Y+130, 0, 120)
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+	if err := tt.Click("壁纸 39"); err != nil {
+		t.Fatalf("last wallpaper remained unreachable after scrolling: %v", err)
+	}
+	tt.Frame()
+	if chosen != "壁纸 39" {
+		t.Fatalf("selected %q after scrolling, want last option", chosen)
 	}
 }
 

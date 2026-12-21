@@ -18,6 +18,7 @@ type sourceRouteOverride struct {
 	sourceID string
 	trackID  string
 	level    string
+	rawLevel string
 }
 
 type sourceQualityOption struct {
@@ -25,7 +26,9 @@ type sourceQualityOption struct {
 	SourceName string
 	TrackID    string
 	Level      string
+	RawLevel   string
 	Format     string
+	Verified   bool
 }
 
 type trackQualityProbe struct {
@@ -58,7 +61,10 @@ func (m *fallbackMedia) Lyrics(ctx context.Context, ref music.Ref) (*music.Lyric
 func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality string) (*music.Stream, error) {
 	if ov, ok := m.getOverride(ref); ok && ov.sourceID != "" && ov.trackID != "" {
 		if src, err := sources.Of(music.Ref{Source: ov.sourceID}); err == nil && src != nil {
-			q := ov.level
+			q := ov.rawLevel
+			if q == "" {
+				q = ov.level
+			}
 			if q == "" {
 				q = quality
 			}
@@ -69,30 +75,103 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 	}
 
 	skip := m.skippedFor(ref)
-	var primaryErr error
+	meta, hasMeta := m.trackMeta(ref)
+	wantTier := normalizeQualityTier(quality)
+	wantRank := tierRank(wantTier)
+
+	var (
+		bestStream *music.Stream
+		bestRank   int
+		primaryErr error
+	)
 	if !slices.Contains(skip, ref.Source) {
 		st, err := sources.Stream(ctx, ref, quality)
 		if err == nil && st != nil && st.URL != "" {
-			m.preProbeRef(ref)
-			return st, nil
+			preview := hasMeta && isLikelyPreviewStream(st, meta)
+			gotRank := tierRank(actualTierFromStream(st, quality))
+			if preview {
+				gotRank = 0
+			}
+			if !preview && gotRank >= wantRank {
+				return st, nil
+			}
+			if m.app == nil || !m.app.settings.CrossSourceFallback || !m.app.settings.LXQualityBestMatch {
+				return st, nil
+			}
+			bestStream = st
+			bestRank = gotRank
+		} else {
+			primaryErr = err
 		}
-		primaryErr = err
 	}
 	if m.app == nil || !m.app.settings.CrossSourceFallback {
+		if bestStream != nil {
+			return bestStream, nil
+		}
 		if primaryErr != nil {
 			return nil, primaryErr
 		}
 		return nil, music.ErrNoStream
 	}
-	meta, ok := m.trackMeta(ref)
-	if !ok || strings.TrimSpace(meta.Name) == "" {
-		return nil, primaryErr
+	if !hasMeta || strings.TrimSpace(meta.Name) == "" {
+		if bestStream != nil {
+			return bestStream, nil
+		}
+		if primaryErr != nil {
+			return nil, primaryErr
+		}
+		return nil, music.ErrNoStream
 	}
 	q := buildFallbackQuery(meta)
 	if q == "" {
-		return nil, primaryErr
+		if bestStream != nil {
+			return bestStream, nil
+		}
+		if primaryErr != nil {
+			return nil, primaryErr
+		}
+		return nil, music.ErrNoStream
 	}
 
+	if opts := m.probeOptionsFor(ref); len(opts) > 0 {
+		for _, opt := range opts {
+			if ctx.Err() != nil {
+				break
+			}
+			if opt.SourceID == ref.Source || slices.Contains(skip, opt.SourceID) {
+				continue
+			}
+			if bestStream != nil && tierRank(opt.Level) <= bestRank {
+				continue
+			}
+			src, err := sources.Of(music.Ref{Source: opt.SourceID})
+			if err != nil || src == nil || !src.Can("stream") {
+				continue
+			}
+			reqQ := opt.RawLevel
+			if reqQ == "" {
+				reqQ = opt.Level
+			}
+			st2, err2 := src.Stream(ctx, opt.TrackID, reqQ)
+			if err2 != nil || st2 == nil || st2.URL == "" {
+				continue
+			}
+			preview2 := isLikelyPreviewStream(st2, meta)
+			r2 := tierRank(actualTierFromStream(st2, reqQ))
+			if preview2 {
+				r2 = 0
+			}
+			if bestStream == nil || r2 > bestRank {
+				bestStream = st2
+				bestRank = r2
+			}
+			if !preview2 && bestRank >= wantRank {
+				return bestStream, nil
+			}
+		}
+	}
+
+	resolver := &peerTrackResolver{ref: ref, song: meta, query: q}
 	for _, src := range m.candidateSources(ref.Source) {
 		if ctx.Err() != nil {
 			break
@@ -101,7 +180,40 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 		if slices.Contains(skip, sid) {
 			continue
 		}
-		if src.Can("search") {
+		sq := ""
+		if m.app != nil && sid != music.NetEase {
+			sq = m.app.qualityFor(sid)
+		}
+		reqQ := mapQualityForSource(src, quality, sq)
+		if strings.HasPrefix(sid, "lx.") {
+			if m.app == nil {
+				continue
+			}
+			plats := m.app.lxEntryPlatforms(sid)
+			if len(plats) == 0 {
+				continue
+			}
+			targetID := resolver.resolveLX(ctx, plats)
+			if targetID == "" {
+				continue
+			}
+			st2, err2 := src.Stream(ctx, targetID, reqQ)
+			if err2 != nil || st2 == nil || st2.URL == "" {
+				continue
+			}
+			preview2 := isLikelyPreviewStream(st2, meta)
+			r2 := tierRank(actualTierFromStream(st2, reqQ))
+			if preview2 {
+				r2 = 0
+			}
+			if bestStream == nil || r2 > bestRank {
+				bestStream = st2
+				bestRank = r2
+			}
+			if !preview2 && bestRank >= wantRank {
+				return bestStream, nil
+			}
+		} else if src.Can("search") {
 			sctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 			res, err := src.Search(sctx, q, music.SearchTracks, 8, 0)
 			cancel()
@@ -109,25 +221,36 @@ func (m *fallbackMedia) Stream(ctx context.Context, ref music.Ref, quality strin
 				continue
 			}
 			matches := rankFallbackMatches(meta, res.Tracks)
-			for _, cand := range matches[:min(2, len(matches))] {
-				reqQ := quality
-				if m.app != nil {
-					if sq := m.app.qualityFor(sid); sq != "" && sid != music.NetEase {
-						reqQ = mapQualityForSource(sid, quality, sq)
-					}
-				}
-				st2, err2 := src.Stream(ctx, cand.ID, reqQ)
-				if err2 == nil && st2 != nil && st2.URL != "" {
-					return st2, nil
+			if len(matches) > 0 {
+				switch sid {
+				case "qq":
+					resolver.seedQQ(matches[0].ID)
+				case music.NetEase:
+					resolver.seedNE(matches[0].ID)
 				}
 			}
-		} else if strings.HasPrefix(sid, "lx.") {
-			// LX RefSource only implements Stream against native track IDs when supported.
-			st2, err2 := src.Stream(ctx, ref.ID, quality)
-			if err2 == nil && st2 != nil && st2.URL != "" {
-				return st2, nil
+			for _, cand := range matches[:min(2, len(matches))] {
+				st2, err2 := src.Stream(ctx, cand.ID, reqQ)
+				if err2 != nil || st2 == nil || st2.URL == "" {
+					continue
+				}
+				preview2 := isLikelyPreviewStream(st2, meta)
+				r2 := tierRank(actualTierFromStream(st2, reqQ))
+				if preview2 {
+					r2 = 0
+				}
+				if bestStream == nil || r2 > bestRank {
+					bestStream = st2
+					bestRank = r2
+				}
+				if !preview2 && bestRank >= wantRank {
+					return bestStream, nil
+				}
 			}
 		}
+	}
+	if bestStream != nil {
+		return bestStream, nil
 	}
 	if primaryErr != nil {
 		return nil, primaryErr
@@ -162,15 +285,6 @@ func (m *fallbackMedia) clearOverride(ref music.Ref) {
 		delete(m.overrides, ref)
 	}
 	m.mu.Unlock()
-}
-
-func (m *fallbackMedia) preProbeRef(ref music.Ref) {
-	if m == nil || m.app == nil || m.app.pl == nil || !m.app.settings.LXQualityBestMatch {
-		return
-	}
-	if meta, ok := m.trackMeta(ref); ok {
-		m.app.ensureTrackQualityProbe(&meta)
-	}
 }
 
 func (m *fallbackMedia) skippedFor(ref music.Ref) []string {
@@ -261,21 +375,163 @@ func fallbackCandidateSourcesOrdered(excludeID string, sourceOrder []string) []m
 	return out
 }
 
-func mapQualityForSource(sourceID, requestedTier, sourceDefault string) string {
-	tier := normalizeQualityTier(requestedTier)
-	if sourceID == "qq" || sourceID == "kugou" || sourceID == "bodian" || sourceID == "bilibili" {
-		if tier == "higher" {
-			return "exhigh"
+func mapQualityForSource(src music.Source, requestedTier, sourceDefault string) string {
+	wantRank := tierRank(requestedTier)
+	if src != nil {
+		qs := src.Info().Qualities
+		type candidate struct {
+			rank  int
+			rawID string
 		}
-		if tier == "jymaster" {
-			return "hires"
+		var known []candidate
+		for _, q := range qs {
+			if tier, ok := knownQualityTier(q.ID); ok {
+				known = append(known, candidate{rank: tierRank(tier), rawID: q.ID})
+			}
 		}
-		return tier
+		if len(known) > 0 {
+			bestIdx := -1
+			for i, c := range known {
+				if c.rank <= wantRank && (bestIdx < 0 || c.rank > known[bestIdx].rank) {
+					bestIdx = i
+				}
+			}
+			if bestIdx < 0 {
+				bestIdx = 0
+				for i := 1; i < len(known); i++ {
+					if known[i].rank < known[bestIdx].rank {
+						bestIdx = i
+					}
+				}
+			}
+			return known[bestIdx].rawID
+		}
+		if len(qs) > 0 {
+			if sourceDefault != "" {
+				return sourceDefault
+			}
+			return qs[len(qs)/2].ID
+		}
 	}
 	if sourceDefault != "" {
 		return sourceDefault
 	}
-	return tier
+	return normalizeQualityTier(requestedTier)
+}
+
+func isLikelyPreviewStream(st *music.Stream, meta music.Track) bool {
+	if st == nil || meta.Duration < 90_000 || st.Size <= 0 || st.BitRate <= 0 {
+		return false
+	}
+	br := st.BitRate
+	if br < 10_000 {
+		br *= 1000
+	}
+	estSec := float64(st.Size*8) / float64(br)
+	trackSec := float64(meta.Duration) / 1000.0
+	return estSec > 0 && estSec <= 45 && estSec < trackSec*0.45
+}
+
+type peerTrackResolver struct {
+	ref   music.Ref
+	song  music.Track
+	query string
+
+	qqOnce  sync.Once
+	qqID    string
+	qqFound bool
+
+	neOnce  sync.Once
+	neID    string
+	neFound bool
+}
+
+func (r *peerTrackResolver) seedQQ(id string) {
+	if id == "" {
+		return
+	}
+	r.qqOnce.Do(func() {
+		r.qqID = id
+		r.qqFound = true
+	})
+}
+
+func (r *peerTrackResolver) seedNE(id string) {
+	if id == "" {
+		return
+	}
+	r.neOnce.Do(func() {
+		r.neID = id
+		r.neFound = true
+	})
+}
+
+func (r *peerTrackResolver) resolveQQ(ctx context.Context) (string, bool) {
+	if r.ref.Source == "qq" {
+		return r.ref.ID, true
+	}
+	r.qqOnce.Do(func() {
+		if r.query == "" {
+			return
+		}
+		qqSrc, err := sources.Of(music.Ref{Source: "qq"})
+		if err != nil || qqSrc == nil || !qqSrc.Can("search") {
+			return
+		}
+		sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		res, err := qqSrc.Search(sCtx, r.query, music.SearchTracks, 5, 0)
+		sCancel()
+		if err != nil || res == nil || len(res.Tracks) == 0 {
+			return
+		}
+		if ranked := rankFallbackMatches(r.song, res.Tracks); len(ranked) > 0 {
+			r.qqID = ranked[0].ID
+			r.qqFound = true
+		}
+	})
+	return r.qqID, r.qqFound
+}
+
+func (r *peerTrackResolver) resolveNE(ctx context.Context) (string, bool) {
+	if r.ref.Source == music.NetEase {
+		return r.ref.ID, true
+	}
+	r.neOnce.Do(func() {
+		if r.query == "" {
+			return
+		}
+		neSrc, err := sources.Of(music.Ref{Source: music.NetEase})
+		if err != nil || neSrc == nil || !neSrc.Can("search") {
+			return
+		}
+		sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		res, err := neSrc.Search(sCtx, r.query, music.SearchTracks, 5, 0)
+		sCancel()
+		if err != nil || res == nil || len(res.Tracks) == 0 {
+			return
+		}
+		if ranked := rankFallbackMatches(r.song, res.Tracks); len(ranked) > 0 {
+			r.neID = ranked[0].ID
+			r.neFound = true
+		}
+	})
+	return r.neID, r.neFound
+}
+
+func (r *peerTrackResolver) resolveLX(ctx context.Context, plats []string) string {
+	switch {
+	case slices.Contains(plats, r.ref.Source):
+		return r.ref.ID
+	case slices.Contains(plats, "qq"):
+		if id, ok := r.resolveQQ(ctx); ok {
+			return id
+		}
+	case slices.Contains(plats, music.NetEase):
+		if id, ok := r.resolveNE(ctx); ok {
+			return id
+		}
+	}
+	return ""
 }
 
 func (m *fallbackMedia) trackMeta(ref music.Ref) (music.Track, bool) {
@@ -306,23 +562,30 @@ func fallbackSourcePriority(id string) int {
 	}
 }
 
-func normalizeQualityTier(level string) string {
+func knownQualityTier(level string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "standard", "128k", "128":
-		return "standard"
+		return "standard", true
 	case "higher", "192k", "192":
-		return "higher"
+		return "higher", true
 	case "high", "exhigh", "320k", "320":
-		return "exhigh"
+		return "exhigh", true
 	case "lossless", "flac", "sq":
-		return "lossless"
+		return "lossless", true
 	case "hires", "flac24bit", "hr":
-		return "hires"
+		return "hires", true
 	case "jymaster", "master":
-		return "jymaster"
+		return "jymaster", true
 	default:
-		return "exhigh"
+		return "", false
 	}
+}
+
+func normalizeQualityTier(level string) string {
+	if tier, ok := knownQualityTier(level); ok {
+		return tier
+	}
+	return "exhigh"
 }
 
 func formatLevelBadge(level, format string) string {
@@ -459,6 +722,12 @@ func (m *fallbackMedia) isProbingFor(ref music.Ref) bool {
 	return m.probes != nil && m.probes[ref] != nil && m.probes[ref].probing
 }
 
+func (m *fallbackMedia) isProbeDoneFor(ref music.Ref) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.probes != nil && m.probes[ref] != nil && m.probes[ref].done
+}
+
 func (a *app) ensureMediaBridge() *fallbackMedia {
 	if a.multiMedia == nil {
 		a.multiMedia = &fallbackMedia{app: a}
@@ -568,6 +837,7 @@ func probeSourceTiers(ctx context.Context, src music.Source, trackID string) []s
 	}
 
 	var achievedRank int
+	var verifiedTier string
 	achievedFormats := make(map[string]string)
 	for _, spec := range specs {
 		if ctx.Err() != nil {
@@ -585,6 +855,7 @@ func probeSourceTiers(ctx context.Context, src music.Source, trackID string) []s
 		actual := actualTierFromStream(st, spec.tier)
 		if rank := tierRank(actual); rank > achievedRank {
 			achievedRank = rank
+			verifiedTier = actual
 			achievedFormats[actual] = st.Type
 		}
 		// One verified stream confirms every declared tier at or below achievedRank.
@@ -613,7 +884,9 @@ func probeSourceTiers(ctx context.Context, src music.Source, trackID string) []s
 			SourceName: name,
 			TrackID:    trackID,
 			Level:      spec.tier,
+			RawLevel:   spec.rawID,
 			Format:     fmtLabel,
+			Verified:   spec.tier == verifiedTier,
 		})
 	}
 	return out
@@ -716,7 +989,7 @@ func (a *app) ensureTrackQualityProbe(tr *music.Track) {
 		m.probes = make(map[music.Ref]*trackQualityProbe)
 	}
 	p := m.probes[ref]
-	if p != nil && (p.probing || (p.done && time.Since(p.checkedAt) < 2*time.Minute)) {
+	if p != nil && (p.probing || (p.done && time.Since(p.checkedAt) < 5*time.Minute)) {
 		m.mu.Unlock()
 		return
 	}
@@ -784,69 +1057,7 @@ func (a *app) ensureTrackQualityProbe(tr *music.Track) {
 			}
 		}
 
-		// Shared peer track ID resolvers (QQ <-> NetEase) so LX sources limited
-		// to one platform can still probe the matched song on that platform.
-		var (
-			qqOnce  sync.Once
-			qqID    string
-			qqFound bool
-		)
-		resolveQQID := func() (string, bool) {
-			if ref.Source == "qq" {
-				return ref.ID, true
-			}
-			qqOnce.Do(func() {
-				if query == "" {
-					return
-				}
-				qqSrc, err := sources.Of(music.Ref{Source: "qq"})
-				if err != nil || qqSrc == nil || !qqSrc.Can("search") {
-					return
-				}
-				sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-				res, err := qqSrc.Search(sCtx, query, music.SearchTracks, 5, 0)
-				sCancel()
-				if err != nil || res == nil || len(res.Tracks) == 0 {
-					return
-				}
-				if ranked := rankFallbackMatches(song, res.Tracks); len(ranked) > 0 {
-					qqID = ranked[0].ID
-					qqFound = true
-				}
-			})
-			return qqID, qqFound
-		}
-
-		var (
-			neOnce  sync.Once
-			neID    string
-			neFound bool
-		)
-		resolveNEID := func() (string, bool) {
-			if ref.Source == music.NetEase {
-				return ref.ID, true
-			}
-			neOnce.Do(func() {
-				if query == "" {
-					return
-				}
-				neSrc, err := sources.Of(music.Ref{Source: music.NetEase})
-				if err != nil || neSrc == nil || !neSrc.Can("search") {
-					return
-				}
-				sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-				res, err := neSrc.Search(sCtx, query, music.SearchTracks, 5, 0)
-				sCancel()
-				if err != nil || res == nil || len(res.Tracks) == 0 {
-					return
-				}
-				if ranked := rankFallbackMatches(song, res.Tracks); len(ranked) > 0 {
-					neID = ranked[0].ID
-					neFound = true
-				}
-			})
-			return neID, neFound
-		}
+		resolver := &peerTrackResolver{ref: ref, song: song, query: query}
 
 		sem := make(chan struct{}, 6)
 		var wg sync.WaitGroup
@@ -879,20 +1090,7 @@ func (a *app) ensureTrackQualityProbe(tr *music.Track) {
 					continue
 				}
 				runTask(func() {
-					var targetID string
-					switch {
-					case slices.Contains(plats, ref.Source):
-						targetID = ref.ID
-					case slices.Contains(plats, "qq"):
-						if id, ok := resolveQQID(); ok {
-							targetID = id
-						}
-					case slices.Contains(plats, music.NetEase):
-						if id, ok := resolveNEID(); ok {
-							targetID = id
-						}
-					}
-					if targetID != "" {
+					if targetID := resolver.resolveLX(ctx, plats); targetID != "" {
 						publishOpts(probeSourceTiers(ctx, src, targetID))
 					}
 				})
@@ -905,9 +1103,9 @@ func (a *app) ensureTrackQualityProbe(tr *music.Track) {
 				var targetID string
 				switch sid {
 				case "qq":
-					targetID, _ = resolveQQID()
+					targetID, _ = resolver.resolveQQ(ctx)
 				case music.NetEase:
-					targetID, _ = resolveNEID()
+					targetID, _ = resolver.resolveNE(ctx)
 				default:
 					sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 					res, err := src.Search(sCtx, query, music.SearchTracks, 5, 0)
@@ -953,20 +1151,8 @@ func (a *app) selectTrackSourceOption(tr music.Track, opt sourceQualityOption) {
 		sourceID: opt.SourceID,
 		trackID:  opt.TrackID,
 		level:    opt.Level,
+		rawLevel: opt.RawLevel,
 	})
-	tier := normalizeQualityTier(opt.Level)
-	changed := false
-	if a.settings.Quality != tier {
-		a.settings.Quality = tier
-		changed = true
-	}
-	if opt.SourceID == "qq" && a.settings.QQQuality != tier {
-		a.settings.QQQuality = tier
-		changed = true
-	}
-	if changed {
-		a.changed()
-	}
 	a.toast = fmt.Sprintf("已切换为「%s」(%s)", opt.SourceName, formatLevelBadge(opt.Level, opt.Format))
 	if a.pl == nil {
 		a.redraw()

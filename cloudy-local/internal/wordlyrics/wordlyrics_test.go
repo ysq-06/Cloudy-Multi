@@ -206,3 +206,74 @@ func TestLRCLIBSearch(t *testing.T) {
 		t.Fatalf("lrclib got lines=%+v err=%v", lines, err)
 	}
 }
+
+func TestAMLLMirrorHedgingOvercomesBlockedFirstHost(t *testing.T) {
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer stalled.Close()
+
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:01.000" end="00:02.000"><span begin="00:01.000" end="00:01.200">Hype </span><span begin="00:01.200" end="00:02.000">Boy</span></p></div></body></tt>`))
+	}))
+	defer healthy.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lines, err := amllFromBases(ctx, []string{stalled.URL + "/", healthy.URL + "/"}, "123.ttml")
+	if err != nil || len(lines) != 1 || !lines[0].Timed || lines[0].Text != "Hype Boy" {
+		t.Fatalf("expected healthy mirror to win hedge race before blocked mirror timeout, got lines=%+v err=%v", lines, err)
+	}
+}
+
+func TestKoreanAndWordTimingGuards(t *testing.T) {
+	if !lineNeedsTranslation("ㅋㅋ 너무 좋아") {
+		t.Fatal("expected Hangul Compatibility Jamo line to require translation")
+	}
+	if !lineNeedsTranslation("사랑해 내 맘") {
+		t.Fatal("expected Hangul line to require translation")
+	}
+	// Only 1 metadata/intro line marked Timed among 4 sung lines must not count as word-timed.
+	sparse := []lyrics.Line{
+		{Text: "작사: Hong", Timed: true, Words: []lyrics.Word{{Text: "작사: Hong", Start: 0, End: 500 * time.Millisecond}}},
+		{Text: "One", Timed: false},
+		{Text: "Two", Timed: false},
+		{Text: "Three", Timed: false},
+		{Text: "Four", Timed: false},
+	}
+	if hasWordTimed(sparse) {
+		t.Fatal("sparse single timed credit line should not pass hasWordTimed")
+	}
+
+	// Kugou pickAll tolerates up to 8s length drift while ordering <=3s first.
+	cs := []kugouCandidate{
+		{ID: "loose", AccessKey: "k1", Song: "Hype Boy", Singer: "NewJeans", Duration: 185000},
+		{ID: "tight", AccessKey: "k2", Song: "Hype Boy", Singer: "NewJeans", Duration: 180500},
+	}
+	picked := pickAll(cs, Song{Name: "Hype Boy", Artists: []string{"NewJeans"}, Length: 180 * time.Second}, 2)
+	if len(picked) != 2 || picked[0].ID != "tight" || picked[1].ID != "loose" {
+		t.Fatalf("expected tight first and 5s drift fallback second, got %+v", picked)
+	}
+}
+
+func TestPickAllDurationGuard(t *testing.T) {
+	// When song length is known, a candidate without duration metadata must go to loose
+	// and rank behind a duration-verified candidate within 3s.
+	cs := []kugouCandidate{
+		{ID: "no-dur", AccessKey: "k1", Song: "Track A", Singer: "Artist A", Duration: 0},
+		{ID: "verified", AccessKey: "k2", Song: "Track A", Singer: "Artist A", Duration: 241000},
+	}
+	picked := pickAll(cs, Song{Name: "Track A", Artists: []string{"Artist A"}, Length: 240 * time.Second}, 2)
+	if len(picked) != 2 || picked[0].ID != "verified" || picked[1].ID != "no-dur" {
+		t.Fatalf("expected verified candidate ahead of Duration=0 candidate, got %+v", picked)
+	}
+
+	// When song length is unknown (0), a title+artist matched candidate still returns (in loose).
+	pickedNoLen := pickAll(cs[:1], Song{Name: "Track A", Artists: []string{"Artist A"}, Length: 0}, 2)
+	if len(pickedNoLen) != 1 || pickedNoLen[0].ID != "no-dur" {
+		t.Fatalf("expected matched candidate to still return when s.Length==0, got %+v", pickedNoLen)
+	}
+}

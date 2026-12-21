@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -26,10 +27,13 @@ type qqQRState struct {
 	bmp      *ui.Bitmap
 	status   qq.QRPollStatus
 	account  string
+	avatar   string
 	err      string
 	finished bool
 	cancel   context.CancelFunc
 }
+
+var qqProfileFetchAllowed = func(a *app) bool { return a.win != nil }
 
 // nativeQQRef returns the active built-in QQ Music RefSource, if initialized.
 var nativeQQRef func() music.Source
@@ -37,8 +41,23 @@ var nativeQQRef func() music.Source
 // initQQSource mounts Cloudy Multi's native QQ Music RefSource into the global
 // music.Sources registry so search, streaming, lyrics, and playlists resolve QQ refs.
 func (a *app) initQQSource() {
+	var restored qq.Session
+	if !isolatedProfile && (a.settings.path == "" || !strings.HasPrefix(a.settings.path, os.TempDir())) {
+		if disk := qq.LoadSession(); strings.TrimSpace(disk.Cookie) != "" {
+			if a.settings.QQCookie == "" || strings.TrimSpace(a.settings.QQCookie) == strings.TrimSpace(disk.Cookie) {
+				restored = disk
+			}
+		}
+	}
 	if a.qqClient == nil {
-		a.qqClient = qq.New(a.settings.QQCookie)
+		if restored.Cookie != "" {
+			a.qqClient = qq.New(restored.Cookie)
+			a.qqClient.SetSession(restored)
+		} else {
+			a.qqClient = qq.New(a.settings.QQCookie)
+		}
+	} else if restored.Cookie != "" {
+		a.qqClient.SetSession(restored)
 	} else {
 		a.qqClient.SetCookie(a.settings.QQCookie)
 	}
@@ -47,11 +66,93 @@ func (a *app) initQQSource() {
 	sources.Set(a.qqRef)
 }
 
+func (a *app) qqAccountInfo() (uin, displayName, avatarURL string, ok bool) {
+	if a.qqRef != nil {
+		if acc, err := a.qqRef.Account(context.Background()); err == nil && acc != nil && strings.TrimSpace(acc.ID) != "" {
+			ok = true
+			uin = strings.TrimSpace(acc.ID)
+			displayName = strings.TrimSpace(acc.Name)
+			avatarURL = strings.TrimSpace(acc.ImageURL)
+		}
+	}
+	if upPl := a.plugins.installed["qq"]; upPl != nil && pluginActive(upPl) {
+		if upSt, exists := a.sourcesUI.upstreamAuthCache["qq"]; exists && upSt.loggedIn {
+			ok = true
+			upName := strings.TrimSpace(upSt.accountName)
+			if upName != "" && (displayName == "" || displayName == uin || displayName == "QQ "+uin) {
+				displayName = upName
+			}
+			if avatarURL == "" && upSt.avatarURL != "" {
+				avatarURL = strings.TrimSpace(upSt.avatarURL)
+			}
+		}
+	}
+	if !ok {
+		return "", "", "", false
+	}
+	if displayName == "" || displayName == uin {
+		if uin != "" {
+			displayName = "QQ " + uin
+		} else {
+			displayName = "QQ 音乐"
+		}
+	}
+	if avatarURL == "" && uin != "" {
+		avatarURL = qq.DefaultAvatarURL(uin)
+	}
+	return uin, displayName, avatarURL, true
+}
+
+func (a *app) refreshQQProfile() {
+	if !qqProfileFetchAllowed(a) || a.qqClient == nil {
+		return
+	}
+	uin, displayName, avatarURL, ok := a.qqAccountInfo()
+	if !ok || uin == "" {
+		return
+	}
+	hasRealNick := displayName != "" && displayName != "QQ "+uin && displayName != "QQ 音乐"
+	if a.v12UI.qqProfileChecking {
+		return
+	}
+	if a.v12UI.qqProfileCheckedUIN == uin && hasRealNick && avatarURL != "" {
+		return
+	}
+	if a.v12UI.qqProfileCheckedUIN == uin && time.Since(a.v12UI.qqProfileCheckedAt) < 15*time.Second {
+		return
+	}
+	a.v12UI.qqProfileChecking = true
+	a.v12UI.qqProfileCheckedUIN = uin
+	a.v12UI.qqProfileCheckedAt = time.Now()
+	client := a.qqClient
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		nick, avatar, err := client.FetchUserProfile(ctx)
+		a.post(func() {
+			a.v12UI.qqProfileChecking = false
+			if err != nil {
+				return
+			}
+			sess := client.Session()
+			if (nick != "" || avatar != "") && sess.Cookie != "" && !isolatedProfile && (a.settings.path == "" || !strings.HasPrefix(a.settings.path, os.TempDir())) {
+				_ = qq.SaveSession(sess)
+			}
+			if nick != "" || avatar != "" {
+				a.redraw()
+			}
+		})
+	}()
+}
+
 func (a *app) setQQCookie(cookie string) {
 	a.setQQSession(qq.Session{Cookie: cookie})
 }
 
 func (a *app) setQQSession(sess qq.Session) {
+	a.qqGen++
+	a.qqLiked, a.qqLikesLoaded, a.qqLikesLoading = nil, false, false
+	a.clearQQLikeEdits()
 	trimmed := strings.TrimSpace(sess.Cookie)
 	sess.Cookie = trimmed
 	a.settings.QQCookie = trimmed
@@ -74,30 +175,204 @@ func (a *app) setQQSession(sess qq.Session) {
 			}, err
 		})
 	}
+	a.v12UI.qqProfileCheckedUIN = ""
+	a.v12UI.qqProfileChecking = false
 	a.changed()
 	clearAggSearchCache()
 	a.searches = map[route]*searchData{}
 	a.loadHome()
+	a.loadQQPlaylists()
+	a.refreshQQProfile()
 	a.redraw()
 }
 
 func (a *app) signOutQQ() {
+	a.qqGen++
+	a.qqLiked, a.qqLikesLoaded, a.qqLikesLoading = nil, false, false
+	a.clearQQLikeEdits()
 	if a.qqRef != nil {
 		_ = a.qqRef.SignOut(context.Background())
 	}
 	a.settings.QQCookie = ""
 	a.v12UI.qqCookieDraft = ""
+	a.v12UI.qqProfileCheckedUIN = ""
+	a.v12UI.qqProfileChecking = false
+	a.qqPlGen++
+	a.qqPlaylists = nil
+	a.qqPlExpanded = nil
 	if !isolatedProfile && (a.settings.path == "" || !strings.HasPrefix(a.settings.path, os.TempDir())) {
 		_ = qq.ClearCookie()
 	}
 	if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) {
-		_ = a.setPluginSetting("qq", "cookie", "")
-		a.signOutUpstreamPlugin("qq")
+		displayName := strings.TrimSpace(p.Info().Name)
+		if displayName == "" {
+			displayName = "qq"
+		}
+		go func() {
+			_ = p.SetSetting("cookie", "")
+			var signOutErr error
+			if p.Can("signOut") {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				signOutErr = p.SignOut(ctx)
+				cancel()
+			}
+			a.post(func() {
+				if signOutErr != nil {
+					a.say("plugin", "退出登录失败："+signOutErr.Error())
+					return
+				}
+				if a.sourcesUI.upstreamAuthCache == nil {
+					a.sourcesUI.upstreamAuthCache = make(map[string]pluginAuthCacheEntry)
+				}
+				a.sourcesUI.upstreamAuthCache["qq"] = pluginAuthCacheEntry{
+					loaded:    true,
+					loggedIn:  false,
+					checkedAt: time.Now(),
+				}
+				a.toast = "已退出 " + displayName + " 登录"
+				a.redraw()
+			})
+		}()
 	}
 	a.changed()
 	clearAggSearchCache()
 	a.searches = map[route]*searchData{}
 	a.redraw()
+}
+
+func (a *app) qqLoggedInState() bool {
+	_, ok := a.qqLoggedIn()
+	return ok
+}
+
+func (a *app) addToQQPlaylist(playlistID, playlistName string, song music.Track) {
+	if a.qqRef == nil || !a.qqLoggedInState() {
+		a.say("playlist-add", "请先登录 QQ 音乐")
+		return
+	}
+	src := a.qqRef
+	gen := a.qqGen
+	go func() {
+		ctx, cancel := sourceContext()
+		defer cancel()
+		err := src.AddToPlaylist(ctx, playlistID, []string{song.ID})
+		a.post(func() {
+			if gen != a.qqGen {
+				return
+			}
+			if err != nil {
+				a.say("playlist-add", likeFailedForSource(song.Ref(), err, "添加到 QQ 歌单失败，请稍后重试"))
+				return
+			}
+			a.say("playlist-add", "已添加到 QQ 歌单「"+playlistName+"」")
+			a.loadQQPlaylists()
+		})
+	}()
+}
+
+func (a *app) loadQQHearts() {
+	if a.qqLikesLoaded || a.qqLikesLoading || a.qqRef == nil || !a.qqLoggedInState() {
+		return
+	}
+	a.qqLikesLoading = true
+	gen, src := a.qqGen, a.qqRef
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		liked, err := src.LikedIDs(ctx)
+		a.post(func() {
+			if gen != a.qqGen {
+				return
+			}
+			a.qqLikesLoading = false
+			if err != nil {
+				return
+			}
+			a.qqLiked = make(map[music.Ref]bool, len(liked))
+			for id := range liked {
+				ref := music.Ref{Source: "qq", ID: id}
+				if a.likeEdits == nil || a.likeEdits[ref] == nil {
+					a.qqLiked[ref] = true
+				}
+			}
+			a.qqLikesLoaded = true
+			a.redraw()
+		})
+	}()
+}
+
+var fetchQQPlaylists = defaultFetchQQPlaylists
+
+func defaultFetchQQPlaylists(a *app) ([]music.Playlist, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var firstPls []music.Playlist
+	var firstErr error
+	if a.qqRef != nil {
+		pls, err := a.qqRef.Playlists(ctx)
+		if err == nil && len(pls) > 0 {
+			return pls, nil
+		}
+		firstPls, firstErr = pls, err
+	}
+	if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) && p.Can("playlists") {
+		if pls, err := p.Playlists(ctx); err == nil {
+			return pls, nil
+		} else if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return firstPls, nil
+}
+
+func (a *app) qqSideAvailable() bool {
+	if len(a.qqPlaylists) > 0 {
+		return true
+	}
+	if _, ok := a.qqLoggedIn(); ok {
+		return true
+	}
+	if p := a.plugins.installed["qq"]; p != nil && pluginActive(p) && p.Can("playlists") && a.sourcesUI.upstreamAuthCache["qq"].loggedIn {
+		return true
+	}
+	return false
+}
+
+func (a *app) loadQQPlaylists() {
+	if !a.qqSideAvailable() {
+		return
+	}
+	a.qqPlGen++
+	gen := a.qqPlGen
+	a.qqPlAt = time.Now()
+	go func() {
+		pls, err := fetchQQPlaylists(a)
+		a.post(func() {
+			if gen != a.qqPlGen {
+				return
+			}
+			if err == nil {
+				a.qqPlaylists = pls
+				a.loadQQHearts()
+				a.redraw()
+				return
+			}
+			if errors.Is(err, music.ErrSignIn) || errors.Is(err, music.ErrNoCopyright) {
+				a.qqPlaylists = nil
+				a.redraw()
+			}
+		})
+	}()
+}
+
+func (a *app) refreshQQPlaylists(now time.Time) {
+	if a.win == nil || !a.qqSideAvailable() || now.Sub(a.qqPlAt) < personalRefreshGap {
+		return
+	}
+	a.loadQQPlaylists()
 }
 
 func (a *app) startQQBrowserLogin() {
@@ -254,6 +529,9 @@ func (a *app) pollQQQR(parent context.Context, gen int, sess *qq.QRSession) {
 				if res.Account != "" {
 					q.account = res.Account
 				}
+				if res.Session.AvatarURL != "" {
+					q.avatar = res.Session.AvatarURL
+				}
 				switch res.Status {
 				case qq.QRConfirmed:
 					q.finished = true
@@ -362,6 +640,9 @@ func (a *app) qqQRDialog(c *ui.Context) {
 				qrSkeleton(c, s, 14).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 			}
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
+				if (q.finished || q.status == qq.QRScanned) && q.avatar != "" {
+					a.avatar(c, q.avatar, 44, ui.RGBA(0, 0, 0, 0.08))
+				}
 				switch {
 				case q.finished:
 					ui.Text(c, "登录成功").FontSize(15).FontWeight(700).TextColor(ui.Hex("#1d1d1f"))
@@ -398,7 +679,10 @@ func (a *app) settingsQQAccountGroup(k *settingsKit) {
 // QR scan with QQ/WeChat channels + browser/WebView fallback).
 func (a *app) settingsQQAccountRows(k *settingsKit) {
 	c, ink := k.c, k.ink
-	uin, logged := a.qqLoggedIn()
+	uin, name, avatarURL, logged := a.qqAccountInfo()
+	if logged {
+		a.refreshQQProfile()
+	}
 	switch {
 	case a.v12UI.qqBrowserBusy:
 		k.stateRow("正在等待登录", "请在浏览器窗口完成 QQ 登录",
@@ -415,11 +699,18 @@ func (a *app) settingsQQAccountRows(k *settingsKit) {
 			}
 		})
 	default:
-		k.block("QQ 音乐 已登录 退出登录 "+uin, func() {
+		desc := "已保存 QQ 登录凭据"
+		if name != "QQ "+uin && uin != "" {
+			desc = "已登录 QQ 账号 · " + uin
+		}
+		k.block("QQ 音乐 已登录 退出登录 "+name+" "+uin, func() {
 			ui.Row(c).Padding(16, 20).Gap(14).AlignItems(ui.Center).Children(func() {
+				if avatarURL != "" {
+					a.avatar(c, avatarURL, 44, ink.press)
+				}
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, "QQ "+uin).FontSize(16).FontWeight(700).SingleLine()
-					ui.Text(c, "已保存 QQ 登录凭据").FontSize(12.5).TextColor(ink.muted)
+					ui.Text(c, name).FontSize(16).FontWeight(700).SingleLine()
+					ui.Text(c, desc).FontSize(12.5).TextColor(ink.muted)
 				})
 				if ui.Button(c.Key("qq-qr-relogin"), "重新扫码").Clicked() {
 					a.openQQQRLogin(qq.QRChannelQQ)

@@ -123,3 +123,11 @@ func TestAttachTranslationMismatch(t *testing.T) {
 		t.Errorf("空翻译不该改动，得到 %q", main.Lines[0].Trans)
 	}
 }
+
+func TestAttachTranslationWithDrift(t *testing.T) {
+	main, _ := Parse("[00:10.00]사랑해\n[00:20.00]고마워\n")
+	AttachTranslation(main, "[00:10.45]我爱你\n[00:19.20]谢谢你\n")
+	if main.Lines[0].Trans != "我爱你" || main.Lines[1].Trans != "谢谢你" {
+		t.Fatalf("drifted translations not attached: %+v", main.Lines)
+	}
+}

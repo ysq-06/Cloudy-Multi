@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -95,5 +96,92 @@ func TestAddSourceHome(t *testing.T) {
 	tt.Frame()
 	if a.pluginUI.oneClick || !a.pluginUI.confirm {
 		t.Fatal("an unsigned plugin was installed without asking")
+	}
+}
+
+func TestAddSourceHomeOpensSourceManagementWithoutNetEase(t *testing.T) {
+	withSources(t)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.plugins.installed = map[string]*plugin.Plugin{}
+	a.open(route{page: pageHome})
+
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	if !a.noSource() {
+		t.Fatal("test requires no installed account source")
+	}
+	if err := tt.Click("音源管理"); err != nil {
+		t.Fatalf("open source management from setup page: %v", err)
+	}
+	settle(tt)
+	if !a.settingsView.open || a.settingsView.tab != settingsSources {
+		t.Fatalf("source management did not open: open=%v tab=%v", a.settingsView.open, a.settingsView.tab)
+	}
+	if _, ok := tt.Find("音源总览"); !ok {
+		t.Fatal("source management overview was not rendered")
+	}
+}
+
+func TestSourceManagementOpensWithoutNetEasePlugin(t *testing.T) {
+	withSources(t)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.plugins.installed = map[string]*plugin.Plugin{}
+	a.settingsView.open = true
+	a.settingsView.tab = settingsPlugins
+
+	tt := ui.NewTester(a.view, 1280, 800)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	if err := tt.Click("设置分类：音源管理"); err != nil {
+		t.Fatalf("open source settings: %v", err)
+	}
+	settle(tt)
+	if a.settingsView.tab != settingsSources || !a.settingsView.open {
+		t.Fatalf("source settings did not open: open=%v tab=%v", a.settingsView.open, a.settingsView.tab)
+	}
+	if _, ok := tt.Find("音源总览"); !ok {
+		t.Fatal("source overview was not rendered without the NetEase plugin")
+	}
+	if _, ok := tt.Find("启用洛雪自定义音源（实验）"); !ok {
+		t.Fatal("custom source management was not rendered without the NetEase plugin")
+	}
+}
+
+func TestHomeAndSidebarEditorsRemainAvailableWithoutSources(t *testing.T) {
+	withSources(t)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.plugins.installed = map[string]*plugin.Plugin{}
+	a.settingsView.open = true
+	a.settingsView.tab = settingsHome
+	a.sideDrawer = true
+
+	tt := ui.NewTester(a.view, 1280, 900)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	settle(tt)
+	if _, ok := tt.Find("台历内容"); !ok {
+		t.Fatal("calendar editor is missing without a discover source")
+	}
+	if _, ok := tt.Find("播客"); !ok {
+		t.Fatal("unavailable sidebar entry was omitted from its editor")
+	}
+	if _, ok := tt.Find("我的音乐云盘"); !ok {
+		t.Fatal("account sidebar entry was omitted from its editor")
+	}
+	if _, ok := tt.Find("安装音源后可用"); !ok {
+		t.Fatal("unavailable sidebar entries are not explained")
+	}
+	if err := tt.Click("设为隐藏 播客"); err != nil {
+		t.Fatalf("set podcast sidebar entry hidden: %v", err)
+	}
+	settle(tt)
+	if a.settings.sideOn("podcasts") {
+		t.Fatal("podcast sidebar visibility preference was not saved")
 	}
 }

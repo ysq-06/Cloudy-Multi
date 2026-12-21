@@ -38,6 +38,7 @@ var sideItems = []sideItem{
 	{id: "mine", label: "我的歌单", icon: iconNote, group: true},
 	{id: "saved", label: "收藏的歌单", icon: iconNote, group: true},
 	{id: "albums", label: "我的专辑", icon: iconAlbum, group: true},
+	{id: "qq", label: "QQ 歌单", icon: iconNote, group: true},
 }
 
 // sideItemOf returns the item of id.
@@ -88,6 +89,7 @@ func (s settings) sideFolded(id string) bool { return slices.Contains(s.SideFold
 func (a *app) sideFold() {
 	s := &a.settings
 	a.mineCollapsed, a.savedCollapsed, a.albumsCollapsed = s.sideFolded("mine"), s.sideFolded("saved"), s.sideFolded("albums")
+	a.qqPlCollapsed = s.sideFolded("qq")
 }
 
 // setSideShown shows id in the sidebar, or hides it.
@@ -118,6 +120,8 @@ func (a *app) setSideFolded(id string, folded bool) {
 		a.savedCollapsed = folded
 	case "albums":
 		a.albumsCollapsed = folded
+	case "qq":
+		a.qqPlCollapsed = folded
 	}
 	a.changed()
 }
@@ -184,6 +188,8 @@ func (a *app) sideList(c *ui.Context) {
 			a.myPlaylists(c, it.label, a.saved, false, &a.savedCollapsed)
 		case "albums":
 			a.myAlbumsSection(c)
+		case "qq":
+			a.qqPlaylistsSection(c, it.label)
 		}
 	}
 	search()
@@ -284,8 +290,10 @@ type sideSort struct {
 func (a *app) sideManager(c *ui.Context, ink paneInk) {
 	s := &a.settings
 	var shown, hidden []string
+	var unavailable []string
 	for _, id := range s.sideOrder() {
 		if !a.sideAvailable(id) {
+			unavailable = append(unavailable, id)
 			continue
 		}
 		if s.sideOn(id) {
@@ -297,7 +305,7 @@ func (a *app) sideManager(c *ui.Context, ink paneInk) {
 	caption := func(words string) {
 		ui.Text(c, words).FontSize(12).FontWeight(600).TextColor(ink.muted).Margin(10, 0, 4, 4)
 	}
-	words := func(it sideItem) {
+	words := func(it sideItem, needsSource bool) {
 		ui.Icon(c, it.icon).Size(16, 16).TextColor(ink.muted).Shrink(0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, it.label).FontSize(13.5).FontWeight(600).TextColor(ink.text).SingleLine()
@@ -307,6 +315,9 @@ func (a *app) sideManager(c *ui.Context, ink paneInk) {
 				desc = "入口 · 始终显示"
 			case it.group:
 				desc = "歌单分组"
+			}
+			if needsSource {
+				desc += " · 安装音源后显示"
 			}
 			ui.Text(c, desc).FontSize(12).TextColor(ink.muted).SingleLine()
 		})
@@ -375,7 +386,7 @@ func (a *app) sideManager(c *ui.Context, ink paneInk) {
 					}
 				}
 			})
-			words(it)
+			words(it, false)
 			if it.group {
 				folded := s.sideFolded(id)
 				ui.Text(c, "默认收起").FontSize(12).TextColor(ink.muted).Shrink(0)
@@ -406,9 +417,27 @@ func (a *app) sideManager(c *ui.Context, ink paneInk) {
 				it, _ := sideItemOf(id)
 				ui.Row(c.Key(id)).Height(rowH).Gap(10).Padding(6, 8, 6, 8).Radius(14).Background(ink.hover).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(14, 20).Shrink(0)
-					words(it)
+					words(it, false)
 					if settingButton(c.Key("show"), ink, "显示", iconPlus, false, false).Label("显示 " + it.label).Clicked() {
 						a.setSideShown(id, true)
+					}
+				})
+			}
+		}
+		if len(unavailable) > 0 {
+			caption("安装音源后可用")
+			for _, id := range unavailable {
+				it, _ := sideItemOf(id)
+				ui.Row(c.Key(id+"-unavailable")).Height(rowH).Gap(10).Padding(6, 8, 6, 8).Radius(14).
+					Background(ink.hover).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(14, 20).Shrink(0)
+					words(it, true)
+					action := "设为隐藏"
+					if !s.sideOn(id) {
+						action = "设为显示"
+					}
+					if settingButton(c.Key("visibility"), ink, action, nil, false, false).Label(action + " " + it.label).Clicked() {
+						a.setSideShown(id, !s.sideOn(id))
 					}
 				})
 			}

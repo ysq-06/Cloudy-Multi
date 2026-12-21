@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	legacymusic "netease-music-mygo/internal/legacymusic"
 	refmusic "netease-music-mygo/internal/music"
@@ -308,7 +309,7 @@ func convertLegacyLyricsToRef(ly *legacymusic.Lyrics) *refmusic.Lyrics {
 		return &refmusic.Lyrics{}
 	}
 	lines := make([]refmusic.LyricLine, 0, len(ly.Lines))
-	for _, ln := range ly.Lines {
+	for i, ln := range ly.Lines {
 		var words []refmusic.LyricWord
 		for _, w := range ln.Words {
 			start := w.At.Milliseconds()
@@ -319,8 +320,20 @@ func convertLegacyLyricsToRef(ly *legacymusic.Lyrics) *refmusic.Lyrics {
 				Text:  w.Text,
 			})
 		}
+		startMs := ln.At.Milliseconds()
+		endMs := startMs
+		if n := len(words); n > 0 && words[n-1].End > startMs {
+			endMs = words[n-1].End
+		} else {
+			end := ln.At + 6*time.Second
+			if i+1 < len(ly.Lines) && ly.Lines[i+1].At > ln.At {
+				end = min(end, ly.Lines[i+1].At)
+			}
+			endMs = end.Milliseconds()
+		}
 		lines = append(lines, refmusic.LyricLine{
-			Start:       ln.At.Milliseconds(),
+			Start:       startMs,
+			End:         endMs,
 			Text:        ln.Text,
 			Translation: ln.Trans,
 			Words:       words,

@@ -29,7 +29,7 @@ func (a *app) dislikeKind(tr *music.Track) (label string, do func()) {
 // playing (#403): where 不感兴趣 stood for the FM and the day's songs, which
 // the song's menu keeps.
 func (a *app) npAddButton(c *ui.Context, tr *music.Track, size float32, color ui.Color) {
-	if tr == nil || tr.IsEpisode() || tr.Source != music.NetEase {
+	if tr == nil || tr.IsEpisode() || (tr.Source != music.NetEase && tr.Source != "qq" && tr.Source != music.Local) {
 		return
 	}
 	// In a slot as wide as the heart's and the comments', which it stands

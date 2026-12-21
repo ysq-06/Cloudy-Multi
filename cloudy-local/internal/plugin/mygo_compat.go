@@ -81,13 +81,21 @@ type MyGoSetting struct {
 	Options []MyGoSettingOption `json:"options,omitempty"`
 }
 
+var mygoIDRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$`)
+
+// MyGoQuality describes a quality option declared in `plugin.json` `cloudy.qualities`.
+type MyGoQuality struct {
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+}
+
 // MyGoCloudyMeta captures optional `cloudy` metadata in `plugin.json`.
 type MyGoCloudyMeta struct {
-	API        int      `json:"api,omitempty"`
-	MinVersion string   `json:"minVersion,omitempty"`
-	Qualities  []string `json:"-"`
-	Services   []string `json:"services,omitempty"`
-	Claims     string   `json:"claims,omitempty"`
+	API        int           `json:"api,omitempty"`
+	MinVersion string        `json:"minVersion,omitempty"`
+	Qualities  []MyGoQuality `json:"qualities,omitempty"`
+	Services   []string      `json:"services,omitempty"`
+	Claims     string        `json:"claims,omitempty"`
 }
 
 // MyGoManifest represents an upstream mygo-music / nya-owo/cloudy `plugin.json` descriptor.
@@ -119,7 +127,7 @@ func ParseMyGoManifest(path string) (MyGoManifest, Manifest, error) {
 		return MyGoManifest{}, Manifest{}, fmt.Errorf("%w: parse plugin.json: %v", ErrInvalidManifest, err)
 	}
 	mg.ID = strings.TrimSpace(mg.ID)
-	if !idRegexp.MatchString(mg.ID) || strings.EqualFold(mg.ID, "local") {
+	if !mygoIDRegexp.MatchString(mg.ID) || strings.Contains(mg.ID, "..") || strings.EqualFold(mg.ID, "local") {
 		return MyGoManifest{}, Manifest{}, fmt.Errorf("%w: invalid plugin.json id %q", ErrInvalidManifest, mg.ID)
 	}
 	if strings.TrimSpace(mg.Name) == "" {
@@ -180,6 +188,15 @@ func ParseMyGoManifest(path string) (MyGoManifest, Manifest, error) {
 	if desc == "" {
 		desc = "兼容 mygo-music / Cloudy 1.5.5 plugin.json 扩展音源"
 	}
+	var qualities []string
+	for _, q := range mg.Cloudy.Qualities {
+		if qid := strings.TrimSpace(q.ID); qid != "" && !slices.Contains(qualities, qid) {
+			qualities = append(qualities, qid)
+		}
+	}
+	if len(qualities) == 0 {
+		qualities = []string{"standard", "high", "lossless"}
+	}
 	m := Manifest{
 		SchemaVersion:    1,
 		APIVersion:       CurrentAPIVersion,
@@ -201,7 +218,7 @@ func ParseMyGoManifest(path string) (MyGoManifest, Manifest, error) {
 				Name:         strings.TrimSpace(mg.Name),
 				Label:        strings.ToUpper(mg.ID),
 				Detail:       desc,
-				Qualities:    []string{"standard", "high", "lossless"},
+				Qualities:    qualities,
 				Capabilities: []string{"search", "stream", "lyrics", "playlist"},
 			}},
 		},
@@ -519,6 +536,10 @@ func (t *mygoHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if t.mr != nil && req.URL != nil {
 		host := strings.ToLower(req.URL.Hostname())
 		for _, rule := range t.mr.mg.RequestHeaders {
+			// Skip image/audio-only header rules on general fetch API requests.
+			if len(rule.Kinds) > 0 {
+				continue
+			}
 			if !mygoRuleMatchesHost(rule, host, t.mr.opts.Config) {
 				continue
 			}
@@ -864,13 +885,48 @@ func (p *MyGoMusicProvider) Stream(ctx context.Context, t music.Track, q music.Q
 	if br == 0 {
 		br = st.Bitrate
 	}
+	headers := st.Headers
+	if p.mr != nil && len(p.mr.mg.RequestHeaders) > 0 {
+		if u, err := url.Parse(streamURL); err == nil {
+			host := strings.ToLower(u.Hostname())
+			tr := mygoHeaderTransport{mr: p.mr}
+			for _, rule := range p.mr.mg.RequestHeaders {
+				if len(rule.Kinds) > 0 && !slices.Contains(rule.Kinds, "audio") {
+					continue
+				}
+				if !mygoRuleMatchesHost(rule, host, p.mr.opts.Config) {
+					continue
+				}
+				for k, v := range rule.Headers {
+					if strings.EqualFold(k, "host") || strings.EqualFold(k, "content-length") {
+						continue
+					}
+					if filled, ok := tr.fillHeader(v); ok {
+						exists := false
+						for ek := range headers {
+							if strings.EqualFold(ek, k) {
+								exists = true
+								break
+							}
+						}
+						if !exists {
+							if headers == nil {
+								headers = make(map[string]string)
+							}
+							headers[k] = filled
+						}
+					}
+				}
+			}
+		}
+	}
 	return &music.Stream{
 		URL:     streamURL,
 		Format:  format,
 		Quality: parseQualityString(st.Quality, q),
 		Bitrate: br,
 		Size:    st.Size,
-		Headers: st.Headers,
+		Headers: headers,
 	}, nil
 }
 
