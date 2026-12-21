@@ -247,7 +247,7 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 				if a.v12UI.regFetching {
 					lbl = "拉取中…"
 				}
-				if k.button("v12-reg-refresh", lbl, nil, a.v12UI.regFetching || len(a.settings.V12PluginRegistries) == 0, false).Clicked() {
+				if k.button("v12-reg-refresh", lbl, nil, a.v12UI.regFetching || len(a.effectiveV12Registries()) == 0, false).Clicked() {
 					a.refreshV12Registries()
 				}
 			})
@@ -255,7 +255,13 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 		if a.v12UI.regErr != "" {
 			k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, warn: true}, func() {})
 		}
+		k.row("官方插件源（默认内置）", defaultOfficialPluginRegistry, func() {
+			ui.Text(c, "已启用").FontSize(12).TextColor(k.ink.muted)
+		})
 		for _, regURL := range a.settings.V12PluginRegistries {
+			if strings.TrimSpace(regURL) == defaultOfficialPluginRegistry {
+				continue
+			}
 			regURL := regURL
 			k.row("已订阅源", regURL, func() {
 				if k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {

@@ -344,6 +344,26 @@ func (a *app) runV12PluginCommand(fullID, title string) {
 	}()
 }
 
+// defaultOfficialPluginRegistry is the built-in official Cloudy Multi plugin catalog.
+// Each entry stores only plugin metadata and its GitHub repository; the host resolves
+// the latest Release archive at install time.
+const defaultOfficialPluginRegistry = "https://github.com/ysq-06/cloudy-plugins/releases/download/index/index.json"
+
+func (a *app) effectiveV12Registries() []string {
+	out := make([]string, 0, 1+len(a.settings.V12PluginRegistries))
+	if defaultOfficialPluginRegistry != "" {
+		out = append(out, defaultOfficialPluginRegistry)
+	}
+	for _, u := range a.settings.V12PluginRegistries {
+		u = strings.TrimSpace(u)
+		if u == "" || slices.Contains(out, u) {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
 func (a *app) addV12Registry(rawURL string) {
 	u := strings.TrimSpace(rawURL)
 	if u == "" || (!strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
@@ -368,7 +388,7 @@ func (a *app) removeV12Registry(rawURL string) {
 }
 
 func (a *app) refreshV12Registries() {
-	urls := slices.Clone(a.settings.V12PluginRegistries)
+	urls := a.effectiveV12Registries()
 	if len(urls) == 0 {
 		a.v12UI.regEntries = nil
 		a.v12UI.regErr = ""

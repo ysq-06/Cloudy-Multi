@@ -403,6 +403,9 @@ func (a *app) settingsPluginsStudio(k *settingsKit) {
 		})
 		if btn.Clicked() {
 			st.marketMode = !st.marketMode
+			if st.marketMode && len(a.v12UI.regEntries) == 0 && !a.v12UI.regFetching && a.v12UI.regErr == "" && len(a.effectiveV12Registries()) > 0 {
+				a.refreshV12Registries()
+			}
 		}
 
 		addBtn := ui.ButtonBase(c.Key("studio-add-plugin")).Height(30).PaddingX(14).Radius(8).
@@ -1226,7 +1229,8 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 			cat = "主题"
 		}
 		inst, ok := installedByID[ent.ID]
-		upd := ok && inst.version != strings.TrimPrefix(ent.Version, "v")
+		ev := strings.TrimPrefix(strings.TrimSpace(ent.Version), "v")
+		upd := ok && ev != "" && inst.version != ev
 		if upd {
 			hasUpdates = true
 		}
@@ -1241,7 +1245,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 			id:        ent.ID,
 			name:      ent.Name,
 			author:    author,
-			version:   strings.TrimPrefix(ent.Version, "v"),
+			version:   ev,
 			desc:      ent.Description,
 			category:  cat,
 			installed: false,
@@ -1303,7 +1307,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 		}
 	})
 
-	if st.showRegInput || len(a.settings.V12PluginRegistries) == 0 && len(a.v12UI.regEntries) == 0 {
+	if st.showRegInput || len(a.effectiveV12Registries()) == 0 && len(a.v12UI.regEntries) == 0 {
 		k.group("订阅远程插件源（Registry JSON）", func() {
 			k.row("添加插件源", "支持聚合版 RegistryIndex JSON 与上游数组索引", func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -1319,7 +1323,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 					if a.v12UI.regFetching {
 						lbl = "拉取中…"
 					}
-					if k.button("v12-reg-refresh", lbl, nil, a.v12UI.regFetching || len(a.settings.V12PluginRegistries) == 0, false).Clicked() {
+					if k.button("v12-reg-refresh", lbl, nil, a.v12UI.regFetching || len(a.effectiveV12Registries()) == 0, false).Clicked() {
 						a.refreshV12Registries()
 					}
 				})
@@ -1327,7 +1331,13 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 			if a.v12UI.regErr != "" {
 				k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, warn: true}, func() {})
 			}
+			k.row("官方插件源（默认内置）", defaultOfficialPluginRegistry, func() {
+				ui.Text(c, "已启用").FontSize(12).TextColor(ink.muted)
+			})
 			for _, regURL := range a.settings.V12PluginRegistries {
+				if strings.TrimSpace(regURL) == defaultOfficialPluginRegistry {
+					continue
+				}
 				regURL := regURL
 				k.row("已订阅", regURL, func() {
 					if k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {
@@ -1409,7 +1419,11 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 					card.Children(func() {
 						ui.Row(c).Absolute().Top(9).Left(9).Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Icon(c, iconPuzzle).Size(12, 12).TextColor(white.Alpha(0.85))
-							if mc.isNew {
+							if a.v12UI.regInstalling == mc.id {
+								ui.Box(c).Padding(1, 6).Radius(4).Background(a.pal.accent).Children(func() {
+									ui.Text(c, "安装中…").FontSize(9.5).FontWeight(800).TextColor(white).SingleLine()
+								})
+							} else if mc.isNew {
 								ui.Box(c).Padding(1, 6).Radius(4).Background(ui.Hex("#eab308")).Children(func() {
 									ui.Text(c, "NEW").FontSize(9.5).FontWeight(800).TextColor(ui.Hex("#111")).SingleLine()
 								})
@@ -1424,6 +1438,8 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 							sub := mc.author
 							if mc.version != "" {
 								sub += " · v" + mc.version
+							} else if !mc.installed {
+								sub += " · 最新版"
 							}
 							ui.Text(c, sub).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.72)).SingleLine()
 						})
