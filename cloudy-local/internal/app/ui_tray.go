@@ -242,7 +242,7 @@ func (a *app) trayCommands() [][]trayCommand {
 		return func() { mygo.App.Focus(); fn() }
 	}
 	return [][]trayCommand{
-		{{icon: iconHome, label: "打开Cloudy", run: a.showMain}},
+		{{icon: iconHome, label: "打开 " + appMultiName, run: a.showMain}},
 		{
 			{icon: iconLyrics, label: "桌面歌词", status: lyricsState, run: a.toggleDeskLyrics},
 			{icon: iconLock, label: lockLabel, status: lockState, run: a.toggleDeskLock},
@@ -251,7 +251,7 @@ func (a *app) trayCommands() [][]trayCommand {
 		{
 			{icon: iconSettings, label: "设置…", run: front(a.openSettings)},
 			{icon: iconTrayUpdate, label: "检查更新…", run: front(a.checkForUpdates)},
-			{icon: iconSignOut, label: "退出Cloudy", run: mygo.App.Quit},
+			{icon: iconSignOut, label: "退出 " + appMultiName, run: mygo.App.Quit},
 		},
 	}
 }

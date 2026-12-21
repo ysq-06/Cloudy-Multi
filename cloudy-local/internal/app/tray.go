@@ -53,7 +53,7 @@ func (a *app) applyTray() {
 		if runtime.GOOS == "windows" {
 			menu = nil // Right click belongs to the independent native-UI flyout.
 		}
-		t, err := mygo.NewTray(mygo.TrayOptions{ID: "cloudmusic", Icon: icon, IconIsTemplate: template, ToolTip: mygo.App.Name(), Menu: menu})
+		t, err := mygo.NewTray(mygo.TrayOptions{ID: "cloudmusic", Icon: icon, IconIsTemplate: template, ToolTip: appMultiName, Menu: menu})
 		if err != nil {
 			log.Println("tray:", err)
 			return
@@ -91,9 +91,9 @@ func (a *app) trayMenu() *mygo.Menu {
 			fn()
 		}
 	}
-	name := mygo.App.Name()
+	name := appMultiName
 	return mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "打开" + name, Click: run(a.showMain)},
+		{Label: "打开 " + name, Click: run(a.showMain)},
 		mygo.Separator(),
 		{Label: "播放/暂停", Click: run(func() { a.pl.TogglePlay() })},
 		{Label: "下一首", Click: run(func() { a.pl.Next() })},
@@ -107,6 +107,6 @@ func (a *app) trayMenu() *mygo.Menu {
 		{Label: "设置…", Click: run(front(a.openSettings))},
 		{Label: "检查更新…", Click: run(front(a.checkForUpdates))},
 		mygo.Separator(),
-		{Label: "退出" + name, Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+		{Label: "退出 " + name, Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	})
 }
