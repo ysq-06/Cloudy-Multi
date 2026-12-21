@@ -1409,9 +1409,9 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			{"lossless", "无损（FLAC）"},
 			{"hires", "臻品母带 / Hi-Res"},
 		}
-		curQQ := strings.TrimSpace(s.QQQuality)
+		curQQ := normalizeSourceQualityID("qq", s.QQQuality)
 		if curQQ == "" {
-			curQQ = a.qualityFor("qq")
+			curQQ = normalizeSourceQualityID("qq", a.qualityFor("qq"))
 		}
 		labels := make([]string, len(qqQuals))
 		chosen := qqQuals[2].label

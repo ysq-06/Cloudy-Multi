@@ -157,7 +157,7 @@ type mfD3D11ZeroCopyReader struct {
 	reader       *mfComObj
 	vpEnum       *mfComObj
 	vp           *mfComObj
-	slots        [2]mfSharedSlot
+	slots        [3]mfSharedSlot
 	front        int
 	pendingView  *mfComObj
 	pendingTS    int64
@@ -372,7 +372,7 @@ func (r *mfD3D11ZeroCopyReader) initVideoProcessor(dispW, dispH int, fit string)
 			return fmt.Errorf("QI IDXGIKeyedMutex[%d]: 0x%08x", i, uint32(hr))
 		}
 	}
-	r.front = 1
+	r.front = len(r.slots) - 1
 	r.sharedHandle = r.slots[0].handle
 
 	// Create VideoProcessorEnumerator (vtable 10) & VideoProcessor (vtable 4).
@@ -410,9 +410,19 @@ func (r *mfD3D11ZeroCopyReader) initVideoProcessor(dispW, dispH int, fit string)
 	return nil
 }
 
+func mfFlushReader(reader *mfComObj) uintptr {
+	if reader == nil {
+		return 0
+	}
+	// IMFSourceReader::Flush is vtable index 10.
+	r, _, _ := syscall.SyscallN(reader.vtbl[10], uintptr(unsafe.Pointer(reader)), mfSourceReaderFirstVideoStream)
+	return r
+}
+
 func (r *mfD3D11ZeroCopyReader) blitView(inView *mfComObj) (int, bool, error) {
-	// Always render into the idle back slot so the UI thread never samples a half-written texture.
-	next := 1 - r.front
+	// Triple-buffer ring: never overwrite the front slot currently sampled by UI
+	// or the immediately preceding slot whose GPU ReleaseSync may still be in flight.
+	next := (r.front + 1) % len(r.slots)
 	slot := &r.slots[next]
 	kmHR, _, _ := syscall.SyscallN(slot.mutex.vtbl[8], uintptr(unsafe.Pointer(slot.mutex)), 0, 12)
 	if mfHrFailed(kmHR) || uint32(kmHR) == dxgiWaitTimeout {
@@ -613,9 +623,9 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			return
 		}
 
-		sharedBmps := [2]*ui.Bitmap{
-			ui.NewSharedBitmap(reader.slots[0].handle, reader.outW, reader.outH, true),
-			ui.NewSharedBitmap(reader.slots[1].handle, reader.outW, reader.outH, true),
+		sharedBmps := make([]*ui.Bitmap, len(reader.slots))
+		for i := range reader.slots {
+			sharedBmps[i] = ui.NewSharedBitmap(reader.slots[i].handle, reader.outW, reader.outH, true)
 		}
 		ent.mu.Lock()
 		ent.videoFrame = sharedBmps[firstSlot]
@@ -637,6 +647,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 		}
 		minInterval := time.Duration(float64(time.Second) / fps)
 		baseTS := firstTS
+		lastTS := firstTS
 		baseTime := time.Now()
 		lastPresent := baseTime
 		timer := time.NewTimer(minInterval)
@@ -652,6 +663,8 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			if ent.isIdle(now) {
 				// Re-sync clock cleanly upon waking from idle so we never burst frames.
 				baseTS = -1
+				lastTS = -1
+				lastPresent = time.Time{}
 				timer.Reset(100 * time.Millisecond)
 				continue
 			}
@@ -664,8 +677,15 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				return
 			}
 			if eof {
+				if reader.pendingView != nil {
+					mfComRelease(reader.pendingView)
+					reader.pendingView = nil
+				}
+				_ = mfFlushReader(reader.reader)
 				_ = mfSetCurrentPositionZero(reader.reader)
 				baseTS = -1
+				lastTS = -1
+				lastPresent = time.Time{}
 				timer.Reset(minInterval / 2)
 				continue
 			}
@@ -673,14 +693,18 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				timer.Reset(8 * time.Millisecond)
 				continue
 			}
-			if baseTS < 0 {
+			if baseTS < 0 || (lastTS >= 0 && ts < lastTS) || (ts-baseTS) > 2*10_000_000 {
 				baseTS = ts
 				baseTime = time.Now()
 			}
-			// Wait until the frame's true presentation timestamp (capped safely).
+			lastTS = ts
+			// Wait until the frame's true presentation timestamp while also pacing
+			// flips to at least minInterval so high-FPS sources don't churn textures.
 			targetAt := baseTime.Add(time.Duration(ts-baseTS) * 100 * time.Nanosecond)
-			if minAt := lastPresent.Add(minInterval); minAt.After(targetAt) && reader.fps <= float64(targetFPS)*1.05 {
-				targetAt = minAt
+			if !lastPresent.IsZero() {
+				if minAt := lastPresent.Add(minInterval); minAt.After(targetAt) {
+					targetAt = minAt
+				}
 			}
 			if wait := time.Until(targetAt); wait > 2*time.Millisecond {
 				if wait > 250*time.Millisecond {
@@ -701,7 +725,8 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			ent.videoFrame = sharedBmps[slot]
 			ent.mu.Unlock()
 			ent.sharedDirty.Store(true)
-			timer.Reset(time.Millisecond)
+			nextDelay := max(4*time.Millisecond, minInterval/2)
+			timer.Reset(nextDelay)
 		}
 	}()
 

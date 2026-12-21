@@ -1201,6 +1201,17 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 	if st == nil {
 		return nil, true
 	}
+	if cur := pl.Current(); cur != nil && cur.Source != music.Local {
+		sid := cur.Source
+		if a.multiMedia != nil {
+			if active := a.multiMedia.activeSourceFor(cur.Ref()); active != "" {
+				sid = active
+			}
+		}
+		if nm := sourceName(sid); nm != "" {
+			chips = append(chips, nm)
+		}
+	}
 	kind := strings.ToUpper(st.Type)
 	if kind == "" && st.Path != "" {
 		kind = strings.ToUpper(strings.TrimPrefix(filepath.Ext(st.Path), "."))

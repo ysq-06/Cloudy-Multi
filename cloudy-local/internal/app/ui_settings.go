@@ -1883,12 +1883,16 @@ func (a *app) settingsAboutPage(k *settingsKit) {
 // said beside it. It keeps the settings as the pointer lets go, rather than
 // at each step of a drag.
 func (a *app) settingSlider(c *ui.Context, label string, v *float64, on bool, ink paneInk) {
+	a.settingSliderWidth(c, label, v, on, ink, 200)
+}
+
+func (a *app) settingSliderWidth(c *ui.Context, label string, v *float64, on bool, ink paneInk, width float32) {
 	opacity := float32(1)
 	if !on {
 		opacity = 0.4
 	}
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Opacity(opacity).Children(func() {
-		s := ui.SliderBase(c.Key("slider"), v, 0, 1).Width(200).Height(22).Step(0.01).FocusRing(false).Label(label).Disabled(!on).Cursor(ui.CursorPointer)
+		s := ui.SliderBase(c.Key("slider"), v, 0, 1).Width(width).Height(22).Step(0.01).FocusRing(false).Label(label).Disabled(!on).Cursor(ui.CursorPointer)
 		if s.Changed() {
 			a.settingsView.dirty = true
 			a.redraw()
@@ -1923,12 +1927,27 @@ func (v *settingsView) searching() bool { return strings.TrimSpace(v.query) != "
 // qualityFor is the level to stream source's songs at: the account
 // source's as 播放音质 says, another's as its own row says, or the middle
 // of the levels it offers until the listener picks one.
+func normalizeSourceQualityID(source, q string) string {
+	q = strings.TrimSpace(q)
+	if source == "qq" {
+		if tier, ok := knownQualityTier(q); ok {
+			return tier
+		}
+	}
+	return q
+}
+
 func (a *app) qualityFor(source string) string {
 	if source == accountSource || source == music.Local || source == "" {
 		return a.settings.Quality
 	}
-	if q := a.settings.SourceQuality[source]; q != "" {
-		return q
+	if q := strings.TrimSpace(a.settings.SourceQuality[source]); q != "" {
+		return normalizeSourceQualityID(source, q)
+	}
+	if source == "qq" {
+		if q := strings.TrimSpace(a.settings.QQQuality); q != "" {
+			return normalizeSourceQualityID("qq", q)
+		}
 	}
 	src, err := sources.Of(music.Ref{Source: source})
 	if err != nil {

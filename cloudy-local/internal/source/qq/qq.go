@@ -669,8 +669,8 @@ type qualityTry struct {
 // candidates 返回可尝试的音质，按从高到低排列。
 func candidates(q music.Quality) []qualityTry {
 	switch q {
-	case music.QualityLossless:
-		// 无损拿不到，退到 320k，再退到 128k。
+	case music.QualityHiRes, music.QualityLossless:
+		// 常规取流拿不到 Hi-Res/无损，退到 320k，再退到 128k。
 		return []qualityTry{
 			{"M800", music.QualityHigh},
 			{"M500", music.QualityStandard},

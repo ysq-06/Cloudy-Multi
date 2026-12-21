@@ -531,3 +531,24 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 		return true
 	}
 }
+
+func decodeVideoFirstFrameNative(path string, maxW, maxH int) (image.Image, int, int, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	reader, err := openMFVideoReaderFit(path, maxW, maxH, "contain")
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer reader.close()
+
+	img, eof, err := reader.nextFrame(maxW, maxH)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if eof || img == nil {
+		return nil, 0, 0, fmt.Errorf("no video frame decoded from %q", path)
+	}
+	b := img.Bounds()
+	return img, max(1, b.Dx()), max(1, b.Dy()), nil
+}

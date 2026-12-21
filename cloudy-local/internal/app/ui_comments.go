@@ -537,7 +537,7 @@ func (cs *commentState) setLiked(id string, like bool) {
 
 // avatar shows a listener's picture, round, over empty while it loads.
 func (a *app) avatar(c *ui.Context, url string, size float32, empty ui.Color) {
-	bmp := bitmap(a.art.get(sizedImage(url, int(size*3)), false))
+	bmp := bitmap(a.art.getAvatar(sizedImage(url, int(size*3))))
 	box := ui.Box(c).Size(size, size).Radius(size / 2).Shrink(0)
 	in := artIn(box, bmp)
 	if in < 1 {

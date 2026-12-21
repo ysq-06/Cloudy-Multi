@@ -166,3 +166,27 @@ func TestFallbackMediaBoundedRaceAndNoQualityDowngrade(t *testing.T) {
 		t.Fatalf("expected routeCache hit to skip search (before=%d after=%d)", prevSearches, winSrc.searchCalls.Load())
 	}
 }
+
+func TestFallbackMediaSourceCooldownSkipsDeadSources(t *testing.T) {
+	fm := &fallbackMedia{}
+	oldThresh, oldCooldown := sourceFailThreshold, sourceCooldownDuration
+	sourceFailThreshold = 2
+	sourceCooldownDuration = 5 * time.Minute
+	t.Cleanup(func() {
+		sourceFailThreshold = oldThresh
+		sourceCooldownDuration = oldCooldown
+	})
+
+	fm.recordSourceFailure("lx.dead")
+	if fm.isSourceCooling("lx.dead") {
+		t.Fatal("single failure must not trip cooldown when threshold=2")
+	}
+	fm.recordSourceFailure("lx.dead")
+	if !fm.isSourceCooling("lx.dead") {
+		t.Fatal("second failure should trip cooldown")
+	}
+	fm.recordSourceSuccess("lx.dead")
+	if fm.isSourceCooling("lx.dead") {
+		t.Fatal("success should reset cooldown")
+	}
+}

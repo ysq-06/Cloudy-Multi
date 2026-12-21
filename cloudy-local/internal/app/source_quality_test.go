@@ -30,3 +30,71 @@ func TestQualityPerSource(t *testing.T) {
 		t.Fatal("a source not installed has a level")
 	}
 }
+
+type qqQualityStubSource struct{ testmusic.Source }
+
+func (s *qqQualityStubSource) Info() music.Info {
+	return music.Info{
+		ID:   "qq",
+		Name: "QQ 音乐",
+		Qualities: []music.Quality{
+			{ID: "standard", Label: "标准"},
+			{ID: "exhigh", Label: "极高 320k"},
+			{ID: "lossless", Label: "无损 FLAC"},
+			{ID: "hires", Label: "Hi-Res"},
+		},
+	}
+}
+
+func TestQQQualityMenuAndFallbackAreIndependentFromNetEase(t *testing.T) {
+	withSources(t,
+		&accountStandIn{Source: testmusic.Source{ID: accountSource}},
+		&qqQualityStubSource{Source: testmusic.Source{ID: "qq"}},
+	)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.Quality = "exhigh"
+	a.settings.QQQuality = "flac" // legacy value in older settings.json
+	a.settings.SourceQuality = nil
+	a.settings.LXQualityBestMatch = false
+
+	if got := a.qualityFor("qq"); got != "lossless" {
+		t.Fatalf("qualityFor(qq) with legacy flac = %q, want lossless", got)
+	}
+	a.settings.QQQuality = "standard"
+	if got := a.qualityFor("qq"); got != "standard" {
+		t.Fatalf("qualityFor(qq) with QQQuality=standard = %q, want standard", got)
+	}
+
+	qqTrack := music.Track{Source: "qq", ID: "001", Name: "Test"}
+	sub, note := a.qualitySubGroups(&qqTrack)
+	if len(sub) == 0 || len(sub[0]) == 0 {
+		t.Fatalf("expected non-empty quality submenu for QQ track")
+	}
+	if note != "标准" {
+		t.Fatalf("expected checked note 标准 from QQQuality, got %q", note)
+	}
+	var losslessAct *menuAction
+	for i := range sub[0] {
+		act := &sub[0][i]
+		if act.tag != "" {
+			t.Fatalf("QQ track must not carry NetEase VIP tag %q on %q", act.tag, act.label)
+		}
+		if act.label == "较高（192k）" || act.label == "超清母带" {
+			t.Fatalf("QQ track unexpectedly exposed NetEase-only tier %q", act.label)
+		}
+		if act.label == "无损（FLAC）" {
+			losslessAct = act
+		}
+	}
+	if losslessAct == nil || losslessAct.do == nil {
+		t.Fatalf("expected 无损（FLAC） option for QQ track, got %+v", sub[0])
+	}
+	losslessAct.do()
+	if a.settings.Quality != "exhigh" {
+		t.Fatalf("clicking QQ quality mutated NetEase Quality to %q", a.settings.Quality)
+	}
+	if a.settings.QQQuality != "lossless" || a.settings.SourceQuality["qq"] != "lossless" {
+		t.Fatalf("expected QQ quality updated to lossless, got QQQuality=%q SourceQuality=%v", a.settings.QQQuality, a.settings.SourceQuality)
+	}
+}

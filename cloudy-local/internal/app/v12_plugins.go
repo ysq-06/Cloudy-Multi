@@ -197,25 +197,11 @@ func (a *app) initV12PluginsSync() error {
 }
 
 func (a *app) initV12Plugins() {
-	a.ensureLXSourcesMigrated()
-	enabled := a.settings.LXSourceEnabled
-	entries := slices.Clone(a.settings.LXSources)
+	// Mount LX RefSources synchronously (pure in-memory wrapper construction)
+	// so early playback right after window open never races with startup.
+	a.syncLXRefSources()
 	m := a.ensureV12Manager()
 	go func() {
-		var mounted []string
-		if enabled {
-			for _, ent := range entries {
-				if !ent.Enabled || strings.TrimSpace(ent.ID) == "" {
-					continue
-				}
-				rs := lx.NewRefSource(ent)
-				sources.Set(rs)
-				mounted = append(mounted, rs.SourceID())
-			}
-		}
-		a.post(func() {
-			a.v12UI.mountedLXIDs = mounted
-		})
 		_ = os.RemoveAll(filepath.Join(m.PluginsDir(), officialMultisourcePluginID))
 		if err := m.ScanAndLoad(); err != nil {
 			log.Printf("[v12-plugin] scan plugins: %v", err)

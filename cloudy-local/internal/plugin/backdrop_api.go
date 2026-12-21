@@ -94,9 +94,13 @@ var (
 	allowedImageExts = map[string]bool{
 		".jpg":  true,
 		".jpeg": true,
+		".jfif": true,
 		".png":  true,
 		".webp": true,
 		".gif":  true,
+		".bmp":  true,
+		".tif":  true,
+		".tiff": true,
 	}
 	allowedVideoExts = map[string]bool{
 		".mp4":  true,
@@ -565,6 +569,115 @@ func ScanWorkshopDir(rootDir string, allowedRoots []string) ([]WorkshopItem, err
 	return out, nil
 }
 
+// ScanLocalMedia discovers standalone local image/video files (or a single media file)
+// under target within allowedRoots, without requiring Wallpaper Engine project.json files.
+// When target is a directory that also contains Workshop project.json items, those items
+// are skipped from the standalone scan so callers can combine both cleanly without duplicates.
+func ScanLocalMedia(target string, allowedRoots []string) ([]WorkshopItem, error) {
+	absTarget, err := ensureInsideAllowedRoots(target, allowedRoots)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(absTarget)
+	if err != nil {
+		return nil, err
+	}
+	makeItem := func(absFile, baseRoot string) (WorkshopItem, bool) {
+		ext := strings.ToLower(filepath.Ext(absFile))
+		kind := ""
+		switch {
+		case ext == ".gif":
+			kind = "image"
+		case allowedVideoExts[ext]:
+			kind = "video"
+		case allowedImageExts[ext]:
+			kind = "image"
+		default:
+			return WorkshopItem{}, false
+		}
+		rel, rerr := filepath.Rel(baseRoot, absFile)
+		if rerr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			rel = filepath.Base(absFile)
+		}
+		relSlash := filepath.ToSlash(rel)
+		title := strings.TrimSuffix(filepath.Base(absFile), filepath.Ext(absFile))
+		if strings.TrimSpace(title) == "" {
+			title = filepath.Base(absFile)
+		}
+		preview := ""
+		if kind == "image" {
+			preview = absFile
+		}
+		return WorkshopItem{
+			ID:          "local:" + relSlash,
+			Title:       title,
+			Type:        kind,
+			Dir:         filepath.Dir(absFile),
+			FilePath:    absFile,
+			PreviewPath: preview,
+		}, true
+	}
+	if !info.IsDir() {
+		it, ok := makeItem(absTarget, filepath.Dir(absTarget))
+		if !ok {
+			return nil, fmt.Errorf("unsupported media file %q", filepath.Base(absTarget))
+		}
+		return []WorkshopItem{it}, nil
+	}
+
+	// Track directories that already contain project.json so we don't duplicate
+	// Workshop preview/video files as standalone local media items.
+	workshopDirs := map[string]bool{}
+	for _, wd := range discoverWorkshopProjectDirs(absTarget) {
+		workshopDirs[strings.ToLower(wd)] = true
+	}
+
+	type walkNode struct {
+		dir   string
+		depth int
+	}
+	queue := []walkNode{{dir: absTarget, depth: 0}}
+	visited := 0
+	var out []WorkshopItem
+	for len(queue) > 0 && visited < maxManualScanDirs && len(out) < maxWorkshopEntries {
+		cur := queue[0]
+		queue = queue[1:]
+		visited++
+		if workshopDirs[strings.ToLower(cur.dir)] {
+			continue
+		}
+		entries, err := os.ReadDir(cur.dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if len(out) >= maxWorkshopEntries {
+				break
+			}
+			full := filepath.Join(cur.dir, e.Name())
+			if e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if e.IsDir() {
+				if cur.depth < 3 && !strings.HasPrefix(e.Name(), ".") {
+					if absSub, err := cleanAbsPath(full); err == nil && isWithinRoot(absSub, absTarget) {
+						queue = append(queue, walkNode{dir: absSub, depth: cur.depth + 1})
+					}
+				}
+				continue
+			}
+			absFile, err := cleanAbsPath(full)
+			if err != nil || !isWithinRoot(absFile, absTarget) {
+				continue
+			}
+			if it, ok := makeItem(absFile, absTarget); ok {
+				out = append(out, it)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (r *Runtime) allowedMediaRoots() []string {
 	var roots []string
 	if dir := strings.TrimSpace(r.opts.Dir); dir != "" {
@@ -650,6 +763,17 @@ func (r *Runtime) bindBackdropAndMediaFS(vm *goja.Runtime, cloudy, uiObj *goja.O
 			return nil, errors.New("rootDir is required")
 		}
 		items, err := ScanWorkshopDir(rootDir, r.allowedMediaRoots())
+		if err != nil {
+			return nil, err
+		}
+		return hostList(items), nil
+	})
+	fsBind("scanLocalMedia", mfs.AllowedRoots != nil, func(c goja.FunctionCall) (any, error) {
+		target := strings.TrimSpace(c.Argument(0).String())
+		if target == "" {
+			return nil, errors.New("path is required")
+		}
+		items, err := ScanLocalMedia(target, r.allowedMediaRoots())
 		if err != nil {
 			return nil, err
 		}

@@ -50,3 +50,31 @@ func TestMFDecoderOn3397124719ScenePkg(t *testing.T) {
 	t.Logf("MF decoded 3397124719 frame: src=%dx%d dst=%dx%d stride=%d fps=%.2f nonZero=%d",
 		reader.srcW, reader.srcH, b.Dx(), b.Dy(), reader.stride, reader.fps, nonZero)
 }
+
+func TestDecodeVideoFirstFrameOnLocalE4Videos(t *testing.T) {
+	items, err := v12plugin.ScanLocalMedia(`E:\4`, []string{`E:\4`})
+	if err != nil {
+		t.Skipf("local E:\\4 not present or unreadable: %v", err)
+	}
+	tested := 0
+	for _, it := range items {
+		if it.DirectMediaKind() != "video" {
+			continue
+		}
+		if it.PreviewPath != "" {
+			t.Fatalf("expected empty PreviewPath for standalone video %q, got %q", it.FilePath, it.PreviewPath)
+		}
+		img, w, h, err := decodeVideoFirstFrame(it.FilePath, "", 640, 480)
+		if err != nil {
+			t.Fatalf("decodeVideoFirstFrame(%q): %v", it.FilePath, err)
+		}
+		if img == nil || w <= 0 || h <= 0 || w > 640 || h > 480 {
+			t.Fatalf("unexpected thumbnail size for %q: img=%v %dx%d", it.FilePath, img, w, h)
+		}
+		t.Logf("first-frame thumb for %q: %dx%d", it.Title, w, h)
+		tested++
+	}
+	if tested == 0 {
+		t.Skip("no local video files found under E:\\4")
+	}
+}

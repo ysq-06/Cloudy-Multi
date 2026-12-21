@@ -861,23 +861,25 @@ func (a *app) centered(c *ui.Context, err string, retry func()) {
 // Loading what the pages show.
 
 func (a *app) loadHome() {
-	a.loadHomeWithPolicy(false)
+	a.loadHomeWithPolicy(false, false)
 }
 
-// loadHomeStartup checks whether cached calendar data is still fresh (after the
-// latest Beijing 06:00 rollover). When fresh, it skips refetching calendar
-// items (daily, qqDaily, style, radar) and only reloads recommended playlists.
+// loadHomeStartup checks per-source calendar freshness (after the latest
+// Beijing 06:00 rollover). Fresh sources skip refetching daily tracks while
+// recommended playlists always reload.
 func (a *app) loadHomeStartup() {
-	a.loadHomeWithPolicy(a.isCalendarFresh())
+	a.loadHomeWithPolicy(a.isNetEaseCalendarFresh(), a.isQQCalendarFresh())
 }
 
-func (a *app) loadHomeWithPolicy(keepCalendar bool) {
+func (a *app) loadHomeWithPolicy(keepNetEaseCal, keepQQCal bool) {
 	a.homeLoading, a.homeErr = true, ""
-	if !keepCalendar {
+	if !keepNetEaseCal || !a.style.loaded {
 		if len(a.style.songs.Tracks) == 0 {
 			a.style.loaded = false
 		}
 		a.loadStyle()
+	}
+	if !keepNetEaseCal || len(a.radar.lists) == 0 {
 		a.loadRadars()
 	}
 	a.syncListening(false)
@@ -888,12 +890,15 @@ func (a *app) loadHomeWithPolicy(keepCalendar bool) {
 	gen := a.homeGen
 	go func() {
 		var r homeReply
-		if keepCalendar {
+		switch {
+		case keepNetEaseCal && keepQQCal:
 			r = fetchHomePlaylistsOnly(signedIn)
-		} else {
+		case !keepNetEaseCal && !keepQQCal:
 			r = fetchHome(signedIn)
+		default:
+			r = fetchHomePartial(signedIn, keepNetEaseCal, keepQQCal)
 		}
-		a.post(func() { a.homeAnsweredWith(gen, at, r, keepCalendar) })
+		a.post(func() { a.homeAnsweredWith(gen, at, r, keepNetEaseCal, keepQQCal) })
 	}()
 }
 
@@ -931,92 +936,43 @@ var (
 )
 
 // fetchHomePlaylistsOnly reloads only the home page's recommended playlists
-// and charts when cached calendar data is already fresh for today.
+// and charts when cached calendar data for both sources is already fresh.
 var fetchHomePlaylistsOnly = func(signedIn bool) homeReply {
-	var r homeReply
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		qctx, qcancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer qcancel()
-		r.qqRec, _ = fetchQQRecPlaylists(qctx, 20)
-	}()
-
-	if id := publicSource("charts"); id != "" && id != accountSource {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		d := sourceExtensions(music.Ref{Source: id}).Discover
-		if d == nil {
-			wg.Wait()
-			if len(r.qqRec) == 0 {
-				r.err = music.ErrNoSource
-			}
-			return r
-		}
-		var err error
-		r.charts, err = d.Charts(ctx)
-		wg.Wait()
-		if err != nil && len(r.qqRec) == 0 {
-			r.err = err
-		}
-		return r
-	}
-	if _, err := sources.Of(accountRef("")); err != nil {
-		wg.Wait()
-		if len(r.qqRec) == 0 {
-			r.err = err
-		}
-		return r
-	}
-	d := accountExtensions().Discover
-	if d == nil {
-		wg.Wait()
-		if len(r.qqRec) == 0 {
-			r.err = music.ErrUnsupported
-		}
-		return r
-	}
-	const callTimeout = 6 * time.Second
-	var err1, err2 error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		c, cxl := context.WithTimeout(context.Background(), callTimeout)
-		defer cxl()
-		r.featured, err1 = d.Featured(c, 30)
-	}()
-	go func() {
-		defer wg.Done()
-		c, cxl := context.WithTimeout(context.Background(), callTimeout)
-		defer cxl()
-		r.charts, err2 = d.Charts(c)
-	}()
-	wg.Wait()
-	if err1 != nil && err2 != nil && len(r.qqRec) == 0 {
-		r.err = err1
-	}
-	return r
+	return fetchHomePartial(signedIn, true, true)
 }
 
-// fetchHome asks the account's source and QQ Music for the home page; tests replace it.
-var fetchHome = func(signedIn bool) homeReply {
+// fetchHomePartial reloads recommended playlists/charts and only refetches
+// daily tracks for sources whose calendar cache is not fresh.
+func fetchHomePartial(signedIn, keepNetEaseCal, keepQQCal bool) homeReply {
 	var r homeReply
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		qctx, qcancel := context.WithTimeout(context.Background(), 6*time.Second)
+		qctx, qcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer qcancel()
 		var qwg sync.WaitGroup
-		qwg.Add(2)
+		if !keepQQCal {
+			qwg.Add(1)
+			go func() {
+				defer qwg.Done()
+				t0 := time.Now()
+				var err error
+				r.qqDaily, err = fetchQQDailySongs(qctx)
+				if err != nil {
+					diag.Note("home: qqDaily err in %dms: %v", time.Since(t0).Milliseconds(), err)
+				}
+			}()
+		}
+		qwg.Add(1)
 		go func() {
 			defer qwg.Done()
-			r.qqDaily, _ = fetchQQDailySongs(qctx)
-		}()
-		go func() {
-			defer qwg.Done()
-			r.qqRec, _ = fetchQQRecPlaylists(qctx, 20)
+			t0 := time.Now()
+			var err error
+			r.qqRec, err = fetchQQRecPlaylists(qctx, 20)
+			if err != nil {
+				diag.Note("home: qqRec err in %dms: %v", time.Since(t0).Milliseconds(), err)
+			}
 		}()
 		qwg.Wait()
 	}()
@@ -1035,13 +991,17 @@ var fetchHome = func(signedIn bool) homeReply {
 		var err error
 		r.charts, err = d.Charts(ctx)
 		wg.Wait()
-		if err != nil && len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
-			r.err = err
+		if err != nil {
+			diag.Note("home: public charts err: %v", err)
+			if len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
+				r.err = err
+			}
 		}
 		return r
 	}
 	if _, err := sources.Of(accountRef("")); err != nil {
 		wg.Wait()
+		diag.Note("home: account source missing: %v", err)
 		if len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
 			r.err = err
 		}
@@ -1050,6 +1010,7 @@ var fetchHome = func(signedIn bool) homeReply {
 	d := accountExtensions().Discover
 	if d == nil {
 		wg.Wait()
+		diag.Note("home: account source has no Discover extension")
 		if len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
 			r.err = music.ErrUnsupported
 		}
@@ -1057,37 +1018,56 @@ var fetchHome = func(signedIn bool) homeReply {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	const callTimeout = 6 * time.Second
-	var err1, err2 error
-	wg.Add(3)
+	const callTimeout = 15 * time.Second
+	var err1, err2, errDaily, errRec error
+	var dFeat, dCharts, dDaily, dRec int64
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		t0 := time.Now()
 		c, cxl := context.WithTimeout(ctx, callTimeout)
 		defer cxl()
 		r.featured, err1 = d.Featured(c, 30)
+		dFeat = time.Since(t0).Milliseconds()
 	}()
 	go func() {
 		defer wg.Done()
+		t0 := time.Now()
 		c, cxl := context.WithTimeout(ctx, callTimeout)
 		defer cxl()
 		r.charts, err2 = d.Charts(c)
+		dCharts = time.Since(t0).Milliseconds()
 	}()
-	go func() {
-		defer wg.Done()
-		c, cxl := context.WithTimeout(ctx, callTimeout)
-		defer cxl()
-		r.daily, _ = d.Daily(c)
-	}()
+	if !keepNetEaseCal {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t0 := time.Now()
+			c, cxl := context.WithTimeout(ctx, callTimeout)
+			defer cxl()
+			r.daily, errDaily = d.Daily(c)
+			dDaily = time.Since(t0).Milliseconds()
+		}()
+	}
 	if signedIn {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			t0 := time.Now()
 			c, cxl := context.WithTimeout(ctx, callTimeout)
 			defer cxl()
-			r.rec, _ = d.Recommended(c)
+			r.rec, errRec = d.Recommended(c)
+			dRec = time.Since(t0).Milliseconds()
 		}()
 	}
 	wg.Wait()
+	if err1 != nil || err2 != nil || errDaily != nil || errRec != nil {
+		diag.Note("home: netease partial/err feat=%d(%dms,%v) charts=%d(%dms,%v) daily=%d(%dms,%v) rec=%d(%dms,%v)",
+			len(r.featured), dFeat, err1,
+			len(r.charts), dCharts, err2,
+			len(r.daily), dDaily, errDaily,
+			len(r.rec), dRec, errRec)
+	}
 	music.FromSource(accountSource, r.daily)
 	if err1 != nil && err2 != nil && len(r.qqDaily) == 0 && len(r.qqRec) == 0 {
 		r.err = err1
@@ -1095,18 +1075,24 @@ var fetchHome = func(signedIn bool) homeReply {
 	return r
 }
 
+// fetchHome asks the account's source and QQ Music for the home page; tests replace it.
+var fetchHome = func(signedIn bool) homeReply {
+	return fetchHomePartial(signedIn, false, false)
+}
+
 // homeAnswered shows the home page asked for at at, unless it was asked for
 // again since, as another listener signed in or out.
 func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
-	a.homeAnsweredWith(gen, at, r, false)
+	a.homeAnsweredWith(gen, at, r, false, false)
 }
 
-func (a *app) homeAnsweredWith(gen int, at time.Time, r homeReply, keepCalendar bool) {
+func (a *app) homeAnsweredWith(gen int, at time.Time, r homeReply, keepNetEaseCal, keepQQCal bool) {
 	if gen != a.homeGen {
 		return
 	}
 	a.homeLoading = false
 	if r.err != nil {
+		diag.Note("home: request failed (keepNE=%v keepQQ=%v): %v", keepNetEaseCal, keepQQCal, r.err)
 		// Loading the new day's again, what shows stays, to try
 		// once more.
 		if len(a.featured) == 0 && len(a.charts) == 0 && len(a.qqDaily) == 0 && len(a.qqRecPlaylists) == 0 {
@@ -1117,34 +1103,39 @@ func (a *app) homeAnsweredWith(gen int, at time.Time, r homeReply, keepCalendar 
 		}
 		return
 	}
-	if len(r.featured) > 0 || !keepCalendar {
+	if len(r.featured) > 0 || len(a.featured) == 0 {
 		a.featured = r.featured
 	}
-	if len(r.charts) > 0 || !keepCalendar {
+	if len(r.charts) > 0 || len(a.charts) == 0 {
 		a.charts = r.charts
 	}
-	if len(r.qqRec) > 0 || !keepCalendar {
+	if len(r.rec) > 0 || len(a.recPlaylists) == 0 {
+		a.recPlaylists = r.rec
+	}
+	if len(r.qqRec) > 0 || len(a.qqRecPlaylists) == 0 {
 		a.qqRecPlaylists = r.qqRec
 	}
-	if !keepCalendar {
+	if !keepNetEaseCal {
 		if len(r.daily) > 0 || len(a.daily) == 0 {
 			a.daily = r.daily
 		}
+		if len(r.daily) > 0 {
+			a.startupCache.neteaseCalendarSavedAt = at
+		}
+	}
+	if !keepQQCal {
 		if len(r.qqDaily) > 0 || len(a.qqDaily) == 0 {
 			a.qqDaily = r.qqDaily
 		}
-		if len(r.rec) > 0 || len(a.recPlaylists) == 0 {
-			a.recPlaylists = r.rec
-		}
-		if len(r.daily) > 0 || len(r.qqDaily) > 0 {
-			a.startupCache.calendarSavedAt = at
-			a.startupCache.calendarWarm = true
+		if len(r.qqDaily) > 0 {
+			a.startupCache.qqCalendarSavedAt = at
 		}
 	}
 	a.homeAt = at
 	if !a.startupCache.firstHomeDone && !a.startupCache.bootStart.IsZero() {
 		a.startupCache.firstHomeDone = true
-		diag.Note("startup: fresh home arrived in %dms (keepCalendar=%v)", time.Since(a.startupCache.bootStart).Milliseconds(), keepCalendar)
+		diag.Note("startup: fresh home arrived in %dms (keepNE=%v keepQQ=%v neFeat=%d neCharts=%d neDaily=%d qqRec=%d qqDaily=%d)",
+			time.Since(a.startupCache.bootStart).Milliseconds(), keepNetEaseCal, keepQQCal, len(a.featured), len(a.charts), len(a.daily), len(a.qqRecPlaylists), len(a.qqDaily))
 	}
 	a.scheduleStartupSnapshotSave()
 }
@@ -1209,17 +1200,12 @@ func (a *app) askPlaylist(ref music.Ref) {
 		return
 	}
 	if a.playlists[ref] == nil {
-		if cached, savedAt, ok := a.loadPlaylistDiskCache(ref); ok {
+		if cached, _, ok := a.loadPlaylistDiskCache(ref); ok {
+			// Stale-while-revalidate: show cached tracks immediately, then
+			// continue below to fetch fresh data in the background.
 			cached.Tracks = withPrivileges(cached.Tracks, a.privKnown)
 			a.playlists[ref] = cached
-			if a.playlistAt == nil {
-				a.playlistAt = map[music.Ref]time.Time{}
-			}
-			a.playlistAt[ref] = savedAt
 			a.playWanted(ref)
-			if time.Since(savedAt) < playlistDiskCacheTTL {
-				return
-			}
 		}
 	}
 	if a.loadingPl[ref] {
@@ -1278,6 +1264,11 @@ func (a *app) playlistAnswered(gen int, ref music.Ref, pl *music.Playlist, err e
 	if err != nil {
 		if a.wantsPlaylist(ref) {
 			a.playlistPlay = nil
+		}
+		diag.Note("playlist: fetch %s:%s failed: %v", ref.Source, ref.ID, err)
+		if a.playlists[ref] != nil {
+			// Keep showing cached tracks if the background refresh failed.
+			return
 		}
 		a.plErr[ref] = "歌单加载失败"
 		if errors.Is(err, music.ErrNoSource) {

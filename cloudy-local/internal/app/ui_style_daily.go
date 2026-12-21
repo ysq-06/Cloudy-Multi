@@ -97,7 +97,6 @@ func (a *app) loadStyle() {
 			}
 			songs.Tracks = withPrivileges(songs.Tracks, a.privKnown)
 			s.songs, s.loaded = songs, true
-			a.startupCache.calendarSavedAt = time.Now()
 			a.scheduleStartupSnapshotSave()
 		})
 	}()

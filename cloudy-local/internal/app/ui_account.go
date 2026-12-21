@@ -43,6 +43,7 @@ func (a *app) boot() {
 	go func() {
 		var prof *music.Account
 		if _, err := sources.Of(accountRef("")); err == nil {
+			t0 := time.Now()
 			done := make(chan struct{})
 			timer := time.AfterFunc(1500*time.Millisecond, func() {
 				select {
@@ -59,6 +60,13 @@ func (a *app) boot() {
 			prof = accountAtBoot()
 			close(done)
 			timer.Stop()
+			uid := ""
+			if prof != nil {
+				uid = prof.ID
+			}
+			diag.Note("startup: accountAtBoot in %dms (signedIn=%v uid=%s)", time.Since(t0).Milliseconds(), prof != nil, uid)
+		} else {
+			diag.Note("startup: accountAtBoot skipped (no account source)")
 		}
 		a.post(func() {
 			if gen == a.accountGen {
@@ -100,6 +108,7 @@ func (a *app) signedIn(prof *music.Account) {
 	a.likeNext = time.Time{}
 	a.trackLayout = trackRowLayout{}
 	a.cancelRadioStart()
+	wasSignedIn := a.profile != nil
 	a.profile = prof
 	accountUID.Store(a.uid())
 	a.togetherSignedIn(prof)
@@ -111,21 +120,28 @@ func (a *app) signedIn(prof *music.Account) {
 	a.restoreDownloadQueue()
 	a.uploadsFor(prof)
 	sameWarmUser := prof != nil && a.startupCache.warmUID != "" && prof.ID == a.startupCache.warmUID
+	sameGuest := !wasSignedIn && prof == nil && a.startupCache.warmUID == ""
 	keepWarmMine := sameWarmUser && a.startupCache.warmMine
-	keepCal := sameWarmUser && a.isCalendarFresh()
+	keepNetEaseCal := (sameWarmUser || sameGuest) && a.isNetEaseCalendarFresh()
+	keepQQCal := a.isQQCalendarFresh()
 	if !keepWarmMine {
 		a.mine, a.saved = nil, nil
 	} else {
 		a.startupCache.warmMine = false
 		a.startupCache.warmProfile = nil
 	}
-	if !keepCal {
-		a.recPlaylists, a.daily = nil, nil
-		a.style = styleState{}
-		a.radar = radarState{open: a.radar.open}
+	if !keepNetEaseCal {
+		if !sameGuest {
+			a.recPlaylists, a.daily = nil, nil
+			a.style = styleState{}
+			a.radar = radarState{open: a.radar.open}
+		}
 		if a.startupCache.warmUID != "" && !sameWarmUser {
 			a.clearStartupAccountSnapshot()
 		}
+	}
+	if !keepQQCal {
+		a.qqDaily = nil
 	}
 	a.liked = nil
 	a.likeEdits, a.redCounts, a.playlistAt = nil, nil, nil
@@ -146,8 +162,8 @@ func (a *app) signedIn(prof *music.Account) {
 	a.searches = map[route]*searchData{}
 	clearAggSearchCache()
 	a.load(a.route)
-	if keepCal {
-		a.loadHomeStartup()
+	if keepNetEaseCal || keepQQCal {
+		a.loadHomeWithPolicy(keepNetEaseCal, keepQQCal)
 	} else {
 		a.loadHome()
 	}
@@ -764,11 +780,18 @@ func accountAtBoot() *music.Account {
 		p, err := accountOf()
 		switch {
 		case err == nil && p == nil, errors.Is(err, music.ErrSignIn):
+			if err != nil {
+				diag.Note("startup: accountOf returned %v on try %d", err, try+1)
+			}
 			return nil
 		case err == nil:
 			return p
 		case try+1 >= bootRetries.tries:
+			diag.Note("startup: accountOf gave up after %d tries: %v", try+1, err)
 			return nil
+		}
+		if try == 0 {
+			diag.Note("startup: accountOf transient error (will retry): %v", err)
 		}
 		time.Sleep(bootRetries.every)
 	}

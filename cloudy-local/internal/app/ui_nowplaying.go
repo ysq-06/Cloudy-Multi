@@ -830,8 +830,20 @@ func (a *app) qualityBadge(c *ui.Context) {
 	if label == "" {
 		return
 	}
+	tip := "音质：" + label
+	if cur := a.pl.Current(); cur != nil && cur.Source != music.Local {
+		sid := cur.Source
+		if a.multiMedia != nil {
+			if active := a.multiMedia.activeSourceFor(cur.Ref()); active != "" {
+				sid = active
+			}
+		}
+		if nm := sourceName(sid); nm != "" {
+			tip = nm + " · " + tip
+		}
+	}
 	ui.Box(c.Key("quality-badge")).Height(16).Padding(0, 6).Radius(4).Center().Border(1, ink.Alpha(0.55)).
-		Label("音质：" + label).Children(func() {
+		Label(tip).Children(func() {
 		ui.Text(c, label).FontSize(9.5).FontWeight(800).LetterSpacing(0.6).TextColor(ink).SingleLine()
 	})
 }

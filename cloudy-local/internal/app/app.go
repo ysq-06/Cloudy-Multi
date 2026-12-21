@@ -2,6 +2,7 @@ package app
 
 import (
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -354,6 +355,8 @@ type app struct {
 	customIconAt          time.Time          // when the listener's own icon was last chosen, to read it again
 	miniScrub             scrubState         // the progress of the mini window
 	startupCache          startupCacheState  // local snapshot + playlist disk LRU cache
+	booting               bool
+	pendingPost           []func()
 	morph                 floatMorph         // the player on its way to or from it
 	deskBtn               ui.Rect            // the player bar's button of the desktop lyrics, while it shows
 	deskFly               deskFlight         // the desktop lyrics on their way out of it or back
@@ -444,17 +447,49 @@ type app struct {
 	progressAt    progressShown // what the taskbar button last showed of the song
 }
 
-// post runs fn on the main thread and redraws both windows. Without a
-// window, as in tests, it drops fn.
+var postMu sync.Mutex
+
+// post runs fn on the main thread and redraws both windows. While the main
+// window is still being constructed during startup (a.booting), callbacks are
+// queued and flushed as soon as a.win is ready so artCache.busy never leaks.
+// Without a window outside startup, as in tests, it drops fn.
 func (a *app) post(fn func()) {
-	if a.win == nil {
+	if fn == nil {
 		return
 	}
-	a.win.Update(func() {
+	postMu.Lock()
+	win := a.win
+	if win == nil {
+		if a.booting {
+			a.pendingPost = append(a.pendingPost, fn)
+		}
+		postMu.Unlock()
+		return
+	}
+	postMu.Unlock()
+	win.Update(func() {
 		fn()
 		a.syncThumbs()
 		a.redraw()
 	})
+}
+
+func (a *app) flushPendingPosts(win *mygo.Window) {
+	postMu.Lock()
+	a.win = win
+	a.booting = false
+	pending := a.pendingPost
+	a.pendingPost = nil
+	postMu.Unlock()
+	if len(pending) > 0 && win != nil {
+		win.Update(func() {
+			for _, fn := range pending {
+				fn()
+			}
+			a.syncThumbs()
+			a.redraw()
+		})
+	}
 }
 
 // postQuiet returns a post that runs fn on the main thread but redraws
@@ -574,6 +609,9 @@ func Run() error {
 		close(ready)
 	}()
 	mygo.App.WhenReady(func() {
+		postMu.Lock()
+		a.booting = true
+		postMu.Unlock()
 		a.startupCache.bootStart = time.Now()
 		a.settings = loadSettings()
 		diag.Note("startup: settings loaded in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
@@ -655,7 +693,7 @@ func Run() error {
 		a.windowMaterial = a.settings.mainWindowMaterial()
 		startHidden := a.startsHidden()
 		a.art.setHidden(startHidden)
-		a.win = mygo.NewWindow(mygo.WindowOptions{
+		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:         mygo.App.Name(),
 			Width:         1180,
 			Height:        780,
@@ -674,6 +712,7 @@ func Run() error {
 			// Started at login, as the listener asked: to the tray.
 			Hidden: startHidden,
 		})
+		a.flushPendingPosts(win)
 		diag.Note("startup: window created in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
 		a.setMenu()
 		if isolatedProfile {

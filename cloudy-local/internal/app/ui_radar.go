@@ -3,7 +3,6 @@ package app
 import (
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -110,7 +109,6 @@ func (a *app) loadRadars() {
 			}
 			a.radar.loading, a.radar.lists = false, lists
 			if len(lists) > 0 {
-				a.startupCache.calendarSavedAt = time.Now()
 				a.scheduleStartupSnapshotSave()
 			}
 		})

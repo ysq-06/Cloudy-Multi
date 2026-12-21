@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/lx"
@@ -25,7 +26,14 @@ var (
 	maxFallbackConcurrency = 3
 	routeCacheTTL          = 30 * time.Minute
 	routeCacheMaxEntries   = 512
+	sourceFailThreshold    = 2
+	sourceCooldownDuration = 5 * time.Minute
 )
+
+type sourceHealth struct {
+	fails     int
+	openUntil time.Time
+}
 
 type cachedRoute struct {
 	sourceID  string
@@ -72,6 +80,7 @@ type fallbackMedia struct {
 	skipped    map[music.Ref][]string
 	probes     map[music.Ref]*trackQualityProbe
 	routeCache map[music.Ref]cachedRoute
+	health     map[string]sourceHealth
 
 	preloadMu     sync.Mutex
 	preloadRef    music.Ref
@@ -213,6 +222,8 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 		}
 		log.Printf("[stream-route] track=%q primary=%s want=%s winner=%s got=%s route=%s elapsed=%dms errs=[%s]",
 			meta.Name, ref.Source, wantTier, winner, got, route, time.Since(start).Milliseconds(), errText)
+		diag.Note("stream-route: track=%q primary=%s want=%s winner=%s got=%s route=%s elapsed=%dms errs=[%s]",
+			meta.Name, ref.Source, wantTier, winner, got, route, time.Since(start).Milliseconds(), errText)
 	}
 	var routeErrs []string
 
@@ -243,7 +254,8 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 
 	// Try cached route first (warmed by previous play or queue preload) if it satisfies wantRank.
 	if !preload && canFallback {
-		if cr, ok := m.getCachedRoute(ref); ok && !slices.Contains(skip, cr.sourceID) && tierRank(cr.level) >= wantRank {
+		if cr, ok := m.getCachedRoute(ref); ok && !slices.Contains(skip, cr.sourceID) && tierRank(cr.level) >= wantRank &&
+			(cr.sourceID == ref.Source || (m.app != nil && m.app.settings.LXQualityBestMatch)) {
 			if src, err := sources.Of(music.Ref{Source: cr.sourceID}); err == nil && src != nil && src.Can("stream") {
 				reqQ := cr.rawLevel
 				if reqQ == "" {
@@ -386,11 +398,21 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 
 	// Bounded concurrent race across candidate sources: stops immediately once
 	// any non-preview stream reaches >= wantRank without compromising quality.
-	var candidates []music.Source
+	var candidates, cooled []music.Source
 	for _, src := range m.candidateSources(ref.Source) {
-		if !slices.Contains(skip, src.Info().ID) {
-			candidates = append(candidates, src)
+		sid := src.Info().ID
+		if slices.Contains(skip, sid) {
+			continue
 		}
+		if m.isSourceCooling(sid) {
+			cooled = append(cooled, src)
+			continue
+		}
+		candidates = append(candidates, src)
+	}
+	// If every candidate is currently cooling down, still try them as a last resort.
+	if len(candidates) == 0 && len(cooled) > 0 {
+		candidates = cooled
 	}
 	if len(candidates) > 0 && ctx.Err() == nil {
 		raceCtx, raceCancel := context.WithTimeout(ctx, fallbackRaceBudget)
@@ -539,9 +561,15 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 			out := <-results
 			if out.errText != "" {
 				routeErrs = append(routeErrs, out.errText)
+				if !strings.Contains(strings.ToLower(out.errText), "context canceled") {
+					m.recordSourceFailure(out.sourceID)
+				}
 			}
 			if out.stream == nil {
 				continue
+			}
+			if !out.preview {
+				m.recordSourceSuccess(out.sourceID)
 			}
 			if bestStream == nil || out.rank > bestRank {
 				bestStream = out.stream
@@ -606,6 +634,42 @@ func (m *fallbackMedia) clearOverride(ref music.Ref) {
 	} else {
 		delete(m.overrides, ref)
 	}
+	m.mu.Unlock()
+}
+
+func (m *fallbackMedia) isSourceCooling(sourceID string) bool {
+	if sourceID == "" {
+		return false
+	}
+	m.mu.RLock()
+	h, ok := m.health[sourceID]
+	m.mu.RUnlock()
+	return ok && !h.openUntil.IsZero() && time.Now().Before(h.openUntil)
+}
+
+func (m *fallbackMedia) recordSourceFailure(sourceID string) {
+	if sourceID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.health == nil {
+		m.health = make(map[string]sourceHealth)
+	}
+	h := m.health[sourceID]
+	h.fails++
+	if sourceFailThreshold > 0 && h.fails >= sourceFailThreshold {
+		h.openUntil = time.Now().Add(sourceCooldownDuration)
+	}
+	m.health[sourceID] = h
+}
+
+func (m *fallbackMedia) recordSourceSuccess(sourceID string) {
+	if sourceID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.health, sourceID)
 	m.mu.Unlock()
 }
 

@@ -16,10 +16,13 @@ import (
 )
 
 type wpThumbEntry struct {
-	bmp *ui.Bitmap
-	w   int
-	h   int
+	bmp    *ui.Bitmap
+	w      int
+	h      int
+	failed bool
 }
+
+var wpThumbSem = make(chan struct{}, 2)
 
 type pluginStudioState struct {
 	marketMode     bool
@@ -220,14 +223,16 @@ func (a *app) collectStudioPlugins() []pluginStudioItem {
 	return items
 }
 
-func (a *app) ensureWorkshopPreview(pluginID, dir string) ([]v12plugin.WorkshopItem, *v12plugin.WorkshopItem, *ui.Bitmap, int, int) {
+func (a *app) ensureWorkshopPreview(pluginID, workshopDir, mediaDir string) ([]v12plugin.WorkshopItem, *v12plugin.WorkshopItem, *ui.Bitmap, int, int) {
 	st := &a.v12UI.studio
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
+	workshopDir = strings.TrimSpace(workshopDir)
+	mediaDir = strings.TrimSpace(mediaDir)
+	scanKey := workshopDir + "\n" + mediaDir
+	if workshopDir == "" && mediaDir == "" {
 		return nil, nil, nil, 0, 0
 	}
-	if st.wpDir != dir {
-		st.wpDir = dir
+	if st.wpDir != scanKey {
+		st.wpDir = scanKey
 		st.wpScanning = true
 		st.wpItems = nil
 		st.wpSkipped = 0
@@ -238,28 +243,53 @@ func (a *app) ensureWorkshopPreview(pluginID, dir string) ([]v12plugin.WorkshopI
 		st.wpPreviewTried = map[string]bool{}
 		st.wpThumbs = map[string]wpThumbEntry{}
 		st.wpThumbLoading = map[string]bool{}
-		scanDir := dir
+		wDir, mDir, key := workshopDir, mediaDir, scanKey
 		go func() {
-			var filtered []v12plugin.WorkshopItem
+			seen := map[string]bool{}
+			filtered := make([]v12plugin.WorkshopItem, 0, 32)
 			skipped := 0
-			if items, err := v12plugin.ScanWorkshopDir(scanDir, []string{scanDir}); err == nil {
-				filtered = make([]v12plugin.WorkshopItem, 0, len(items))
-				for _, it := range items {
-					if it.DirectMediaKind() == "" {
-						skipped++
-						continue
-					}
-					filtered = append(filtered, it)
+			appendUnique := func(it v12plugin.WorkshopItem) {
+				if it.DirectMediaKind() == "" {
+					return
 				}
-				slices.SortFunc(filtered, func(x, y v12plugin.WorkshopItem) int {
-					if len(x.ID) != len(y.ID) {
-						return len(x.ID) - len(y.ID)
-					}
-					return strings.Compare(x.ID, y.ID)
-				})
+				pk := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(it.FilePath), "\\", "/"))
+				if pk == "" || seen[pk] {
+					return
+				}
+				seen[pk] = true
+				filtered = append(filtered, it)
 			}
+			if wDir != "" {
+				if items, err := v12plugin.ScanWorkshopDir(wDir, []string{wDir}); err == nil {
+					for _, it := range items {
+						if it.DirectMediaKind() == "" {
+							skipped++
+							continue
+						}
+						appendUnique(it)
+					}
+				}
+				if localItems, err := v12plugin.ScanLocalMedia(wDir, []string{wDir}); err == nil {
+					for _, it := range localItems {
+						appendUnique(it)
+					}
+				}
+			}
+			if mDir != "" {
+				if localItems, err := v12plugin.ScanLocalMedia(mDir, []string{mDir}); err == nil {
+					for _, it := range localItems {
+						appendUnique(it)
+					}
+				}
+			}
+			slices.SortFunc(filtered, func(x, y v12plugin.WorkshopItem) int {
+				if len(x.ID) != len(y.ID) {
+					return len(x.ID) - len(y.ID)
+				}
+				return strings.Compare(x.ID, y.ID)
+			})
 			a.post(func() {
-				if st.wpDir != scanDir {
+				if st.wpDir != key {
 					return
 				}
 				st.wpScanning = false
@@ -315,14 +345,21 @@ func (a *app) ensureWorkshopThumb(wp v12plugin.WorkshopItem) (wpThumbEntry, bool
 		st.wpThumbLoading = map[string]bool{}
 	}
 	prevPath := wp.PreviewPath
+	isVideo := false
 	if prevPath == "" && wp.FilePath != "" {
 		ext := strings.ToLower(filepath.Ext(wp.FilePath))
-		if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" {
+		switch ext {
+		case ".png", ".jpg", ".jpeg", ".jfif", ".gif", ".webp", ".bmp", ".tif", ".tiff":
 			prevPath = wp.FilePath
+		default:
+			if wp.DirectMediaKind() == "video" {
+				prevPath = wp.FilePath
+				isVideo = true
+			}
 		}
 	}
 	if prevPath == "" {
-		return wpThumbEntry{}, false
+		return wpThumbEntry{failed: true}, false
 	}
 	if ent, ok := st.wpThumbs[prevPath]; ok {
 		return ent, ent.bmp != nil
@@ -331,11 +368,27 @@ func (a *app) ensureWorkshopThumb(wp v12plugin.WorkshopItem) (wpThumbEntry, bool
 		st.wpThumbLoading[prevPath] = true
 		path := prevPath
 		dir := st.wpDir
+		video := isVideo
+		ffmpegPath := ""
+		if video {
+			ffmpegPath = a.resolveFFmpegPath()
+		}
 		go func() {
 			var ent wpThumbEntry
-			if img, _, _, err := decodePreviewPosterImage(path); err == nil && img != nil {
+			if video {
+				wpThumbSem <- struct{}{}
+				img, w, h, err := decodeVideoFirstFrame(path, ffmpegPath, 640, 480)
+				<-wpThumbSem
+				if err == nil && img != nil {
+					ent = wpThumbEntry{bmp: ui.NewBitmap(img), w: w, h: h}
+				} else {
+					ent = wpThumbEntry{failed: true}
+				}
+			} else if img, _, _, err := decodePreviewPosterImage(path); err == nil && img != nil {
 				scaled, w, h := downscaleImageMax(img, 640, 480)
 				ent = wpThumbEntry{bmp: ui.NewBitmap(scaled), w: w, h: h}
+			} else {
+				ent = wpThumbEntry{failed: true}
 			}
 			a.post(func() {
 				if st.wpDir != dir {
@@ -652,20 +705,23 @@ func (a *app) studioDetailSettings(k *settingsKit, it pluginStudioItem) {
 	info := *it.v12
 	id := info.Manifest.ID
 
-	// Wallpaper Engine / Backdrop rich preview card when workshopDir is configured
+	// Wallpaper Engine / Backdrop rich preview card when workshopDir or mediaDir is configured
 	if strings.Contains(id, "wallpaper") || info.Manifest.HasPermission(v12plugin.PermFSMediaRead) {
-		wsDir := ""
+		wsDir, mediaDir := "", ""
 		if cfg := a.settings.V12PluginConfigs[id]; cfg != nil {
 			if s, ok := cfg["workshopDir"].(string); ok {
 				wsDir = strings.TrimSpace(s)
 			}
+			if s, ok := cfg["mediaDir"].(string); ok {
+				mediaDir = strings.TrimSpace(s)
+			}
 		}
-		if wsDir != "" {
-			items, chosen, bmp, bw, bh := a.ensureWorkshopPreview(id, wsDir)
+		if wsDir != "" || mediaDir != "" {
+			items, chosen, bmp, bw, bh := a.ensureWorkshopPreview(id, wsDir, mediaDir)
 			if st.wpScanning {
-				ui.Text(c, "正在扫描本地工坊目录…").FontSize(12).TextColor(ink.muted).Margin(0, 0, 4, 2)
+				ui.Text(c, "正在扫描壁纸目录…").FontSize(12).TextColor(ink.muted).Margin(0, 0, 4, 2)
 			} else if chosen == nil && st.wpSkipped > 0 {
-				ui.Text(c, fmt.Sprintf("未在工坊目录检测到图片或动态视频壁纸（已跳过 %d 个场景/网页项目）。", st.wpSkipped)).
+				ui.Text(c, fmt.Sprintf("未在所选目录检测到图片或动态视频壁纸（已跳过 %d 个场景/网页项目）。", st.wpSkipped)).
 					FontSize(12).TextColor(ink.muted).Margin(0, 0, 4, 2)
 			} else if chosen != nil {
 				ui.Box(c.Key("wp-preview-card")).Height(168).Radius(14).Clip().Background(ui.Hex("#1e1f26")).Children(func() {
@@ -762,7 +818,7 @@ func (a *app) studioDetailSettings(k *settingsKit, it pluginStudioItem) {
 						}
 					}
 				})
-				summary := fmt.Sprintf("本地工坊 · %d 个视频, %d 个图片", videoCnt, imageCnt)
+				summary := fmt.Sprintf("本地壁纸 · %d 个视频, %d 个图片", videoCnt, imageCnt)
 				if st.wpSkipped > 0 {
 					summary += fmt.Sprintf("（已跳过 %d 个场景/网页）", st.wpSkipped)
 				}
@@ -908,8 +964,12 @@ func (a *app) studioWorkshopGrid(k *settingsKit, pluginID string, items []v12plu
 								p.ImageRegion(thumb.bmp, ui.Rect{}, coverRect(r, float32(thumb.w), float32(thumb.h)), ui.ImageOptions{})
 							})
 						} else {
+							placeholder := "预览加载中"
+							if thumb.failed {
+								placeholder = "暂无预览"
+							}
 							ui.Box(c).Fill().Center().Children(func() {
-								ui.Text(c, "预览加载中").FontSize(10.5).TextColor(ui.RGBA(255, 255, 255, 0.45)).SingleLine()
+								ui.Text(c, placeholder).FontSize(10.5).TextColor(ui.RGBA(255, 255, 255, 0.45)).SingleLine()
 							})
 						}
 						// Top-left type badge (matches Image 3 badge corner placement)

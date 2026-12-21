@@ -640,6 +640,32 @@ func (a *app) materialGroup(k *settingsKit) {
 			}
 			a.changed()
 		})
+		refractive := s.playerGlass() && !s.BarFrost
+		for _, scene := range []glassScene{sceneMenu, sceneDialog, sceneAnalysis} {
+			refractive = refractive || s.glassIn(scene) && !s.frosted(scene)
+		}
+		if refractive || k.searching {
+			k.block("玻璃透明度 折射强度 液态玻璃 折射率", func() {
+				clear := &s.GlassClear
+				if a.pal.dark {
+					if s.GlassClearDark == nil {
+						v := s.GlassClear
+						s.GlassClearDark = &v
+					}
+					clear = s.GlassClearDark
+				}
+				ui.Row(c.Key("glass-quick-controls")).Padding(8, 20, 10, 20).Gap(20).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Grow(1).Gap(4).Children(func() {
+						ui.Text(c, "玻璃透明度").FontSize(12.5).FontWeight(500).TextColor(k.ink.text)
+						a.settingSliderWidth(c.Key("玻璃透明度"), "玻璃透明度", clear, refractive, k.ink, 140)
+					})
+					ui.Column(c).Grow(1).Gap(4).Children(func() {
+						ui.Text(c, "折射强度").FontSize(12.5).FontWeight(500).TextColor(k.ink.text)
+						a.settingSliderWidth(c.Key("折射强度"), "折射强度", &s.GlassBend, refractive, k.ink, 140)
+					})
+				})
+			})
+		}
 		a.pageImageRows(k)
 		open := sv.materialOpen
 		k.opens("material-custom", "自定义材质", "自定义", "分别设置侧栏、主界面、播放栏和弹窗", open, func() {
@@ -763,28 +789,10 @@ func (a *app) materialGroup(k *settingsKit) {
 					k.toggle("ignore-system-transparency", "无视系统透明效果设置", &s.IgnoreSystemTransparency, false, nil)
 				})
 			}
-			refractive := s.playerGlass() && !s.BarFrost
-			for _, scene := range []glassScene{sceneMenu, sceneDialog, sceneAnalysis} {
-				refractive = refractive || s.glassIn(scene) && !s.frosted(scene)
-			}
-			k.block("玻璃预览 玻璃透明度 折射强度", func() {
+			k.block("玻璃预览", func() {
 				if refractive {
 					a.glassPreview(c)
 				}
-			})
-			k.sub("玻璃透明度", "浅色和深色模式各自记住", refractive, func() {
-				clear := &s.GlassClear
-				if a.pal.dark {
-					if s.GlassClearDark == nil {
-						v := s.GlassClear
-						s.GlassClearDark = &v
-					}
-					clear = s.GlassClearDark
-				}
-				a.settingSlider(c.Key("玻璃透明度"), "玻璃透明度", clear, true, k.ink)
-			})
-			k.sub("折射强度", "", refractive, func() {
-				a.settingSlider(c.Key("折射强度"), "折射强度", &s.GlassBend, true, k.ink)
 			})
 		}
 		if k.probe || k.searching {

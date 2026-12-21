@@ -730,7 +730,7 @@ func parseQQRefQuality(quality string) legacymusic.Quality {
 	switch strings.ToLower(strings.TrimSpace(quality)) {
 	case "hires", "jymaster":
 		return legacymusic.QualityHiRes
-	case "lossless":
+	case "lossless", "flac", "sq":
 		return legacymusic.QualityLossless
 	case "higher", "exhigh", "high":
 		return legacymusic.QualityHigh

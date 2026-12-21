@@ -862,8 +862,8 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
 			}
 		}
 		if t.keyedMutex != 0 && !t.mutexHeld {
-			// AcquireSync(0, 2ms): keep UI responsive on alt-tab/focus restore if decoder holds the mutex.
-			if hr := call(t.keyedMutex, kmAcquireSync, 0, 2); failed(hr) || hr == 0x00000102 {
+			// AcquireSync(0, 8ms): avoid sampling a contended texture while still keeping UI responsive.
+			if hr := call(t.keyedMutex, kmAcquireSync, 0, 8); failed(hr) || hr == 0x00000102 {
 				t.lastFrame = r.frame
 				return t.srv
 			}

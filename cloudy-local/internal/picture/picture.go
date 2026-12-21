@@ -15,12 +15,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"netease-music-mygo/internal/netproxy"
 )
 
 // userAgent is what pictures are fetched as.
 const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
-var httpClient = &http.Client{Timeout: 20 * time.Second}
+var pictureTransport = netproxy.RegisterTransport(&http.Transport{
+	MaxIdleConns:        64,
+	MaxIdleConnsPerHost: 16,
+	IdleConnTimeout:     90 * time.Second,
+})
+
+var httpClient = &http.Client{
+	Timeout:   20 * time.Second,
+	Transport: pictureTransport,
+}
 
 var (
 	neteaseCDNHosts = []string{
@@ -29,10 +40,11 @@ var (
 		"p3.music.126.net",
 		"p4.music.126.net",
 	}
-	neteaseCDNTryTimeout = 4 * time.Second
-	neteaseCDNHealthyTTL = 5 * time.Minute
-	neteaseCDNBadTTL     = 2 * time.Minute
-	neteaseCDNNow        = time.Now
+	neteaseCDNTryTimeout   = 2500 * time.Millisecond
+	neteaseCDNTotalTimeout = 6 * time.Second
+	neteaseCDNHealthyTTL   = 5 * time.Minute
+	neteaseCDNBadTTL       = 2 * time.Minute
+	neteaseCDNNow          = time.Now
 
 	neteaseCDNMu        sync.Mutex
 	neteaseCDNPreferred string
@@ -249,9 +261,20 @@ func FetchLimited(raw string, limit int64) ([]byte, error) {
 		return readImageBytes(file, limit)
 	}
 	if candidates := neteaseCDNCandidates(raw); len(candidates) > 0 {
+		deadline := time.Now().Add(neteaseCDNTotalTimeout)
 		var firstErr error
-		for _, candidate := range candidates {
-			data, err, retry := fetchHTTPOnce(candidate, limit, neteaseCDNTryTimeout)
+		for i, candidate := range candidates {
+			tryTimeout := neteaseCDNTryTimeout
+			if i > 0 {
+				rem := time.Until(deadline)
+				if rem <= 200*time.Millisecond {
+					break
+				}
+				if rem < tryTimeout {
+					tryTimeout = rem
+				}
+			}
+			data, err, retry := fetchHTTPOnce(candidate, limit, tryTimeout)
 			if err == nil {
 				markNetEaseCDNResult(candidate, true)
 				return data, nil

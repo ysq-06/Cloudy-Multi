@@ -391,9 +391,26 @@ func (a *app) songContext(el ui.Element, tr *music.Track, pid music.Ref) {
 // locked or tagged (#253).
 func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 	cloud := tr != nil && tr.HasBadge(music.BadgeCloud)
+	trSource := ""
+	if tr != nil {
+		trSource = tr.Source
+	}
+	isNetEaseTrack := trSource == "" || trSource == accountSource || trSource == music.Local
+
 	var probed []sourceQualityOption
 	var activeSrc string
 	activeTier := a.settings.Quality
+	declaredSet := map[string]bool{}
+	if !isNetEaseTrack {
+		if q := a.qualityFor(trSource); q != "" {
+			activeTier = normalizeQualityTier(q)
+		}
+		if src, err := sources.Of(tr.Ref()); err == nil && src != nil {
+			for _, spec := range declaredTiersForSource(src) {
+				declaredSet[spec.tier] = true
+			}
+		}
+	}
 	if tr != nil {
 		if a.settings.LXQualityBestMatch {
 			a.ensureTrackQualityProbe(tr)
@@ -410,15 +427,6 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 	note := ""
 	for _, q := range qualityLevels {
 		q := q
-		on := q.level == activeTier
-		if on {
-			note = qualityShort(q.label)
-		}
-		tag, locked := levelNeeds(q.level), a.levelLocked(q.level)
-		if cloud {
-			tag, locked = "", ""
-		}
-
 		var tierOpts []sourceQualityOption
 		seenSrc := map[string]bool{}
 		primaryHasTier := false
@@ -430,6 +438,18 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 					primaryHasTier = true
 				}
 			}
+		}
+		if !isNetEaseTrack && len(declaredSet) > 0 && !declaredSet[q.level] && len(tierOpts) == 0 {
+			continue
+		}
+
+		on := q.level == activeTier
+		if on {
+			note = qualityShort(q.label)
+		}
+		tag, locked := "", ""
+		if isNetEaseTrack && !cloud {
+			tag, locked = levelNeeds(q.level), a.levelLocked(q.level)
 		}
 
 		if tr != nil && a.settings.LXQualityBestMatch && len(tierOpts) > 0 {
@@ -455,20 +475,17 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 				flyoutTitle: qualityShort(q.label) + " · 可用音源",
 				do: func() {
 					if locked != "" || !primaryHasTier {
-						if a.settings.Quality != q.level {
-							a.settings.Quality = q.level
-							a.changed()
-						}
+						a.saveQualityPref(trSource, q.level)
 						a.selectTrackSourceOption(trCopy, firstOpt)
 					} else {
-						a.setQuality(q.level)
+						a.setQualityFor(trSource, q.level)
 					}
 				},
 			})
 			continue
 		}
 
-		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQuality(q.level) }})
+		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQualityFor(trSource, q.level) }})
 	}
 	return [][]menuAction{levels}, note
 }
@@ -494,6 +511,58 @@ func qualityShort(label string) string {
 		return label[:i]
 	}
 	return label
+}
+
+func (a *app) saveQualityPref(source, level string) bool {
+	if source == "" || source == accountSource || source == music.Local {
+		if a.settings.Quality == level {
+			return false
+		}
+		a.settings.Quality = level
+		a.changed()
+		return true
+	}
+	norm := normalizeSourceQualityID(source, level)
+	cur := a.settings.SourceQuality[source]
+	if source == "qq" && cur == "" {
+		cur = normalizeSourceQualityID("qq", a.settings.QQQuality)
+	}
+	changed := cur != norm || (source == "qq" && a.settings.QQQuality != norm)
+	if !changed {
+		return false
+	}
+	if a.settings.SourceQuality == nil {
+		a.settings.SourceQuality = map[string]string{}
+	}
+	a.settings.SourceQuality[source] = norm
+	if source == "qq" {
+		a.settings.QQQuality = norm
+	}
+	a.changed()
+	return true
+}
+
+func (a *app) setQualityFor(source, level string) {
+	if source == "" || source == accountSource || source == music.Local {
+		a.setQuality(level)
+		return
+	}
+	if a.multiMedia != nil && a.pl != nil {
+		if cur := a.pl.Current(); cur != nil {
+			a.multiMedia.clearOverride(cur.Ref())
+		}
+	}
+	if !a.saveQualityPref(source, level) {
+		return
+	}
+	a.pl.Requality()
+	norm := normalizeSourceQualityID(source, level)
+	for _, q := range qualityLevels {
+		if q.level == norm {
+			a.toast = "已切换为" + sourceName(source) + " · " + qualityShort(q.label) + "音质"
+			break
+		}
+	}
 }
 
 // setQuality streams at level from now on, what plays too, again from

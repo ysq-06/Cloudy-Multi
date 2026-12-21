@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
@@ -24,6 +25,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
 	"netease-music-mygo/internal/player"
@@ -373,6 +376,62 @@ func decodePreviewPosterImage(path string) (image.Image, int, int, error) {
 	}
 	bounds := img.Bounds()
 	return img, max(1, bounds.Dx()), max(1, bounds.Dy()), nil
+}
+
+func decodeVideoFirstFrameFFmpeg(ffmpegPath, path string, maxW, maxH int) (image.Image, int, int, error) {
+	if strings.TrimSpace(ffmpegPath) == "" {
+		return nil, 0, 0, fmt.Errorf("ffmpeg not available")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	vf := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease", max(2, maxW), max(2, maxH))
+	cmd := exec.CommandContext(ctx, ffmpegPath,
+		"-hide_banner", "-loglevel", "error",
+		"-i", path,
+		"-frames:v", "1",
+		"-vf", vf,
+		"-f", "image2pipe",
+		"-vcodec", "png",
+		"pipe:1",
+	)
+	configureHiddenExec(cmd)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errBuf.String())
+		if msg != "" {
+			return nil, 0, 0, fmt.Errorf("ffmpeg first frame: %w (%s)", err, msg)
+		}
+		return nil, 0, 0, fmt.Errorf("ffmpeg first frame: %w", err)
+	}
+	if out.Len() == 0 {
+		return nil, 0, 0, fmt.Errorf("ffmpeg returned empty preview for %q", path)
+	}
+	img, _, err := image.Decode(bytes.NewReader(out.Bytes()))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	b := img.Bounds()
+	return img, max(1, b.Dx()), max(1, b.Dy()), nil
+}
+
+func decodeVideoFirstFrame(path, ffmpegPath string, maxW, maxH int) (image.Image, int, int, error) {
+	img, w, h, mfErr := decodeVideoFirstFrameNative(path, maxW, maxH)
+	if mfErr == nil && img != nil {
+		return img, w, h, nil
+	}
+	if strings.TrimSpace(ffmpegPath) != "" {
+		if fimg, fw, fh, fErr := decodeVideoFirstFrameFFmpeg(ffmpegPath, path, maxW, maxH); fErr == nil && fimg != nil {
+			return fimg, fw, fh, nil
+		} else if mfErr == nil {
+			return nil, 0, 0, fErr
+		} else {
+			return nil, 0, 0, fmt.Errorf("mf: %v; ffmpeg: %w", mfErr, fErr)
+		}
+	}
+	return nil, 0, 0, mfErr
 }
 
 type pluginBackdropManager struct {

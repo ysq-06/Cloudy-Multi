@@ -255,6 +255,44 @@ func TestV13WallpaperEngineExamplePluginLifecycle(t *testing.T) {
 		t.Fatalf("PKGV detection mismatch: %+v", scanned)
 	}
 
+	// Verify ScanLocalMedia handles single files, plain folders, skips project.json dirs, and enforces roots.
+	localRoot := t.TempDir()
+	singleMP4 := filepath.Join(localRoot, "rain.mp4")
+	subDir := filepath.Join(localRoot, "pack")
+	wsDir := filepath.Join(localRoot, "ws-item")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(singleMP4, []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "sunset.bmp"), []byte("bmp"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "ignore.txt"), []byte("txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "project.json"), []byte(`{"title":"WS","type":"video","file":"ws.mp4"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "ws.mp4"), []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	one, err := ScanLocalMedia(singleMP4, []string{singleMP4})
+	if err != nil || len(one) != 1 || one[0].Type != "video" || one[0].Title != "rain" {
+		t.Fatalf("single file ScanLocalMedia = (%+v, %v)", one, err)
+	}
+	allLocal, err := ScanLocalMedia(localRoot, []string{localRoot})
+	if err != nil || len(allLocal) != 2 {
+		t.Fatalf("folder ScanLocalMedia expected 2 standalone items (skipping ws-item), got (%+v, %v)", allLocal, err)
+	}
+	if _, err := ScanLocalMedia(localRoot, []string{workshop}); err == nil {
+		t.Fatal("expected ScanLocalMedia outside allowedRoots to fail")
+	}
+
 	var (
 		lastSpec         HostBackdropSpec
 		setCount         int

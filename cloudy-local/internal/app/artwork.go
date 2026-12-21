@@ -52,9 +52,10 @@ type artCache struct {
 	// them: Now Playing keeps the cover it shows, which comes back as it
 	// was rather than loading again.
 	gone  map[string]weak.Pointer[artwork]
-	busy  map[string]bool
-	sem   chan struct{}
-	post  func(func())
+	busy      map[string]bool
+	sem       chan struct{}
+	avatarSem chan struct{}
+	post      func(func())
 	now   func() time.Time
 	size  int // the bytes the covers in art keep
 	limit int
@@ -73,7 +74,7 @@ type artCache struct {
 const artLimit = 32 << 20
 
 func newArtCache(post func(func())) *artCache {
-	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, sem: make(chan struct{}, 8), post: post, now: time.Now, limit: artLimit}
+	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, sem: make(chan struct{}, 16), avatarSem: make(chan struct{}, 4), post: post, now: time.Now, limit: artLimit}
 }
 
 // add keeps a cover, and drops those asked for least recently once the
@@ -148,14 +149,24 @@ func (c *artCache) peek(url string) *artwork {
 
 // get returns the cover at url, or nil while it loads.
 func (c *artCache) get(url string, backdrop bool) *artwork {
-	return c.getArtwork(url, backdrop, false, false)
+	return c.getArtworkWith(url, backdrop, false, false, false)
+}
+
+// getAvatar returns a listener avatar using a dedicated priority lane so it
+// never waits behind a burst of home or playlist cover fetches.
+func (c *artCache) getAvatar(url string) *artwork {
+	return c.getArtworkWith(url, false, false, false, true)
 }
 
 func (c *artCache) getSticker(url string, animate bool) *artwork {
-	return c.getArtwork(url, false, true, animate)
+	return c.getArtworkWith(url, false, true, animate, false)
 }
 
 func (c *artCache) getArtwork(url string, backdrop, sticker, animate bool) *artwork {
+	return c.getArtworkWith(url, backdrop, sticker, animate, false)
+}
+
+func (c *artCache) getArtworkWith(url string, backdrop, sticker, animate, priority bool) *artwork {
 	if url == "" {
 		return nil
 	}
@@ -186,10 +197,14 @@ func (c *artCache) getArtwork(url string, backdrop, sticker, animate bool) *artw
 		return nil
 	}
 	c.busy[key] = true
+	sem := c.sem
+	if priority && c.avatarSem != nil {
+		sem = c.avatarSem
+	}
 	go func() {
-		c.sem <- struct{}{}
+		sem <- struct{}{}
 		a, err := loadArtVia(c.disk, url, backdrop, sticker, animate)
-		<-c.sem
+		<-sem
 		c.post(func() {
 			delete(c.busy, key)
 			if err != nil {

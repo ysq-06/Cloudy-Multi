@@ -338,3 +338,13 @@ func TestStreamHighStopsAt320(t *testing.T) {
 		t.Errorf("应在一次请求内拿到 320k，实际 quality=%v count=%d", s.Quality, count)
 	}
 }
+
+func TestStreamHiResFallsBackTo320Then128(t *testing.T) {
+	got := candidates(music.QualityHiRes)
+	if len(got) != 2 || got[0].prefix != "M800" || got[0].quality != music.QualityHigh || got[1].prefix != "M500" || got[1].quality != music.QualityStandard {
+		t.Fatalf("unexpected Hi-Res fallback candidates: %+v", got)
+	}
+	if q := parseQQRefQuality("flac"); q != music.QualityLossless {
+		t.Fatalf("parseQQRefQuality(flac) = %v, want lossless", q)
+	}
+}
