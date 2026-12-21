@@ -19,6 +19,12 @@ import (
 
 // settings are the listener's choices, kept in settings.json in the user
 // data directory.
+type customColorPreset struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Hex  string `json:"hex"`
+}
+
 type settings struct {
 	// Notch shows the quick player around the notch: the listener turns
 	// it on.
@@ -199,8 +205,11 @@ type settings struct {
 	// a subtle opposite-polarity shadow when the backdrop would swallow them.
 	LyricAutoContrast bool `json:"lyricAutoContrast,omitempty"`
 	// LyricColor is the preferred Now Playing lyric color preset id:
-	// ""/"white", "warm", "silver", "ice", "sakura", "cover", "ink".
+	// ""/"white", "warm", "silver", "ice", "sakura", "cover", "ink", or "custom:<id>".
 	LyricColor string `json:"lyricColor,omitempty"`
+	// CustomLyricColors stores user-saved color presets shared between Now Playing
+	// lyrics and taskbar lyrics.
+	CustomLyricColors []customColorPreset `json:"customLyricColors,omitempty"`
 	// LyricWeight is the font weight of Now Playing lyrics: 0 for 800.
 	LyricWeight int `json:"lyricWeight,omitempty"`
 	// LyricLineHeight is the line-height multiplier of Now Playing lyrics: 0 for 1.25.
@@ -273,11 +282,14 @@ type settings struct {
 	TaskbarHideSub      bool    `json:"taskbarHideSub,omitempty"`      // hide translation & romanization
 	TaskbarSongInfoOnly bool    `json:"taskbarSongInfoOnly,omitempty"` // show "Title - Artist" only
 	TaskbarAutoHide     bool    `json:"taskbarAutoHide,omitempty"`     // hide while paused/stopped
-	TaskbarScale        float64 `json:"taskbarScale,omitempty"`        // 0.7..1.4 (default 1.0)
+	TaskbarScale        float64 `json:"taskbarScale,omitempty"`        // 0.6..1.6 font scale (default 1.0)
+	TaskbarArtScale     float64 `json:"taskbarArtScale,omitempty"`     // 0.6..1.6 icon/cover scale (default 1.0)
 	TaskbarFont         string  `json:"taskbarFont,omitempty"`         // custom font family ("" = default)
 	TaskbarTransition   string  `json:"taskbarTransition,omitempty"`   // "none" | "fade" | "slide"
 	TaskbarShowArt      *bool   `json:"taskbarShowArt,omitempty"`      // default true
-	TaskbarShowControls *bool   `json:"taskbarShowControls,omitempty"` // default true
+	TaskbarShowControls     *bool   `json:"taskbarShowControls,omitempty"`     // default true
+	TaskbarAutoHideControls *bool   `json:"taskbarAutoHideControls,omitempty"` // default true
+	TaskbarCtrlDir          string  `json:"taskbarCtrlDir,omitempty"`          // "auto" | "left" | "right"
 	TaskbarOffsetY      float64 `json:"taskbarOffsetY,omitempty"`      // vertical offset (DIPs)
 	TaskbarLineGap      float64 `json:"taskbarLineGap,omitempty"`      // gap between lines (DIPs)
 	TaskbarMaxWidth     int     `json:"taskbarMaxWidth,omitempty"`     // 0 = unlimited (∞)

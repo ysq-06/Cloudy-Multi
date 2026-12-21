@@ -236,6 +236,9 @@ func (a *app) loadFont() {
 	if a.settings.DeskFont != "" {
 		a.loadFontOf(a.settings.DeskFont)
 	}
+	if a.settings.TaskbarFont != "" {
+		a.loadFontOf(a.settings.TaskbarFont)
+	}
 }
 
 func (a *app) loadFontOf(id string) {

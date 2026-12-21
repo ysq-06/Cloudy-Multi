@@ -12,15 +12,6 @@ import (
 
 var (
 	procGetDpiForWindow = user32.NewProc("GetDpiForWindow")
-	procGetWindowLongW  = user32.NewProc("GetWindowLongW")
-	procSetWindowLongW  = user32.NewProc("SetWindowLongW")
-)
-
-const (
-	gwlExStyle      = ^uintptr(19) // -20 (GWL_EXSTYLE)
-	wsExTransparent = 0x00000020
-	wsExLayered     = 0x00080000
-	wsExNoActivate  = 0x08000000
 )
 
 type taskbarLayout struct {
@@ -30,17 +21,22 @@ type taskbarLayout struct {
 	Start       taskbarRect  `json:"start"`
 	Tray        taskbarRect  `json:"tray"`
 	TaskList    taskbarRect  `json:"taskList"`
+	IconsLeft   int          `json:"iconsLeft,omitempty"`
+	IconsRight  int          `json:"iconsRight,omitempty"`
+	UIACount    int          `json:"uiaCount,omitempty"`
 	LeftArea    taskbarRect  `json:"leftArea"`
 	CenterArea  taskbarRect  `json:"centerArea"`
 	RightArea   taskbarRect  `json:"rightArea"`
 	ChosenArea  taskbarRect  `json:"chosenArea"`
 	TaskbarDark bool         `json:"taskbarDark"`
+	Aligned     string       `json:"aligned,omitempty"` // "left" | "center"
 	Children    []tbChildLog `json:"children,omitempty"`
 }
 
 type tbChildLog struct {
-	Class string      `json:"class"`
-	Rect  taskbarRect `json:"rect"`
+	Class   string      `json:"class"`
+	Visible bool        `json:"visible"`
+	Rect    taskbarRect `json:"rect"`
 }
 
 type taskbarRect struct {
@@ -72,21 +68,22 @@ func dipToPx(v, dpi int) int {
 	return (v*dpi + 48) / 96
 }
 
-func findChildRect(parent uintptr, class string) (taskbarRect, bool) {
+func findChildRect(parent uintptr, class string) (taskbarRect, bool, bool) {
 	name, err := syscall.UTF16PtrFromString(class)
 	if err != nil {
-		return taskbarRect{}, false
+		return taskbarRect{}, false, false
 	}
 	h, _, _ := procFindWindowExW.Call(parent, 0, uintptr(unsafe.Pointer(name)), 0)
 	if h == 0 {
-		return taskbarRect{}, false
+		return taskbarRect{}, false, false
 	}
+	vis, _, _ := procIsWindowVisible.Call(h)
 	var tr trayRect
 	if ok, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&tr))); ok == 0 {
-		return taskbarRect{}, false
+		return taskbarRect{}, vis != 0, false
 	}
 	r := rectFromTray(tr)
-	return r, !r.Empty()
+	return r, vis != 0, !r.Empty()
 }
 
 func systemTaskbarDark() bool {
@@ -95,11 +92,27 @@ func systemTaskbarDark() bool {
 		return true
 	}
 	defer k.Close()
-	v, _, err := k.GetIntegerValue("SystemUsesLightTheme")
+	if v, _, err := k.GetIntegerValue("SystemUsesLightTheme"); err == nil {
+		return v == 0
+	}
+	if v, _, err := k.GetIntegerValue("AppsUseLightTheme"); err == nil {
+		return v == 0
+	}
+	return true
+}
+
+func systemTaskbarCentered() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, registry.QUERY_VALUE)
 	if err != nil {
 		return true
 	}
-	return v == 0
+	defer k.Close()
+	v, _, err := k.GetIntegerValue("TaskbarAl")
+	if err != nil {
+		// Windows 11 defaults to centered; Windows 10 has no TaskbarAl key.
+		return false
+	}
+	return v != 0
 }
 
 func probeTaskbarLayout(area string) taskbarLayout {
@@ -128,57 +141,86 @@ func probeTaskbarLayout(area string) taskbarLayout {
 	out.Bar = bar
 
 	for _, cls := range []string{"Start", "TrayNotifyWnd", "ReBarWindow32", "MSTaskSwWClass", "Windows.UI.Composition.DesktopWindowContentBridge"} {
-		if r, ok := findChildRect(barHWND, cls); ok {
-			out.Children = append(out.Children, tbChildLog{Class: cls, Rect: r})
+		if r, vis, ok := findChildRect(barHWND, cls); ok {
+			out.Children = append(out.Children, tbChildLog{Class: cls, Visible: vis, Rect: r})
 		}
 	}
-	if r, ok := findChildRect(barHWND, "Start"); ok {
+	if r, _, ok := findChildRect(barHWND, "Start"); ok {
 		out.Start = r
 	}
-	if r, ok := findChildRect(barHWND, "TrayNotifyWnd"); ok {
+	if r, _, ok := findChildRect(barHWND, "TrayNotifyWnd"); ok {
 		out.Tray = r
 	}
-	rebar, hasRebar := findChildRect(barHWND, "ReBarWindow32")
-	taskList, hasTaskList := findChildRect(barHWND, "MSTaskSwWClass")
-	if hasTaskList {
+	rebar, rebarVis, hasRebar := findChildRect(barHWND, "ReBarWindow32")
+	taskList, taskVis, hasTaskList := findChildRect(barHWND, "MSTaskSwWClass")
+	if hasTaskList && taskVis {
+		out.TaskList = taskList
+	} else if hasRebar && rebarVis {
+		out.TaskList = rebar
+	} else if hasTaskList {
 		out.TaskList = taskList
 	} else if hasRebar {
 		out.TaskList = rebar
 	}
 
-	// Derive usable blank regions in screen pixels.
+	// Query real Windows 11 XAML icon & tray button edges via UI Automation.
+	uia := probeTaskbarUIABounds(barHWND, bar)
 	pad := dipToPx(8, out.DPI)
 	trayLeft := bar.Right - dipToPx(180, out.DPI)
-	if !out.Tray.Empty() && out.Tray.Left > bar.Left {
+	if uia.OK && uia.TrayLeft > bar.Left {
+		trayLeft = uia.TrayLeft
+	} else if !out.Tray.Empty() && out.Tray.Left > bar.Left {
 		trayLeft = out.Tray.Left
 	}
 	startRight := bar.Left + dipToPx(56, out.DPI)
 	if !out.Start.Empty() && out.Start.Right < bar.Right {
 		startRight = out.Start.Right
 	}
+	iconsRight := startRight
+	iconsLeft := bar.Left
+	if uia.OK && uia.IconsRight > bar.Left {
+		iconsRight = uia.IconsRight
+		iconsLeft = uia.IconsLeft
+		out.IconsLeft = uia.IconsLeft
+		out.IconsRight = uia.IconsRight
+		out.UIACount = uia.ButtonCount
+	} else if !out.TaskList.Empty() && out.TaskList.Right > iconsRight {
+		iconsRight = out.TaskList.Right
+		iconsLeft = out.TaskList.Left
+		out.IconsLeft = out.TaskList.Left
+		out.IconsRight = out.TaskList.Right
+	}
 
-	// On Windows 11 centered taskbar, the Start button sits near center-left,
-	// leaving a wide blank strip on the far left and another between icons and tray.
-	if !out.Start.Empty() && out.Start.Left > bar.Left+bar.Width()/6 {
-		out.LeftArea = taskbarRect{Left: bar.Left + pad, Top: bar.Top, Right: max(bar.Left+pad, out.Start.Left-pad), Bottom: bar.Bottom}
-		out.CenterArea = taskbarRect{Left: startRight + pad, Top: bar.Top, Right: max(startRight+pad, trayLeft-pad), Bottom: bar.Bottom}
-		rightStart := max(startRight+pad, (bar.Left+bar.Right)/2+dipToPx(120, out.DPI))
-		if rightStart < trayLeft-pad {
-			out.RightArea = taskbarRect{Left: rightStart, Top: bar.Top, Right: trayLeft - pad, Bottom: bar.Bottom}
+	centered := (uia.OK && uia.StartLeft > bar.Left+bar.Width()/6) ||
+		(!out.Start.Empty() && out.Start.Left > bar.Left+bar.Width()/6) ||
+		(!uia.OK && out.Start.Empty() && systemTaskbarCentered())
+	if centered {
+		out.Aligned = "center"
+		leftEnd := iconsLeft - pad
+		rightStart := iconsRight + pad
+		if !uia.OK && (out.Start.Empty() || out.Start.Left <= bar.Left+bar.Width()/6) {
+			mid := (bar.Left + bar.Right) / 2
+			halfIcons := min(bar.Width()/5, dipToPx(240, out.DPI))
+			leftEnd = mid - halfIcons
+			rightStart = mid + halfIcons
+		}
+		out.LeftArea = taskbarRect{Left: bar.Left + pad, Top: bar.Top, Right: max(bar.Left+pad, leftEnd), Bottom: bar.Bottom}
+		out.RightArea = taskbarRect{Left: rightStart, Top: bar.Top, Right: max(rightStart, trayLeft-pad), Bottom: bar.Bottom}
+		if out.RightArea.Width() >= out.LeftArea.Width() {
+			out.CenterArea = out.RightArea
 		} else {
-			out.RightArea = out.CenterArea
+			out.CenterArea = out.LeftArea
 		}
 	} else {
-		// Left-aligned Windows 10/StartAllBack layout: free space sits to the right of icons.
-		rightStart := startRight + pad
-		if !out.TaskList.Empty() && out.TaskList.Right < trayLeft-dipToPx(120, out.DPI) {
-			rightStart = out.TaskList.Right + pad
-		} else {
-			rightStart = max(rightStart, bar.Left+bar.Width()/3)
-		}
-		out.LeftArea = taskbarRect{Left: startRight + pad, Top: bar.Top, Right: max(startRight+pad, bar.Left+bar.Width()/2), Bottom: bar.Bottom}
-		out.CenterArea = taskbarRect{Left: bar.Left + bar.Width()/4, Top: bar.Top, Right: max(bar.Left+bar.Width()/4, trayLeft-pad), Bottom: bar.Bottom}
-		out.RightArea = taskbarRect{Left: rightStart, Top: bar.Top, Right: max(rightStart, trayLeft-pad), Bottom: bar.Bottom}
+		out.Aligned = "left"
+		// Left-aligned taskbar: NEVER overlap icons — free space always starts strictly
+		// to the right of the rightmost taskbar button edge.
+		freeLeft := iconsRight + pad
+		freeRight := max(freeLeft, trayLeft-pad)
+		free := taskbarRect{Left: freeLeft, Top: bar.Top, Right: freeRight, Bottom: bar.Bottom}
+		out.LeftArea = free
+		out.CenterArea = free
+		out.RightArea = free
 	}
 
 	switch area {
@@ -189,7 +231,7 @@ func probeTaskbarLayout(area string) taskbarLayout {
 	case "right":
 		out.ChosenArea = out.RightArea
 	default:
-		if out.LeftArea.Width() >= dipToPx(240, out.DPI) && out.LeftArea.Width() >= out.RightArea.Width() {
+		if out.Aligned == "center" && out.LeftArea.Width() >= dipToPx(240, out.DPI) && out.LeftArea.Width() >= out.RightArea.Width() {
 			out.ChosenArea = out.LeftArea
 		} else {
 			out.ChosenArea = out.RightArea
@@ -198,24 +240,23 @@ func probeTaskbarLayout(area string) taskbarLayout {
 	return out
 }
 
-func setTaskbarWindowClickThrough(hwnd uintptr, through bool) {
+func taskbarRectChanged(hwnd uintptr, x, y, w, h int) bool {
 	if hwnd == 0 {
-		return
+		return false
 	}
-	ex, _, _ := procGetWindowLongW.Call(hwnd, gwlExStyle)
-	next := ex | wsExNoActivate | wsExLayered
-	if through {
-		next |= wsExTransparent
-	} else {
-		next &^= wsExTransparent
+	var tr trayRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&tr))); ok == 0 {
+		return true
 	}
-	if next != ex {
-		procSetWindowLongW.Call(hwnd, gwlExStyle, next)
-	}
+	return int(tr.left) != x || int(tr.top) != y || int(tr.right-tr.left) != w || int(tr.bottom-tr.top) != h
 }
 
-func placeTaskbarWindowPx(hwnd uintptr, x, y, w, h int) {
+func placeTaskbarWindowPx(hwnd uintptr, x, y, w, h int, forceZ bool) {
 	if hwnd == 0 || w <= 0 || h <= 0 {
+		return
+	}
+	if !forceZ && !taskbarRectChanged(hwnd, x, y, w, h) {
+		keepOverTaskbar(hwnd)
 		return
 	}
 	const swpNoActivate, swpNoOwnerZOrder, swpShowWindow = 0x0010, 0x0200, 0x0040
@@ -223,7 +264,7 @@ func placeTaskbarWindowPx(hwnd uintptr, x, y, w, h int) {
 	barAfter := hwndTopmost
 	if bars := taskbars(); len(bars) > 0 {
 		const gwHwndPrev = 3
-		if prev, _, _ := procGetWindowZ.Call(bars[0], gwHwndPrev); prev != 0 {
+		if prev, _, _ := procGetWindowZ.Call(bars[0], gwHwndPrev); prev != 0 && prev != hwnd {
 			barAfter = prev
 		}
 	}

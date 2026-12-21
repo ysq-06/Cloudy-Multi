@@ -296,16 +296,22 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 			k.toggle("lyric-auto-contrast", "歌词智能反差", &s.LyricAutoContrast, false, nil)
 		})
 		k.row("歌词颜色", "开启「歌词智能反差」后，与背景撞色时仍会自动提亮或压暗", func() {
-			labels := make([]string, len(lyricColorPresets))
-			chosen := lyricColorPresets[0].label
-			for i, p := range lyricColorPresets {
-				labels[i] = p.label
+			presets := a.allLyricColorPresets()
+			labels := make([]string, 0, len(presets)+1)
+			chosen := presets[0].label
+			for _, p := range presets {
+				labels = append(labels, p.label)
 				if p.id == s.LyricColor || (s.LyricColor == "" && p.id == "white") {
 					chosen = p.label
 				}
 			}
+			labels = append(labels, addLyricColorPresetLabel)
 			k.choose("lyric-color", "歌词颜色", chosen, labels, func(i int) {
-				id := lyricColorPresets[i].id
+				if i == len(presets) {
+					a.openLyricColorPicker(false)
+					return
+				}
+				id := presets[i].id
 				if id == "white" {
 					id = ""
 				}
@@ -534,7 +540,7 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 		}
 	})
 	k.group("任务栏歌词", func() {
-		k.rowOf(settingRow{label: "任务栏歌词", desc: "在任务栏空白区域贴合显示独立透明悬浮歌词，不注入 explorer.exe，支持逐字进度、封面与控制按钮", keep: true}, func() {
+		k.rowOf(settingRow{label: "任务栏歌词", keep: true}, func() {
 			k.toggle("tb-lyrics-switch", "任务栏歌词", &s.TaskbarLyrics, false, a.applyTaskbarLyrics)
 		})
 		k.row("详细设置", "轮询频率、区域与对齐、颜色模式、双行/卡拉 OK、字号字体、过渡动画、边距微调与区域测试", func() {
@@ -642,7 +648,7 @@ func (a *app) materialGroup(k *settingsKit) {
 		})
 		// What it opens: in a drawer, but as rows where a search looks.
 		parts := func() {
-			k.sub("全局液态玻璃", "通透的封面色背景，播放栏、菜单和对话框都用玻璃", true, func() {
+			k.sub("全局液态玻璃", "通透的封面色背景，播放栏、菜单和对话框都用玻璃（需开启系统透明效果）", true, func() {
 				on := s.GlobalGlass
 				if settingSwitch(c.Key("global-glass"), &on).Label("切换全局液态玻璃").Changed() {
 					if on {

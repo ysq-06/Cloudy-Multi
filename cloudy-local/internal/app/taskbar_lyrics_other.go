@@ -11,11 +11,15 @@ type taskbarLayout struct {
 	Start       taskbarRect `json:"start"`
 	Tray        taskbarRect `json:"tray"`
 	TaskList    taskbarRect `json:"taskList"`
+	IconsLeft   int         `json:"iconsLeft,omitempty"`
+	IconsRight  int         `json:"iconsRight,omitempty"`
+	UIACount    int         `json:"uiaCount,omitempty"`
 	LeftArea    taskbarRect `json:"leftArea"`
 	CenterArea  taskbarRect `json:"centerArea"`
 	RightArea   taskbarRect `json:"rightArea"`
 	ChosenArea  taskbarRect `json:"chosenArea"`
 	TaskbarDark bool        `json:"taskbarDark"`
+	Aligned     string      `json:"aligned,omitempty"`
 }
 
 type taskbarRect struct {
@@ -33,9 +37,8 @@ func pxToDIP(v, dpi int) int                  { return v }
 func dipToPx(v, dpi int) int                  { return v }
 func systemTaskbarDark() bool                 { return true }
 func probeTaskbarLayout(string) taskbarLayout { return taskbarLayout{DPI: 96, TaskbarDark: true} }
-func setTaskbarWindowClickThrough(uintptr, bool) {
+func placeTaskbarWindowPx(uintptr, int, int, int, int, bool) {
 }
-func placeTaskbarWindowPx(uintptr, int, int, int, int) {}
 func exportTaskbarLayoutJSON(l taskbarLayout) (string, string, error) {
 	b, err := json.MarshalIndent(l, "", "  ")
 	return string(b), "", err

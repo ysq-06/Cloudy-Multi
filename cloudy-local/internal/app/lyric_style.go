@@ -1,8 +1,11 @@
 package app
 
 import (
+	"fmt"
 	"image"
 	"math"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -169,7 +172,10 @@ func (a *app) resolveNowPlayingBackdropLuma(art *artwork, tint ui.Color) float64
 // computeNPLyricTheme resolves lyric foreground, dim, translation, and optional
 // contrast shadow colors for the given settings and background luminance.
 func computeNPLyricTheme(colorPreset string, autoContrast bool, restAlpha float32, art *artwork, tint ui.Color, bgLuma float64) npLyricTheme {
-	base := resolveLyricPresetColor(colorPreset, art, tint)
+	return computeNPLyricThemeWithBase(resolveLyricPresetColor(colorPreset, art, tint), autoContrast, restAlpha, bgLuma)
+}
+
+func computeNPLyricThemeWithBase(base ui.Color, autoContrast bool, restAlpha float32, bgLuma float64) npLyricTheme {
 	if restAlpha <= 0 {
 		restAlpha = 0.28
 	}
@@ -242,10 +248,110 @@ func computeNPLyricTheme(colorPreset string, autoContrast bool, restAlpha float3
 	return th
 }
 
+const addLyricColorPresetLabel = "新增颜色预设…"
+
+func (a *app) allLyricColorPresets() []lyricColorPreset {
+	out := make([]lyricColorPreset, 0, len(lyricColorPresets)+len(a.settings.CustomLyricColors))
+	out = append(out, lyricColorPresets...)
+	for _, cc := range a.settings.CustomLyricColors {
+		id := strings.TrimSpace(cc.ID)
+		if id == "" || strings.TrimSpace(cc.Hex) == "" {
+			continue
+		}
+		name := strings.TrimSpace(cc.Name)
+		if name == "" {
+			name = cc.Hex
+		}
+		out = append(out, lyricColorPreset{id: id, label: name, color: ui.Hex(cc.Hex)})
+	}
+	return out
+}
+
+func (a *app) resolveLyricPresetColorFor(id string, art *artwork, fallback ui.Color) ui.Color {
+	for _, cc := range a.settings.CustomLyricColors {
+		if cc.ID == id && strings.TrimSpace(cc.Hex) != "" {
+			return ui.Hex(cc.Hex)
+		}
+	}
+	return resolveLyricPresetColor(id, art, fallback)
+}
+
+type lyricColorPick struct {
+	open       bool
+	color      ui.Color
+	name       string
+	forTaskbar bool
+}
+
+func (a *app) openLyricColorPicker(forTaskbar bool) {
+	d := &a.settingsView.lyricColorDraft
+	initial := ui.RGB(255, 255, 255)
+	if forTaskbar {
+		if fg, _, _ := a.taskbarColors(); fg.A > 0 {
+			initial = ui.RGB(fg.R, fg.G, fg.B)
+		}
+	} else if a.settings.LyricColor != "" {
+		c := a.resolveLyricPresetColorFor(a.settings.LyricColor, nil, white)
+		initial = ui.RGB(c.R, c.G, c.B)
+	}
+	*d = lyricColorPick{open: true, color: initial, name: "", forTaskbar: forTaskbar}
+	a.redraw()
+}
+
+// lyricColorDialog reuses the same ui.ColorPicker experience as the theme accent
+// picker (ui_accent.go), adding a custom name + save action without altering
+// accentDialog itself.
+func (a *app) lyricColorDialog(c *ui.Context) {
+	d := &a.settingsView.lyricColorDraft
+	p := a.pal
+	ink := a.inkOn(false)
+	a.dialog(c, "lyric-color-picker", 0.35, &d.open, func(panel ui.Element) {
+		a.pane(panel, 20, false)
+		panel.Width(324).Padding(20).Gap(14).TextColor(ink.text)
+		ui.Text(c, "新增颜色预设").FontSize(17).FontWeight(700)
+		picker := ui.ColorPicker(c, &d.color)
+		if picker.Changed() {
+			d.color.A = 255
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(24, 24).Radius(999).Background(ui.RGB(d.color.R, d.color.G, d.color.B)).Border(1, ink.line)
+			ui.TextInput(c.Key("lc-preset-name"), &d.name).Placeholder("颜色名称（如：薄荷绿）").Grow(1).MinWidth(0).FontSize(13)
+		})
+		ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+			if settingButton(c.Key("lc-cancel"), ink, "取消", nil, false, false).Clicked() {
+				d.open = false
+			}
+			if pillButton(c.Key("lc-save"), nil, "保存预设", p.accent, p.onAccent).Clicked() {
+				hex := hexOf(ui.RGB(d.color.R, d.color.G, d.color.B))
+				name := strings.TrimSpace(d.name)
+				if name == "" {
+					name = hex
+				}
+				id := fmt.Sprintf("custom:%d", time.Now().UnixNano())
+				a.settings.CustomLyricColors = append(a.settings.CustomLyricColors, customColorPreset{
+					ID:   id,
+					Name: name,
+					Hex:  hex,
+				})
+				if d.forTaskbar {
+					a.settings.TaskbarColorMode = id
+					a.applyTaskbarLyrics()
+				} else {
+					a.settings.LyricColor = id
+				}
+				d.open = false
+				a.changed()
+				a.toast = "已保存颜色预设「" + name + "」"
+				a.redraw()
+			}
+		})
+	})
+}
+
 func (a *app) npLyricTheme(art *artwork) npLyricTheme {
 	tint := a.backdropCache.tint
 	bgLuma := a.resolveNowPlayingBackdropLuma(art, tint)
-	return computeNPLyricTheme(a.settings.LyricColor, a.settings.LyricAutoContrast, a.lyricRestAlpha(), art, tint, bgLuma)
+	return computeNPLyricThemeWithBase(a.resolveLyricPresetColorFor(a.settings.LyricColor, art, tint), a.settings.LyricAutoContrast, a.lyricRestAlpha(), bgLuma)
 }
 
 func paintTextLayoutShadow(p *ui.Painter, lay *ui.TextLayout, x, y float32, th npLyricTheme) {

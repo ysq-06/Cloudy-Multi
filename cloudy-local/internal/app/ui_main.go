@@ -170,6 +170,7 @@ func (a *app) view(c *ui.Context) {
 	a.signOutDialog(c)
 	a.introDialog(c)
 	a.accentDialog(c)
+	a.lyricColorDialog(c)
 	a.updateDialog(c)
 	a.whatsNewDialog(c)
 	a.supportCodeDialog(c)

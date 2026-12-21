@@ -2,8 +2,11 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/lyrics"
 )
 
 func TestTaskbarLyricsDefaultsAndHelpers(t *testing.T) {
@@ -28,6 +31,136 @@ func TestTaskbarLyricsDefaultsAndHelpers(t *testing.T) {
 	if appOrigin != "https://github.com/egoist/mygo-music" {
 		t.Fatalf("expected updated appOrigin URL, got %q", appOrigin)
 	}
+	asciiW := taskbarTextEstimateDIP("Hello world!", 13)
+	cjkW := taskbarTextEstimateDIP("你好世界今天天气真好", 13)
+	if asciiW >= cjkW || asciiW > 110 {
+		t.Fatalf("unexpected text width estimates: ascii=%v cjk=%v", asciiW, cjkW)
+	}
+	if sc, ok := parsePercentScale("85%"); !ok || sc != 0.85 {
+		t.Fatalf("parsePercentScale(85%%) = (%v, %v)", sc, ok)
+	}
+	if sc, ok := parsePercentScale("250"); !ok || sc != 1.6 {
+		t.Fatalf("parsePercentScale clamp failed: (%v, %v)", sc, ok)
+	}
+}
+
+func TestTaskbarLiveUIAProbe(t *testing.T) {
+	l := probeTaskbarLayout("left")
+	if !l.OK {
+		t.Skip("no taskbar window in this environment")
+	}
+	t.Logf("bar=%+v dpi=%d aligned=%s uiaCount=%d iconsLeft=%d iconsRight=%d tray=%+v leftArea=%+v rightArea=%+v",
+		l.Bar, l.DPI, l.Aligned, l.UIACount, l.IconsLeft, l.IconsRight, l.Tray, l.LeftArea, l.RightArea)
+	if l.UIACount > 0 && l.Aligned == "left" && l.LeftArea.Left <= l.IconsRight {
+		t.Fatalf("left area (%d) overlaps rightmost icon (%d)", l.LeftArea.Left, l.IconsRight)
+	}
+}
+
+func TestTaskbarLyricsHoverAndSplitScales(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.TaskbarScale = 1.2
+	a.settings.TaskbarArtScale = 0.8
+	a.settings.TaskbarArea = "left"
+	a.settings.TaskbarWinAlign = "left"
+	if !a.taskbarControlsOnLeft() {
+		t.Fatal("expected controls on left when aligned left")
+	}
+	a.settings.TaskbarWinAlign = "right"
+	if a.taskbarControlsOnLeft() {
+		t.Fatal("expected controls on right when aligned right")
+	}
+	layout := taskbarLayout{
+		OK:         true,
+		DPI:        120,
+		Aligned:    "left",
+		Bar:        taskbarRect{Left: 0, Top: 1380, Right: 2560, Bottom: 1440},
+		ChosenArea: taskbarRect{Left: 684, Top: 1380, Right: 2234, Bottom: 1440},
+	}
+	a.taskbar.measuredW = 220
+	a.taskbar.hovered = false
+	xIdle, _, wIdle, _, ok1 := a.taskbarTargetRectPx(layout)
+	a.taskbar.hovered = true
+	xHov, _, wHov, _, ok2 := a.taskbarTargetRectPx(layout)
+	if !ok1 || !ok2 || wHov <= wIdle || xHov+wHov != xIdle+wIdle {
+		t.Fatalf("expected right-anchored expand left: idle=(%d,%d) hov=(%d,%d)", xIdle, wIdle, xHov, wHov)
+	}
+	a.settings.TaskbarWinAlign = "left"
+	a.taskbar.hovered = false
+	a.taskbar.ctrlWinOpen = false
+	lxIdle, _, lwIdle, _, _ := a.taskbarTargetRectPx(layout)
+	a.taskbar.hovered = true
+	a.taskbar.ctrlWinOpen = true
+	lxHov, _, lwHov, _, _ := a.taskbarTargetRectPx(layout)
+	if lwHov <= lwIdle || lxHov != lxIdle {
+		t.Fatalf("expected left-anchored expand right: idle=(%d,%d) hov=(%d,%d)", lxIdle, lwIdle, lxHov, lwHov)
+	}
+	// While collapsing (hovered=false, ctrlWinOpen=true), window width must stay expanded.
+	a.taskbar.hovered = false
+	_, _, lwCollapsing, _, _ := a.taskbarTargetRectPx(layout)
+	if lwCollapsing != lwHov {
+		t.Fatalf("expected window width kept expanded during collapse: collapsing=%d hov=%d", lwCollapsing, lwHov)
+	}
+
+	// Verify all (aligned, ctrlDir) placement rules including emerge-under override.
+	cases := []struct {
+		area, align, dir string
+		wantLeft, emerge bool
+	}{
+		{"auto", "auto", "auto", true, false},
+		{"auto", "auto", "right", false, true},
+		{"auto", "left", "auto", true, false},
+		{"auto", "right", "auto", false, false},
+		{"auto", "left", "left", true, false},
+		{"auto", "right", "right", false, false},
+		{"auto", "left", "right", false, true},
+		{"auto", "right", "left", true, true},
+	}
+	for _, tc := range cases {
+		a.settings.TaskbarArea = tc.area
+		a.settings.TaskbarWinAlign = tc.align
+		a.settings.TaskbarCtrlDir = tc.dir
+		gotLeft, gotEmerge := a.taskbarCtrlPlacement()
+		if gotLeft != tc.wantLeft || gotEmerge != tc.emerge {
+			t.Fatalf("ctrlPlacement(area=%s,align=%s,dir=%s) = (%v,%v), want (%v,%v)",
+				tc.area, tc.align, tc.dir, gotLeft, gotEmerge, tc.wantLeft, tc.emerge)
+		}
+	}
+	a.settings.TaskbarArea = "left"
+	a.settings.TaskbarCtrlDir = "auto"
+	a.settings.TaskbarWinAlign = "left"
+	// Pinned controls (autoHideControls=false) always keep control width reserved.
+	setBoolPtr(&a.settings.TaskbarAutoHideControls, false)
+	a.taskbar.hovered = false
+	a.taskbar.ctrlWinOpen = false
+	_, _, lwPinned, _, _ := a.taskbarTargetRectPx(layout)
+	if lwPinned != lwHov {
+		t.Fatalf("expected pinned controls to reserve width: pinned=%d hov=%d", lwPinned, lwHov)
+	}
+	setBoolPtr(&a.settings.TaskbarAutoHideControls, true)
+
+	// Verify shared custom lyric color presets resolve in both Now Playing and Taskbar Lyrics.
+	a.settings.CustomLyricColors = []customColorPreset{{ID: "custom:mint", Name: "薄荷绿", Hex: "#34D399"}}
+	found := false
+	for _, p := range a.allLyricColorPresets() {
+		if p.id == "custom:mint" && p.label == "薄荷绿" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected custom:mint in allLyricColorPresets")
+	}
+	a.settings.TaskbarColorMode = "custom:mint"
+	fg, _, _ := a.taskbarColors()
+	if fg.R != 0x34 || fg.G != 0xD3 || fg.B != 0x99 {
+		t.Fatalf("expected custom:mint taskbar color #34D399, got %+v", fg)
+	}
+	a.openLyricColorPicker(true)
+	dlg := ui.NewTester(a.lyricColorDialog, 640, 480)
+	dlg.Frame()
+	if !dlg.HasText("新增颜色预设") || !dlg.HasText("保存预设") {
+		t.Fatal("lyricColorDialog missing expected title or save button")
+	}
 }
 
 func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
@@ -48,17 +181,78 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 		t.Fatalf("unexpected target rect: x=%d y=%d w=%d h=%d vis=%v", x, y, w, h, vis)
 	}
 
+	// Verify 125% DPI scaling (dpi=120) keeps margins/caps properly scaled.
+	a.settings.TaskbarMaxWidth = 240
+	layout125 := taskbarLayout{
+		OK:         true,
+		DPI:        120,
+		Bar:        taskbarRect{Left: 0, Top: 1104, Right: 2048, Bottom: 1152},
+		ChosenArea: taskbarRect{Left: 327, Top: 1104, Right: 1788, Bottom: 1152},
+	}
+	x2, y2, w2, h2, vis2 := a.taskbarTargetRectPx(layout125)
+	if !vis2 || y2 != 1104 || h2 != 48 || w2 > 300 || x2+w2 != 1788-dipToPx(10, 120) {
+		t.Fatalf("unexpected 125%% DPI rect: x=%d y=%d w=%d h=%d vis=%v", x2, y2, w2, h2, vis2)
+	}
+
+	// Verify taskbar font selection helpers reuse lyric font semantics.
+	a.settings.TaskbarFont = ""
+	if a.taskbarFontLabel() != followLyricFont {
+		t.Fatalf("expected %q, got %q", followLyricFont, a.taskbarFontLabel())
+	}
+	a.settings.TaskbarFont = "yahei"
+	if a.taskbarFontLabel() != "微软雅黑" || a.taskbarFontFamily() != "Microsoft YaHei UI" {
+		t.Fatalf("unexpected yahei font: label=%q fam=%q", a.taskbarFontLabel(), a.taskbarFontFamily())
+	}
+	a.settings.TaskbarFont = "Custom Raw Font"
+	if a.taskbarFontLabel() != "Custom Raw Font" {
+		t.Fatalf("expected raw font name preserved, got %q", a.taskbarFontLabel())
+	}
+
+	// Render the taskbar lyrics overlay with karaoke/transition state.
+	a.taskbar.layout = layout125
+	a.taskbar.lastKey = "上一句歌词"
+	a.taskbar.oldMain = "上一句歌词"
+	a.taskbar.swapAt = time.Now().Add(-50 * time.Millisecond)
+	tb := ui.NewTester(a.taskbarLyricsView, 320, 40)
+	tb.Frame()
+	if a.taskbar.measuredW <= 0 {
+		t.Fatalf("expected measuredW > 0 after rendering taskbarLyricsView, got %d", a.taskbar.measuredW)
+	}
+
+	// Verify deskSwept / karaoke word timing computes a valid sweep position.
+	kw := lyrics.Line{
+		Text:  "你好世界",
+		Words: []lyrics.Word{{Text: "你好", Start: 0, End: 500 * time.Millisecond}, {Text: "世界", Start: 500 * time.Millisecond, End: 1000 * time.Millisecond}},
+	}
+	if at, _ := a.deskSweepX(kw.Words, ui.Font{Family: a.taskbarFontFamily(), Size: 13.5, Weight: 650}, 250*time.Millisecond); at < 0 {
+		t.Fatalf("expected positive karaoke sweep x, got %v", at)
+	}
+
+	a.settings.TaskbarFont = ""
 	a.settingsView.open = true
 	a.settingsView.tab = settingsLyrics
 	a.taskbar.subpage = true
+	a.taskbar.openTune = false
+	ttCollapsed := ui.NewTester(a.settingsPanel, 1024, 760)
+	ttCollapsed.Frame()
+	if ttCollapsed.HasText("任务栏区域测试") {
+		t.Fatal("expected 微调与诊断 rows hidden when collapsed by default")
+	}
+	for _, want := range []string{"自动隐藏控制按钮", "控制按钮展开方向", "微调与诊断"} {
+		if !ttCollapsed.HasText(want) {
+			t.Errorf("taskbar lyrics subpage missing %q", want)
+		}
+	}
+
+	a.taskbar.openTune = true
 	tt := ui.NewTester(a.settingsPanel, 1024, 760)
 	tt.Frame()
 	for _, want := range []string{
 		"轮询频率", "任务栏区域", "窗口对齐", "内容对齐", "专辑图片对齐",
 		"原文位置", "自适应尺寸", "颜色模式", "双行模式", "卡拉 OK 模式",
-		"隐藏翻译和音译", "仅显示歌曲信息", "自动隐藏", "字号缩放", "字体家族",
-		"歌词过渡", "专辑图片", "控制按钮", "纵向调整", "自定义最大宽度",
-		"自定义边距", "任务栏区域测试",
+		"隐藏翻译和音译", "仅显示歌曲信息", "自动隐藏", "字号缩放", "图标缩放", "字体家族",
+		"跟随歌词字体", "歌词过渡", "专辑图片", "控制按钮", "自动隐藏控制按钮",
+		"控制按钮展开方向", "纵向调整", "自定义最大宽度", "自定义边距", "任务栏区域测试",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("taskbar lyrics settings subpage missing control %q", want)

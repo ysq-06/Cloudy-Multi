@@ -93,7 +93,8 @@ type settingsView struct {
 	searchScroll ui.ScrollState
 	resizeMode   string // "", "w", "h", "wh"
 	dirty        bool                   // a slider moved, and the settings are not kept yet
-	accentDraft  accentPick             // the color well open, and the color it shows
+	accentDraft     accentPick             // the color well open, and the color it shows
+	lyricColorDraft lyricColorPick         // custom lyric color preset dialog (shared with taskbar lyrics)
 	fontPick     fontPicker             // the dialog of the system's fonts
 	fontLang     int                    // the language of the fonts the settings show (fontLangs)
 	confirmGlass bool                   // asking before enabling global liquid glass

@@ -23,6 +23,8 @@ type fontPicker struct {
 	// lyric says the font chosen is the lyrics' (settings.LyricFont),
 	// not the app's.
 	lyric bool
+	// taskbar says the font chosen is the taskbar lyrics' (settings.TaskbarFont).
+	taskbar bool
 	// lang is the language it is chosen for (fontLangs).
 	lang int
 }
@@ -36,15 +38,32 @@ const fontPickerLimit = 200
 
 func (a *app) openFontPicker(lyric bool, lang int) {
 	p := &a.settingsView.fontPick
-	p.open, p.query, p.scroll, p.lyric, p.lang = true, "", ui.ScrollState{}, lyric, lang
+	p.open, p.query, p.scroll, p.lyric, p.taskbar, p.lang = true, "", ui.ScrollState{}, lyric, false, lang
 	p.names = systemFontNames()
 	a.redraw()
 }
 
-// setFont makes id the app's font, or the lyrics' when the picker was
-// opened for them.
+func (a *app) openTaskbarFontPicker() {
+	p := &a.settingsView.fontPick
+	p.open, p.query, p.scroll, p.lyric, p.taskbar, p.lang = true, "", ui.ScrollState{}, true, true, langChinese
+	p.names = systemFontNames()
+	a.redraw()
+}
+
+// setFont makes id the app's font, the lyrics', or the taskbar lyrics' when
+// the picker was opened for them.
 func (a *app) setFont(id string) {
 	p := &a.settingsView.fontPick
+	if p.taskbar {
+		a.settings.TaskbarFont = id
+		if id != "" {
+			a.loadFontOf(id)
+		}
+		a.changed()
+		a.applyTaskbarLyrics()
+		a.redraw()
+		return
+	}
 	*a.fontSetting(p.lyric, p.lang) = id
 	a.loadFont()
 	a.changed()
@@ -63,10 +82,12 @@ func (a *app) fontPickerDialog(c *ui.Context) {
 		panel.Children(func() {
 			lang := fontLangs[min(max(p.lang, 0), len(fontLangs)-1)]
 			title := "选择界面字体"
-			if p.lyric {
+			if p.taskbar {
+				title = "选择任务栏歌词字体"
+			} else if p.lyric {
 				title = "选择歌词字体"
 			}
-			if p.lang != langChinese {
+			if !p.taskbar && p.lang != langChinese {
 				title = "选择" + lang.label + title[len("选择"):]
 			}
 			dialogHeader(c, ink, title, "本机已安装的字体；缺少的汉字会用默认字体显示", func() { p.open = false })
@@ -98,6 +119,9 @@ func (a *app) fontPickerDialog(c *ui.Context) {
 				shown = append(shown, name)
 			}
 			chosen := *a.fontSetting(p.lyric, p.lang)
+			if p.taskbar {
+				chosen = a.settings.TaskbarFont
+			}
 			ui.Scroll(c.Key("font-list")).Grow(1).Shrink(1).TrackScroll(&p.scroll).Padding(0, 20, 4, 20).Children(func() {
 				if len(shown) == 0 {
 					ui.Text(c, "没有找到匹配的字体").FontSize(13).TextColor(ink.faint).Margin(24, 0, 0, 10)
