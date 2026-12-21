@@ -21,42 +21,48 @@ import (
 
 const (
 	startupSnapshotFile     = "startup-snapshot.json"
-	startupSnapshotVersion  = 1
+	startupSnapshotVersion  = 2
 	startupSnapshotTTL      = 7 * 24 * time.Hour
 	playlistDiskCacheDir    = "playlist-cache"
-	playlistDiskCacheMax    = 10
-	playlistDiskCacheTTL    = 10 * time.Minute
+	playlistDiskCacheMax    = 40
+	playlistDiskCacheTTL    = 6 * time.Hour
 	lxSourcesSidecarFile    = "lx-sources.json"
 	startupSnapshotDebounce = time.Second
 )
 
 type startupCacheState struct {
-	bootStart     time.Time
-	firstHomeDone bool
-	warmMine      bool
-	warmUID       string
-	warmProfile   *music.Account
-	warmHome      bool
-	saveTimer     *time.Timer
-	savePending   bool
+	bootStart       time.Time
+	firstHomeDone   bool
+	warmMine        bool
+	warmUID         string
+	warmProfile     *music.Account
+	warmHome        bool
+	calendarSavedAt time.Time
+	calendarWarm    bool
+	saveTimer       *time.Timer
+	savePending     bool
 }
 
 var startupSaveMu sync.Mutex
 
 type startupSnapshot struct {
-	Version     int              `json:"version"`
-	SavedAt     time.Time        `json:"savedAt"`
-	Featured    []music.Playlist `json:"featured,omitempty"`
-	Charts      []music.Playlist `json:"charts,omitempty"`
-	Rec         []music.Playlist `json:"rec,omitempty"`
-	Daily       []music.Track    `json:"daily,omitempty"`
-	QQRec       []music.Playlist `json:"qqRec,omitempty"`
-	QQDaily     []music.Track    `json:"qqDaily,omitempty"`
-	Profile     *music.Account   `json:"profile,omitempty"`
-	Mine        []music.Playlist `json:"mine,omitempty"`
-	Saved       []music.Playlist `json:"saved,omitempty"`
-	QQPlaylists []music.Playlist `json:"qqPlaylists,omitempty"`
-	QQUID       string           `json:"qqUID,omitempty"`
+	Version         int                       `json:"version"`
+	SavedAt         time.Time                 `json:"savedAt"`
+	CalendarSavedAt time.Time                 `json:"calendarSavedAt,omitempty"`
+	Featured        []music.Playlist          `json:"featured,omitempty"`
+	Charts          []music.Playlist          `json:"charts,omitempty"`
+	Rec             []music.Playlist          `json:"rec,omitempty"`
+	Daily           []music.Track             `json:"daily,omitempty"`
+	QQRec           []music.Playlist          `json:"qqRec,omitempty"`
+	QQDaily         []music.Track             `json:"qqDaily,omitempty"`
+	Style           music.StyleSongs          `json:"style,omitempty"`
+	StyleLoaded     bool                      `json:"styleLoaded,omitempty"`
+	Radar           map[string]music.Playlist `json:"radar,omitempty"`
+	Profile         *music.Account            `json:"profile,omitempty"`
+	Mine            []music.Playlist          `json:"mine,omitempty"`
+	Saved           []music.Playlist          `json:"saved,omitempty"`
+	QQPlaylists     []music.Playlist          `json:"qqPlaylists,omitempty"`
+	QQUID           string                    `json:"qqUID,omitempty"`
 }
 
 type playlistDiskEntry struct {
@@ -122,15 +128,26 @@ func (a *app) loadStartupSnapshot() {
 	if snap.Version != startupSnapshotVersion || snap.SavedAt.IsZero() || time.Since(snap.SavedAt) > startupSnapshotTTL {
 		return
 	}
-	if len(snap.Featured) > 0 || len(snap.Charts) > 0 || len(snap.Daily) > 0 || len(snap.Rec) > 0 || len(snap.QQDaily) > 0 || len(snap.QQRec) > 0 {
+	if len(snap.Featured) > 0 || len(snap.Charts) > 0 || len(snap.Daily) > 0 || len(snap.Rec) > 0 || len(snap.QQDaily) > 0 || len(snap.QQRec) > 0 || snap.StyleLoaded || len(snap.Radar) > 0 {
 		a.featured = snap.Featured
 		a.charts = snap.Charts
 		a.recPlaylists = snap.Rec
 		a.daily = snap.Daily
 		a.qqRecPlaylists = snap.QQRec
 		a.qqDaily = snap.QQDaily
+		if snap.StyleLoaded {
+			a.style.songs = snap.Style
+			a.style.loaded = true
+		}
+		if len(snap.Radar) > 0 {
+			a.radar.lists = snap.Radar
+		}
 		a.homeAt = snap.SavedAt
 		a.startupCache.warmHome = true
+		if !snap.CalendarSavedAt.IsZero() {
+			a.startupCache.calendarSavedAt = snap.CalendarSavedAt
+			a.startupCache.calendarWarm = true
+		}
 	}
 	if snap.Profile != nil && snap.Profile.ID != "" {
 		a.startupCache.warmProfile = snap.Profile
@@ -148,24 +165,46 @@ func (a *app) loadStartupSnapshot() {
 		}
 	}
 	if !a.startupCache.bootStart.IsZero() {
-		diag.Note("startup: snapshot loaded in %dms (home=%v mine=%d qqPl=%d)",
-			time.Since(a.startupCache.bootStart).Milliseconds(), a.startupCache.warmHome, len(a.mine), len(a.qqPlaylists))
+		diag.Note("startup: snapshot loaded in %dms (home=%v calFresh=%v mine=%d qqPl=%d radar=%d style=%v)",
+			time.Since(a.startupCache.bootStart).Milliseconds(), a.startupCache.warmHome, a.isCalendarFresh(), len(a.mine), len(a.qqPlaylists), len(a.radar.lists), a.style.loaded)
 	}
+}
+
+// isCalendarFresh reports whether cached calendar data (daily/qqDaily/style/radar)
+// was fetched after the most recent Beijing 06:00 rollover and contains data.
+func (a *app) isCalendarFresh() bool {
+	if a.startupCache.calendarSavedAt.IsZero() || dailyRenewed(a.startupCache.calendarSavedAt, time.Now()) {
+		return false
+	}
+	hasNetEase := len(a.daily) > 0 || a.style.loaded || len(a.radar.lists) > 0
+	hasQQ := len(a.qqDaily) > 0
+	return hasNetEase || hasQQ
 }
 
 func (a *app) currentStartupSnapshot() startupSnapshot {
 	snap := startupSnapshot{
-		Version:  startupSnapshotVersion,
-		SavedAt:  time.Now(),
-		Featured: a.featured,
-		Charts:   a.charts,
-		Rec:      a.recPlaylists,
-		Daily:    a.daily,
-		QQRec:    a.qqRecPlaylists,
-		QQDaily:  a.qqDaily,
+		Version:         startupSnapshotVersion,
+		SavedAt:         time.Now(),
+		CalendarSavedAt: a.startupCache.calendarSavedAt,
+		Featured:        a.featured,
+		Charts:          a.charts,
+		Rec:             a.recPlaylists,
+		Daily:           a.daily,
+		QQRec:           a.qqRecPlaylists,
+		QQDaily:         a.qqDaily,
+		Style:           a.style.songs,
+		StyleLoaded:     a.style.loaded,
+		Radar:           a.radar.lists,
 	}
-	if a.profile != nil && a.profile.ID != "" {
+	switch {
+	case a.profile != nil && a.profile.ID != "":
 		p := *a.profile
+		snap.Profile = &p
+		snap.Mine = a.mine
+		snap.Saved = a.saved
+	case a.startupCache.warmProfile != nil && a.startupCache.warmProfile.ID != "":
+		// Preserve previously cached account playlists while boot() is still validating.
+		p := *a.startupCache.warmProfile
 		snap.Profile = &p
 		snap.Mine = a.mine
 		snap.Saved = a.saved
@@ -241,6 +280,8 @@ func (a *app) clearStartupAccountSnapshot() {
 	a.startupCache.warmMine = false
 	a.startupCache.warmUID = ""
 	a.startupCache.warmProfile = nil
+	a.startupCache.calendarWarm = false
+	a.startupCache.calendarSavedAt = time.Time{}
 	a.scheduleStartupSnapshotSave()
 }
 

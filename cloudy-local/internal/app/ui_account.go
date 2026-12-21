@@ -110,15 +110,22 @@ func (a *app) signedIn(prof *music.Account) {
 	a.restoreSession()
 	a.restoreDownloadQueue()
 	a.uploadsFor(prof)
-	keepWarm := prof != nil && a.startupCache.warmMine && prof.ID == a.startupCache.warmUID
-	if !keepWarm {
-		a.mine, a.saved, a.recPlaylists, a.daily = nil, nil, nil, nil
-		if a.startupCache.warmUID != "" {
-			a.clearStartupAccountSnapshot()
-		}
+	sameWarmUser := prof != nil && a.startupCache.warmUID != "" && prof.ID == a.startupCache.warmUID
+	keepWarmMine := sameWarmUser && a.startupCache.warmMine
+	keepCal := sameWarmUser && a.isCalendarFresh()
+	if !keepWarmMine {
+		a.mine, a.saved = nil, nil
 	} else {
 		a.startupCache.warmMine = false
 		a.startupCache.warmProfile = nil
+	}
+	if !keepCal {
+		a.recPlaylists, a.daily = nil, nil
+		a.style = styleState{}
+		a.radar = radarState{open: a.radar.open}
+		if a.startupCache.warmUID != "" && !sameWarmUser {
+			a.clearStartupAccountSnapshot()
+		}
 	}
 	a.liked = nil
 	a.likeEdits, a.redCounts, a.playlistAt = nil, nil, nil
@@ -126,8 +133,6 @@ func (a *app) signedIn(prof *music.Account) {
 	a.likeRevision++
 	a.likeBatches = 0
 	a.librarySync = librarySync{}
-	a.style = styleState{}
-	a.radar = radarState{open: a.radar.open}
 	a.myAlbums, a.myAlbumsErr, a.myAlbumsBusy = nil, "", false
 	a.cloud = cloudState{}
 	a.likedPrograms, a.askedPrograms = nil, nil
@@ -141,7 +146,11 @@ func (a *app) signedIn(prof *music.Account) {
 	a.searches = map[route]*searchData{}
 	clearAggSearchCache()
 	a.load(a.route)
-	a.loadHome()
+	if keepCal {
+		a.loadHomeStartup()
+	} else {
+		a.loadHome()
+	}
 	if prof == nil {
 		return
 	}

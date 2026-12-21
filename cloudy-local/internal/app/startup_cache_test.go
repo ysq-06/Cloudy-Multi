@@ -23,6 +23,10 @@ func TestStartupSnapshotRoundTripAndAccountIsolation(t *testing.T) {
 	a.featured = []music.Playlist{{ID: "1", Name: "精选歌单"}}
 	a.charts = []music.Playlist{{ID: "2", Name: "热歌榜"}}
 	a.daily = []music.Track{{Source: music.NetEase, ID: "100", Name: "每日一曲"}}
+	a.style.songs = music.StyleSongs{Tracks: []music.Track{{Source: music.NetEase, ID: "101", Name: "风格曲"}}}
+	a.style.loaded = true
+	a.radar.lists = map[string]music.Playlist{"3136952023": {ID: "3136952023", Name: "私人雷达"}}
+	a.startupCache.calendarSavedAt = time.Now()
 	a.profile = &music.Account{ID: "u1", Name: "测试用户"}
 	a.mine = []music.Playlist{{ID: "10", Name: "我的歌单"}}
 	a.saved = []music.Playlist{{ID: "20", Name: "收藏歌单"}}
@@ -37,8 +41,60 @@ func TestStartupSnapshotRoundTripAndAccountIsolation(t *testing.T) {
 	if !b.startupCache.warmHome || len(b.featured) != 1 || b.featured[0].Name != "精选歌单" {
 		t.Fatalf("expected warm home snapshot, got warm=%v featured=%+v", b.startupCache.warmHome, b.featured)
 	}
+	if !b.isCalendarFresh() || !b.style.loaded || len(b.radar.lists) != 1 {
+		t.Fatalf("expected fresh calendar snapshot with style & radar, fresh=%v style=%v radar=%d", b.isCalendarFresh(), b.style.loaded, len(b.radar.lists))
+	}
 	if !b.startupCache.warmMine || b.startupCache.warmUID != "u1" || len(b.mine) != 1 {
 		t.Fatalf("expected warm mine snapshot for u1, got warm=%v uid=%q mine=%+v", b.startupCache.warmMine, b.startupCache.warmUID, b.mine)
+	}
+
+	// Saving while profile is still nil during boot() must NOT wipe cached mine/saved.
+	b.saveStartupSnapshotNow()
+	bCheck := newTestApp()
+	bCheck.settings = defaultSettings()
+	bCheck.settings.path = settingsPath
+	bCheck.loadStartupSnapshot()
+	if len(bCheck.mine) != 1 || bCheck.startupCache.warmUID != "u1" {
+		t.Fatalf("expected warm account playlists preserved while profile==nil, got mine=%d uid=%q", len(bCheck.mine), bCheck.startupCache.warmUID)
+	}
+
+	// Verify loadHomeStartup only reloads recommended playlists when calendar is fresh.
+	oldFull := fetchHome
+	oldOnly := fetchHomePlaylistsOnly
+	defer func() {
+		fetchHome = oldFull
+		fetchHomePlaylistsOnly = oldOnly
+	}()
+	fullCalled, onlyCalled := make(chan bool, 1), make(chan bool, 1)
+	fetchHome = func(bool) homeReply {
+		fullCalled <- true
+		return homeReply{featured: []music.Playlist{{ID: "f2", Name: "全量刷新"}}}
+	}
+	fetchHomePlaylistsOnly = func(bool) homeReply {
+		onlyCalled <- true
+		return homeReply{featured: []music.Playlist{{ID: "f1", Name: "仅刷新推荐"}}}
+	}
+	b.loadHomeStartup()
+	select {
+	case <-onlyCalled:
+	case <-fullCalled:
+		t.Fatal("expected fetchHomePlaylistsOnly when calendar is fresh, got full fetchHome")
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for loadHomeStartup")
+	}
+
+	// Stale calendar (before Beijing 06:00 rollover) must trigger full fetchHome.
+	b.startupCache.calendarSavedAt = time.Now().Add(-24 * time.Hour)
+	if b.isCalendarFresh() {
+		t.Fatal("expected 24h-old calendar to be stale")
+	}
+	b.loadHomeStartup()
+	select {
+	case <-fullCalled:
+	case <-onlyCalled:
+		t.Fatal("expected full fetchHome when calendar is stale")
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stale loadHomeStartup")
 	}
 
 	// Corrupt snapshot must fail gracefully.
