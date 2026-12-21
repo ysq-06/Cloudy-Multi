@@ -6,7 +6,7 @@
 
 **原生、轻量的插件化多音源桌面音乐客户端（Windows 主线 · Android 实验端）**
 
-![版本](https://img.shields.io/badge/版本-v1.15%20%2F%20261221-e0606a)
+![版本](https://img.shields.io/badge/版本-v1.16.4%20%2F%20261222-e0606a)
 ![平台](https://img.shields.io/badge/平台-Windows%20x64%20·%20Android（实验）-555)
 ![上游基线](https://img.shields.io/badge/上游基线-Cloudy%20v1.5.5（插件化）-6c757d)
 ![插件契约](https://img.shields.io/badge/Plugin%20API-v1.3%20%2B%20Upstream%20v1-4c8bf5)
@@ -37,9 +37,9 @@
 
 ## 项目简介
 
-**Cloudy Multi** 派生自上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（源头为 [`egoist/mygo-music`](https://github.com/egoist/mygo-music) / [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），基于 [MyGo](https://github.com/egoist/mygo) 原生 GUI 框架构建，界面全程 GPU 自绘、无 WebView。
+**Cloudy Multi** 派生自上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（源头为 [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），基于 [MyGo](https://github.com/egoist/mygo) 原生 GUI 框架构建，界面全程 GPU 自绘、无 WebView。
 
-- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.15 / 261221`）。
+- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.16.4 / 261222`）。
 - **Android PE 端（`cloudy-android/`）**：共享同一套 Go 音频与扩展核心的阶段性/实验端。
 - **插件宿主**：同时兼容 Cloudy Multi API `v1.3`（`manifest.json`）与上游 `cloudy api: 1`（`plugin.json`）双契约。
 
@@ -47,24 +47,26 @@
 
 ## 与上游源项目的功能对比
 
-> 对比基线：上游官方 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（`v1.5.2`–`v1.5.5` 插件化主线）vs 本仓库 **Cloudy Multi `v1.15`**。  
-> 详细文件级差异索引见 [docs/DIFF-VS-UPSTREAM.md](docs/DIFF-VS-UPSTREAM.md) 与 [docs/v1.14-ui-and-backdrop-spec.md](docs/v1.14-ui-and-backdrop-spec.md)。
+> 对比基线：上游官方 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（`v1.5.2`–`v1.5.5` 插件化主线）vs 本仓库 **Cloudy Multi `v1.16.4`**。  
+> 详细文件级差异索引见 [docs/DIFF-VS-UPSTREAM.md](docs/DIFF-VS-UPSTREAM.md)、[docs/v1.14-ui-and-backdrop-spec.md](docs/v1.14-ui-and-backdrop-spec.md) 与 [docs/v1.17-taskbar-lyrics-and-playback-spec.md](docs/v1.17-taskbar-lyrics-and-playback-spec.md)。
 
-| 维度 | 上游官方 `nya-owo/cloudy` | Cloudy Multi `v1.15`（本仓库） |
+| 维度 | 上游官方 `nya-owo/cloudy` | Cloudy Multi `v1.16.4`（本仓库） |
 | :--- | :--- | :--- |
-| **定位与端侧** | Windows / 桌面单端主线 | Windows PC 主线（`v1.15`）+ Android PE 实验端（`cloudy-android/` 复用 Go 核心） |
-| **数据源与扩展架构** | 以单一主音源为主（`v1.5.5` 起插件化） | 保留上游插件化设计，新增多源统一桥接、聚合搜索去重与原唱识别排序、用户自有账号下的跨源回退与音质路由 |
+| **定位与端侧** | Windows / 桌面单端主线 | Windows PC 主线（`v1.16.4`）+ Android PE 实验端（`cloudy-android/` 复用 Go 核心） |
+| **数据源与扩展架构** | 以单一主音源为主（`v1.5.5` 起插件化） | 保留上游插件化设计，新增多源统一桥接、聚合搜索去重、有界并发竞速（上限 `3` / `8s` 预算）、路由缓存与预热、**LX 死源冷却熔断（2 次失败冷却 5 分钟）**及**按音源独立音质菜单与配置** |
 | **本地聚合歌单** | 无 | 支持本地混合歌单（跨源曲目收藏、批量导入、歌单链接解析预览、自定义/首曲自动封面） |
 | **侧栏与无主插件可用性** | 依赖主账号插件存在 | 支持侧栏左下角主账号平台自动切换；未安装网易云插件时，音源管理、首页台历与侧栏编辑器仍可正常访问与预先配置 |
+| **启动缓存与封面并发** | 实时拉取 | 启动快照 `v3`（分离网易云与 QQ 日历刷新时间）、歌单 `stale-while-revalidate`、启动期 `a.post` 回调缓冲（防封面/头像 `busy` 死锁）、封面连接池与独立头像并发槽 |
 | **连续推荐与私人 FM 页** | 顶部卡片仅展示私人 FM；心动模式独立在下方 | 顶部 Hero 卡片统一承载 **私人 FM / 风格漫游 / 网易云心动模式 / QQ 猜你喜欢** 与 4 枚播控（含左侧垃圾桶「不感兴趣」）；「连续推荐」统一列出三项并带来源小字标，设置中支持显隐开关 |
-| **QQ 音乐个人库交互** | 无内置支持 | 用户自有账号下支持个人歌单、**「我喜欢」同步与红心操作**、**添加歌曲至自建歌单**、**猜你喜欢连续电台**、`musicu` 翻译轨歌词（自动剔除版权声明行） |
+| **QQ 音乐个人库交互** | 无内置支持 | 用户自有账号下支持个人歌单、**「我喜欢」同步与红心操作**、**添加歌曲至自建歌单**、**猜你喜欢连续电台**、`musicu` 翻译轨歌词（自动剔除版权声明行）、独立 QQ 音质偏好（`QQQuality` / `SourceQuality["qq"]` 归一化） |
 | **播放页多源三键操作** | 面向主音源歌曲 | QQ 源歌曲同样展示 **红心 / 评论 / 添加到歌单（`+`）**；添加菜单汇总全部歌单（未聚合到网易云的曲目对网易云歌单置灰并点击提示，聚合歌单始终可用） |
-| **播放页与桌面歌词** | 基础排版、横/竖排与常规词典加载 | 新增播放页歌词样式定制与「歌词智能反差」、**日语振假名异步预加载**（不阻塞绘制）、**跨源歌词翻译补全**、桌面歌词竖排非中文字符正立排版 |
-| **插件 API 与动态背景** | 音源类 `plugin.json`（`cloudy api: 1`） | 双契约兼容：**API `v1.3`（`manifest.json`）** 新增 `ui:backdrop`（GPU Shader / 图片 / GIF / 视频壁纸）、`fs:media.read`、`network:lan`（局域网自建媒体库显式授权）、Ed25519 验签与来源溯源 |
-| **插件管理界面** | 基础列表页 | 全新分栏式插件工作室（分类筛选、市场视图、本地目录异步扫描、缩略图下采样、长下拉列表独立滚动、配置变更后台异步通知） |
-| **动态视频壁纸渲染管线** | 无 | Windows 原生 **D3D11/DXGI 双缓冲乒乓共享纹理零拷贝硬解 + PTS 真实时间戳节拍**（消除单纹理竞争抽动）、按显示屏比例 1:1 缩放、短切窗保活与 FFmpeg 回退（可选前置插件 `cloudy.media.ffmpeg`） |
+| **播放页、桌面与任务栏歌词** | 基础排版与桌面歌词 | 新增**任务栏歌词（独立透明悬浮层，不注入 `explorer.exe`）**：Windows UIA 精确探测图标右边缘、字号与图标分离缩放 + 百分比直输、双行回退下一句、共享播放页颜色预设并支持自定义保存、控制按钮方向性展开/自动隐藏、微调与诊断折叠；另含振假名异步预加载与跨源歌词翻译补全 |
+| **液态玻璃设置** | 系统透明偏好受限时不显示说明 | 保留尊重系统透明效果语义，注明「需开启系统透明效果」，并在「材质」卡片下直接提供紧凑的**玻璃透明度**（深/浅色分开记忆）与**折射强度**滑块 |
+| **插件 API 与动态背景** | 音源类 `plugin.json`（`cloudy api: 1`） | 双契约兼容：**API `v1.3`（`manifest.json`）** 新增 `ui:backdrop`、`fs:media.read`（含 `scanWorkshop` 与 `scanLocalMedia`）、`network:lan`、Ed25519 验签与来源溯源 |
+| **插件市场与管理界面** | 基础列表页 | 分栏式插件工作室、市场默认显示全部类型插件、后台预拉取、GitHub/Gitee 并行竞速与镜像回退、同时扫描 `workshopDir` 与 `mediaDir`、**本地视频默认提取首帧缩略图** |
+| **动态视频壁纸渲染管线** | 无 | Windows 原生 **D3D11/DXGI 三缓冲共享纹理零拷贝硬解 + EOF Flush 与时间戳重锚定**（消除循环抽动）、`kmAcquireSync` `8ms` 等待、支持主流静态图片（`.jpg/.jpeg/.jfif/.png/.webp/.gif/.bmp/.tif/.tiff`）与本地视频（`.mp4/.m4v/.webm/.mkv/.mov/.avi/.wmv`）及 FFmpeg 回退（可选前置插件 `cloudy.media.ffmpeg`） |
 | **网络代理与可靠性** | 依赖系统环境 | 内置全局代理设置（跟随系统 / 直连 / HTTP / HTTPS / SOCKS5，环回自动直连）、音频流完整性校验与损坏节点自动切换、暂停恢复静默预载 |
-| **安装隔离与分发** | 官方目录与官方自动更新 | 独立数据目录 `%LOCALAPPDATA%\Cloudy-Installed` 与固定 Inno Setup `AppId`，支持覆盖升级且不与官方版冲突，禁用从上游自动覆盖多源版 |
+| **安装隔离与增量更新** | 官方目录与官方自动更新 | 独立数据目录 `%LOCALAPPDATA%\Cloudy-Installed` 与固定 Inno Setup `AppId`，支持覆盖升级；内置 Ed25519 签名 **`bsdiff` 增量更新**（保留最近 5 个版本增量包）与 GitHub / Gitee 双镜像 |
 | **自动化与 AI 辅助** | 基础 MCP 支持 | 保留并扩展 MCP 协议控制、控件树检查、截图回归与自动化测试脚本 |
 
 ---
@@ -90,7 +92,7 @@
 | :--- | :--- | :--- |
 | **前置解码组件（示例）** | [`cloudy-local/plugins/addons/cloudy.media.ffmpeg`](cloudy-local/plugins/addons/cloudy.media.ffmpeg) | 可选精简 LGPL FFmpeg 插件定义，用于无原生硬解时的视频回退 |
 | **动态背景示例** | [`cloudy-local/plugins/examples/aurora-backdrop`](cloudy-local/plugins/examples/aurora-backdrop) | 最小 GPU Shader 动态背景示例 |
-| **工坊壁纸示例** | [`cloudy-local/plugins/examples/wallpaper-engine-backdrop`](cloudy-local/plugins/examples/wallpaper-engine-backdrop) | 本地创意工坊目录（图片/视频）索引示例（推荐搭配 v1.3.0+ 仅图片/视频模式） |
+| **工坊与本地壁纸插件** | [`cloudy-local/plugins/upstream-compat/dist/community.wallpaper-engine`](cloudy-local/plugins/upstream-compat/dist/community.wallpaper-engine) | `community.wallpaper-engine` `v1.4.0`：Steam 工坊图片/视频 + 任意本地视频/图片目录与单文件，支持首帧预览缩略图 |
 | **上游兼容音源适配** | [`cloudy-local/plugins/upstream-compat`](cloudy-local/plugins/upstream-compat) | 面向 `cloudy api: 1` 契约的适配插件源码 |
 
 ---
@@ -108,7 +110,7 @@ cd Cloudy-Multi
 .\scripts\build-android-core.ps1   # 交叉编译 Android 实验端 Go 核心库 libcloudycore.so
 ```
 
-> 使用 Inno Setup 6 编译 `cloudy-local/installer/Cloudy-Multi.iss` 生成安装向导前，请先将生成的 `cloudy-local/Cloudy-Multi.exe` 复制到 `cloudy-local/installer/build/Cloudy-Multi.exe`。
+> 使用 Inno Setup 6 编译 `cloudy-local/installer/Cloudy-Multi.iss` 生成安装向导前，请先将生成的 `cloudy-local/Cloudy-Multi.exe` 复制到 `cloudy-local/installer/build/Cloudy-Multi.exe`。生成签名归档与 `bsdiff` 增量包可使用 `mygo-local/cmd/cloudy-delta-sign`（`-prev-archive <ver>=<path.tar.gz>`，配合 `-verify-deltas` 校验字节级还原）。
 
 ### 仓库目录
 
@@ -132,8 +134,10 @@ cd Cloudy-Multi
 
 | 文档 | 说明 |
 | :--- | :--- |
-| [docs/plugins.zh-CN.md](docs/plugins.zh-CN.md) | 聚合版插件接口规范（API `v1.3` 与上游 `cloudy api: 1` 双契约、权限与安全边界） |
-| [docs/v1.14-ui-and-backdrop-spec.md](docs/v1.14-ui-and-backdrop-spec.md) | 动态壁纸流畅度、私人 FM 重构与播放页多源操作规格 |
+| [docs/plugins.zh-CN.md](docs/plugins.zh-CN.md) | 聚合版插件接口规范（API `v1.3` 与上游 `cloudy api: 1` 双契约、`scanLocalMedia`、权限与安全边界） |
+| [docs/PLUGIN-API-GUIDE.md](docs/PLUGIN-API-GUIDE.md) | 标准扩展插件 API 开发与参考指南（`v1.3` / 宿主 `v1.16.4`） |
+| [docs/v1.14-ui-and-backdrop-spec.md](docs/v1.14-ui-and-backdrop-spec.md) | 动态壁纸流畅度、本地壁纸与首帧预览、私人 FM 重构与播放页多源操作规格 |
+| [docs/v1.17-taskbar-lyrics-and-playback-spec.md](docs/v1.17-taskbar-lyrics-and-playback-spec.md) | 任务栏歌词、液态玻璃、启动缓存、熔断与按源音质规格 |
 | [docs/DIFF-VS-UPSTREAM.md](docs/DIFF-VS-UPSTREAM.md) | 相对上游 `nya-owo/cloudy` 的详细文件级差异 |
 | [docs/UPSTREAM-PLUGIN-HOST-API-PROPOSAL.md](docs/UPSTREAM-PLUGIN-HOST-API-PROPOSAL.md) | 面向更完整第三方登录/音源插件的宿主 API 扩展提案 |
 | [docs/PC-USER-GUIDE.md](docs/PC-USER-GUIDE.md) | PC 版使用指南（Markdown 版） |

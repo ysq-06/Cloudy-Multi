@@ -1,4 +1,4 @@
-# Cloudy Multi 插件开发与 API 接口指南（API v1.2 / 宿主 v1.11.0）
+# Cloudy Multi 插件开发与 API 接口指南（API v1.3 / 宿主 v1.16.4）
 
 本文档整理了 Cloudy Multi 当前版本（宿主 `1.11.0`，契约 `apiVersion: "1.2"`，向下完全兼容 `"1.0"` 与 `"1.1"`）开放给插件与社区开发者的全部目录规范、Manifest 声明、生命周期、`cloudy` 运行时全局接口、错误码约定、动态挂载模式与远程仓库（`RegistryIndex`）发布标准。
 
@@ -475,6 +475,23 @@ exports.onEnable = function (ctx) {
 
 - `cloudy.settings.getSnapshot()` -> `{ appearance, dark, quality, qqQuality, searchSource, homeDailyMode, crossSourceFallback, lyricFurigana }`（只读副本，插件修改返回对象不会影响宿主状态）。
 
+### 4.13 动态背景与受控本地媒体扫描（API `v1.3+`）
+
+完整字段与上游 `plugin.json` 兼容契约见 [docs/plugins.zh-CN.md](plugins.zh-CN.md)。
+
+- **受控动态背景**（需权限 `ui:backdrop`）：
+  - `cloudy.ui.setBackdrop(spec)` -> `{ dispose() }`
+  - `cloudy.ui.clearBackdrop(id?)`
+  - `spec`：`{ id, targets: ("home"|"nowplaying")[], kind: "shader"|"image"|"video", path?, previewPath?, shaderSource?, opacity?, dim?, fps?, fit?, pauseWhenAudioPaused? }`
+  - 钳制与安全：`opacity` `[0.05, 1.0]`、`dim` `[0.0, 0.9]`、`fps` `[1, 30]`、`fit` `"cover"|"contain"`、`shaderSource <= 32 KiB`；插件停用/卸载/崩溃时宿主自动清理背景。
+  - 支持图片格式：`.jpg/.jpeg/.jfif/.png/.webp/.gif/.bmp/.tif/.tiff`；支持视频格式：`.mp4/.m4v/.webm/.mkv/.mov/.avi/.wmv/.gif`。
+  - 视频解码优先级：Windows D3D11/DXGI 三缓冲零拷贝硬解 → FFmpeg（前置插件 `cloudy.media.ffmpeg` / exe 同目录 / `PATH`）→ CPU Media Foundation → `previewPath` 回退。
+- **受控本地媒体扫描**（需权限 `fs:media.read`）：
+  - `cloudy.fs.scanWorkshop(rootDir)` -> `WorkshopItem[]`：只读扫描 `MediaFS.AllowedRoots(pluginId)` 授权目录下的 Wallpaper Engine 工坊项目（校验 `PKGV\d{4}`，上限 `4,000` 目录 / `500` 项 / `project.json <= 1 MiB`）。
+  - `cloudy.fs.scanLocalMedia(path)` -> `WorkshopItem[]`：只读扫描授权范围内的单个媒体文件或普通目录（无需 `project.json`，深度 `3`、跳过符号链接与含 `project.json` 的目录，`id` 为 `"local:<relSlash>"`）。
+  - 当视频项 `previewPath` 为空时，宿主插件详情页自动提取首帧缩略图（原生 MF 优先，FFmpeg 兜底，并发上限 `2`、`640×480` 等比缩放）。
+  - 参考实现：`community.wallpaper-engine` `v1.4.0`（支持 `workshopDir` 与可选 `mediaDir`，两目录均会被插件与宿主详情页扫描并按路径去重）。
+
 ---
 
 ## 五、结构化错误码与熔断机制
@@ -690,4 +707,4 @@ go run ./cmd/cloudy-plugin pack ../plugins/examples/my-plugin --out ./my-plugin.
 
 1. **向后兼容窗口**：同一主版本（`1.x`）内新增命名空间与方法保持 `apiVersion: "1.0"` / `"1.1"` 插件可无修改继续加载；新特性须通过新增字段或 `cloudy.capabilities.has(...)` 检测。
 2. **弃用流程**：计划移除的接口需先在文档与 `cloudy-plugin validate` 中保留至少一个大版本警告期，且不静默破坏旧版契约。
-3. **升级建议**：社区新插件建议在 `manifest.json` 设置 `"apiVersion": "1.2"`，并通过 `engines.cloudy`（如 `">=1.11.0 <2.0.0"`）声明兼容范围。
+3. **升级建议**：社区新插件建议在 `manifest.json` 设置 `"apiVersion": "1.3"`（仅使用 `v1.2` 能力可保留 `"1.2"`），并通过 `engines.cloudy`（如 `">=1.13.0 <2.0.0"`）声明兼容范围。插件市场默认展示「全部」类型插件，并在打开插件页时后台预拉取及 GitHub/Gitee 并行竞速。

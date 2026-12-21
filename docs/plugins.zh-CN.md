@@ -362,7 +362,7 @@ Cloudy Multi 宿主启动后会同时扫描两条扩展通道：
 | `ui` | `ui:commands` | medium | `1.2` | `cloudy.ui.{registerCommand,registerTrackAction}`（各自每插件上限 16 个） |
 | `settings` | `settings:read` | low | `1.2` | `cloudy.settings.getSnapshot`（只读快照，无法修改宿主设置） |
 | `ui` | `ui:backdrop` | medium | `1.3` | `cloudy.ui.{setBackdrop,clearBackdrop}`（受控 GPU Shader、图片/GIF 或视频壁纸背景，停用/卸载自动清理恢复默认） |
-| `data` | `fs:media.read` | medium | `1.3` | `cloudy.fs.scanWorkshop`（仅限只读扫描用户在插件设置中显式授权的目录及 `project.json` / 白名单媒体文件） |
+| `data` | `fs:media.read` | medium | `1.3` | `cloudy.fs.scanWorkshop` / `cloudy.fs.scanLocalMedia`（仅限只读扫描用户在插件设置中显式授权的目录及 `project.json` / 白名单媒体文件） |
 
 > [!IMPORTANT]
 > **权限模型边界与用户控制说明**：宿主会在插件安装预览与详情页完整展示权限清单、风险级别与允许访问域名，但**当前不支持在不卸载/不修改清单的情况下对已启用插件逐项勾选撤销单一权限**。用户可通过以下控制权保障自身安全：
@@ -426,18 +426,26 @@ Cloudy Multi 宿主启动后会同时扫描两条扩展通道：
 | `cloudy.ui.registerCommand` | `ui:commands` | `{ id, title, description? }` | `handler: () => any \| Promise<any>`（注册到设置页扩展命令；单插件上限 `16` 条） |
 | `cloudy.ui.registerTrackAction` | `ui:commands` | `{ id, label }` | `handler: (track: HostTrack) => any \| Promise<any>`（注入曲目更多/右键菜单；单插件上限 `16` 条） |
 
-#### 4. 受控动态背景与工坊媒体扫描（API v1.3）
+#### 4. 受控动态背景与工坊/本地媒体扫描（API v1.3）
 
 - **`cloudy.ui.setBackdrop(spec)` / `cloudy.ui.clearBackdrop(id?)`**（需 `ui:backdrop` 权限；返回 `{ dispose() }`，停用/卸载/崩溃时宿主自动调用 `ClearPluginBackdrops` 恢复默认背景）：
   - `spec` 字段：`{ id, targets: ("home"|"nowplaying")[], kind: "shader"|"image"|"video", path?, previewPath?, shaderSource?, opacity?, dim?, fps?, fit?, pauseWhenAudioPaused? }`。
   - 安全与配额钳制：`opacity` 钳制至 `[0.05, 1.0]`（默认 `0.85`）、`dim` `[0.0, 0.9]`（默认 `0.2`）、`fps` `[1, 30]`（默认 `24`）、`fit` 仅限 `"cover" | "contain"`（默认 `"cover"`）；`shaderSource` 上限 **`32 KiB`**，接入时由宿主调用 `shader.Compile` 预编译校验，渲染时传入只读 Uniform：`Time`、`Bass`、`Deep`、`Fog`。
-  - 媒体格式与降级：`image` 支持 `.jpg/.jpeg/.png/.webp/.gif`（含多帧 GIF）；`video` 支持 `.mp4/.webm/.mkv/.mov/.gif`，由本机 `ffmpeg` 管道（隐藏窗口、上限 `1280×720` / `30fps`）循环解码，**未安装 `ffmpeg` 或解码失败时自动回退显示 `previewPath` 预览图/GIF**。
+  - 媒体格式与解码回退顺序：
+    - `image` 支持 `.jpg/.jpeg/.jfif/.png/.webp/.gif/.bmp/.tif/.tiff`（含多帧 GIF；宿主已内置 `golang.org/x/image/bmp` 与 `tiff` 解码器，静态图下采样上限 `1920×1080`）。
+    - `video` 支持 `.mp4/.m4v/.webm/.mkv/.mov/.avi/.wmv/.gif`。播放优先级：**1. Windows D3D11/DXGI 三缓冲共享纹理零拷贝硬解**（按屏幕比例 1:1 缩放、硬上限 `4096` / `30fps`、EOF `Flush` 与时间戳重锚定）→ **2. FFmpeg**（前置插件 `cloudy.media.ffmpeg` / exe 同目录 / 系统 `PATH`，隐藏子进程窗口）→ **3. CPU Media Foundation** → **4. `previewPath` 预览图/GIF 回退**。
+    - 插件详情页预览图：当视频项 `previewPath` 为空时，宿主自动提取**首帧**作为缩略图（优先原生 Windows Media Foundation，失败且存在 FFmpeg 时回退提取 PNG，并发上限 `2`、`640×480` 等比缩放；失败则显示「暂无预览」）。
 - **`cloudy.fs.scanWorkshop(rootDir)`**（需 `fs:media.read` 权限）：
-  - 严格限定在宿主 `MediaFS.AllowedRoots(pluginId)` 返回的授权目录（包括插件自身目录及宿主为该插件配置的媒体目录）内只读扫描。扫描会识别根目录下的单个项目、常见 Steam Wallpaper Engine 目录，以及普通目录内最多两层的项目目录；最多遍历 `4,000` 个目录项、返回 `500` 个项目，每个 `project.json` 最大 `1 MiB`。拒绝任何路径越界，媒体路径只允许落在项目目录内。
+  - 严格限定在宿主 `MediaFS.AllowedRoots(pluginId)` 返回的授权目录（包括插件自身目录及宿主为该插件配置的 `workshopDir` / `mediaDir`）内只读扫描。扫描会识别根目录下的单个项目、常见 Steam Wallpaper Engine 目录，以及普通目录内最多两层的项目目录；最多遍历 `4,000` 个目录项、返回 `500` 个项目，每个 `project.json` 最大 `1 MiB`。拒绝任何路径越界，媒体路径只允许落在项目目录内。
   - 返回 `WorkshopItem[]`（`{ id, title, type, dir, filePath?, previewPath?, scenePkgPath?, hasScenePkg?, sceneMediaKind?, sceneWidth?, sceneHeight?, tags? }`）。当前实现只对可直接播放的媒体识别 `filePath`，并对场景包报告 `scenePkgPath` / `hasScenePkg`；`sceneMediaKind`、`sceneWidth`、`sceneHeight` 是预留字段，当前可能省略。对 `.pkg` / `.pak` 文件额外校验偏移 `0` 或 `4` 处的 **`^PKGV[0-9]{4}$`** 签名特征，拒收无关包文件。
-- **官方示例插件**：
+- **`cloudy.fs.scanLocalMedia(path)`**（需 `fs:media.read` 权限）：
+  - 在 `AllowedRoots` 授权范围内只读扫描**单个媒体文件或普通目录**（无需 `project.json`），支持上述全部白名单图片与视频扩展名。
+  - 目录扫描上限：深度 `3` 层、最多遍历 `4,000` 个目录、最多返回 `500` 个条目；自动跳过符号链接与隐藏目录（`.` 开头），并**自动跳过已包含 `project.json` 的工坊目录**，便于与 `scanWorkshop` 组合去重使用。
+  - 返回 `WorkshopItem[]`，其中 `id` 为 `"local:<相对路径>"`（使用 `/` 分隔），静态图片默认 `previewPath = filePath`，视频默认 `previewPath = ""`（交由宿主首帧提取）。
+- **官方示例与社区包**：
   - [aurora-backdrop](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/examples/aurora-backdrop/index.js)：最小 GPU Shader 极光动态背景示例。
-  - [wallpaper-engine-backdrop](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/examples/wallpaper-engine-backdrop/index.js)：Wallpaper Engine 创意工坊壁纸本地索引插件（Video 直放/降级 + Scene/PKGV 识别回退预览图）。
+  - [wallpaper-engine-backdrop](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/examples/wallpaper-engine-backdrop/index.js)：Wallpaper Engine 创意工坊壁纸本地索引基础示例。
+  - [community.wallpaper-engine v1.4.0](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/plugins/upstream-compat/dist/community.wallpaper-engine/manifest.json)：同时支持 `workshopDir` 与可选 `mediaDir`（单文件/普通目录自动走 `scanLocalMedia` 并按规范化路径去重）；宿主插件详情页也会同步扫描两个目录并展示首帧缩略图。
 
 ---
 
@@ -706,7 +714,7 @@ Cloudy Multi 宿主启动后会同时扫描两条扩展通道：
 | 播放器读写 | 只读：`player.{getCurrentTrack,getState,getQueue,getVolume,getPlayMode,getLyrics,onTrackChange,onStateChange,onQueueChange}`<br>控制：`player.{play,pause,togglePlay,next,prev,seek,setVolume,setShuffle,cycleRepeat,jumpTo,playTracks,addToQueue}` | `player:read` / `player:control` | 播放与队列状态均经脱敏快照返回 |
 | 曲库与目录 | `library.{getPlaylists,getLocalPlaylists,getLocalPlaylistTracks,getRecentTracks,isLiked}`<br>`library.{createLocalPlaylist,addToLocalPlaylist,removeFromLocalPlaylist,deleteLocalPlaylist}`<br>`catalog.{getSources,search,resolveTrack}` | `library:read` / `library:write` / `catalog:read` | 支持直接读取/操作用户的“本地聚合歌单”与多源检索；支持 `idStr` 以防止 JS 53 位精度丢失 |
 | 界面交互 | `ui.toast(msg)`、`ui.{getRoute,navigate,setNowPlaying}`、`ui.{registerCommand,registerTrackAction}`、`ui.{setBackdrop,clearBackdrop}` | `ui:notify` / `ui:navigate` / `ui:commands` / `ui:backdrop` | 禁止直接渲染任意 HTML 或篡改宿主组件 |
-| 受控媒体目录 | `fs.scanWorkshop(rootDir)` | `fs:media.read` | 只读扫描用户授权目录下的 Wallpaper Engine 工坊项目与 `PKGV\d{4}` 签名 |
+| 受控媒体目录 | `fs.scanWorkshop(rootDir)`、`fs.scanLocalMedia(path)` | `fs:media.read` | 只读扫描用户授权目录下的 Wallpaper Engine 工坊项目（校验 `PKGV\d{4}`）或独立本地视频/图片目录与单文件 |
 | 设置、应用与日志 | `settings.getSnapshot()`、`app.getInfo()`、`log.{log,info,warn,error}` | `settings:read` / `app` 与 `log` 无需 | 与全局 `console.*` 同步写入宿主日志 `[plugin:<id>]` |
 
 > [!TIP]
@@ -787,7 +795,7 @@ Cloudy Multi 同时兼容**两类远程仓库格式**（见 [registry.go](file:/
    ```
    > 索引拉取器同时能自动解析上游 `nya-owo/cloudy-plugins` 使用的**顶层数组格式**（自动映射仓库字段到安装选项）。任何被标记为 `revoked: true` 的索引条目将被宿主禁止安装。
 2. **原子暂存安装与完整性边界**：安装远程 ZIP 时，先按 **`16 MiB`** 上限下载 -> 核对 SHA-256 与可选 Ed25519 签名 -> 在临时目录完成解压并校验路径穿越、重复路径、非普通文件（拒收符号链接）、单文件 `<= 8 MiB` 与 ZIP metadata 一致性、总解压 `<= 32 MiB` -> 验证目标 `id`/`version`/`apiVersion` 与索引完全匹配且兼容宿主后 -> 再通过备份回滚目录原子切换进正式目录，并在落盘溯源失败时**完整回滚保留旧插件**。
-3. **GitHub 发布与 Gitee 镜像回退**：安装 `owner/repo` 兼容插件时（支持自动匹配平台 ZIP 资产或 release zipball，支持 URL 协议回退），当 `api.github.com` 请求超时或失败时，聚合版宿主按注册映射自动尝试 Gitee 镜像回退（默认内置映射 `nya-owo/cloudy-netease` -> `shuoqi628/cloudy-netease`）。
+3. **GitHub 发布与 Gitee 镜像回退**：安装 `owner/repo` 兼容插件时（支持自动匹配平台 ZIP 资产或 release zipball，支持 URL 协议回退），当 `api.github.com` 请求超时或失败时，聚合版宿主按注册映射自动尝试 Gitee 镜像回退（如 `nya-owo/cloudy-netease` → `shuoqi628/cloudy-netease`）。插件市场默认展示源内「全部」类型插件，打开「设置 → 插件」即后台预拉取索引，并对 GitHub / Gitee 插件源并行竞速以降低国内网络加载延迟；客户端主程序更新同样支持 GitHub / Gitee（`shuoqi628/cloudy-multi-updates`）双镜像及 Ed25519 签名 `bsdiff` 增量包。
 
 ### 3. 溯源状态与签名验证
 
