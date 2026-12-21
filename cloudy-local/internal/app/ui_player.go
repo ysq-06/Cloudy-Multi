@@ -345,13 +345,35 @@ func drawSmoke(p *ui.Painter, x, y float32, now time.Time, loud float32, color u
 	}
 }
 
-// tickTimes redraws the view as the next second of the track begins, for
-// the times shown.
-func (a *app) tickTimes(c *ui.Context) {
+// tickTimes redraws the view as the times shown next change: clock rounds
+// to the second, so the time played turns over at each half second, and
+// the time left where what remains does (#602).
+func (a *app) tickTimes(c *ui.Context, left bool) {
 	if a.pl.Playing() && a.pl.Ready() {
-		pos := a.pl.Position()
-		c.After(time.Second - pos%time.Second + 10*time.Millisecond)
+		var dur time.Duration
+		if left {
+			dur = a.pl.Duration()
+		}
+		c.After(nextTimeTick(a.pl.Position(), dur, a.pl.Speed()))
 	}
+}
+
+func nextTimeTick(pos, dur time.Duration, speed float64) time.Duration {
+	until := func(at time.Duration) time.Duration {
+		d := (at - pos%time.Second + time.Second) % time.Second
+		if d == 0 {
+			d = time.Second
+		}
+		return d
+	}
+	d := until(time.Second / 2)
+	if dur > 0 {
+		d = min(d, until(((dur-time.Second/2)%time.Second+time.Second)%time.Second))
+	}
+	if speed > 0 {
+		d = time.Duration(float64(d) / speed)
+	}
+	return d + 10*time.Millisecond
 }
 
 // volumeButton is the speaker, which opens the volume in a popover above
@@ -602,7 +624,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	p := a.pal
 	pl := a.pl
 	tr := pl.Current()
-	a.tickTimes(c)
+	a.tickTimes(c, false)
 	if !a.picked.song.IsZero() && (tr == nil || tr.Ref() != a.picked.song || pl.Playing()) {
 		// Played, or gone: it says what it is again.
 		a.picked = pickedUp{}

@@ -165,13 +165,26 @@ func InstallRegistryEntry(ctx context.Context, opts RegistryInstallOptions, entr
 	}
 	var resolvedRepo string
 	if downloadURL == "" && repoSlug != "" {
-		owner, repo, ok := ParseGitHubRepo(repoSlug)
-		if !ok {
-			return Manifest{}, fmt.Errorf("plugin install: invalid repository %q", repoSlug)
-		}
-		rel, err := ResolveGitHubLatestRelease(ctx, owner, repo)
-		if err != nil {
-			return Manifest{}, err
+		var (
+			rel *GitHubReleaseInfo
+			err error
+		)
+		if owner, repo, ok := ParseGiteeRepo(repoSlug); ok {
+			rel, err = ResolveGiteeLatestRelease(ctx, owner, repo)
+			if err != nil {
+				return Manifest{}, err
+			}
+			resolvedRepo = "gitee.com/" + owner + "/" + repo
+		} else {
+			owner, repo, ok := ParseGitHubRepo(repoSlug)
+			if !ok {
+				return Manifest{}, fmt.Errorf("plugin install: invalid repository %q", repoSlug)
+			}
+			rel, err = ResolveGitHubLatestRelease(ctx, owner, repo)
+			if err != nil {
+				return Manifest{}, err
+			}
+			resolvedRepo = owner + "/" + repo
 		}
 		downloadURL = rel.AssetURL
 		if sigText == "" {
@@ -180,7 +193,6 @@ func InstallRegistryEntry(ctx context.Context, opts RegistryInstallOptions, entr
 		if trusted == nil {
 			trusted = DefaultTrustedPublicKeys()
 		}
-		resolvedRepo = owner + "/" + repo
 	}
 	if downloadURL == "" {
 		return Manifest{}, errors.New("plugin install: downloadUrl or repo is required")

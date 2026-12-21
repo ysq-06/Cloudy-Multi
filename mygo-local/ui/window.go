@@ -528,6 +528,9 @@ func (h *windowHost) idle() {
 		return
 	}
 	h.soft.Release()
+	if h.rt != nil && h.rt.text != nil && !h.rt.inFrame {
+		h.rt.text.TrimAtlases()
+	}
 	if g, ok := h.gpu.(interface{ Idle() }); ok {
 		g.Idle()
 	}

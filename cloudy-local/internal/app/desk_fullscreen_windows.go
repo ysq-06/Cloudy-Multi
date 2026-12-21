@@ -81,6 +81,33 @@ func fullscreenInFront(desk uintptr) bool {
 	return coversMonitor(win, mi.monitor)
 }
 
+// ownFullscreenInFront reports whether the app's own window main, full
+// screen, is in front on the lyrics' monitor (desk; 0: any) (#594).
+func ownFullscreenInFront(main, desk uintptr) bool {
+	if main == 0 {
+		return false
+	}
+	hwnd, _, _ := procGetForegroundWnd.Call()
+	if hwnd == 0 {
+		return false
+	}
+	var pid uint32
+	procGetWindowThreadProcessIdDesk.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if int(pid) != os.Getpid() {
+		return false
+	}
+	if v, _, _ := procIsIconicDesk.Call(main); v != 0 {
+		return false
+	}
+	if desk != 0 {
+		mon, _, _ := procMonitorFromWindowDesk.Call(main, 2 /* nearest */)
+		if own, _, _ := procMonitorFromWindowDesk.Call(desk, 2 /* nearest */); own != 0 && own != mon {
+			return false
+		}
+	}
+	return true
+}
+
 // shellWindowClass reports whether a window of class name is the shell's:
 // the desktop, or a taskbar.
 func shellWindowClass(name string) bool {

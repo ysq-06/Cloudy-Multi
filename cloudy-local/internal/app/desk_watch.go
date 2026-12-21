@@ -84,6 +84,12 @@ func (a *app) stopDeskWatch() {
 	a.dropFloat(&a.desk.unlockWin)
 }
 
+// ownFullscreenCovers reports whether the main window, full screen (Now
+// Playing's F11), is in front of the lyrics' window desk on its monitor.
+func (a *app) ownFullscreenCovers(desk uintptr) bool {
+	return a.win != nil && a.win.IsVisible() && a.win.IsFullScreen() && ownFullscreenInFront(a.win.NativeHandle(), desk)
+}
+
 // deskTick is a tick of watchDesk, on the main thread.
 func (a *app) deskTick() {
 	w := a.deskWin
@@ -106,7 +112,8 @@ func (a *app) deskTick() {
 	}
 	if now.Sub(a.desk.checked) >= time.Second {
 		a.desk.checked = now
-		if covered := !s.DeskOverFullscreen && fullscreenInFront(w.NativeHandle()); covered != a.desk.covered {
+		covered := !s.DeskOverFullscreen && (fullscreenInFront(w.NativeHandle()) || a.ownFullscreenCovers(w.NativeHandle()))
+		if covered != a.desk.covered {
 			a.desk.covered = covered
 			a.applyDeskLyrics()
 		}

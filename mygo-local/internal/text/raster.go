@@ -213,7 +213,7 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	}
 	for (need*2 > a.W*a.H || size.X > a.W || size.Y > a.H) && a.Grow() {
 	}
-	pos, ok := a.Repack(rects)
+	pos, ok := a.Repack(rects, a.W, a.H)
 	if !ok {
 		a.Reset()
 		for k, e := range s.glyphs {
@@ -233,6 +233,87 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	}
 	for i, e := range keep {
 		e.X, e.Y = uint16(pos[i].X), uint16(pos[i].Y)
+	}
+}
+
+// keptAtlasBytes is the idle size floor (4 MiB) above which shared glyph
+// atlases shrink when a window goes idle (egoist/mygo#4112).
+const keptAtlasBytes = 4 << 20
+
+// TrimAtlases gives back unused room in shared glyph atlases when idle.
+func (s *System) TrimAtlases() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas} {
+		if a != nil && len(a.Pix) > keptAtlasBytes {
+			s.trimAtlas(a)
+		}
+	}
+}
+
+func (s *System) trimAtlas(a *scene.Atlas) {
+	color := a == s.ColorAtlas
+	last := s.frame - min(s.frame, 1) // EndFrame already advanced s.frame.
+	var keep []*atlasEntry
+	need := 0
+	for _, e := range s.glyphs {
+		if e.OK && e.inColor() == color && e.used >= last {
+			keep = append(keep, e)
+			need += (int(e.W) + 1) * (int(e.H) + 1)
+		}
+	}
+	for _, e := range s.runs {
+		if e.inColor() == color && e.used >= last {
+			keep = append(keep, e)
+			need += (int(e.W) + 1) * (int(e.H) + 1)
+		}
+	}
+	if !color {
+		for _, e := range s.masks {
+			if e.used >= last {
+				keep = append(keep, e)
+				need += (int(e.W) + 1) * (int(e.H) + 1)
+			}
+		}
+	}
+	w, h := a.W, a.H
+	for w*h*a.BPP > keptAtlasBytes && need*2 <= (w/2)*(h/2) {
+		w, h = w/2, h/2
+	}
+	if w == a.W && h == a.H {
+		return
+	}
+	rects := make([]image.Rectangle, len(keep))
+	for i, e := range keep {
+		rects[i] = image.Rect(int(e.X), int(e.Y), int(e.X)+int(e.W), int(e.Y)+int(e.H))
+	}
+	for ; w < a.W; w, h = w*2, h*2 {
+		pos, ok := a.Repack(rects, w, h)
+		if !ok {
+			continue
+		}
+		for i, e := range keep {
+			e.X, e.Y = uint16(pos[i].X), uint16(pos[i].Y)
+		}
+		for k, e := range s.glyphs {
+			if e.OK && e.inColor() == color && e.used < last {
+				delete(s.glyphs, k)
+			}
+		}
+		for k, e := range s.runs {
+			if e.inColor() == color && e.used < last {
+				delete(s.runs, k)
+			}
+		}
+		if !color {
+			clear(s.transient)
+			for k, e := range s.masks {
+				if e.used < last {
+					delete(s.masks, k)
+				}
+			}
+		}
+		return
 	}
 }
 

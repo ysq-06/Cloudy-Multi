@@ -346,10 +346,145 @@ func (a *app) runV12PluginCommand(fullID, title string) {
 // the latest Release archive at install time.
 const defaultOfficialPluginRegistry = "https://github.com/ysq-06/cloudy-plugins/releases/download/index/index.json"
 
+// defaultGiteePluginRegistry is the official Gitee mirror of cloudy-plugins used
+// automatically as a fallback when GitHub cannot be reached.
+const defaultGiteePluginRegistry = "https://gitee.com/shuoqi628/cloudy-plugins/releases/download/index/index.json"
+
+// Overridable in tests to verify GitHub -> Gitee fallback routing and timeouts.
+var (
+	officialPluginRegistryURL = defaultOfficialPluginRegistry
+	giteePluginRegistryURL    = defaultGiteePluginRegistry
+	primaryRegistryTimeout    = 5 * time.Second
+	mirrorRegistryTimeout     = 12 * time.Second
+	primaryInstallTimeout     = 12 * time.Second
+	mirrorInstallTimeout      = 45 * time.Second
+)
+
+func isGitHubPluginEntry(ent v12plugin.RegistryEntry) bool {
+	if strings.Contains(strings.ToLower(ent.DownloadURL), "github.com") ||
+		strings.Contains(strings.ToLower(ent.DownloadURL), "githubusercontent.com") {
+		return true
+	}
+	repo := strings.TrimSpace(ent.Repo)
+	if repo == "" {
+		repo = strings.TrimSpace(ent.Repository)
+	}
+	if repo == "" {
+		return false
+	}
+	if _, _, ok := v12plugin.ParseGiteeRepo(repo); ok {
+		return false
+	}
+	_, _, ok := v12plugin.ParseGitHubRepo(repo)
+	return ok
+}
+
+func (a *app) fetchV12Registries(ctx context.Context, urls []string) (collected []v12RegistryItem, fetchedNames map[string]string, usedMirror bool, errs []string) {
+	seenIDs := make(map[string]bool)
+	fetchedNames = make(map[string]string, len(urls))
+	appendIndex := func(srcURL string, idx *v12plugin.RegistryIndex) {
+		if n := strings.TrimSpace(idx.Name); n != "" && n != "Cloudy Plugins" {
+			fetchedNames[srcURL] = n
+		}
+		for _, ent := range idx.Plugins {
+			id := strings.TrimSpace(ent.ID)
+			if id != "" && seenIDs[id] {
+				continue
+			}
+			if id != "" {
+				seenIDs[id] = true
+			}
+			collected = append(collected, v12RegistryItem{RegistryURL: srcURL, Entry: ent})
+		}
+	}
+	for _, u := range urls {
+		reqCtx := ctx
+		cancel := func() {}
+		if u == officialPluginRegistryURL && giteePluginRegistryURL != "" {
+			reqCtx, cancel = context.WithTimeout(ctx, primaryRegistryTimeout)
+		}
+		idx, err := v12plugin.FetchRegistry(reqCtx, u)
+		cancel()
+		if err != nil {
+			if u == officialPluginRegistryURL && giteePluginRegistryURL != "" && !slices.Contains(urls, giteePluginRegistryURL) {
+				log.Printf("[v12-plugin] primary registry %s failed (%v), falling back to Gitee mirror %s", u, err, giteePluginRegistryURL)
+				mCtx, mCancel := context.WithTimeout(ctx, mirrorRegistryTimeout)
+				gIdx, gErr := v12plugin.FetchRegistry(mCtx, giteePluginRegistryURL)
+				mCancel()
+				if gErr == nil {
+					usedMirror = true
+					appendIndex(giteePluginRegistryURL, gIdx)
+					continue
+				}
+				errs = append(errs, err.Error(), gErr.Error())
+				continue
+			}
+			errs = append(errs, err.Error())
+			continue
+		}
+		appendIndex(u, idx)
+	}
+	return collected, fetchedNames, usedMirror, errs
+}
+
+func (a *app) installV12EntryWithFallback(ctx context.Context, item v12RegistryItem, targetRoot, dataDir string) (v12plugin.Manifest, bool, error) {
+	canFallback := giteePluginRegistryURL != "" &&
+		item.RegistryURL != giteePluginRegistryURL &&
+		(item.RegistryURL == officialPluginRegistryURL || isGitHubPluginEntry(item.Entry))
+
+	pCtx := ctx
+	cancel := func() {}
+	if canFallback {
+		pCtx, cancel = context.WithTimeout(ctx, primaryInstallTimeout)
+	}
+	manifest, err := v12plugin.InstallRegistryEntry(pCtx, v12plugin.RegistryInstallOptions{
+		RegistryURL:       item.RegistryURL,
+		TargetRoot:        targetRoot,
+		DataDir:           dataDir,
+		HostVersion:       v12plugin.CurrentHostVersion,
+		TrustedPublicKeys: v12plugin.DefaultTrustedPublicKeys(),
+	}, item.Entry)
+	cancel()
+	if err == nil || !canFallback {
+		return manifest, false, err
+	}
+
+	log.Printf("[v12-plugin] install %s from %s failed (%v), routing to Gitee mirror %s", item.Entry.ID, item.RegistryURL, err, giteePluginRegistryURL)
+	mIdxCtx, mIdxCancel := context.WithTimeout(ctx, mirrorRegistryTimeout)
+	gIdx, gErr := v12plugin.FetchRegistry(mIdxCtx, giteePluginRegistryURL)
+	mIdxCancel()
+	if gErr != nil {
+		return v12plugin.Manifest{}, false, fmt.Errorf("%w（Gitee 镜像索引失败：%v）", err, gErr)
+	}
+	var match *v12plugin.RegistryEntry
+	for i := range gIdx.Plugins {
+		if strings.EqualFold(strings.TrimSpace(gIdx.Plugins[i].ID), strings.TrimSpace(item.Entry.ID)) {
+			match = &gIdx.Plugins[i]
+			break
+		}
+	}
+	if match == nil {
+		return v12plugin.Manifest{}, false, fmt.Errorf("%w（Gitee 镜像未收录 %s）", err, item.Entry.ID)
+	}
+	mInstCtx, mInstCancel := context.WithTimeout(ctx, mirrorInstallTimeout)
+	defer mInstCancel()
+	gm, mErr := v12plugin.InstallRegistryEntry(mInstCtx, v12plugin.RegistryInstallOptions{
+		RegistryURL:       giteePluginRegistryURL,
+		TargetRoot:        targetRoot,
+		DataDir:           dataDir,
+		HostVersion:       v12plugin.CurrentHostVersion,
+		TrustedPublicKeys: v12plugin.DefaultTrustedPublicKeys(),
+	}, *match)
+	if mErr != nil {
+		return v12plugin.Manifest{}, false, fmt.Errorf("%w（Gitee 镜像安装失败：%v）", err, mErr)
+	}
+	return gm, true, nil
+}
+
 func (a *app) effectiveV12Registries() []string {
 	out := make([]string, 0, 1+len(a.settings.V12PluginRegistries))
-	if defaultOfficialPluginRegistry != "" {
-		out = append(out, defaultOfficialPluginRegistry)
+	if officialPluginRegistryURL != "" {
+		out = append(out, officialPluginRegistryURL)
 	}
 	for _, u := range a.settings.V12PluginRegistries {
 		u = strings.TrimSpace(u)
@@ -363,11 +498,14 @@ func (a *app) effectiveV12Registries() []string {
 
 func inferRegistryName(rawURL string) string {
 	u := strings.TrimSpace(rawURL)
-	if u == defaultOfficialPluginRegistry {
+	if u == defaultOfficialPluginRegistry || u == officialPluginRegistryURL {
 		return "Cloudy Multi 官方插件源"
 	}
+	if u == defaultGiteePluginRegistry || u == giteePluginRegistryURL {
+		return "Cloudy Multi 官方插件源（Gitee 镜像）"
+	}
 	rest := strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
-	if strings.HasPrefix(rest, "github.com/") || strings.HasPrefix(rest, "raw.githubusercontent.com/") {
+	if strings.HasPrefix(rest, "github.com/") || strings.HasPrefix(rest, "raw.githubusercontent.com/") || strings.HasPrefix(rest, "gitee.com/") {
 		parts := strings.Split(rest, "/")
 		if len(parts) >= 3 && parts[1] != "" && parts[2] != "" {
 			return parts[1] + "/" + parts[2]
@@ -457,24 +595,9 @@ func (a *app) refreshV12Registries() {
 	a.v12UI.regErr = ""
 	a.redraw()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		var collected []v12RegistryItem
-		fetchedNames := make(map[string]string, len(urls))
-		var errs []string
-		for _, u := range urls {
-			idx, err := v12plugin.FetchRegistry(ctx, u)
-			if err != nil {
-				errs = append(errs, err.Error())
-				continue
-			}
-			if n := strings.TrimSpace(idx.Name); n != "" && n != "Cloudy Plugins" {
-				fetchedNames[u] = n
-			}
-			for _, ent := range idx.Plugins {
-				collected = append(collected, v12RegistryItem{RegistryURL: u, Entry: ent})
-			}
-		}
+		collected, fetchedNames, usedGiteeFallback, errs := a.fetchV12Registries(ctx, urls)
 		a.post(func() {
 			a.v12UI.regFetching = false
 			a.v12UI.regEntries = collected
@@ -483,6 +606,9 @@ func (a *app) refreshV12Registries() {
 					a.v12UI.regFetchedNames = map[string]string{}
 				}
 				maps.Copy(a.v12UI.regFetchedNames, fetchedNames)
+			}
+			if usedGiteeFallback {
+				a.toast = "GitHub 插件源暂不可达，已自动切换至 Gitee 镜像"
 			}
 			if len(errs) > 0 && len(collected) == 0 {
 				a.v12UI.regErr = errs[0]
@@ -536,13 +662,7 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		manifest, err := v12plugin.InstallRegistryEntry(ctx, v12plugin.RegistryInstallOptions{
-			RegistryURL:       item.RegistryURL,
-			TargetRoot:        targetRoot,
-			DataDir:           dataDir,
-			HostVersion:       v12plugin.CurrentHostVersion,
-			TrustedPublicKeys: v12plugin.DefaultTrustedPublicKeys(),
-		}, item.Entry)
+		manifest, usedMirror, err := a.installV12EntryWithFallback(ctx, item, targetRoot, dataDir)
 		var depNote string
 		var depIDs []string
 		if err == nil {
@@ -564,7 +684,11 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 					}
 					a.changed()
 				}
-				a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version + depNote
+				via := ""
+				if usedMirror {
+					via = "（经 Gitee 镜像）"
+				}
+				a.toast = "已安装插件：" + manifest.Name + " v" + manifest.Version + via + depNote
 			}
 			a.redraw()
 		})
@@ -575,6 +699,14 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 // official release archives when not present locally or in a subscribed registry.
 var defaultCompanionPluginURLs = map[string]string{
 	ffmpegCompanionPluginID: "https://github.com/ysq-06/Cloudy-Multi/releases/download/ffmpeg-1.0.0/cloudy.media.ffmpeg-1.0.0-win-x64.zip",
+}
+
+// defaultCompanionPluginFallbackURLs provides mirror URLs (e.g. Gitee) tried in
+// order when the primary companion archive URL cannot be reached.
+var defaultCompanionPluginFallbackURLs = map[string][]string{
+	ffmpegCompanionPluginID: {
+		"https://gitee.com/shuoqi628/cloudy-plugins/releases/download/ffmpeg-1.0.0/cloudy.media.ffmpeg-1.0.0-win-x64.zip",
+	},
 }
 
 const ffmpegCompanionPluginID = "cloudy.media.ffmpeg"
@@ -675,16 +807,11 @@ func (a *app) ensureV12Dependencies(ctx context.Context, mgr *v12plugin.Manager,
 			}
 			log.Printf("[v12-plugin] local dependency %s install failed: %v", depID, err)
 		}
-		// 2. Subscribed / official registry lookup.
+		// 2. Subscribed / official registry lookup (with Gitee mirror fallback).
 		if !regChecked && len(regEntries) == 0 {
 			regChecked = true
-			for _, u := range a.effectiveV12Registries() {
-				if idx, err := v12plugin.FetchRegistry(ctx, u); err == nil {
-					for _, ent := range idx.Plugins {
-						regEntries = append(regEntries, v12RegistryItem{RegistryURL: u, Entry: ent})
-					}
-				}
-			}
+			items, _, _, _ := a.fetchV12Registries(ctx, a.effectiveV12Registries())
+			regEntries = append(regEntries, items...)
 		}
 		var regMatch *v12RegistryItem
 		for i := range regEntries {
@@ -694,13 +821,7 @@ func (a *app) ensureV12Dependencies(ctx context.Context, mgr *v12plugin.Manager,
 			}
 		}
 		if regMatch != nil {
-			dm, err := v12plugin.InstallRegistryEntry(ctx, v12plugin.RegistryInstallOptions{
-				RegistryURL:       regMatch.RegistryURL,
-				TargetRoot:        targetRoot,
-				DataDir:           dataDir,
-				HostVersion:       v12plugin.CurrentHostVersion,
-				TrustedPublicKeys: v12plugin.DefaultTrustedPublicKeys(),
-			}, regMatch.Entry)
+			dm, _, err := a.installV12EntryWithFallback(ctx, *regMatch, targetRoot, dataDir)
 			if err == nil {
 				enableIDs = append(enableIDs, dm.ID)
 				name := dm.Name
@@ -712,19 +833,35 @@ func (a *app) ensureV12Dependencies(ctx context.Context, mgr *v12plugin.Manager,
 			}
 			log.Printf("[v12-plugin] registry dependency %s install failed: %v", depID, err)
 		}
-		// 3. Built-in companion release URL fallback (e.g. cloudy.media.ffmpeg).
-		if dlURL := strings.TrimSpace(defaultCompanionPluginURLs[depID]); dlURL != "" {
-			dm, err := v12plugin.InstallFromURL(ctx, dlURL, "", targetRoot)
-			if err == nil {
-				enableIDs = append(enableIDs, dm.ID)
-				name := dm.Name
-				if name == "" {
-					name = dm.ID
+		// 3. Built-in companion release URL fallback (e.g. cloudy.media.ffmpeg, with Gitee mirror).
+		var candidateURLs []string
+		if primary := strings.TrimSpace(defaultCompanionPluginURLs[depID]); primary != "" {
+			candidateURLs = append(candidateURLs, primary)
+		}
+		for _, fb := range defaultCompanionPluginFallbackURLs[depID] {
+			if fb = strings.TrimSpace(fb); fb != "" && !slices.Contains(candidateURLs, fb) {
+				candidateURLs = append(candidateURLs, fb)
+			}
+		}
+		if len(candidateURLs) > 0 {
+			var installed bool
+			for _, dlURL := range candidateURLs {
+				dm, err := v12plugin.InstallFromURL(ctx, dlURL, "", targetRoot)
+				if err == nil {
+					enableIDs = append(enableIDs, dm.ID)
+					name := dm.Name
+					if name == "" {
+						name = dm.ID
+					}
+					installedNames = append(installedNames, name)
+					installed = true
+					break
 				}
-				installedNames = append(installedNames, name)
+				log.Printf("[v12-plugin] companion dependency %s download from %s failed: %v", depID, dlURL, err)
+			}
+			if installed {
 				continue
 			}
-			log.Printf("[v12-plugin] companion dependency %s download failed: %v", depID, err)
 			failed = append(failed, depID)
 			continue
 		}

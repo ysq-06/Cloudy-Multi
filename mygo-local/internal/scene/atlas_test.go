@@ -104,13 +104,20 @@ func TestAtlasRepackAndGrow(t *testing.T) {
 			}
 		}
 	}
-	gen := a.Generation()
-	pos, ok := a.Repack(kept)
-	if !ok || a.Generation() == gen {
-		t.Fatalf("Repack: %v, generation %d", ok, a.Generation())
+	var pos []image.Point
+	for _, side := range []int{a.W, a.W} {
+		gen := a.Generation()
+		var ok bool
+		pos, ok = a.Repack(kept, side, side)
+		if !ok || a.Generation() == gen {
+			t.Fatalf("Repack: %v, generation %d", ok, a.Generation())
+		}
+		check("repacked", pos)
+		for i, p := range pos {
+			kept[i] = kept[i].Add(p.Sub(kept[i].Min))
+		}
 	}
-	check("repacked", pos)
-	if _, ok := a.Repack([]image.Rectangle{image.Rect(0, 0, 40, 4)}); ok {
+	if _, ok := a.Repack([]image.Rectangle{image.Rect(0, 0, 40, 4)}, a.W, a.H); ok {
 		t.Error("Repack placed a rectangle wider than the atlas")
 	}
 	check("after a failed repack", pos)

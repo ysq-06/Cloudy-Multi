@@ -31,9 +31,10 @@ import (
 var (
 	procDwmFlush       = syscall.NewLazyDLL(device.SystemDir() + `\dwmapi.dll`).NewProc("DwmFlush")
 	user32             = syscall.NewLazyDLL(device.SystemDir() + `\user32.dll`)
-	procSetTimer       = user32.NewProc("SetTimer")
-	procKillTimer      = user32.NewProc("KillTimer")
-	procInvalidateRect = user32.NewProc("InvalidateRect")
+	procSetTimer            = user32.NewProc("SetTimer")
+	procKillTimer           = user32.NewProc("KillTimer")
+	procInvalidateRect      = user32.NewProc("InvalidateRect")
+	procEnumDisplaySettings = user32.NewProc("EnumDisplaySettingsW")
 )
 
 var procDCompositionCreateDevice = syscall.NewLazyDLL(device.SystemDir() + `\dcomp.dll`).NewProc("DCompositionCreateDevice")
@@ -1521,9 +1522,11 @@ func (r *Renderer) woke() {
 
 // awaitRefresh returns once the display's next refresh shows; tests
 // replace it. DwmFlush may return at once when DWM has nothing to
-// compose, or wait until it next has, so the wait lasts at least
-// minRefresh and at most maxRefresh.
+// compose, or wait until it next has, so the wait is bounded relative to
+// the display's actual refresh period (egoist/mygo#4167).
 var awaitRefresh = func() {
+	p := displayRefreshPeriod()
+	least, most := p/2, 4*p
 	start := time.Now()
 	done := make(chan struct{})
 	go func() {
@@ -1532,20 +1535,33 @@ var awaitRefresh = func() {
 	}()
 	select {
 	case <-done:
-	case <-time.After(maxRefresh):
+	case <-time.After(most):
 	}
-	if d := minRefresh - time.Since(start); d > 0 {
+	if d := least - time.Since(start); d > 0 {
 		time.Sleep(d)
 	}
 }
 
-// minRefresh and maxRefresh bound awaitRefresh's wait: a 60 Hz refresh's
-// period, as frames that show nothing new need come no faster, and a few
-// of them, so that an animation goes on when DWM composes nothing.
-const (
-	minRefresh = time.Second / 60
-	maxRefresh = 4 * minRefresh
-)
+// displayRefreshPeriod returns the primary display's refresh period via
+// EnumDisplaySettingsW, falling back to 60 Hz when unavailable.
+func displayRefreshPeriod() time.Duration {
+	const enumCurrentSettings = ^uintptr(0)
+	// Unicode DEVMODEW is 220 bytes; dmSize is uint16 at offset 68 and
+	// dmDisplayFrequency is uint32 at offset 184.
+	var dm [220]byte
+	*(*uint16)(unsafe.Pointer(&dm[68])) = uint16(len(dm))
+	ok, _, _ := procEnumDisplaySettings.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm[0])))
+	if ok != 0 {
+		if hz := *(*uint32)(unsafe.Pointer(&dm[184])); hz >= 24 && hz <= 1000 {
+			return time.Second / time.Duration(hz)
+		}
+	}
+	return minRefresh
+}
+
+// minRefresh is the fallback 60 Hz refresh period when the display's rate
+// is not known.
+const minRefresh = time.Second / 60
 
 // waitRefresh has the frame following one that changed nothing, which
 // presents nothing to wait for, wait for the display's next refresh as a
