@@ -8,7 +8,7 @@
 
 #define MyAppName "Cloudy Multi"
 #define MyAppVersion "1.15/261221"
-#define MyAppPublisher "Cloudy"
+#define MyAppPublisher "ysq-06"
 #define MyAppExeName "Cloudy-Multi.exe"
 
 [Setup]

@@ -100,7 +100,7 @@
 完整环境依赖与交叉编译说明见 [BUILDING.md](BUILDING.md)。
 
 ```powershell
-git clone https://github.com/yanshuoqi/Cloudy-Multi.git
+git clone https://github.com/ysq-06/Cloudy-Multi.git
 cd Cloudy-Multi
 
 .\scripts\test.ps1                 # 运行核心包与多源 Go 单元测试

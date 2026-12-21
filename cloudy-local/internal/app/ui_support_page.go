@@ -137,30 +137,28 @@ func (a *app) supportPage(k *settingsKit) {
 	// The fine print, once, at the foot.
 	ui.Row(c).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Margin(30, 0, 6, 0).Children(func() {
 		ui.Icon(c, iconHeart).Size(11, 11).TextColor(a.pal.accent.Alpha(0.8))
-		ui.Text(c, "Cloudy 与网易云音乐无关 · 赞助不换取任何功能，以后也不会").FontSize(12).TextColor(ink.faint)
+		ui.Text(c, "Cloudy Multi 与各音乐平台官方无关 · 赞助不换取任何功能，以后也不会").FontSize(12).TextColor(ink.faint)
 	})
 }
 
-// supportNya is nya's own picture, the one on GitHub and in the middle of
-// the codes (support/nya.jpg), nil where the app has none.
-var supportNya = sync.OnceValue(func() *ui.Bitmap {
-	b, err := supportFiles.ReadFile("support/nya.jpg")
+// supportAuthor is the author's own picture (support/author.jpg), nil where the app has none.
+var supportAuthor = sync.OnceValue(func() *ui.Bitmap {
+	b, err := supportFiles.ReadFile("support/author.jpg")
 	if err != nil {
 		return nil
 	}
 	img, _, err := image.Decode(bytes.NewReader(b))
 	if err != nil {
-		log.Printf("support: nya.jpg: %v", err)
+		log.Printf("support: author.jpg: %v", err)
 		return nil
 	}
 	return ui.NewBitmap(img)
 })
 
-// nyaPortrait is nya's picture beside what nya says, as it signs it: a
-// rounded square, as the picture's own, lifted off the card. The heart
-// stands in where the app has no picture.
-func nyaPortrait(c *ui.Context, size float32) {
-	bmp := supportNya()
+// authorPortrait is the author's picture beside what they say, as they sign it: a
+// rounded square, lifted off the card. The heart stands in where the app has no picture.
+func authorPortrait(c *ui.Context, size float32) {
+	bmp := supportAuthor()
 	if bmp == nil {
 		heartTile(c, size, size*0.3, size*0.45)
 		return
@@ -170,7 +168,7 @@ func nyaPortrait(c *ui.Context, size float32) {
 		Shadow(0, 10, 26, -4, ui.RGBA(0, 0, 0, 0.32)).
 		Border(0.5, white.Alpha(0.14)).
 		Children(func() { artImage(c, bmp, radius, 1) }).
-		Label("nya")
+		Label("ysq-06")
 }
 
 // supportSection is the quiet title over a part of the page, and a note
@@ -184,7 +182,7 @@ func supportSection(c *ui.Context, ink paneInk, title, note string) {
 	})
 }
 
-// supportHead is the page's head: what it asks in a word, nya's own, and
+// supportHead is the page's head: what it asks in a word, the author's own, and
 // under a line, what came of it and who has helped.
 func (a *app) supportHead(c *ui.Context, ink paneInk, wall *supportData) {
 	accent := a.pal.accent
@@ -201,14 +199,14 @@ func (a *app) supportHead(c *ui.Context, ink paneInk, wall *supportData) {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconHeart).Size(13, 13).TextColor(accent)
-					ui.Text(c, "支持 Cloudy").FontSize(12.5).FontWeight(650).LetterSpacing(0.6).TextColor(accent)
+					ui.Text(c, "支持 Cloudy Multi").FontSize(12.5).FontWeight(650).LetterSpacing(0.6).TextColor(accent)
 				})
-				ui.Text(c, "让 Cloudy 一直唱下去").FontSize(30).FontWeight(800).LetterSpacing(-0.6).LineHeight(1.25).Margin(10, 0, 0, 0)
-				ui.Text(c, "Cloudy 是我业余时间一点点做出来的，一直免费、开源、没有广告。你的支持会变成更多的更新、更快的修复，也让我知道，有人在用它听歌。").
+				ui.Text(c, "让 Cloudy Multi 一直唱下去").FontSize(30).FontWeight(800).LetterSpacing(-0.6).LineHeight(1.25).Margin(10, 0, 0, 0)
+				ui.Text(c, "Cloudy Multi 是我业余时间基于上游开源项目持续维护的聚合版，一直免费、开源、没有广告。你的支持会变成更多的更新、更快的修复，也让我知道，有人在用它听歌。").
 					FontSize(13.5).LineHeight(1.8).TextColor(ink.text.Alpha(0.8)).MaxWidth(470).Margin(12, 0, 0, 0)
-				ui.Text(c, "— nya").FontSize(12.5).FontWeight(500).TextColor(ink.muted).Margin(10, 0, 0, 0)
+				ui.Text(c, "— ysq-06").FontSize(12.5).FontWeight(500).TextColor(ink.muted).Margin(10, 0, 0, 0)
 			})
-			nyaPortrait(c, 100)
+			authorPortrait(c, 100)
 		})
 		ui.Box(c).Height(0.5).Background(ink.line).Margin(24, 0, 18, 0)
 		ui.Row(c).Gap(22).AlignItems(ui.Center).Children(func() {
@@ -301,7 +299,7 @@ func (a *app) supportPay(k *settingsKit, ink paneInk) {
 			a.segmentedControl(c.Key("support-method"), &st.method, []string{supportMethods[0].label, supportMethods[1].label}, true, nil)
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, "扫码请 nya 喝杯奶茶").FontSize(19).FontWeight(750).LetterSpacing(-0.2)
+			ui.Text(c, "扫码请 ysq-06 喝杯奶茶").FontSize(19).FontWeight(750).LetterSpacing(-0.2)
 			ui.Column(c).Gap(13).Margin(18, 0, 22, 0).Children(func() {
 				// Each step in phrases that keep together: a line too long
 				// for the column breaks between them, never leaving a word
@@ -309,7 +307,7 @@ func (a *app) supportPay(k *settingsKit, ink paneInk) {
 				for i, phrases := range [][]string{
 					{"打开" + m.app + "，扫左边的码"},
 					{"金额随意，一块钱也是心意"},
-					{"想上感谢墙？", "备注你的名字与网易云 UID，", "或者在 B 站私信 nya"},
+					{"想上感谢墙？", "备注你的昵称，", "或者在 B 站私信 ysq-06"},
 				} {
 					ui.Row(c).Gap(12).AlignItems(ui.Baseline).Children(func() {
 						supportNum(c, fmt.Sprintf("%02d", i+1), 16).TextColor(accent).Width(20).Shrink(0)

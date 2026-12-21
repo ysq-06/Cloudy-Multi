@@ -33,7 +33,7 @@ var supportMethods = [2]struct {
 
 // supportAfdian is the author's page on 爱发电, where support can be
 // monthly and come with a note.
-const supportAfdian = "https://ifdian.net/a/nya12138"
+const supportAfdian = "https://afdian.com/a/Cloudy-Multi"
 
 // supportBilibili is the author's Bilibili space, where the videos are.
 func supportBilibili() string {
@@ -90,8 +90,8 @@ func (a *app) supportCard(k *settingsKit) {
 	row.Children(func() {
 		heartTile(c, 52, 14, 24)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, "支持 Cloudy").FontSize(14).FontWeight(700)
-			ui.Text(c, "Cloudy 免费、开源、没有广告。如果它陪你听了很多歌，可以请 nya 喝杯奶茶，让它继续更新下去").
+			ui.Text(c, "支持 Cloudy Multi").FontSize(14).FontWeight(700)
+			ui.Text(c, "Cloudy Multi 免费、开源、没有广告。如果它陪你听了很多歌，可以请 ysq-06 喝杯奶茶，让它继续更新下去").
 				FontSize(12).TextColor(ink.muted).LineHeight(1.5)
 			// Who has, once someone has: nothing while the wall is empty.
 			n := len(wall.Supporters)
@@ -205,14 +205,14 @@ func (a *app) supportCodeDialog(c *ui.Context) {
 // supportLine is the line at the foot of 更新内容 that opens the page.
 func (a *app) supportLine(c *ui.Context, ink paneInk, then func()) {
 	b := ui.ButtonBase(c.Key("support-line")).Height(32).Gap(6).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).
-		FocusRing(false).Label("支持一下 nya").Cursor(ui.CursorPointer)
+		FocusRing(false).Label("支持一下 ysq-06").Cursor(ui.CursorPointer)
 	col := ink.muted
 	if b.Hovered() {
 		col = a.pal.accent
 	}
 	b.TextColor(b.AnimateColor("ink", col, motionHover)).Children(func() {
 		ui.Icon(c, iconHeart).Size(13, 13).TextColor(a.pal.accent)
-		ui.Text(c, "喜欢这次更新？支持一下 nya").FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, "喜欢这次更新？支持一下 ysq-06").FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
 		ui.Icon(c, supportIconNext).Size(11, 11)
 	})
 	if b.Clicked() {
@@ -221,4 +221,4 @@ func (a *app) supportLine(c *ui.Context, ink paneInk, then func()) {
 }
 
 // supportWords are what a search of the settings finds the card by.
-var supportWords = strings.Join([]string{"支持", "赞助", "捐赠", "打赏", "感谢墙", "收款码", "奶茶", "Cloudy"}, " ")
+var supportWords = strings.Join([]string{"支持", "赞助", "捐赠", "打赏", "感谢墙", "收款码", "奶茶", "Cloudy", "Cloudy Multi", "ysq-06"}, " ")

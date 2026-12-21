@@ -1822,7 +1822,7 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 func (a *app) settingsAboutPage(k *settingsKit) {
 	s := &a.settings
 	k.group("", func() {
-		k.block("软件信息 版本 当前版本 检查更新 源码 原项目 开源 "+mygo.App.Version(), func() { a.aboutCard(k) })
+		k.block("软件信息 版本 当前版本 检查更新 源码 上游 原项目 开源 Cloudy Multi ysq-06 "+appMultiVersion+" "+mygo.App.Version(), func() { a.aboutCard(k) })
 	})
 	k.group("支持作者", func() {
 		k.block(supportWords, func() { a.supportCard(k) })

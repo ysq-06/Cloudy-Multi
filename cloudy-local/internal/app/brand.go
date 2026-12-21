@@ -19,8 +19,11 @@ import (
 // Where the app's source is, as the AGPL asks of a modified version, and what
 // it was made from.
 const (
-	appSource = "https://github.com/nya-owo/cloudy"
-	appOrigin = "https://github.com/egoist/mygo-cloudmusic"
+	appMultiName    = "Cloudy Multi"
+	appMultiVersion = "1.15"
+	appSource       = "https://github.com/ysq-06/Cloudy-Multi"
+	appUpstream     = "https://github.com/nya-owo/cloudy"
+	appOrigin       = "https://github.com/egoist/mygo-cloudmusic"
 )
 
 func embeddedBitmap(b []byte) func() *ui.Bitmap {
@@ -52,15 +55,15 @@ func (a *app) aboutCard(k *settingsKit) {
 		ui.Image(c, a.iconBitmap(a.settings.IconLook, c.Theme().Dark)).Size(56, 56).Fit(ui.Cover).Shrink(0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, mygo.App.Name()).FontSize(18).FontWeight(700).Shrink(0)
-				ui.Text(c, v).FontSize(13.5).FontFeatures("tnum").TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, appMultiName).FontSize(18).FontWeight(700).Shrink(0)
+				ui.Text(c, "v"+appMultiVersion+" · 核心 "+v).FontSize(13.5).FontFeatures("tnum").TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0)
 				if strings.Contains(v, "-preview") {
 					ui.Box(c).Height(20).PaddingX(8).Radius(8).Center().Shrink(0).Background(a.pal.accent.Alpha(0.14)).Children(func() {
 						ui.Text(c, "预览版").FontSize(11.5).FontWeight(600).TextColor(a.pal.accent)
 					})
 				}
 			})
-			ui.Text(c, "由 nya 制作 · AGPL-3.0 开源 · 与网易云音乐官方无关").FontSize(12.5).TextColor(ink.muted).LineHeight(1.4)
+			ui.Text(c, "由 ysq-06 维护 · 基于 nya-owo/cloudy · AGPL-3.0 开源 · 与各音乐平台官方无关").FontSize(12.5).TextColor(ink.muted).LineHeight(1.4)
 		})
 		if a.updates && k.button("check-updates", "检查更新", nil, false, false).Clicked() {
 			a.checkForUpdates()
@@ -73,7 +76,10 @@ func (a *app) aboutCard(k *settingsKit) {
 		if aboutLink(c.Key("source"), ink, a.pal.accent, "源码").Clicked() {
 			openLink(appSource)
 		}
-		if aboutLink(c.Key("origin"), ink, a.pal.accent, "原项目 egoist/mygo-cloudmusic").Clicked() {
+		if aboutLink(c.Key("upstream"), ink, a.pal.accent, "上游 Cloudy").Clicked() {
+			openLink(appUpstream)
+		}
+		if aboutLink(c.Key("origin"), ink, a.pal.accent, "原项目 mygo-cloudmusic").Clicked() {
 			openLink(appOrigin)
 		}
 	})

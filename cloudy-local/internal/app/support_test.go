@@ -24,13 +24,13 @@ func TestFeedbackIssueURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Host != "github.com" || u.Path != "/nya-owo/cloudy/issues/new" {
+	if u.Host != "github.com" || u.Path != "/ysq-06/Cloudy-Multi/issues/new" {
 		t.Errorf("link %q", link)
 	}
 	if got := u.Query().Get("title"); got != "桌面歌词偶尔会闪" {
 		t.Errorf("title %q", got)
 	}
-	if body := u.Query().Get("body"); !strings.HasPrefix(body, "桌面歌词偶尔会闪\n切歌的时候\n\n——\nCloudy ") {
+	if body := u.Query().Get("body"); !strings.HasPrefix(body, "桌面歌词偶尔会闪\n切歌的时候\n\n——\nCloudy Multi v") {
 		t.Errorf("body %q", body)
 	}
 	if link, _ := feedbackIssueURL("   "); link != feedbackIssues+"/choose" {
@@ -73,8 +73,8 @@ func TestParseSupport(t *testing.T) {
 	if _, err := supportFiles.ReadFile("support/supporters.json"); err != nil {
 		t.Fatal(err)
 	}
-	if e := embeddedSupport(); e.Updates == 0 {
-		t.Errorf("embedded %+v", e)
+	if e := embeddedSupport(); e.Updates != 0 || len(e.Supporters) != 0 {
+		t.Errorf("embedded %+v, want cleared wall", e)
 	}
 	if codes := supportCodes(); codes[0] == nil || codes[1] == nil {
 		t.Error("the pay codes built in do not decode")
@@ -247,7 +247,7 @@ func TestSupportPage(t *testing.T) {
 	tt := ui.NewTester(a.view, 1180, 820)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
-	if !tt.HasText("支持 Cloudy") || !tt.HasText("去支持") {
+	if !tt.HasText("支持 Cloudy Multi") || !tt.HasText("去支持") {
 		t.Fatal("关于 has no support card")
 	}
 	if err := tt.Click("去支持"); err != nil {
@@ -255,10 +255,10 @@ func TestSupportPage(t *testing.T) {
 	}
 	tt.Advance(time.Second)
 	tt.Frame()
-	if !a.support.page || !tt.HasText("让 Cloudy 一直唱下去") || !tt.HasText("云边的猫") || !tt.HasText("001") || !tt.HasText("38") {
+	if !a.support.page || !tt.HasText("让 Cloudy Multi 一直唱下去") || !tt.HasText("云边的猫") || !tt.HasText("001") || !tt.HasText("38") {
 		t.Fatal("the page does not show, or not the wall read")
 	}
-	if !tt.HasText("微信收款码\n还没有放") && !tt.HasText("扫码请 nya 喝杯奶茶") {
+	if !tt.HasText("微信收款码\n还没有放") && !tt.HasText("扫码请 ysq-06 喝杯奶茶") {
 		t.Fatal("no codes")
 	}
 	// The code is covered: a first click uncovers it, and only then does
@@ -322,7 +322,7 @@ func TestWhatsNewOffersSupport(t *testing.T) {
 	tt := ui.NewTester(a.view, 1180, 820)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
-	if err := tt.Click("支持一下 nya"); err != nil {
+	if err := tt.Click("支持一下 ysq-06"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

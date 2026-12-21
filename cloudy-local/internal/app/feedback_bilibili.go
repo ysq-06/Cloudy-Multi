@@ -12,7 +12,7 @@ import (
 // feedbackMessage is what a listener sends: what they wrote, and what the
 // author needs to know to look into it.
 func feedbackMessage(text string) string {
-	return fmt.Sprintf("%s\n\n——\nCloudy %s · %s · %s", strings.TrimSpace(text), mygo.App.Version(), osVersion(), runtime.GOARCH)
+	return fmt.Sprintf("%s\n\n——\nCloudy Multi v%s (核心 %s) · %s · %s", strings.TrimSpace(text), appMultiVersion, mygo.App.Version(), osVersion(), runtime.GOARCH)
 }
 
 // feedbackPage is the author's private messages on Bilibili.
@@ -51,7 +51,7 @@ var feedbackMailOpen = false
 // feedbackIntro is what the empty message asks for.
 func feedbackIntro() string {
 	if feedbackBilibiliUID == 0 {
-		return "问题、想法或建议都可以写在这里，会连同图片和软件版本一起发给nya"
+		return "问题、想法或建议都可以写在这里，会连同图片和软件版本一起发给 ysq-06"
 	}
 	return "写下遇到的问题或想法…"
 }

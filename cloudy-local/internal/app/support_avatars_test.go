@@ -13,7 +13,7 @@ func TestSupportAvatarPath(t *testing.T) {
 		"avatars/12.jpg":            true,
 		"avatars/a.JPEG":            true,
 		"supporters.json":           false,
-		"avatars/../nya.jpg":        false,
+		"avatars/../author.jpg":     false,
 		"avatars/3.gif":             false,
 		"avatars/x.png?raw=1":       false,
 		`avatars\3.png`:             false,
@@ -40,8 +40,8 @@ func TestSupportAvatarsBuiltIn(t *testing.T) {
 	if a.supportAvatar(supporter{Name: "坏", Avatar: "../go.mod"}) != nil {
 		t.Error("a picture read from outside avatars/")
 	}
-	if supportNya() == nil {
-		t.Error("nya's picture not built in")
+	if supportAuthor() == nil {
+		t.Error("author's picture not built in")
 	}
 	tt := ui.NewTester(a.view, 1100, 760)
 	tt.Frame()

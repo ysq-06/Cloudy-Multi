@@ -21,11 +21,11 @@ import (
 // Feedback goes through FormSubmit, which mails what is posted to it: an app
 // can't hold the password of a mailbox, for anyone could read it out of it.
 // Not to its /ajax/ address, which drops attachments.
-var feedbackTo = "https://formsubmit.co/nya84855@gmail.com"
+var feedbackTo = ""
 
 // feedbackFrom is what names the app to FormSubmit, which goes by where a
 // form is.
-const feedbackFrom = "https://mygo-cloudmusic.nya.invalid/feedback"
+const feedbackFrom = "https://cloudy-multi.invalid/feedback"
 
 // How much a message may hold: FormSubmit takes 10 MB in all. It can take
 // most of a minute to answer, so a message goes in the background, and is given
@@ -247,7 +247,7 @@ func postFeedback(text, version string, images []string) error {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	fields := [][2]string{
-		{"_subject", "Cloudy 反馈"},
+		{"_subject", "Cloudy Multi 反馈"},
 		{"_template", "table"},
 		{"_captcha", "false"},
 		{"反馈内容", text},

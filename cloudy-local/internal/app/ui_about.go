@@ -9,7 +9,7 @@ import (
 )
 
 // qqGroup is the listeners' QQ group.
-const qqGroup = "573579446"
+const qqGroup = "904989560"
 
 // copiedFor is how long 复制 says 已复制 after a copy.
 const copiedFor = 1600 * time.Millisecond

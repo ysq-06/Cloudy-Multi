@@ -50,7 +50,7 @@ type whatsNewState struct {
 func (w *whatsNewState) cards() bool { return w.plugin || w.group || w.call || w.cover || w.try }
 
 // releaseRepo is where the releases, and their notes, are.
-const releaseRepo = "nya-owo/cloudy"
+const releaseRepo = "ysq-06/Cloudy-Multi"
 
 // fetchReleaseNotes asks GitHub for the notes of version's release, for an
 // update the app did not install itself; tests swap it.
@@ -296,7 +296,7 @@ func (a *app) boardCards(c *ui.Context, ink paneInk) {
 		a.boardCard(c, "group", ink, false, func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, "Cloudy 交流群").FontSize(15).FontWeight(700)
+					ui.Text(c, "Cloudy Multi 交流群").FontSize(15).FontWeight(700)
 					ui.Text(c, qqGroup).FontSize(22).FontWeight(700).FontFeatures("tnum").TextColor(p.accent).Selectable().SelectionColor(p.accent.Alpha(0.32))
 					ui.Text(c, "聊使用、问题和新功能，以后在「设置 › 关于」里也能找到").FontSize(12).LineHeight(1.5).TextColor(ink.muted)
 				})
@@ -339,8 +339,7 @@ func (a *app) boardCards(c *ui.Context, ink paneInk) {
 }
 
 // callForSources asks, on the board and in 关于, for help with sources.
-const callForSources = "Cloudy 现在能接入任何音源插件。会写 JavaScript 的朋友，欢迎来做其他平台的音源，或帮忙完善网易云插件。"
+const callForSources = "Cloudy Multi 支持接入多种音源与界面插件。会写 JavaScript 的朋友，欢迎来做其他平台的音源，或一起完善插件生态。"
 
 // pluginDocsURL is how a plugin is made.
-// The contract lives beside the official plugin until the split reaches main.
-const pluginDocsURL = "https://github.com/nya-owo/cloudy-netease/blob/main/docs/plugins.zh-CN.md"
+const pluginDocsURL = "https://github.com/ysq-06/Cloudy-Multi/blob/main/docs/plugins.zh-CN.md"
