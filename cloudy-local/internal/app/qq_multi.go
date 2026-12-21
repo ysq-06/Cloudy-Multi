@@ -200,6 +200,7 @@ func (a *app) signOutQQ() {
 	a.qqPlGen++
 	a.qqPlaylists = nil
 	a.qqPlExpanded = nil
+	a.scheduleStartupSnapshotSave()
 	if !isolatedProfile && (a.settings.path == "" || !strings.HasPrefix(a.settings.path, os.TempDir())) {
 		_ = qq.ClearCookie()
 	}
@@ -357,6 +358,7 @@ func (a *app) loadQQPlaylists() {
 			if err == nil {
 				a.qqPlaylists = pls
 				a.loadQQHearts()
+				a.scheduleStartupSnapshotSave()
 				a.redraw()
 				return
 			}

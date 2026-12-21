@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/source/qq"
 )
@@ -1027,6 +1028,11 @@ func (a *app) homeAnswered(gen int, at time.Time, r homeReply) {
 	a.featured, a.charts, a.daily, a.recPlaylists = r.featured, r.charts, r.daily, r.rec
 	a.qqDaily, a.qqRecPlaylists = r.qqDaily, r.qqRec
 	a.homeAt = at
+	if !a.startupCache.firstHomeDone && !a.startupCache.bootStart.IsZero() {
+		a.startupCache.firstHomeDone = true
+		diag.Note("startup: fresh home arrived in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
+	}
+	a.scheduleStartupSnapshotSave()
 }
 
 // freshenHome loads the home page again once NetEase has picked the day's
@@ -1087,6 +1093,20 @@ func (a *app) askPlaylist(ref music.Ref) {
 	}
 	if a.playlists[ref] != nil && time.Since(a.playlistAt[ref]) < personalRefreshGap {
 		return
+	}
+	if a.playlists[ref] == nil {
+		if cached, savedAt, ok := a.loadPlaylistDiskCache(ref); ok {
+			cached.Tracks = withPrivileges(cached.Tracks, a.privKnown)
+			a.playlists[ref] = cached
+			if a.playlistAt == nil {
+				a.playlistAt = map[music.Ref]time.Time{}
+			}
+			a.playlistAt[ref] = savedAt
+			a.playWanted(ref)
+			if time.Since(savedAt) < playlistDiskCacheTTL {
+				return
+			}
+		}
 	}
 	if a.loadingPl[ref] {
 		return
@@ -1158,5 +1178,6 @@ func (a *app) playlistAnswered(gen int, ref music.Ref, pl *music.Playlist, err e
 		a.playlistAt = map[music.Ref]time.Time{}
 	}
 	a.playlistAt[ref] = time.Now()
+	a.savePlaylistDiskCache(ref, pl)
 	a.playWanted(ref)
 }

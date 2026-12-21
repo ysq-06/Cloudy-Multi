@@ -1,6 +1,7 @@
 package picture
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type browseTransport func(*http.Request) (*http.Response, error)
@@ -117,4 +119,119 @@ func TestSizedPreservesNonNetEaseAndQueryURLs(t *testing.T) {
 			t.Errorf("Sized(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
 		}
 	}
+}
+
+func TestFetchNetEaseCDNFallbackAndPreference(t *testing.T) {
+	oldClient := httpClient
+	oldNow := neteaseCDNNow
+	t.Cleanup(func() {
+		httpClient = oldClient
+		neteaseCDNNow = oldNow
+		resetNetEaseCDNState()
+	})
+	resetNetEaseCDNState()
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	neteaseCDNNow = func() time.Time { return now }
+
+	var tried []string
+	httpClient = &http.Client{Transport: browseTransport(func(r *http.Request) (*http.Response, error) {
+		tried = append(tried, r.URL.Hostname())
+		if r.URL.Hostname() == "p3.music.126.net" || r.URL.Hostname() == "p4.music.126.net" {
+			return nil, context.DeadlineExceeded
+		}
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: 2,
+			Body:          io.NopCloser(strings.NewReader("ok")),
+		}, nil
+	})}
+
+	got, err := Fetch("https://p4.music.126.net/abc/123.jpg?param=600y600")
+	if err != nil || string(got) != "ok" {
+		t.Fatalf("Fetch fallback failed: got=%q err=%v", got, err)
+	}
+	if strings.Join(tried, ",") != "p4.music.126.net,p1.music.126.net" {
+		t.Fatalf("unexpected fallback order: %v", tried)
+	}
+
+	// Second request on another failing node should immediately prefer healthy p1.
+	tried = nil
+	got, err = Fetch("https://p3.music.126.net/def/456.jpg?param=600y600")
+	if err != nil || string(got) != "ok" {
+		t.Fatalf("second Fetch failed: got=%q err=%v", got, err)
+	}
+	if strings.Join(tried, ",") != "p1.music.126.net" {
+		t.Fatalf("expected cached healthy host p1 first, got: %v", tried)
+	}
+
+	// After healthy TTL expires, original host is tried again.
+	now = now.Add(neteaseCDNHealthyTTL + time.Second)
+	tried = nil
+	if _, err := Fetch("https://p3.music.126.net/ghi/789.jpg?param=600y600"); err != nil {
+		t.Fatalf("third Fetch failed: %v", err)
+	}
+	if strings.Join(tried, ",") != "p3.music.126.net,p1.music.126.net" {
+		t.Fatalf("expected original host after TTL expiry, got: %v", tried)
+	}
+}
+
+func TestFetchNetEaseCDNRetryPolicy(t *testing.T) {
+	oldClient := httpClient
+	t.Cleanup(func() {
+		httpClient = oldClient
+		resetNetEaseCDNState()
+	})
+
+	t.Run("5xx retries next host", func(t *testing.T) {
+		resetNetEaseCDNState()
+		var tried []string
+		httpClient = &http.Client{Transport: browseTransport(func(r *http.Request) (*http.Response, error) {
+			tried = append(tried, r.URL.Hostname())
+			if r.URL.Hostname() == "p3.music.126.net" {
+				return &http.Response{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("img"))}, nil
+		})}
+		got, err := Fetch("https://p3.music.126.net/x.jpg")
+		if err != nil || string(got) != "img" || strings.Join(tried, ",") != "p3.music.126.net,p1.music.126.net" {
+			t.Fatalf("unexpected 502 fallback: got=%q err=%v tried=%v", got, err, tried)
+		}
+	})
+
+	t.Run("404 does not retry", func(t *testing.T) {
+		resetNetEaseCDNState()
+		var tried []string
+		httpClient = &http.Client{Transport: browseTransport(func(r *http.Request) (*http.Response, error) {
+			tried = append(tried, r.URL.Hostname())
+			return &http.Response{StatusCode: http.StatusNotFound, Status: "404 Not Found", Body: io.NopCloser(strings.NewReader(""))}, nil
+		})}
+		if _, err := Fetch("https://p4.music.126.net/missing.jpg"); err == nil || len(tried) != 1 {
+			t.Fatalf("expected single attempt on 404, err=%v tried=%v", err, tried)
+		}
+	})
+
+	t.Run("oversized body does not retry", func(t *testing.T) {
+		resetNetEaseCDNState()
+		var tried []string
+		httpClient = &http.Client{Transport: browseTransport(func(r *http.Request) (*http.Response, error) {
+			tried = append(tried, r.URL.Hostname())
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: 100, Body: io.NopCloser(strings.NewReader("12345"))}, nil
+		})}
+		if _, err := FetchLimited("https://p4.music.126.net/big.jpg", 10); !errors.Is(err, errFetchTooLarge) || len(tried) != 1 {
+			t.Fatalf("expected single attempt on oversized body, err=%v tried=%v", err, tried)
+		}
+	})
+
+	t.Run("non-netease host does not retry", func(t *testing.T) {
+		resetNetEaseCDNState()
+		var tried []string
+		httpClient = &http.Client{Transport: browseTransport(func(r *http.Request) (*http.Response, error) {
+			tried = append(tried, r.URL.Hostname())
+			return nil, context.DeadlineExceeded
+		})}
+		if _, err := Fetch("https://y.qq.com/music/photo_new/cover.jpg"); err == nil || len(tried) != 1 {
+			t.Fatalf("expected single attempt on non-netease host, err=%v tried=%v", err, tried)
+		}
+	})
 }

@@ -14,12 +14,27 @@ func TestTaskbarLyricsDefaultsAndHelpers(t *testing.T) {
 	if s.TaskbarLyrics {
 		t.Fatal("expected TaskbarLyrics default false")
 	}
-	if !s.taskbarAutoSize() || !s.taskbarTwoLine() || !s.taskbarKaraoke() || !s.taskbarShowArt() || !s.taskbarShowControls() {
+	if s.taskbarAutoSize() {
+		t.Fatal("expected taskbarAutoSize default false (fixed width + marquee scroll)")
+	}
+	if !s.taskbarTwoLine() || !s.taskbarKaraoke() || !s.taskbarShowArt() || !s.taskbarShowControls() {
 		t.Fatal("expected pointer-bool taskbar defaults to be true")
 	}
 	if s.taskbarScale() != 1 {
 		t.Fatalf("expected default scale 1, got %v", s.taskbarScale())
 	}
+	if s.taskbarTextWidth() != defaultTaskbarTextWidth || defaultTaskbarTextWidth >= 240 {
+		t.Fatalf("expected compact default taskbarTextWidth < 240, got %d", s.taskbarTextWidth())
+	}
+	s.TaskbarTextWidth = 30
+	if s.taskbarTextWidth() != 80 {
+		t.Fatalf("expected taskbarTextWidth clamped to 80, got %d", s.taskbarTextWidth())
+	}
+	s.TaskbarTextWidth = 900
+	if s.taskbarTextWidth() != 600 {
+		t.Fatalf("expected taskbarTextWidth clamped to 600, got %d", s.taskbarTextWidth())
+	}
+	s.TaskbarTextWidth = 0
 	oy, lg, ok := parsePairFloat("2.5，4.0")
 	if !ok || oy != 2.5 || lg != 4.0 {
 		t.Fatalf("parsePairFloat failed: (%v, %v, %v)", oy, lg, ok)
@@ -42,6 +57,39 @@ func TestTaskbarLyricsDefaultsAndHelpers(t *testing.T) {
 	if sc, ok := parsePercentScale("250"); !ok || sc != 1.6 {
 		t.Fatalf("parsePercentScale clamp failed: (%v, %v)", sc, ok)
 	}
+	// Marquee scroll behavior: no overflow, lead pause, forward scroll, tail pause, return.
+	if off, sc := taskbarMarqueeOffset(120, 200, time.Second); off != 0 || sc {
+		t.Fatalf("short line should not scroll: off=%v sc=%v", off, sc)
+	}
+	if off, sc := taskbarMarqueeOffset(300, 120, 300*time.Millisecond); off != 0 || !sc {
+		t.Fatalf("lead pause should hold at 0: off=%v sc=%v", off, sc)
+	}
+	if off, sc := taskbarMarqueeOffset(300, 120, 1800*time.Millisecond); off <= 0 || off >= 180 || !sc {
+		t.Fatalf("expected mid forward scroll in (0,180): off=%v sc=%v", off, sc)
+	}
+	// 180 / 36 = 5s forward + 0.8s lead = 5.8s..6.8s tail pause.
+	if off, sc := taskbarMarqueeOffset(300, 120, 6200*time.Millisecond); off != 180 || !sc {
+		t.Fatalf("expected tail pause at overflow 180: off=%v sc=%v", off, sc)
+	}
+	if off, sc := taskbarMarqueeOffset(300, 120, 8000*time.Millisecond); off <= 0 || off >= 180 || !sc {
+		t.Fatalf("expected smooth return scroll in (0,180): off=%v sc=%v", off, sc)
+	}
+	// Leading credits detection skips long metadata blocks before first sung line.
+	creditLines := []lyrics.Line{
+		{At: 0, Text: "作词 : 林夕"},
+		{At: time.Second, Text: "作曲：陈小霞"},
+		{At: 2 * time.Second, Text: "统筹 : 某某"},
+		{At: 3 * time.Second, Text: "Mixing: Studio A"},
+		{At: 4 * time.Second, Text: ""},
+		{At: 10 * time.Second, Text: "第一句真正唱出来的歌词"},
+		{At: 14 * time.Second, Text: "第二句歌词"},
+	}
+	if got := taskbarFirstSungIndex(creditLines); got != 5 {
+		t.Fatalf("expected first sung index 5, got %d", got)
+	}
+	if got := taskbarFirstSungIndex(creditLines[:4]); got != 4 {
+		t.Fatalf("expected all-credit slice to return len=4, got %d", got)
+	}
 }
 
 func TestTaskbarLiveUIAProbe(t *testing.T) {
@@ -62,11 +110,11 @@ func TestTaskbarLyricsHoverAndSplitScales(t *testing.T) {
 	a.settings.TaskbarScale = 1.2
 	a.settings.TaskbarArtScale = 0.8
 	a.settings.TaskbarArea = "left"
-	a.settings.TaskbarWinAlign = "left"
+	a.settings.TaskbarWinAlign = "auto"
 	if !a.taskbarControlsOnLeft() {
 		t.Fatal("expected controls on left when aligned left")
 	}
-	a.settings.TaskbarWinAlign = "right"
+	a.settings.TaskbarArea = "right"
 	if a.taskbarControlsOnLeft() {
 		t.Fatal("expected controls on right when aligned right")
 	}
@@ -85,7 +133,7 @@ func TestTaskbarLyricsHoverAndSplitScales(t *testing.T) {
 	if !ok1 || !ok2 || wHov <= wIdle || xHov+wHov != xIdle+wIdle {
 		t.Fatalf("expected right-anchored expand left: idle=(%d,%d) hov=(%d,%d)", xIdle, wIdle, xHov, wHov)
 	}
-	a.settings.TaskbarWinAlign = "left"
+	a.settings.TaskbarArea = "left"
 	a.taskbar.hovered = false
 	a.taskbar.ctrlWinOpen = false
 	lxIdle, _, lwIdle, _, _ := a.taskbarTargetRectPx(layout)
@@ -208,16 +256,60 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 		t.Fatalf("expected raw font name preserved, got %q", a.taskbarFontLabel())
 	}
 
+	// Fixed width keeps right-aligned window left edge (cover) completely steady as lyric length changes.
+	a.settings.TaskbarArea = "right"
+	a.settings.TaskbarWinAlign = "auto"
+	a.taskbar.hovered = false
+	a.taskbar.ctrlWinOpen = false
+	a.taskbar.measuredW = 140
+	fx1, _, fw1, _, _ := a.taskbarTargetRectPx(layout)
+	a.taskbar.measuredW = 460
+	fx2, _, fw2, _, _ := a.taskbarTargetRectPx(layout)
+	if fx1 != fx2 || fw1 != fw2 {
+		t.Fatalf("fixed-width mode jumped on lyric length change: (%d,%d) vs (%d,%d)", fx1, fw1, fx2, fw2)
+	}
+	// Adjusting TaskbarTextWidth directly resizes the fixed overlay width.
+	a.settings.TaskbarMaxWidth = 0
+	a.settings.TaskbarTextWidth = 140
+	_, _, fwNarrow, _, _ := a.taskbarTargetRectPx(layout)
+	a.settings.TaskbarTextWidth = 260
+	_, _, fwWide, _, _ := a.taskbarTargetRectPx(layout)
+	if fwWide <= fwNarrow {
+		t.Fatalf("expected larger TaskbarTextWidth to widen overlay: narrow=%d wide=%d", fwNarrow, fwWide)
+	}
+	a.settings.TaskbarTextWidth = 0
+
 	// Render the taskbar lyrics overlay with karaoke/transition state.
+	a.motion = motionFull
 	a.taskbar.layout = layout125
 	a.taskbar.lastKey = "上一句歌词"
 	a.taskbar.oldMain = "上一句歌词"
+	a.taskbar.oldSub = "下一句歌词"
 	a.taskbar.swapAt = time.Now().Add(-50 * time.Millisecond)
+	a.taskbar.subSwapAt = a.taskbar.swapAt
 	tb := ui.NewTester(a.taskbarLyricsView, 320, 40)
 	tb.Frame()
 	if a.taskbar.measuredW <= 0 {
 		t.Fatalf("expected measuredW > 0 after rendering taskbarLyricsView, got %d", a.taskbar.measuredW)
 	}
+
+	// Rolling two-line mode detects when the previous sub line promotes to main.
+	a.taskbar.lastKey = "第一句歌词"
+	a.taskbar.lastSub = "Cloudy Multi"
+	a.taskbar.lastMainW = 90
+	a.taskbar.lastSubW = 80
+	a.taskbar.swapAt = time.Time{}
+	a.taskbar.swapIsRoll = false
+	a.settings.TaskbarTransition = "slide"
+	setBoolPtr(&a.settings.TaskbarTwoLine, true)
+	a.taskbar.layout = layout125
+	a.settings.TaskbarSongInfoOnly = false
+	tbRoll := ui.NewTester(a.taskbarLyricsView, 320, 40)
+	tbRoll.Frame()
+	if a.taskbar.oldSub != "Cloudy Multi" || a.taskbar.oldMain != "第一句歌词" {
+		t.Fatalf("expected oldMain/oldSub preserved on line advance: oldMain=%q oldSub=%q", a.taskbar.oldMain, a.taskbar.oldSub)
+	}
+	a.settings.TaskbarTransition = ""
 
 	// Verify deskSwept / karaoke word timing computes a valid sweep position.
 	kw := lyrics.Line{
@@ -235,6 +327,9 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 	a.taskbar.openTune = false
 	ttCollapsed := ui.NewTester(a.settingsPanel, 1024, 760)
 	ttCollapsed.Frame()
+	if ttCollapsed.HasText("窗口对齐") {
+		t.Fatal("expected removed 窗口对齐 option not to be rendered")
+	}
 	if ttCollapsed.HasText("任务栏区域测试") {
 		t.Fatal("expected 微调与诊断 rows hidden when collapsed by default")
 	}
@@ -248,8 +343,8 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 	tt := ui.NewTester(a.settingsPanel, 1024, 760)
 	tt.Frame()
 	for _, want := range []string{
-		"轮询频率", "任务栏区域", "窗口对齐", "内容对齐", "专辑图片对齐",
-		"原文位置", "自适应尺寸", "颜色模式", "双行模式", "卡拉 OK 模式",
+		"轮询频率", "任务栏区域", "内容对齐", "专辑图片对齐",
+		"原文位置", "自适应尺寸", "歌词宽度", "颜色模式", "双行模式", "卡拉 OK 模式",
 		"隐藏翻译和音译", "仅显示歌曲信息", "自动隐藏", "字号缩放", "图标缩放", "字体家族",
 		"跟随歌词字体", "歌词过渡", "专辑图片", "控制按钮", "自动隐藏控制按钮",
 		"控制按钮展开方向", "纵向调整", "自定义最大宽度", "自定义边距", "任务栏区域测试",

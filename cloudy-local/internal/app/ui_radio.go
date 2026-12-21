@@ -714,6 +714,8 @@ func (a *app) fmCovers(c *ui.Context, tr *music.Track) {
 				state.leaving = append(state.leaving, old)
 			}
 			state.current = fmCoverItem{key: key, track: *tr}
+		} else if tr.Album.ImageURL != "" && state.current.track.Album.ImageURL != tr.Album.ImageURL {
+			state.current.track = *tr
 		}
 		// A quick reversal can put a departing cover back into the queue.
 		kept := state.leaving[:0]

@@ -155,6 +155,7 @@ func (a *app) loadMine(uid int64) {
 		a.post(func() {
 			if err == nil && a.profile != nil && a.uid() == uid {
 				a.mine, a.saved = made, saved
+				a.scheduleStartupSnapshotSave()
 			}
 		})
 	}()

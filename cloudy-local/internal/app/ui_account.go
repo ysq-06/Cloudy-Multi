@@ -110,7 +110,17 @@ func (a *app) signedIn(prof *music.Account) {
 	a.restoreSession()
 	a.restoreDownloadQueue()
 	a.uploadsFor(prof)
-	a.mine, a.saved, a.recPlaylists, a.daily, a.liked = nil, nil, nil, nil, nil
+	keepWarm := prof != nil && a.startupCache.warmMine && prof.ID == a.startupCache.warmUID
+	if !keepWarm {
+		a.mine, a.saved, a.recPlaylists, a.daily = nil, nil, nil, nil
+		if a.startupCache.warmUID != "" {
+			a.clearStartupAccountSnapshot()
+		}
+	} else {
+		a.startupCache.warmMine = false
+		a.startupCache.warmProfile = nil
+	}
+	a.liked = nil
 	a.likeEdits, a.redCounts, a.playlistAt = nil, nil, nil
 	a.orderEdits = nil
 	a.likeRevision++

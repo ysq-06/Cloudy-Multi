@@ -353,6 +353,7 @@ type app struct {
 	appIconKey            string             // which icon the taskbar or Dock was given (syncAppIcon)
 	customIconAt          time.Time          // when the listener's own icon was last chosen, to read it again
 	miniScrub             scrubState         // the progress of the mini window
+	startupCache          startupCacheState  // local snapshot + playlist disk LRU cache
 	morph                 floatMorph         // the player on its way to or from it
 	deskBtn               ui.Rect            // the player bar's button of the desktop lyrics, while it shows
 	deskFly               deskFlight         // the desktop lyrics on their way out of it or back
@@ -573,7 +574,9 @@ func Run() error {
 		close(ready)
 	}()
 	mygo.App.WhenReady(func() {
+		a.startupCache.bootStart = time.Now()
 		a.settings = loadSettings()
+		diag.Note("startup: settings loaded in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
 		if isolatedProfile {
 			a.settings.GlobalKeys = false
 			a.settings.UpdateChecks = false
@@ -593,6 +596,8 @@ func Run() error {
 		if dir := otherCacheDir(a.settings.CacheFolder); dir != "" {
 			a.art.disk = newArtDisk(dir, int64(a.settings.OtherCacheMB)<<20)
 		}
+		a.initQQSource()
+		a.loadStartupSnapshot()
 		a.pl = player.New(a.post)
 		a.multiMedia = &fallbackMedia{app: a}
 		a.pl.Media = a.multiMedia
@@ -669,6 +674,7 @@ func Run() error {
 			// Started at login, as the listener asked: to the tray.
 			Hidden: startHidden,
 		})
+		diag.Note("startup: window created in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
 		a.setMenu()
 		if isolatedProfile {
 			quitWithParent()

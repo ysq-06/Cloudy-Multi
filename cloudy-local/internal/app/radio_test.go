@@ -420,6 +420,30 @@ func TestFMPageFrames(t *testing.T) {
 	}
 }
 
+func TestFMCoversUpdatesSameKeyImageURL(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	tr := namedSong(42, "封面补全")
+	tr.Album.ImageURL = ""
+	a.pl.Cue([]music.Track{tr})
+	a.pl.Hold(0)
+	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
+
+	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current()) }, 360, 300)
+	tt.Frame()
+	if a.fmCoversState.current.track.Album.ImageURL != "" {
+		t.Fatalf("expected empty initial cover, got %q", a.fmCoversState.current.track.Album.ImageURL)
+	}
+
+	updated := tr
+	updated.Album.ImageURL = "https://p1.music.126.net/filled.jpg?param={size}y{size}"
+	tt = ui.NewTester(func(c *ui.Context) { a.fmCovers(c, &updated) }, 360, 300)
+	tt.Frame()
+	if a.fmCoversState.current.track.Album.ImageURL != updated.Album.ImageURL {
+		t.Fatalf("expected updated cover URL %q, got %q", updated.Album.ImageURL, a.fmCoversState.current.track.Album.ImageURL)
+	}
+}
+
 // With NM_FRAMES set, saves the FM stack before and during a change of song.
 func TestFMCoverFrames(t *testing.T) {
 	dir := os.Getenv("NM_FRAMES")

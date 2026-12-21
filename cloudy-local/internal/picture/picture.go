@@ -1,6 +1,7 @@
 package picture
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,6 +21,119 @@ import (
 const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
+
+var (
+	neteaseCDNHosts = []string{
+		"p1.music.126.net",
+		"p2.music.126.net",
+		"p3.music.126.net",
+		"p4.music.126.net",
+	}
+	neteaseCDNTryTimeout = 4 * time.Second
+	neteaseCDNHealthyTTL = 5 * time.Minute
+	neteaseCDNBadTTL     = 2 * time.Minute
+	neteaseCDNNow        = time.Now
+
+	neteaseCDNMu        sync.Mutex
+	neteaseCDNPreferred string
+	neteaseCDNPrefUntil time.Time
+	neteaseCDNBadUntil  = map[string]time.Time{}
+)
+
+func isNetEaseCDNHost(host string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, h := range neteaseCDNHosts {
+		if lower == h {
+			return true
+		}
+	}
+	return false
+}
+
+func neteaseCDNCandidates(raw string) []string {
+	u, err := url.Parse(raw)
+	if err != nil || !isNetEaseCDNHost(u.Hostname()) {
+		return nil
+	}
+	origHost := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	now := neteaseCDNNow()
+
+	neteaseCDNMu.Lock()
+	pref := ""
+	if neteaseCDNPreferred != "" && now.Before(neteaseCDNPrefUntil) && !now.Before(neteaseCDNBadUntil[neteaseCDNPreferred]) {
+		pref = neteaseCDNPreferred
+	}
+	bad := make(map[string]bool, len(neteaseCDNBadUntil))
+	for h, until := range neteaseCDNBadUntil {
+		if now.Before(until) {
+			bad[h] = true
+		}
+	}
+	neteaseCDNMu.Unlock()
+
+	var healthy, degraded []string
+	seen := make(map[string]bool, len(neteaseCDNHosts))
+	push := func(h string) {
+		if h == "" || seen[h] {
+			return
+		}
+		seen[h] = true
+		if bad[h] {
+			degraded = append(degraded, h)
+		} else {
+			healthy = append(healthy, h)
+		}
+	}
+	push(pref)
+	push(origHost)
+	for _, h := range neteaseCDNHosts {
+		push(h)
+	}
+	hosts := append(healthy, degraded...)
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		clone := *u
+		clone.Host = h
+		if u.Port() != "" {
+			clone.Host = net.JoinHostPort(h, u.Port())
+		}
+		out = append(out, clone.String())
+	}
+	return out
+}
+
+func markNetEaseCDNResult(rawURL string, ok bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !isNetEaseCDNHost(host) {
+		return
+	}
+	now := neteaseCDNNow()
+	neteaseCDNMu.Lock()
+	defer neteaseCDNMu.Unlock()
+	if ok {
+		delete(neteaseCDNBadUntil, host)
+		neteaseCDNPreferred = host
+		neteaseCDNPrefUntil = now.Add(neteaseCDNHealthyTTL)
+		return
+	}
+	neteaseCDNBadUntil[host] = now.Add(neteaseCDNBadTTL)
+	if neteaseCDNPreferred == host {
+		neteaseCDNPreferred = ""
+		neteaseCDNPrefUntil = time.Time{}
+	}
+}
+
+func resetNetEaseCDNState() {
+	neteaseCDNMu.Lock()
+	defer neteaseCDNMu.Unlock()
+	neteaseCDNPreferred = ""
+	neteaseCDNPrefUntil = time.Time{}
+	neteaseCDNBadUntil = map[string]time.Time{}
+}
 
 func isPrivateOrLocalHost(host string) bool {
 	if host == "" {
@@ -133,23 +248,61 @@ func FetchLimited(raw string, limit int64) ([]byte, error) {
 		defer file.Close()
 		return readImageBytes(file, limit)
 	}
-	req, err := http.NewRequest("GET", raw, nil)
+	if candidates := neteaseCDNCandidates(raw); len(candidates) > 0 {
+		var firstErr error
+		for _, candidate := range candidates {
+			data, err, retry := fetchHTTPOnce(candidate, limit, neteaseCDNTryTimeout)
+			if err == nil {
+				markNetEaseCDNResult(candidate, true)
+				return data, nil
+			}
+			if !retry {
+				return nil, err
+			}
+			markNetEaseCDNResult(candidate, false)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+		return nil, firstErr
+	}
+	data, err, _ := fetchHTTPOnce(raw, limit, 0)
+	return data, err
+}
+
+func fetchHTTPOnce(raw string, limit int64, timeout time.Duration) ([]byte, error, bool) {
+	var (
+		req *http.Request
+		err error
+	)
+	if timeout > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		req, err = http.NewRequestWithContext(ctx, "GET", raw, nil)
+	} else {
+		req, err = http.NewRequest("GET", raw, nil)
+	}
 	if err != nil {
-		return nil, err
+		return nil, err, false
 	}
 	req.Header.Set("User-Agent", userAgent)
 	res, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, err, true
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, errors.New(res.Status)
+		retry := res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests
+		return nil, errors.New(res.Status), retry
 	}
 	if limit > 0 && res.ContentLength > limit {
-		return nil, errFetchTooLarge
+		return nil, errFetchTooLarge, false
 	}
-	return readImageBytes(res.Body, limit)
+	data, err := readImageBytes(res.Body, limit)
+	if err != nil {
+		return nil, err, !errors.Is(err, errFetchTooLarge)
+	}
+	return data, nil, false
 }
 
 func readImageBytes(r io.Reader, limit int64) ([]byte, error) {

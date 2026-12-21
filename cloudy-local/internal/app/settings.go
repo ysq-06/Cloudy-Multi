@@ -275,7 +275,8 @@ type settings struct {
 	TaskbarContentAlign string  `json:"taskbarContentAlign,omitempty"` // "auto" | "left" | "center" | "right"
 	TaskbarArtAlign     string  `json:"taskbarArtAlign,omitempty"`     // "auto" | "left" | "right"
 	TaskbarOrigPos      string  `json:"taskbarOrigPos,omitempty"`      // "top" | "bottom"
-	TaskbarAutoSize     *bool   `json:"taskbarAutoSize,omitempty"`     // default true
+	TaskbarAutoSize     *bool   `json:"taskbarAutoSize,omitempty"`     // default false (fixed width + marquee scroll)
+	TaskbarTextWidth    int     `json:"taskbarTextWidth,omitempty"`    // fixed lyric text area width in DIPs (0 = default 180)
 	TaskbarColorMode    string  `json:"taskbarColorMode,omitempty"`    // "taskbar" | "light" | "dark" | "accent"
 	TaskbarTwoLine      *bool   `json:"taskbarTwoLine,omitempty"`      // default true
 	TaskbarKaraoke      *bool   `json:"taskbarKaraoke,omitempty"`      // default true
@@ -292,7 +293,7 @@ type settings struct {
 	TaskbarCtrlDir          string  `json:"taskbarCtrlDir,omitempty"`          // "auto" | "left" | "right"
 	TaskbarOffsetY      float64 `json:"taskbarOffsetY,omitempty"`      // vertical offset (DIPs)
 	TaskbarLineGap      float64 `json:"taskbarLineGap,omitempty"`      // gap between lines (DIPs)
-	TaskbarMaxWidth     int     `json:"taskbarMaxWidth,omitempty"`     // 0 = unlimited (∞)
+	TaskbarMaxWidth     int     `json:"taskbarMaxWidth,omitempty"`     // fixed width (or cap when autoSize is on), 0 = default 280 / ∞
 	TaskbarMarginLeft   int     `json:"taskbarMarginLeft,omitempty"`   // px
 	TaskbarMarginRight  int     `json:"taskbarMarginRight,omitempty"`  // px
 	// DeskTrans shows a line's translation under it on the desktop, and
@@ -551,7 +552,7 @@ type settings struct {
 	LXSourceEnabled         bool                      `json:"lxSourceEnabled,omitempty"`
 	LXQualityBestMatch      bool                      `json:"lxQualityBestMatch"`
 	LXManualHealthCheck     bool                      `json:"lxManualHealthCheck,omitempty"`
-	LXSources               []lx.Entry                `json:"lxSources,omitempty"`
+	LXSources               []lx.Entry                `json:"-"` // stored separately in lx-sources.json to keep settings.json tiny
 	LXSourceURL             string                    `json:"lxSourceURL,omitempty"`
 	LXSourceKey             string                    `json:"lxSourceKey,omitempty"`
 	LXSourceName            string                    `json:"lxSourceName,omitempty"`
@@ -811,6 +812,15 @@ func loadSettingsFrom(path string) settings {
 			s = defaultSettings()
 		} else {
 			s.loaded = true
+			if entries, migrated := loadLXSourcesFor(path, b); len(entries) > 0 {
+				s.LXSources = entries
+				if migrated {
+					// Rewrite slim settings.json synchronously so concurrent saves
+					// never collide on settings.json.part on Windows.
+					s.path = path
+					_ = s.save()
+				}
+			}
 		}
 	}
 	s.VIPBadgeMode = normalizeVIPBadgeMode(s.VIPBadgeMode)
@@ -851,7 +861,13 @@ func (s settings) save() error {
 				}
 			}
 		}
-		return store.Save(path, settingsRecord{&s, s.LyricShift, s.SceneSong, s.SceneArtist, orders}, s)
+		if err := store.Save(path, settingsRecord{&s, s.LyricShift, s.SceneSong, s.SceneArtist, orders}, s); err != nil {
+			return err
+		}
+		if err := saveLXSourcesFor(path, s.LXSources); err != nil {
+			log.Println("settings lx-sources:", err)
+		}
+		return nil
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
@@ -860,6 +876,9 @@ func (s settings) save() error {
 	if err := writeFileAtomic(path, b, 0o600); err != nil {
 		log.Println("settings:", err)
 		return err
+	}
+	if err := saveLXSourcesFor(path, s.LXSources); err != nil {
+		log.Println("settings lx-sources:", err)
 	}
 	return nil
 }
