@@ -56,6 +56,7 @@ type pluginStudioItem struct {
 	key        string // "v12:<id>" or "up:<id>"
 	id         string
 	name       string
+	author     string
 	version    string
 	subtitle   string
 	category   string // "音源", "外观", "工具"
@@ -157,6 +158,7 @@ func (a *app) collectStudioPlugins() []pluginStudioItem {
 				key:      "v12:" + id,
 				id:       id,
 				name:     name,
+				author:   resolvePluginAuthor(id, info.Manifest.Author),
 				version:  strings.TrimPrefix(info.Manifest.Version, "v"),
 				subtitle: sub,
 				category: cat,
@@ -185,6 +187,7 @@ func (a *app) collectStudioPlugins() []pluginStudioItem {
 			key:        "up:" + id,
 			id:         id,
 			name:       name,
+			author:     resolvePluginAuthor(id, ""),
 			version:    strings.TrimPrefix(p.Info.Version, "v"),
 			subtitle:   "音源",
 			category:   "音源",
@@ -361,8 +364,14 @@ func workshopItemTag(wp v12plugin.WorkshopItem) string {
 	}
 }
 
-func studioIconBadge(c *ui.Context, glyph string, bg ui.Color, size, radius, fontSize float32) {
+func studioIconBadge(c *ui.Context, id, glyph string, bg ui.Color, size, radius, fontSize float32) {
+	icon := pluginBadgeIcon(id)
 	ui.Box(c).Size(size, size).Radius(radius).Background(bg).Center().Shrink(0).Children(func() {
+		if icon != nil && icon != iconPuzzle {
+			s := size * 0.56
+			ui.Icon(c, icon).Size(s, s).TextColor(white)
+			return
+		}
 		ui.Text(c, glyph).FontSize(fontSize).FontWeight(700).TextColor(white).SingleLine()
 	})
 }
@@ -480,7 +489,7 @@ func (a *app) settingsPluginsStudio(k *settingsKit) {
 						Padding(8, 10).Radius(14).Background(bg).Border(1, border).Cursor(ui.CursorPointer)
 					row.Children(func() {
 						ui.Row(c).Gap(10).AlignItems(ui.Center).Grow(1).Children(func() {
-							studioIconBadge(c, it.glyph, it.color, 34, 9, 14)
+							studioIconBadge(c, it.id, it.glyph, it.color, 34, 9, 14)
 							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 								ui.Text(c, it.name).FontSize(13.5).FontWeight(600).TextColor(ink.text).SingleLine()
 								ui.Text(c, it.subtitle).FontSize(11.5).TextColor(ink.muted).SingleLine()
@@ -548,7 +557,7 @@ func (a *app) studioDetailPane(k *settingsKit, it pluginStudioItem) {
 
 	// Detail header
 	ui.Row(c.Key("studio-detail-head-" + it.key)).Gap(12).AlignItems(ui.Center).Children(func() {
-		studioIconBadge(c, it.glyph, it.color, 44, 12, 18)
+		studioIconBadge(c, it.id, it.glyph, it.color, 44, 12, 18)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, it.name).FontSize(20).FontWeight(700).SingleLine()
@@ -1210,7 +1219,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 		cards = append(cards, marketCardItem{
 			id:        it.id,
 			name:      it.name,
-			author:    it.subtitle,
+			author:    resolvePluginAuthor(it.id, it.author),
 			version:   it.version,
 			category:  cat,
 			installed: true,
@@ -1309,10 +1318,12 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 
 	if st.showRegInput || len(a.effectiveV12Registries()) == 0 && len(a.v12UI.regEntries) == 0 {
 		k.group("订阅远程插件源（Registry JSON）", func() {
-			k.row("添加插件源", "支持聚合版 RegistryIndex JSON 与上游数组索引", func() {
+			k.rowOf(settingRow{label: "添加插件源", desc: "支持聚合版 RegistryIndex JSON 与上游数组索引，名称留空将自动识别", keep: true}, func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.TextInput(c.Key("v12-reg-name"), &a.v12UI.regNameDraft).
+						Placeholder("名称（可选）").Label("插件源名称").FontSize(12.5).Width(106)
 					in := ui.TextInput(c.Key("v12-reg-url"), &a.v12UI.regURLDraft).
-						Placeholder("https://.../registry.json").Label("插件源地址").FontSize(12.5).Width(190)
+						Placeholder("https://.../registry.json").Label("插件源地址").FontSize(12.5).Width(176)
 					if in.Submitted() {
 						a.addV12Registry(a.v12UI.regURLDraft)
 					}
@@ -1329,20 +1340,41 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 				})
 			})
 			if a.v12UI.regErr != "" {
-				k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, warn: true}, func() {})
+				k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, keep: true, warn: true}, func() {})
 			}
-			k.row("官方插件源（默认内置）", defaultOfficialPluginRegistry, func() {
-				ui.Text(c, "已启用").FontSize(12).TextColor(ink.muted)
-			})
-			for _, regURL := range a.settings.V12PluginRegistries {
-				if strings.TrimSpace(regURL) == defaultOfficialPluginRegistry {
-					continue
-				}
+			for _, regURL := range a.effectiveV12Registries() {
 				regURL := regURL
-				k.row("已订阅", regURL, func() {
-					if k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {
-						a.removeV12Registry(regURL)
-					}
+				isDefault := regURL == defaultOfficialPluginRegistry
+				name := a.v12RegistryName(regURL)
+				sub := regURL
+				if isDefault {
+					sub = "默认内置 · " + regURL
+				}
+				k.rowOf(settingRow{label: name, desc: sub, keep: true}, func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						if a.v12UI.regEditingURL == regURL {
+							ein := ui.TextInput(c.Key("v12-reg-edit-"+regURL), &a.v12UI.regEditName).
+								Placeholder("输入新名称").Label("重命名插件源").FontSize(12).Width(128)
+							if ein.Submitted() {
+								a.renameV12Registry(regURL, a.v12UI.regEditName)
+							}
+							if k.button("v12-reg-save-"+regURL, "保存", nil, false, false).Clicked() {
+								a.renameV12Registry(regURL, a.v12UI.regEditName)
+							}
+							if k.button("v12-reg-cancel-"+regURL, "取消", nil, false, false).Clicked() {
+								a.v12UI.regEditingURL = ""
+								a.v12UI.regEditName = ""
+							}
+						} else {
+							if k.button("v12-reg-ren-"+regURL, "重命名", nil, false, false).Clicked() {
+								a.v12UI.regEditingURL = regURL
+								a.v12UI.regEditName = name
+							}
+							if !isDefault && k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {
+								a.removeV12Registry(regURL)
+							}
+						}
+					})
 				})
 			}
 		})
@@ -1393,7 +1425,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 		})
 		return
 	}
-	ui.Column(c.Key("market-grid")).Gap(10).Children(func() {
+	ui.Column(c.Key("market-grid")).Gap(10).Margin(14, 0, 0, 0).Children(func() {
 		for rowIdx := 0; rowIdx < len(shown); rowIdx += cols {
 			end := min(len(shown), rowIdx+cols)
 			ui.Row(c.Key(fmt.Sprintf("mkt-row-%d", rowIdx))).Gap(10).AlignItems(ui.Stretch).Children(func() {
@@ -1417,8 +1449,14 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 						}
 					})
 					card.Children(func() {
+						mIcon := pluginBadgeIcon(mc.id)
+						ui.Box(c).Absolute().Right(-6).Top(4).Size(70, 70).Center().PassThrough().Children(func() {
+							ui.Icon(c, mIcon).Size(54, 54).TextColor(white.Alpha(0.14))
+						})
 						ui.Row(c).Absolute().Top(9).Left(9).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, iconPuzzle).Size(12, 12).TextColor(white.Alpha(0.85))
+							ui.Box(c).Size(24, 24).Radius(7).Background(mc.color.Alpha(0.92)).Center().Children(func() {
+								ui.Icon(c, mIcon).Size(14, 14).TextColor(white)
+							})
 							if a.v12UI.regInstalling == mc.id {
 								ui.Box(c).Padding(1, 6).Radius(4).Background(a.pal.accent).Children(func() {
 									ui.Text(c, "安装中…").FontSize(9.5).FontWeight(800).TextColor(white).SingleLine()

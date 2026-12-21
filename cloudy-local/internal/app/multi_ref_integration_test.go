@@ -50,41 +50,15 @@ func TestMultiRefAppWiring(t *testing.T) {
 		_ = netproxy.Apply(netproxy.ModeSystem, "")
 	})
 
-	// 3. Verify bundled official multisource API v1.2 plugin is extracted,
-	// default-disabled, can be toggled on/off cleanly, and unloads cleanly.
+	// 3. Verify bundled multisource plugin is no longer extracted (removed in favor of standalone plugins).
 	if err := a.initV12PluginsSync(); err != nil {
 		t.Fatalf("initV12PluginsSync: %v", err)
 	}
 	t.Cleanup(a.stopV12Plugins)
-
-	infos := a.v12Plugins.List()
-	var found *v12plugin.PluginInfo
-	for i := range infos {
-		if infos[i].Manifest.ID == officialMultisourcePluginID {
-			found = &infos[i]
-			break
+	for _, info := range a.v12Plugins.List() {
+		if info.Manifest.ID == officialMultisourcePluginID {
+			t.Fatalf("expected removed bundled plugin %s not to be loaded", officialMultisourcePluginID)
 		}
-	}
-	if found == nil {
-		t.Fatalf("expected bundled %s to be discovered, got %+v", officialMultisourcePluginID, infos)
-	}
-	if found.Status != v12plugin.StatusDisabled {
-		t.Fatalf("expected %s default status disabled, got %s", officialMultisourcePluginID, found.Status)
-	}
-	if found.Provenance.Basis != v12plugin.ProvenanceBasisBundled {
-		t.Fatalf("expected bundled provenance, got %+v", found.Provenance)
-	}
-
-	a.toggleV12Plugin(officialMultisourcePluginID, true)
-	infosAfterEnable := a.v12Plugins.List()
-	if len(infosAfterEnable) == 0 || infosAfterEnable[0].Status != v12plugin.StatusEnabled {
-		t.Fatalf("expected %s enabled after toggle, got %+v", officialMultisourcePluginID, infosAfterEnable)
-	}
-
-	a.toggleV12Plugin(officialMultisourcePluginID, false)
-	infosAfterDisable := a.v12Plugins.List()
-	if len(infosAfterDisable) == 0 || infosAfterDisable[0].Status != v12plugin.StatusDisabled {
-		t.Fatalf("expected %s disabled after toggle off, got %+v", officialMultisourcePluginID, infosAfterDisable)
 	}
 }
 

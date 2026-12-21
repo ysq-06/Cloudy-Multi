@@ -508,6 +508,7 @@ type settings struct {
 	DisabledV12Plugins      []string                  `json:"disabledV12Plugins"`
 	V12PluginConfigs        map[string]map[string]any `json:"v12PluginConfigs,omitempty"`
 	V12PluginRegistries     []string                  `json:"v12PluginRegistries,omitempty"`
+	V12PluginRegistryNames  map[string]string         `json:"v12PluginRegistryNames,omitempty"`
 	LXSourceEnabled         bool                      `json:"lxSourceEnabled,omitempty"`
 	LXQualityBestMatch      bool                      `json:"lxQualityBestMatch"`
 	LXManualHealthCheck     bool                      `json:"lxManualHealthCheck,omitempty"`

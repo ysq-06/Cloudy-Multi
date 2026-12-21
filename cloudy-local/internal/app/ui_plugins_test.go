@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -71,6 +72,27 @@ func TestPluginStudioMarketAndSettingsResize(t *testing.T) {
 	a.settings = defaultSettings()
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	a.plugins.installed = map[string]*plugin.Plugin{}
+	// Seed a minimal v1.2 plugin fixture (the bundled multisource plugin was removed).
+	fixtureDir := filepath.Join(a.v12PluginsDir(), "example.studio-fixture")
+	if err := os.MkdirAll(fixtureDir, 0o755); err != nil {
+		t.Fatalf("mkdir fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fixtureDir, "manifest.json"), []byte(`{
+		"schemaVersion": 1,
+		"apiVersion": "1.2",
+		"id": "example.studio-fixture",
+		"name": "测试插件",
+		"version": "1.0.0",
+		"author": "ysq-06",
+		"main": "index.js",
+		"activationEvents": ["onStartup"],
+		"permissions": []
+	}`), 0o644); err != nil {
+		t.Fatalf("write fixture manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fixtureDir, "index.js"), []byte("export default { activate() {} };\n"), 0o644); err != nil {
+		t.Fatalf("write fixture index: %v", err)
+	}
 	if err := a.initV12PluginsSync(); err != nil {
 		t.Fatalf("initV12PluginsSync: %v", err)
 	}
@@ -117,5 +139,21 @@ func TestPluginStudioMarketAndSettingsResize(t *testing.T) {
 	}
 	if _, ok := tt.Find("主题"); !ok {
 		t.Fatal("market tab 主题 not visible")
+	}
+	if _, ok := tt.Find("ysq-06 · v1.0.0"); !ok {
+		t.Fatal("expected market card to display plugin author ysq-06")
+	}
+	// Verify registry source name displays and can be renamed.
+	if err := tt.Click("源"); err != nil {
+		t.Fatalf("click 源: %v", err)
+	}
+	settle(tt)
+	if !tt.HasText("Cloudy Multi 官方插件源") {
+		t.Fatal("expected default official plugin source name to be visible")
+	}
+	a.renameV12Registry(defaultOfficialPluginRegistry, "我的插件源")
+	settle(tt)
+	if !tt.HasText("我的插件源") {
+		t.Fatal("expected renamed plugin source name to be visible")
 	}
 }

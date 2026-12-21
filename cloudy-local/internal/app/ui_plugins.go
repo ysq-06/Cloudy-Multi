@@ -233,10 +233,12 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 		})
 	}
 	k.group("插件市场与远程订阅", func() {
-		k.row("添加远程插件源（Registry JSON）", "支持订阅远程 JSON 索引，列出并校验安全安装第三方扩展插件", func() {
+		k.rowOf(settingRow{label: "添加远程插件源（Registry JSON）", desc: "支持订阅远程 JSON 索引，列出并校验安全安装第三方扩展插件；名称留空将自动识别", keep: true}, func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("v12-reg-name"), &a.v12UI.regNameDraft).
+					Placeholder("名称（可选）").Label("插件源名称").FontSize(12.5).Width(106)
 				in := ui.TextInput(c.Key("v12-reg-url"), &a.v12UI.regURLDraft).
-					Placeholder("https://.../registry.json").Label("插件源地址").FontSize(12.5).Width(200)
+					Placeholder("https://.../registry.json").Label("插件源地址").FontSize(12.5).Width(180)
 				if in.Submitted() {
 					a.addV12Registry(a.v12UI.regURLDraft)
 				}
@@ -253,20 +255,41 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 			})
 		})
 		if a.v12UI.regErr != "" {
-			k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, warn: true}, func() {})
+			k.rowOf(settingRow{label: "订阅提示", desc: a.v12UI.regErr, keep: true, warn: true}, func() {})
 		}
-		k.row("官方插件源（默认内置）", defaultOfficialPluginRegistry, func() {
-			ui.Text(c, "已启用").FontSize(12).TextColor(k.ink.muted)
-		})
-		for _, regURL := range a.settings.V12PluginRegistries {
-			if strings.TrimSpace(regURL) == defaultOfficialPluginRegistry {
-				continue
-			}
+		for _, regURL := range a.effectiveV12Registries() {
 			regURL := regURL
-			k.row("已订阅源", regURL, func() {
-				if k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {
-					a.removeV12Registry(regURL)
-				}
+			isDefault := regURL == defaultOfficialPluginRegistry
+			name := a.v12RegistryName(regURL)
+			sub := regURL
+			if isDefault {
+				sub = "默认内置 · " + regURL
+			}
+			k.rowOf(settingRow{label: name, desc: sub, keep: true}, func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					if a.v12UI.regEditingURL == regURL {
+						ein := ui.TextInput(c.Key("v12-reg-edit-"+regURL), &a.v12UI.regEditName).
+							Placeholder("输入新名称").Label("重命名插件源").FontSize(12).Width(128)
+						if ein.Submitted() {
+							a.renameV12Registry(regURL, a.v12UI.regEditName)
+						}
+						if k.button("v12-reg-save-"+regURL, "保存", nil, false, false).Clicked() {
+							a.renameV12Registry(regURL, a.v12UI.regEditName)
+						}
+						if k.button("v12-reg-cancel-"+regURL, "取消", nil, false, false).Clicked() {
+							a.v12UI.regEditingURL = ""
+							a.v12UI.regEditName = ""
+						}
+					} else {
+						if k.button("v12-reg-ren-"+regURL, "重命名", nil, false, false).Clicked() {
+							a.v12UI.regEditingURL = regURL
+							a.v12UI.regEditName = name
+						}
+						if !isDefault && k.button("v12-reg-del-"+regURL, "移除", nil, false, true).Clicked() {
+							a.removeV12Registry(regURL)
+						}
+					}
+				})
 			})
 		}
 		installedVers := make(map[string]string, len(infos))

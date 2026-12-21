@@ -15,7 +15,6 @@ import (
 
 	v12plugin "netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/lx"
-	bundledplugins "netease-music-mygo/plugins"
 )
 
 const officialMultisourcePluginID = "cloudy.official.multisource"
@@ -38,6 +37,10 @@ type v12PluginView struct {
 	mountedLXIDs        []string
 	fieldDrafts         map[string]string
 	regURLDraft         string
+	regNameDraft        string
+	regEditingURL       string
+	regEditName         string
+	regFetchedNames     map[string]string
 	regFetching         bool
 	regInstalling       string
 	regErr              string
@@ -146,9 +149,8 @@ func (a *app) ensureV12Manager() *v12plugin.Manager {
 	if a.v12Plugins != nil {
 		return a.v12Plugins
 	}
-	// Keep the bundled multisource plugin disabled by default on first run.
 	if a.settings.DisabledV12Plugins == nil {
-		a.settings.DisabledV12Plugins = []string{officialMultisourcePluginID}
+		a.settings.DisabledV12Plugins = []string{}
 	}
 	m := v12plugin.NewManager(v12plugin.ManagerConfig{
 		HostVersion: v12plugin.CurrentHostVersion,
@@ -156,7 +158,6 @@ func (a *app) ensureV12Manager() *v12plugin.Manager {
 		PluginsDir:  a.v12PluginsDir(),
 		DataDir:     a.v12PluginDataDir(),
 		RefSources:  sources,
-		BundledIDs:  []string{officialMultisourcePluginID},
 		DisabledIDs: slices.Clone(a.settings.DisabledV12Plugins),
 		Configs:     cloneV12Configs(a.settings.V12PluginConfigs),
 		OnSourcesChanged: func() {
@@ -191,9 +192,7 @@ func (a *app) syncLXRefSources() {
 func (a *app) initV12PluginsSync() error {
 	a.syncLXRefSources()
 	m := a.ensureV12Manager()
-	if err := bundledplugins.EnsureOfficialPlugins(m.PluginsDir()); err != nil {
-		log.Printf("[v12-plugin] extract bundled official plugins: %v", err)
-	}
+	_ = os.RemoveAll(filepath.Join(m.PluginsDir(), officialMultisourcePluginID))
 	return m.ScanAndLoad()
 }
 
@@ -201,9 +200,7 @@ func (a *app) initV12Plugins() {
 	a.syncLXRefSources()
 	m := a.ensureV12Manager()
 	go func() {
-		if err := bundledplugins.EnsureOfficialPlugins(m.PluginsDir()); err != nil {
-			log.Printf("[v12-plugin] extract bundled official plugins: %v", err)
-		}
+		_ = os.RemoveAll(filepath.Join(m.PluginsDir(), officialMultisourcePluginID))
 		if err := m.ScanAndLoad(); err != nil {
 			log.Printf("[v12-plugin] scan plugins: %v", err)
 		}
@@ -364,6 +361,56 @@ func (a *app) effectiveV12Registries() []string {
 	return out
 }
 
+func inferRegistryName(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == defaultOfficialPluginRegistry {
+		return "Cloudy Multi 官方插件源"
+	}
+	rest := strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
+	if strings.HasPrefix(rest, "github.com/") || strings.HasPrefix(rest, "raw.githubusercontent.com/") {
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 3 && parts[1] != "" && parts[2] != "" {
+			return parts[1] + "/" + parts[2]
+		}
+	}
+	host, _, _ := strings.Cut(rest, "/")
+	if host != "" {
+		return host
+	}
+	return "自定义插件源"
+}
+
+func (a *app) v12RegistryName(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if name := strings.TrimSpace(a.settings.V12PluginRegistryNames[u]); name != "" {
+		return name
+	}
+	if name := strings.TrimSpace(a.v12UI.regFetchedNames[u]); name != "" {
+		return name
+	}
+	return inferRegistryName(u)
+}
+
+func (a *app) renameV12Registry(rawURL, newName string) {
+	u := strings.TrimSpace(rawURL)
+	name := strings.TrimSpace(newName)
+	if u == "" {
+		return
+	}
+	if a.settings.V12PluginRegistryNames == nil {
+		a.settings.V12PluginRegistryNames = map[string]string{}
+	}
+	if name == "" {
+		delete(a.settings.V12PluginRegistryNames, u)
+	} else {
+		a.settings.V12PluginRegistryNames[u] = name
+	}
+	a.v12UI.regEditingURL = ""
+	a.v12UI.regEditName = ""
+	a.changed()
+	a.redraw()
+}
+
 func (a *app) addV12Registry(rawURL string) {
 	u := strings.TrimSpace(rawURL)
 	if u == "" || (!strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
@@ -372,16 +419,24 @@ func (a *app) addV12Registry(rawURL string) {
 		return
 	}
 	a.v12UI.regErr = ""
-	if !slices.Contains(a.settings.V12PluginRegistries, u) {
+	if !slices.Contains(a.settings.V12PluginRegistries, u) && u != defaultOfficialPluginRegistry {
 		a.settings.V12PluginRegistries = append(a.settings.V12PluginRegistries, u)
-		a.changed()
 	}
+	if customName := strings.TrimSpace(a.v12UI.regNameDraft); customName != "" {
+		if a.settings.V12PluginRegistryNames == nil {
+			a.settings.V12PluginRegistryNames = map[string]string{}
+		}
+		a.settings.V12PluginRegistryNames[u] = customName
+	}
+	a.changed()
 	a.v12UI.regURLDraft = ""
+	a.v12UI.regNameDraft = ""
 	a.refreshV12Registries()
 }
 
 func (a *app) removeV12Registry(rawURL string) {
 	a.settings.V12PluginRegistries = slices.DeleteFunc(slices.Clone(a.settings.V12PluginRegistries), func(x string) bool { return x == rawURL })
+	delete(a.settings.V12PluginRegistryNames, rawURL)
 	a.v12UI.regEntries = slices.DeleteFunc(slices.Clone(a.v12UI.regEntries), func(it v12RegistryItem) bool { return it.RegistryURL == rawURL })
 	a.changed()
 	a.redraw()
@@ -405,12 +460,16 @@ func (a *app) refreshV12Registries() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		var collected []v12RegistryItem
+		fetchedNames := make(map[string]string, len(urls))
 		var errs []string
 		for _, u := range urls {
 			idx, err := v12plugin.FetchRegistry(ctx, u)
 			if err != nil {
 				errs = append(errs, err.Error())
 				continue
+			}
+			if n := strings.TrimSpace(idx.Name); n != "" && n != "Cloudy Plugins" {
+				fetchedNames[u] = n
 			}
 			for _, ent := range idx.Plugins {
 				collected = append(collected, v12RegistryItem{RegistryURL: u, Entry: ent})
@@ -419,6 +478,12 @@ func (a *app) refreshV12Registries() {
 		a.post(func() {
 			a.v12UI.regFetching = false
 			a.v12UI.regEntries = collected
+			if len(fetchedNames) > 0 {
+				if a.v12UI.regFetchedNames == nil {
+					a.v12UI.regFetchedNames = map[string]string{}
+				}
+				maps.Copy(a.v12UI.regFetchedNames, fetchedNames)
+			}
 			if len(errs) > 0 && len(collected) == 0 {
 				a.v12UI.regErr = errs[0]
 			}
