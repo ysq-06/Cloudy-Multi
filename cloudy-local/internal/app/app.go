@@ -558,6 +558,7 @@ func Run() error {
 	// After the lock, and in the data directory where it stays.
 	startCrashLog()
 	mygo.App.SetLanguages(appLanguage)
+	mygo.App.SetVersion(appMultiVersion)
 	// An isolated profile too, where only its own copy would update and
 	// only when asked (UpdateChecks is off below).
 	a.useUpdater()

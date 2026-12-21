@@ -2,14 +2,14 @@
   "name": "Cloudy",
   "identifier": "io.github.nya-owo.cloud-nya",
   "slug": "cloudy",
-  "version": "1.5.2",
+  "version": "1.15",
   "out": "build",
   "fileAssociations": [
     { "ext": ["mp3"], "name": "MP3 音频", "mimeType": "audio/mpeg", "role": "Viewer" },
     { "ext": ["flac"], "name": "FLAC 音频", "mimeType": "audio/flac", "role": "Viewer" }
   ],
   "updates": {
-    "publicKey": "",
+    "publicKey": "3grq37+yZYAs97MSxW0TtBRdFab0niHQdEKjRPWxZf8=",
     "github": "ysq-06/Cloudy-Multi",
     "deltas": 3
   },

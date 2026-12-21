@@ -12,7 +12,11 @@ import (
 // feedbackMessage is what a listener sends: what they wrote, and what the
 // author needs to know to look into it.
 func feedbackMessage(text string) string {
-	return fmt.Sprintf("%s\n\n——\nCloudy Multi v%s (核心 %s) · %s · %s", strings.TrimSpace(text), appMultiVersion, mygo.App.Version(), osVersion(), runtime.GOARCH)
+	ver := "v" + appMultiVersion
+	if v := mygo.App.Version(); v != "" && !sameVersion(v, appMultiVersion) {
+		ver = fmt.Sprintf("v%s (核心 %s)", appMultiVersion, v)
+	}
+	return fmt.Sprintf("%s\n\n——\nCloudy Multi %s · %s · %s", strings.TrimSpace(text), ver, osVersion(), runtime.GOARCH)
 }
 
 // feedbackPage is the author's private messages on Bilibili.

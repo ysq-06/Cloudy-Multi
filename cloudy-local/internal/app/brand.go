@@ -56,7 +56,11 @@ func (a *app) aboutCard(k *settingsKit) {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, appMultiName).FontSize(18).FontWeight(700).Shrink(0)
-				ui.Text(c, "v"+appMultiVersion+" · 核心 "+v).FontSize(13.5).FontFeatures("tnum").TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0)
+				verLabel := "v" + appMultiVersion
+				if v != "" && !sameVersion(v, appMultiVersion) {
+					verLabel = "v" + appMultiVersion + " · 核心 " + v
+				}
+				ui.Text(c, verLabel).FontSize(13.5).FontFeatures("tnum").TextColor(ink.muted).SingleLine().Shrink(1).MinWidth(0)
 				if strings.Contains(v, "-preview") {
 					ui.Box(c).Height(20).PaddingX(8).Radius(8).Center().Shrink(0).Background(a.pal.accent.Alpha(0.14)).Children(func() {
 						ui.Text(c, "预览版").FontSize(11.5).FontWeight(600).TextColor(a.pal.accent)

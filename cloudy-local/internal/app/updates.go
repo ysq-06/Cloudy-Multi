@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"netease-music-mygo/internal/distprofile"
 	"netease-music-mygo/internal/sourceplugin"
 )
 
@@ -44,8 +43,7 @@ type updateState struct {
 // offers them in the update pane rather than in a window of the updater
 // plugin, whose plain UI sat apart from the app's glass.
 func (a *app) useUpdater() {
-	// Upstream Cloudy offers a different binary without the handoff profile.
-	if distprofile.Installed() {
+	if !updatesEnabled() {
 		return
 	}
 	a.updates = true
@@ -97,9 +95,6 @@ func (a *app) checkForUpdates() {
 // the listener only when there is one, else for the listener, who sees the
 // pane from the start.
 func (a *app) startCheck(auto bool) {
-	if distprofile.Installed() {
-		return
-	}
 	u := &a.update
 	// Installed, the update waits for the restart: checking again would
 	// find it once more, as this is still the version before, and installing
@@ -179,9 +174,6 @@ func (a *app) checkedUpdates(up *mygo.Update, err error) {
 
 // installUpdate downloads the update found, and installs it.
 func (a *app) installUpdate() {
-	if distprofile.Installed() {
-		return
-	}
 	u := &a.update
 	if u.up == nil || u.downloading || u.ready {
 		return
@@ -233,7 +225,7 @@ func updateError(err error) string {
 // autoCheckUpdates looks for updates soon after launch, and then once a day,
 // while the listener asked to be told of new versions.
 func (a *app) autoCheckUpdates() {
-	if distprofile.Installed() || !a.settings.UpdateChecks {
+	if !a.updates || !a.settings.UpdateChecks {
 		return
 	}
 	if last := time.Unix(a.settings.UpdateChecked, 0); time.Since(last) < 20*time.Hour {
