@@ -895,6 +895,8 @@ func (s settings) applyAppearance() {
 	}
 }
 
+const qualityBest = "best"
+
 // qualityLevel is the stream level NetEase names a quality by.
 var qualityLevels = []struct{ level, label string }{
 	{"standard", "标准（128k）"},
@@ -903,6 +905,7 @@ var qualityLevels = []struct{ level, label string }{
 	{"lossless", "无损（FLAC）"},
 	{"hires", "Hi-Res"},
 	{"jymaster", "超清母带"},
+	{qualityBest, "可用最高音质"},
 }
 
 // cacheLimits are the sizes the song cache may take, in megabytes.

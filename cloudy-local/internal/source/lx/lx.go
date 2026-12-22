@@ -282,21 +282,47 @@ func hasExplicitLosslessHint(streamURL string) bool {
 		strings.Contains(lower, "/a000")
 }
 
+func splitQQSongID(raw string) (songMid, mediaMid string) {
+	raw = strings.TrimSpace(raw)
+	if s, m, ok := strings.Cut(raw, "|"); ok {
+		return strings.TrimSpace(s), strings.TrimSpace(m)
+	}
+	return raw, ""
+}
+
 func inferActualQuality(streamURL, requestedQuality string) string {
 	lower := strings.ToLower(streamURL)
 	if strings.Contains(lower, ".flac") || strings.Contains(lower, "type=flac") {
-		if requestedQuality == "flac24bit" || strings.Contains(lower, "flac24bit") ||
-			strings.Contains(lower, "24bit") || strings.Contains(lower, "hires") {
+		switch {
+		case strings.Contains(lower, "flac24bit") || strings.Contains(lower, "24bit") ||
+			strings.Contains(lower, "hires") || strings.Contains(lower, "/ai00") ||
+			strings.Contains(lower, "/q000"):
 			return "flac24bit"
+		case strings.Contains(lower, "/f000"):
+			return "flac"
+		case requestedQuality == "flac24bit":
+			return "flac24bit"
+		default:
+			return "flac"
 		}
-		return "flac"
 	}
 	if strings.Contains(lower, ".mp3") || strings.Contains(lower, ".m4a") ||
 		strings.Contains(lower, ".ogg") || strings.Contains(lower, ".aac") {
-		if requestedQuality == "128k" || strings.Contains(lower, "128k") || strings.Contains(lower, "m500") {
+		switch {
+		case strings.Contains(lower, "/c400") || strings.Contains(lower, "/m500") ||
+			strings.Contains(lower, "/o400") || strings.Contains(lower, "/c200") ||
+			strings.Contains(lower, "128k"):
 			return "128k"
+		case strings.Contains(lower, "/c600") || strings.Contains(lower, "/o600") ||
+			strings.Contains(lower, "192k"):
+			return "192k"
+		case strings.Contains(lower, "/m800") || strings.Contains(lower, "320k"):
+			return "320k"
+		case requestedQuality == "128k":
+			return "128k"
+		default:
+			return "320k"
 		}
-		return "320k"
 	}
 	return requestedQuality
 }
@@ -330,6 +356,9 @@ func inferAppLevel(actualQuality, format string) string {
 	}
 	if actualQuality == "128k" {
 		return "standard"
+	}
+	if actualQuality == "192k" {
+		return "higher"
 	}
 	return "exhigh"
 }

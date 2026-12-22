@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/qq"
 )
 
 func testDownloadApp(t *testing.T) *app {
@@ -305,5 +309,208 @@ func TestDownloadsBatchDelete(t *testing.T) {
 	}
 	if len(a.dl.items) != 0 || a.batch.on {
 		t.Fatalf("downloads %+v, batch %+v", a.dl.items, a.batch)
+	}
+}
+
+func TestQQTrackDownloadMenuInPlayerBarAndNowPlaying(t *testing.T) {
+	oldNative := nativeQQRef
+	nat := qq.New("").AsMusicSource()
+	if nat.Ext() == nil || nat.Ext().Download == nil {
+		t.Fatal("expected qq.RefSource.Ext().Download to be non-nil")
+	}
+	nativeQQRef = func() music.Source { return nat }
+	defer func() { nativeQQRef = oldNative }()
+
+	a := testDownloadApp(t)
+	tr := music.Track{
+		Source:   "qq",
+		ID:       "0039MnYb0qxYhV",
+		Name:     "晴天",
+		Duration: 269000,
+		Artists:  []music.Artist{{Name: "周杰伦"}},
+		Album:    music.Album{Name: "叶惠美"},
+	}
+	a.pl.Cue([]music.Track{tr})
+
+	foundInActions := false
+	for _, grp := range a.songActionsNext(&tr, music.Ref{}, false) {
+		for _, act := range grp {
+			if act.label == "下载到本机" {
+				foundInActions = true
+			}
+		}
+	}
+	if !foundInActions {
+		t.Fatal("expected 下载到本机 in QQ songActionsNext (used by bar & now-playing menus)")
+	}
+
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("歌曲详情"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("下载到本机") {
+		t.Fatalf("expected 下载到本机 in player bar details menu, got %v", tt.Texts())
+	}
+}
+
+func TestDownloadedFileIgnoresDeletedPath(t *testing.T) {
+	a := testDownloadApp(t)
+	tr := music.Track{Source: "qq", ID: "0039MnYb0qxYhV", Name: "晴天"}
+	ref := tr.Ref()
+	path := filepath.Join(t.TempDir(), "周杰伦 - 晴天.mp3")
+	if err := os.WriteFile(path, []byte("ID3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.dl.files.Store(map[music.Ref]string{ref: path})
+	if got := a.localFileFor(tr); got != path {
+		t.Fatalf("expected existing file %q, got %q", path, got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.localFileFor(tr); got != "" {
+		t.Fatalf("expected empty path after deletion, got %q", got)
+	}
+}
+
+type dlQualityStub struct {
+	music.Unsupported
+	id        string
+	streamURL string
+	streamTyp string
+	streamQ   string
+	tracks    []music.Track
+}
+
+func (s *dlQualityStub) Info() music.Info { return music.Info{ID: s.id, Name: s.id} }
+func (s *dlQualityStub) Can(what string) bool {
+	return what == "stream" || (what == "search" && len(s.tracks) > 0)
+}
+func (s *dlQualityStub) Ext() *music.Ext { return &music.Ext{} }
+func (s *dlQualityStub) Search(context.Context, string, music.SearchKind, int, int) (*music.SearchResult, error) {
+	return &music.SearchResult{Tracks: s.tracks}, nil
+}
+func (s *dlQualityStub) Stream(context.Context, string, string) (*music.Stream, error) {
+	return &music.Stream{URL: s.streamURL, Type: s.streamTyp, Quality: s.streamQ}, nil
+}
+
+func TestPreferBestDownloadSelectsHigherQualityStream(t *testing.T) {
+	withSources(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".flac") {
+			_, _ = w.Write([]byte("fLaC0123456789abcdef"))
+			return
+		}
+		_, _ = w.Write([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"))
+	}))
+	defer srv.Close()
+
+	tr := music.Track{
+		Source:   "qq",
+		ID:       "0039MnYb0qxYhV",
+		Name:     "晴天",
+		Artists:  []music.Artist{{Name: "周杰伦"}},
+		Duration: 269000,
+	}
+	sources.Set(&dlQualityStub{
+		id:        "qq",
+		streamURL: srv.URL + "/low.mp3",
+		streamTyp: "mp3",
+		streamQ:   "exhigh",
+	})
+	sources.Set(&dlQualityStub{
+		id:        "alt-hifi",
+		streamURL: srv.URL + "/high.flac",
+		streamTyp: "flac",
+		streamQ:   "lossless",
+		tracks:    []music.Track{{Source: "alt-hifi", ID: "alt-1", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269000}},
+	})
+
+	a := testDownloadApp(t)
+	a.settings.DownloadQuality = "hires"
+	a.settings.CrossSourceFallback = true
+	a.settings.LXQualityBestMatch = true
+	if !a.preferBestDownload(tr) {
+		t.Fatal("expected preferBestDownload to be true for QQ with CrossSourceFallback + LXQualityBestMatch")
+	}
+
+	item, err := a.fetchDownloadFallback(context.Background(), tr, "hires", a.settings.DownloadFolder, download.Layout{}, nil)
+	if err != nil {
+		t.Fatalf("fetchDownloadFallback failed: %v", err)
+	}
+	if !strings.HasSuffix(strings.ToLower(item.Path), ".flac") {
+		t.Fatalf("expected lossless .flac download, got %q", item.Path)
+	}
+	if normalizeQualityTier(item.Level) != "lossless" {
+		t.Fatalf("expected lossless level, got %q", item.Level)
+	}
+	if got := downloadLevelLabel(item.Level); got != "无损" {
+		t.Fatalf("expected label 无损, got %q", got)
+	}
+
+	a.settings.DownloadQuality = downloadQualityBest
+	a.settings.LXQualityBestMatch = false
+	if a.downloadLevelFor(tr) != "jymaster" || a.downloadLevel() != "jymaster" {
+		t.Fatalf("expected best download quality to resolve to jymaster, got %q / %q", a.downloadLevelFor(tr), a.downloadLevel())
+	}
+	if !a.preferBestDownload(tr) {
+		t.Fatal("expected preferBestDownload to be true when DownloadQuality is best and CrossSourceFallback is enabled")
+	}
+	if optionNeeds("可用最高音质") != "" {
+		t.Fatalf("expected no VIP tag for 可用最高音质, got %q", optionNeeds("可用最高音质"))
+	}
+}
+
+func TestDownloadMenuListsAvailableQualityTiersAndPinsSource(t *testing.T) {
+	withSources(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".flac") {
+			_, _ = w.Write([]byte("fLaC0123456789abcdef"))
+			return
+		}
+		_, _ = w.Write([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"))
+	}))
+	defer srv.Close()
+
+	sources.Set(&dlQualityStub{id: "qq", streamURL: srv.URL + "/a.flac", streamTyp: "flac", streamQ: "lossless"})
+	sources.Set(&dlQualityStub{id: "src-a", streamURL: srv.URL + "/a.flac", streamTyp: "flac", streamQ: "lossless"})
+	sources.Set(&dlQualityStub{id: "src-b", streamURL: srv.URL + "/b.mp3", streamTyp: "mp3", streamQ: "exhigh"})
+
+	a := testDownloadApp(t)
+	a.settings.LXQualityBestMatch = true
+	a.settings.DownloadName = "{title} · {artist} · {quality}"
+	tr := music.Track{Source: "qq", ID: "0039MnYb0qxYhV", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269000}
+
+	m := a.ensureMediaBridge()
+	m.mu.Lock()
+	m.probes = map[music.Ref]*trackQualityProbe{
+		tr.Ref(): {
+			done:      true,
+			checkedAt: time.Now(),
+			options: []sourceQualityOption{
+				{SourceID: "src-a", SourceName: "源A", TrackID: "a1", Level: "lossless", RawLevel: "lossless", Format: "flac", Verified: true},
+				{SourceID: "src-b", SourceName: "源B", TrackID: "b1", Level: "exhigh", RawLevel: "exhigh", Format: "mp3", Verified: true},
+			},
+		},
+	}
+	m.mu.Unlock()
+
+	act, ok := a.downloadMenuAction(&tr)
+	if !ok || len(act.sub) == 0 || len(act.sub[0]) != 2 {
+		t.Fatalf("expected download submenu with 2 available tiers, got ok=%v sub=%+v", ok, act.sub)
+	}
+	if act.sub[0][0].label != "FLAC 无损" || act.sub[0][0].note != "源A" {
+		t.Fatalf("unexpected first download tier option: %+v", act.sub[0][0])
+	}
+	opt := sourceQualityOption{SourceID: "src-b", SourceName: "源B", TrackID: "b1", Level: "exhigh", RawLevel: "exhigh", Format: "mp3"}
+	item, err := a.fetchDownloadPinned(context.Background(), tr, opt, a.settings.DownloadFolder, a.downloadLayout(), nil)
+	if err != nil {
+		t.Fatalf("fetchDownloadPinned failed: %v", err)
+	}
+	wantSuffix := "晴天 · 周杰伦 · 320k.mp3"
+	if !strings.HasSuffix(item.Path, wantSuffix) {
+		t.Fatalf("expected pinned download named %q, got %q", wantSuffix, item.Path)
 	}
 }

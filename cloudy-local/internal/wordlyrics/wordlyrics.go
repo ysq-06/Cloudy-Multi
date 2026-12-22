@@ -110,18 +110,27 @@ type candidate struct {
 // client keeps a lookup short: it only stands in for lyrics already shown.
 var client = &http.Client{Timeout: 8 * time.Second}
 
+// DiagLog, if set, receives concise diagnostic messages for lyric enhancement.
+var DiagLog func(format string, args ...any)
+
+func diagf(format string, args ...any) {
+	if DiagLog != nil {
+		DiagLog(format, args...)
+	}
+}
+
 // amllBases are where the AMLL TTML database's NetEase lyrics are read
-// from: GitHub and fast mirrors for where GitHub is slow or blocked.
+// from: fast CN-reachable mirrors first, then raw GitHub as fallback.
 var amllBases = []string{
-	"https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/",
 	"https://gh-proxy.com/https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/",
 	"https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/",
+	"https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/",
 }
 
 var amllQQBases = []string{
-	"https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/qq-lyrics/",
 	"https://gh-proxy.com/https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/qq-lyrics/",
 	"https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/qq-lyrics/",
+	"https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/qq-lyrics/",
 }
 
 const (
@@ -313,7 +322,10 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 	}
 
 	wg.Wait()
+	baseTransCov := translationCoverage(base)
 	if len(pool) == 0 {
+		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%) pool=0 winner=\"\" reason=no-candidate",
+			s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100)
 		return nil, ""
 	}
 
@@ -333,13 +345,13 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		if hasWordTimed(c.lines) && (bestWord == nil || candidateWordRank(*c) > candidateWordRank(*bestWord)) {
 			bestWord = c
 		}
-		if translationCoverage(c.lines) >= 0.30 && (bestTrans == nil || candidateTransRank(*c) > candidateTransRank(*bestTrans)) {
+		if translationCoverage(c.lines) >= 0.20 && (bestTrans == nil || candidateTransRank(*c) > candidateTransRank(*bestTrans)) {
 			bestTrans = c
 		}
 	}
 	if bestWord != nil && bestTrans != nil && translationCoverage(bestWord.lines) < 0.30 {
 		fused := lyrics.KeepTranslations(slices.Clone(bestWord.lines), bestTrans.lines)
-		if translationCoverage(fused) >= 0.30 {
+		if cov := translationCoverage(fused); cov > translationCoverage(bestWord.lines) {
 			pool = append(pool, candidate{
 				lines:      fused,
 				source:     bestWord.source + "+" + bestTrans.source,
@@ -373,13 +385,20 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		}
 	}
 	if best == nil {
+		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%,score=%d) pool=%d winner=\"\" reason=base-outranks",
+			s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100, baseScore, len(pool))
 		return nil, ""
 	}
 	// If PriorityWord and AutoBilingual is false, ensure we didn't downgrade word timing
 	// merely because a line-timed source came from another provider.
 	if priority == PriorityWord && !opts.AutoBilingual && baseHasWord && !hasWordTimed(best.lines) {
+		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%) pool=%d winner=\"\" reason=word-downgrade-guard",
+			s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100, len(pool))
 		return nil, ""
 	}
+	diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%,score=%d) pool=%d winner=%q(word=%v,trans=%.0f%%,score=%d) reason=ok",
+		s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100, baseScore, len(pool),
+		best.source, hasWordTimed(best.lines), translationCoverage(best.lines)*100, bestScore)
 	return best.lines, best.source
 }
 
@@ -416,12 +435,9 @@ func hasWordTimed(lines []lyrics.Line) bool {
 				return true
 			}
 		}
-		return lyrics.Uneven(lines)
+		return false
 	}
-	if timed*2 >= sung {
-		return true
-	}
-	return lyrics.Uneven(lines)
+	return timed*2 >= sung
 }
 
 func translationCoverage(lines []lyrics.Line) float64 {
@@ -496,10 +512,11 @@ func scoreLines(lines []lyrics.Line, confidence int, priority Priority, autoBili
 		switch {
 		case word && trans:
 			tier = 4000
-		case trans:
-			tier = 3200
 		case word:
-			tier = 2400
+			// Never let a line-timed-only translation suppress genuine word-by-word timing.
+			tier = 3300
+		case trans:
+			tier = 2900
 		default:
 			tier = 1000
 		}

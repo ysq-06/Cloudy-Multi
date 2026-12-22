@@ -358,19 +358,31 @@ func (w *scriptWorker) run() {
 			job.finish(streamURL, err)
 		}
 		withJob(job, func() {
+			songID := job.songID
+			mediaMid := job.songID
+			if job.lxSource == SourceQQ {
+				if sm, mm := splitQQSongID(job.songID); sm != "" {
+					songID = sm
+					if mm != "" {
+						mediaMid = mm
+					} else {
+						mediaMid = sm
+					}
+				}
+			}
 			payload := map[string]any{
 				"source": job.lxSource,
 				"action": "musicUrl",
 				"info": map[string]any{
 					"type": job.lxQuality,
 					"musicInfo": map[string]any{
-						"id":          job.songID,
-						"songmid":     job.songID,
-						"mid":         job.songID,
-						"strMediaMid": job.songID,
-						"hash":        job.songID,
-						"copyrightId": job.songID,
-						"rid":         job.songID,
+						"id":          songID,
+						"songmid":     songID,
+						"mid":         songID,
+						"strMediaMid": mediaMid,
+						"hash":        songID,
+						"copyrightId": songID,
+						"rid":         songID,
 						"name":        job.meta.Name,
 						"singer":      job.meta.Artist,
 						"albumName":   job.meta.Album,

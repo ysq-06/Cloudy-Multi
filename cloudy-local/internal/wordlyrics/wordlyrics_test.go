@@ -185,6 +185,37 @@ func TestEnhanceFusionAndPriority(t *testing.T) {
 	if len(got) != 2 || !got[0].Timed || got[0].Translation != "你好世界" || got[1].Translation != "晚安" {
 		t.Fatalf("expected fused bilingual word-timed lyrics, got src=%q lines=%+v", src, got)
 	}
+
+	// Under bilingual-word, genuine word-timed lyrics must beat a line-timed-only
+	// translated base even when the translated base cannot transfer translations.
+	baseTranslatedNoWords := []lyrics.Line{
+		{At: time.Second, End: 5 * time.Second, Text: "Hello world", Translation: "你好世界"},
+		{At: 6 * time.Second, End: 10 * time.Second, Text: "Good night", Translation: "晚安"},
+	}
+	if scoreLines(amllSampleLines(), 15, PriorityBilingualWord, true) <= scoreLines(baseTranslatedNoWords, 10, PriorityBilingualWord, true) {
+		t.Fatalf("expected genuine word-timed score (%d) > line-timed-only translation score (%d)",
+			scoreLines(amllSampleLines(), 15, PriorityBilingualWord, true),
+			scoreLines(baseTranslatedNoWords, 10, PriorityBilingualWord, true))
+	}
+}
+
+func amllSampleLines() []lyrics.Line {
+	return []lyrics.Line{
+		{
+			At: time.Second, End: 5 * time.Second, Text: "Hello world", Timed: true,
+			Words: []lyrics.Word{
+				{Text: "Hello ", Start: time.Second, End: 2 * time.Second},
+				{Text: "world", Start: 2 * time.Second, End: 5 * time.Second},
+			},
+		},
+		{
+			At: 6 * time.Second, End: 10 * time.Second, Text: "Good night", Timed: true,
+			Words: []lyrics.Word{
+				{Text: "Good ", Start: 6 * time.Second, End: 7500 * time.Millisecond},
+				{Text: "night", Start: 7500 * time.Millisecond, End: 10 * time.Second},
+			},
+		},
+	}
 }
 
 func TestLRCLIBSearch(t *testing.T) {
@@ -236,7 +267,7 @@ func TestKoreanAndWordTimingGuards(t *testing.T) {
 	if !lineNeedsTranslation("사랑해 내 맘") {
 		t.Fatal("expected Hangul line to require translation")
 	}
-	// Only 1 metadata/intro line marked Timed among 4 sung lines must not count as word-timed.
+	// Sparse single metadata/intro line marked Timed among 4 sung lines must not count as word-timed.
 	sparse := []lyrics.Line{
 		{Text: "작사: Hong", Timed: true, Words: []lyrics.Word{{Text: "작사: Hong", Start: 0, End: 500 * time.Millisecond}}},
 		{Text: "One", Timed: false},
@@ -246,6 +277,15 @@ func TestKoreanAndWordTimingGuards(t *testing.T) {
 	}
 	if hasWordTimed(sparse) {
 		t.Fatal("sparse single timed credit line should not pass hasWordTimed")
+	}
+	// English line-timed lyrics populated by SpreadWords (unequal word durations, Timed=false)
+	// must NEVER be mistaken for genuine word-by-word lyrics.
+	spreadEnglish := []lyrics.Line{
+		{At: time.Second, End: 5 * time.Second, Text: "I remember every single word", Timed: false, Words: lyrics.SpreadWords("I remember every single word", time.Second, 5*time.Second)},
+		{At: 6 * time.Second, End: 10 * time.Second, Text: "Falling into endless midnight sky", Timed: false, Words: lyrics.SpreadWords("Falling into endless midnight sky", 6*time.Second, 10*time.Second)},
+	}
+	if hasWordTimed(spreadEnglish) {
+		t.Fatal("SpreadWords line-timed English lyrics must not pass hasWordTimed")
 	}
 
 	// Kugou pickAll tolerates up to 8s length drift while ordering <=3s first.

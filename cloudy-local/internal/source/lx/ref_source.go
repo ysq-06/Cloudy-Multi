@@ -70,8 +70,9 @@ func (r *RefSource) Stream(ctx context.Context, id, quality string) (*refmusic.S
 	if len(platforms) == 0 {
 		platforms = []string{SourceNetease, SourceQQ}
 	}
+	ordered := orderLXPlatformsForID(platforms, id)
 	var lastErr error
-	for _, plat := range platforms {
+	for _, plat := range ordered {
 		res, err := r.client.StreamURL(ctx, plat, id, quality)
 		if err == nil && res != nil && strings.TrimSpace(res.URL) != "" {
 			format := strings.ToLower(strings.TrimSpace(res.Format))
@@ -99,3 +100,38 @@ func (r *RefSource) Stream(ctx context.Context, id, quality string) (*refmusic.S
 }
 
 var _ refmusic.Source = (*RefSource)(nil)
+
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func orderLXPlatformsForID(platforms []string, id string) []string {
+	if len(platforms) <= 1 {
+		return platforms
+	}
+	clean, _ := splitQQSongID(id)
+	prefer := SourceQQ
+	if isDigitsOnly(clean) {
+		prefer = SourceNetease
+	}
+	out := make([]string, 0, len(platforms))
+	for _, p := range platforms {
+		if p == prefer {
+			out = append(out, p)
+		}
+	}
+	for _, p := range platforms {
+		if p != prefer {
+			out = append(out, p)
+		}
+	}
+	return out
+}

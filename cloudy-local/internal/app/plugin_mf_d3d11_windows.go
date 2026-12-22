@@ -13,6 +13,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
+
+	"netease-music-mygo/internal/diag"
 )
 
 var (
@@ -639,8 +641,8 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			m.onFrame()
 		}
 
-		// Pace frame flips against source presentation timestamps (PTS) so 24/30/60fps
-		// videos always play smoothly at 1.0x speed without slow-motion or burst jitter.
+		// Pace frame flips against source presentation timestamps (PTS) and wake the UI
+		// directly on each flip so decoder and UI share a single clock (no 3:2 pulldown judder).
 		fps := float64(targetFPS)
 		if reader.fps > 0 && reader.fps < fps {
 			fps = reader.fps
@@ -650,14 +652,39 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 		lastTS := firstTS
 		baseTime := time.Now()
 		lastPresent := baseTime
-		timer := time.NewTimer(minInterval)
-		defer timer.Stop()
+
+		statStart := baseTime
+		statFrames := 0
+		statAcquireTimeouts := 0
+		statEOF := 0
+		var statDecodeTotal time.Duration
+		var statMaxDec time.Duration
+		var statMaxEOF time.Duration
+		flushStats := func(now time.Time) {
+			elapsed := now.Sub(statStart)
+			if elapsed < 5*time.Second {
+				return
+			}
+			actualFPS := float64(statFrames) / elapsed.Seconds()
+			avgMs := 0.0
+			if statFrames > 0 {
+				avgMs = float64(statDecodeTotal.Microseconds()) / float64(statFrames) / 1000.0
+			}
+			diag.Note("backdrop-d3d11: media=%q out=%dx%d fps=%.1f frames=%d acquireTimeouts=%d eof=%d avgFrameMs=%.2f maxDecMs=%.1f maxEofMs=%.1f",
+				mediaPath, reader.outW, reader.outH, actualFPS, statFrames, statAcquireTimeouts, statEOF, avgMs,
+				float64(statMaxDec.Microseconds())/1000.0, float64(statMaxEOF.Microseconds())/1000.0)
+			statStart = now
+			statFrames = 0
+			statAcquireTimeouts = 0
+			statEOF = 0
+			statDecodeTotal = 0
+			statMaxDec = 0
+			statMaxEOF = 0
+		}
 
 		for {
-			select {
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				return
-			case <-timer.C:
 			}
 			now := time.Now()
 			if ent.isIdle(now) {
@@ -665,10 +692,22 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				baseTS = -1
 				lastTS = -1
 				lastPresent = time.Time{}
-				timer.Reset(100 * time.Millisecond)
+				statStart = now
+				idleTimer := time.NewTimer(100 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					idleTimer.Stop()
+					return
+				case <-idleTimer.C:
+				}
 				continue
 			}
+			decStart := time.Now()
 			slot, ts, drew, eof, err := reader.renderNextFrameTS()
+			decElapsed := time.Since(decStart)
+			if decElapsed > statMaxDec {
+				statMaxDec = decElapsed
+			}
 			if err != nil {
 				log.Printf("backdrop d3d11-mf read %q: %v", mediaPath, err)
 				ent.mu.Lock()
@@ -677,20 +716,33 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				return
 			}
 			if eof {
+				statEOF++
+				eofStart := time.Now()
 				if reader.pendingView != nil {
 					mfComRelease(reader.pendingView)
 					reader.pendingView = nil
 				}
 				_ = mfFlushReader(reader.reader)
 				_ = mfSetCurrentPositionZero(reader.reader)
+				if ed := time.Since(eofStart); ed > statMaxEOF {
+					statMaxEOF = ed
+				}
 				baseTS = -1
 				lastTS = -1
-				lastPresent = time.Time{}
-				timer.Reset(minInterval / 2)
+				// Preserve lastPresent so frame 0 of the next loop stays paced by minInterval.
+				flushStats(time.Now())
 				continue
 			}
 			if !drew || slot < 0 {
-				timer.Reset(8 * time.Millisecond)
+				statAcquireTimeouts++
+				retryTimer := time.NewTimer(4 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					retryTimer.Stop()
+					return
+				case <-retryTimer.C:
+				}
+				flushStats(time.Now())
 				continue
 			}
 			if baseTS < 0 || (lastTS >= 0 && ts < lastTS) || (ts-baseTS) > 2*10_000_000 {
@@ -698,15 +750,15 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				baseTime = time.Now()
 			}
 			lastTS = ts
-			// Wait until the frame's true presentation timestamp while also pacing
-			// flips to at least minInterval so high-FPS sources don't churn textures.
+			// Wait until the frame's exact presentation timestamp (clamped to minInterval)
+			// before flipping the front slot and waking the UI thread.
 			targetAt := baseTime.Add(time.Duration(ts-baseTS) * 100 * time.Nanosecond)
 			if !lastPresent.IsZero() {
 				if minAt := lastPresent.Add(minInterval); minAt.After(targetAt) {
 					targetAt = minAt
 				}
 			}
-			if wait := time.Until(targetAt); wait > 2*time.Millisecond {
+			if wait := time.Until(targetAt); wait > 1*time.Millisecond {
 				if wait > 250*time.Millisecond {
 					baseTS = ts
 					baseTime = time.Now()
@@ -720,13 +772,18 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 					}
 				}
 			}
-			lastPresent = time.Now()
+			presentNow := time.Now()
+			lastPresent = presentNow
 			ent.mu.Lock()
 			ent.videoFrame = sharedBmps[slot]
 			ent.mu.Unlock()
 			ent.sharedDirty.Store(true)
-			nextDelay := max(4*time.Millisecond, minInterval/2)
-			timer.Reset(nextDelay)
+			if m.onFrame != nil {
+				m.onFrame()
+			}
+			statFrames++
+			statDecodeTotal += decElapsed
+			flushStats(presentNow)
 		}
 	}()
 

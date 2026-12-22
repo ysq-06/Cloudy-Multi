@@ -16,15 +16,29 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/local"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/store/legacy"
 )
 
+type downloadStreamFunc func(ctx context.Context, id, quality string) (*music.Stream, error)
+
+func (f downloadStreamFunc) Stream(ctx context.Context, id, quality string) (*music.Stream, error) {
+	return f(ctx, id, quality)
+}
+
 // fetchDownload saves a song; tests replace it.
 var fetchDownload = func(ctx context.Context, tr music.Track, level, dir string, l download.Layout, progress download.Progress) (download.Item, error) {
 	src := sourceExtensions(tr.Ref()).Download
+	if src == nil && tr.Source == "qq" && nativeQQRef != nil {
+		if nat := nativeQQRef(); nat != nil {
+			if ext := nat.Ext(); ext != nil && ext.Download != nil {
+				src = ext.Download
+			}
+		}
+	}
 	if src == nil {
 		return download.Item{}, music.ErrUnsupported
 	}
@@ -33,6 +47,93 @@ var fetchDownload = func(ctx context.Context, tr music.Track, level, dir string,
 		return download.Item{}, err
 	}
 	return download.Item{Track: tr, Path: f.Path, Level: f.Level, Size: f.Size, At: time.Now()}, nil
+}
+
+// canDownloadTrack reports whether Cloudy exposes download actions for tr.
+func (a *app) canDownloadTrack(tr *music.Track) bool {
+	if tr == nil || tr.ID == "" || tr.LocalPath != "" || tr.IsEpisode() || tr.Source == music.Local {
+		return false
+	}
+	if tr.Source == music.NetEase {
+		return true
+	}
+	if sourceExtensions(tr.Ref()).Download != nil {
+		return true
+	}
+	if tr.Source == "qq" && ((nativeQQRef != nil && nativeQQRef() != nil) || installedSource("qq")) {
+		return true
+	}
+	return a.settings.CrossSourceFallback && installedSource(tr.Source)
+}
+
+func (a *app) downloadLevelFor(tr music.Track) string {
+	if level := strings.TrimSpace(a.settings.DownloadQuality); level != "" {
+		if level == downloadQualityBest {
+			return "jymaster"
+		}
+		return level
+	}
+	if tr.Source != "" && tr.Source != accountSource && tr.Source != music.Local {
+		if q := strings.TrimSpace(a.qualityFor(tr.Source)); q != "" {
+			return q
+		}
+	}
+	return a.downloadLevel()
+}
+
+func (a *app) shouldFallbackDownload(tr music.Track, err error) bool {
+	if err == nil || !a.settings.CrossSourceFallback {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	return tr.Source != music.NetEase || errors.Is(err, music.ErrUnsupported)
+}
+
+func (a *app) preferBestDownload(tr music.Track) bool {
+	if !a.settings.CrossSourceFallback {
+		return false
+	}
+	if !a.settings.LXQualityBestMatch && a.settings.DownloadQuality != downloadQualityBest {
+		return false
+	}
+	if tr.Source != music.NetEase {
+		return true
+	}
+	return sourceExtensions(tr.Ref()).Download != nil
+}
+
+func (a *app) fetchDownloadFallback(ctx context.Context, tr music.Track, level, dir string, l download.Layout, progress download.Progress) (download.Item, error) {
+	m := a.ensureMediaBridge()
+	m.rememberTracks([]music.Track{tr})
+	src := downloadStreamFunc(func(sCtx context.Context, id, quality string) (*music.Stream, error) {
+		return m.resolveStream(sCtx, music.Ref{Source: tr.Source, ID: id}, quality, false)
+	})
+	f, err := download.FetchAs(ctx, src, tr, level, dir, l, progress)
+	if err != nil {
+		return download.Item{}, err
+	}
+	return download.Item{Track: tr, Path: f.Path, Level: f.Level, Size: f.Size, At: time.Now()}, nil
+}
+
+func downloadLevelLabel(level string) string {
+	switch normalizeQualityTier(level) {
+	case "jymaster":
+		return "超清母带"
+	case "hires":
+		return "Hi-Res"
+	case "lossless":
+		return "无损"
+	case "exhigh":
+		return "极高"
+	case "higher":
+		return "较高"
+	case "standard":
+		return "标准"
+	default:
+		return ""
+	}
 }
 
 // downloadLayout is how downloads go in the download folder, as the
@@ -524,6 +625,52 @@ func (a *app) downloaded(ref music.Ref) bool {
 	return false
 }
 
+func (a *app) fetchDownloadPinned(ctx context.Context, tr music.Track, opt sourceQualityOption, dir string, l download.Layout, progress download.Progress) (download.Item, error) {
+	src, err := sources.Of(music.Ref{Source: opt.SourceID})
+	if (err != nil || src == nil || !src.Can("stream")) && opt.SourceID == "qq" && nativeQQRef != nil {
+		if nat := nativeQQRef(); nat != nil {
+			src, err = nat, nil
+		}
+	}
+	if err != nil || src == nil || !src.Can("stream") {
+		return download.Item{}, music.ErrNoSource
+	}
+	trackID := cleanPeerTrackID(opt.SourceID, opt.TrackID)
+	if trackID == "" {
+		trackID = cleanPeerTrackID(tr.Source, tr.ID)
+	}
+	reqQ := opt.RawLevel
+	if reqQ == "" {
+		reqQ = opt.Level
+	}
+	dlSrc := downloadStreamFunc(func(sCtx context.Context, _ string, quality string) (*music.Stream, error) {
+		q := reqQ
+		if q == "" {
+			q = quality
+		}
+		return src.Stream(sCtx, trackID, q)
+	})
+	f, err := download.FetchAs(ctx, dlSrc, tr, reqQ, dir, l, progress)
+	if err != nil {
+		return download.Item{}, err
+	}
+	return download.Item{Track: tr, Path: f.Path, Level: f.Level, Size: f.Size, At: time.Now()}, nil
+}
+
+// startDownloadWithOption queues tr to download from the exact source & quality
+// picked by the listener from the download menu.
+func (a *app) startDownloadWithOption(tr music.Track, opt sourceQualityOption) {
+	if tr.LocalPath != "" || tr.IsEpisode() || tr.Source == music.Local {
+		return
+	}
+	opt.TrackID = cleanPeerTrackID(opt.SourceID, opt.TrackID)
+	if a.dl.pinned == nil {
+		a.dl.pinned = make(map[music.Ref]sourceQualityOption)
+	}
+	a.dl.pinned[tr.Ref()] = opt
+	a.startDownload(tr)
+}
+
 // startDownload adds a song to what is downloaded, or says why it cannot.
 func (a *app) startDownload(tr music.Track) {
 	if tr.LocalPath != "" || tr.IsEpisode() || tr.Source == music.Local {
@@ -575,9 +722,49 @@ func (a *app) pumpDownload() {
 		return
 	}
 	tr, _ := q.next()
-	level, layout := a.downloadLevel(), a.downloadLayout()
+	var pinOpt sourceQualityOption
+	var hasPin bool
+	if a.dl.pinned != nil {
+		pinOpt, hasPin = a.dl.pinned[tr.Ref()]
+		delete(a.dl.pinned, tr.Ref())
+	}
+	level, layout := a.downloadLevelFor(tr), a.downloadLayout()
+	if hasPin && pinOpt.Level != "" {
+		level = pinOpt.Level
+	}
 	q.run(tr, a.post, a.postQuiet(a.downloadProgressShown), func(ctx context.Context, progress func(done, size int64)) func() {
-		item, err := fetchDownload(ctx, tr, level, dir, layout, progress)
+		var item download.Item
+		var err error
+		bestFirst := !hasPin && a.preferBestDownload(tr)
+		usedFallback := false
+		switch {
+		case hasPin:
+			item, err = a.fetchDownloadPinned(ctx, tr, pinOpt, dir, layout, progress)
+		case bestFirst:
+			usedFallback = true
+			item, err = a.fetchDownloadFallback(ctx, tr, level, dir, layout, progress)
+			if err != nil && !errors.Is(err, context.Canceled) {
+				if pItem, pErr := fetchDownload(ctx, tr, level, dir, layout, progress); pErr == nil {
+					item, err = pItem, nil
+					usedFallback = false
+				}
+			}
+		default:
+			item, err = fetchDownload(ctx, tr, level, dir, layout, progress)
+			if err != nil && a.shouldFallbackDownload(tr, err) {
+				usedFallback = true
+				if fbItem, fbErr := a.fetchDownloadFallback(ctx, tr, level, dir, layout, progress); fbErr == nil {
+					item, err = fbItem, nil
+				} else {
+					err = fbErr
+				}
+			}
+		}
+		if hasPin {
+			diag.Note("download: track=%q src=%s pin=%s:%s want=%s got=%s size=%d err=%v", tr.Name, tr.Source, pinOpt.SourceID, pinOpt.Level, level, item.Level, item.Size, err)
+		} else {
+			diag.Note("download: track=%q src=%s want=%s got=%s size=%d bestFirst=%v fallback=%v err=%v", tr.Name, tr.Source, level, item.Level, item.Size, bestFirst, usedFallback, err)
+		}
 		if err == nil {
 			item.Tagged = tagDownload(item)
 		}
@@ -623,6 +810,8 @@ func (a *app) finishDownload(item download.Item, err error) {
 		a.dl.loaded = true
 		if saveErr := a.saveDownloads(); saveErr != nil {
 			a.toast = "已下载：" + item.Track.Name + "，但下载记录没有保存"
+		} else if lbl := downloadLevelLabel(item.Level); lbl != "" {
+			a.toast = fmt.Sprintf("已下载：%s（%s）", item.Track.Name, lbl)
 		} else {
 			a.toast = "已下载：" + item.Track.Name
 		}

@@ -11,7 +11,6 @@ import "github.com/egoist/mygo"
 // whatever they come through, so a proxy only carries the bytes.
 var updateMirrors = []string{
 	"https://gh-proxy.com/",
-	"https://ghfast.top/",
 }
 
 // updateMirrorRewrites map Cloudy Multi's GitHub release URLs directly to the

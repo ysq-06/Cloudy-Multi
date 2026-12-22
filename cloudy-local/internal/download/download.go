@@ -219,7 +219,7 @@ func fetch(ctx context.Context, src music.Download, tr music.Track, level, dir s
 	// perhaps (#83); as always, without a choice.
 	rel := FileName(tr, ext)
 	if l != (Layout{}) {
-		rel = l.RelPath(tr, ext)
+		rel = l.RelPathWithQuality(tr, ext, QualityLabel(st.Quality, level))
 	}
 	dir = filepath.Join(dir, filepath.Dir(rel))
 	if err := os.MkdirAll(dir, 0o755); err != nil {

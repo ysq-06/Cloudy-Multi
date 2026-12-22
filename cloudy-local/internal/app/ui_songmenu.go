@@ -1,8 +1,10 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,16 +58,7 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 		return a.withPluginTrackActions(a.withCoverAction(groups, t), t)
 	}
 	a.loadDownloads(false)
-	save := menuAction{label: "下载到本机", icon: iconDownload, do: func() { a.startDownload(song) }}
-	if t.LocalPath != "" && a.inDownloads(t.LocalPath) || t.LocalPath == "" && a.downloaded(t.Ref()) {
-		save = menuAction{label: "从本地删除", icon: iconTrash, danger: true, do: func() { a.confirmDeleteDownload(song) }}
-	} else if t.LocalPath != "" {
-		// A file of the listener's own music, which NetEase knows.
-		save = menuAction{label: "下载到本机", icon: iconDownload, do: func() {
-			song.LocalPath = ""
-			a.startDownload(song)
-		}}
-	}
+	save, _ := a.downloadMenuAction(t)
 	if a.profile != nil && song.Source == accountSource && accountExtensions().Together != nil {
 		next = append([]menuAction{a.togetherAction(*t)}, next...)
 	}
@@ -209,9 +202,46 @@ func (a *app) withPluginTrackActions(groups [][]menuAction, t *music.Track) [][]
 	return append(groups, pluginGroup)
 }
 
+func (a *app) downloadMenuAction(t *music.Track) (menuAction, bool) {
+	if t == nil || t.IsEpisode() || t.Source == music.Local {
+		return menuAction{}, false
+	}
+	song := *t
+	a.loadDownloads(false)
+	if t.LocalPath != "" && a.inDownloads(t.LocalPath) || t.LocalPath == "" && a.downloaded(t.Ref()) {
+		return menuAction{label: "从本地删除", icon: iconTrash, danger: true, do: func() { a.confirmDeleteDownload(song) }}, true
+	}
+	if !a.canDownloadTrack(&song) {
+		return menuAction{}, false
+	}
+	var startDL func()
+	if t.LocalPath != "" {
+		// A file of the listener's own music, which the source knows.
+		startDL = func() {
+			cp := song
+			cp.LocalPath = ""
+			a.startDownload(cp)
+		}
+	} else {
+		startDL = func() { a.startDownload(song) }
+	}
+	act := menuAction{label: "下载到本机", icon: iconDownload, do: startDL}
+	if a.settings.LXQualityBestMatch {
+		sub, _ := a.downloadQualitySubGroups(&song)
+		if len(sub) > 0 && len(sub[0]) > 0 {
+			act.sub = sub
+			act.liveSub = func() [][]menuAction {
+				groups, _ := a.downloadQualitySubGroups(&song)
+				return groups
+			}
+		}
+	}
+	return act, true
+}
+
 // sourceSongActions are what can be done with a song of a source other
 // than NetEase's and the listener's files: playing it next, copying its
-// title or link, and opening its artists' and album's pages there.
+// title or link, downloading it when available, and opening its artists' and album's pages there.
 func (a *app) sourceSongActions(song music.Track, pid music.Ref, next []menuAction) [][]menuAction {
 	var groups [][]menuAction
 	if first := a.withComments(next, song); len(first) > 0 {
@@ -225,6 +255,20 @@ func (a *app) sourceSongActions(song music.Track, pid music.Ref, next []menuActi
 		copies = append(copies, menuAction{label: "复制链接", icon: iconLink, do: func() { copyText(song.URL) }})
 	}
 	groups = append(groups, copies)
+	var files []menuAction
+	if save, ok := a.downloadMenuAction(&song); ok {
+		files = append(files, save)
+	}
+	if !song.IsEpisode() && song.Source != music.Local {
+		files = append(files, menuAction{label: "下载歌词", icon: iconLyrics, do: func() { a.openLyricDownload(song) }})
+		files = append(files, a.ownLyricsActions(song)...)
+	}
+	if song.Album.ImageURL != "" {
+		files = append(files, a.coverAction(&song))
+	}
+	if len(files) > 0 {
+		groups = append(groups, files)
+	}
 	var pages []menuAction
 	for _, ar := range song.Artists {
 		if ar.ID != "" {
@@ -390,6 +434,20 @@ func (a *app) songContext(el ui.Element, tr *music.Track, pid music.Ref) {
 // drive streams as uploaded whatever their membership, so nothing of it is
 // locked or tagged (#253).
 func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
+	return a.qualityTierSubGroups(tr, func(t music.Track, opt sourceQualityOption) {
+		a.selectTrackSourceOption(t, opt)
+	}, true)
+}
+
+func (a *app) downloadQualitySubGroups(tr *music.Track) ([][]menuAction, string) {
+	return a.qualityTierSubGroups(tr, func(t music.Track, opt sourceQualityOption) {
+		cp := t
+		cp.LocalPath = ""
+		a.startDownloadWithOption(cp, opt)
+	}, false)
+}
+
+func (a *app) qualityTierSubGroups(tr *music.Track, onPick func(music.Track, sourceQualityOption), showPref bool) ([][]menuAction, string) {
 	cloud := tr != nil && tr.HasBadge(music.BadgeCloud)
 	trSource := ""
 	if tr != nil {
@@ -399,16 +457,11 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 
 	var probed []sourceQualityOption
 	var activeSrc string
+	var probing bool
 	activeTier := a.settings.Quality
-	declaredSet := map[string]bool{}
 	if !isNetEaseTrack {
 		if q := a.qualityFor(trSource); q != "" {
 			activeTier = normalizeQualityTier(q)
-		}
-		if src, err := sources.Of(tr.Ref()); err == nil && src != nil {
-			for _, spec := range declaredTiersForSource(src) {
-				declaredSet[spec.tier] = true
-			}
 		}
 	}
 	if tr != nil {
@@ -417,77 +470,295 @@ func (a *app) qualitySubGroups(tr *music.Track) ([][]menuAction, string) {
 		}
 		m := a.ensureMediaBridge()
 		probed = m.probeOptionsFor(tr.Ref())
+		probing = m.isProbingFor(tr.Ref())
 		activeSrc = m.activeSourceFor(tr.Ref())
 		if ov, hasOv := m.getOverride(tr.Ref()); hasOv && ov.level != "" {
 			activeTier = normalizeQualityTier(ov.level)
 		}
-	}
-
-	var levels []menuAction
-	note := ""
-	for _, q := range qualityLevels {
-		q := q
-		var tierOpts []sourceQualityOption
-		seenSrc := map[string]bool{}
-		primaryHasTier := false
-		for _, opt := range probed {
-			if normalizeQualityTier(opt.Level) == q.level && !seenSrc[opt.SourceID] {
-				seenSrc[opt.SourceID] = true
-				tierOpts = append(tierOpts, opt)
-				if tr != nil && opt.SourceID == tr.Source {
-					primaryHasTier = true
+		if a.pl != nil {
+			if cur := a.pl.Current(); cur != nil && cur.Ref() == tr.Ref() {
+				if st := a.pl.Stream(); st != nil && strings.TrimSpace(st.Level) != "" {
+					activeTier = normalizeQualityTier(st.Level)
 				}
 			}
 		}
-		if !isNetEaseTrack && len(declaredSet) > 0 && !declaredSet[q.level] && len(tierOpts) == 0 {
-			continue
-		}
+	}
 
-		on := q.level == activeTier
-		if on {
-			note = qualityShort(q.label)
+	buildPrefRowsFor := func(targetSource string, includeAllTiers bool) ([]menuAction, string) {
+		isTargetNetEase := targetSource == "" || targetSource == accountSource || targetSource == music.Local
+		selectedPref := a.rawQualityPrefFor(targetSource)
+		if targetSource == trSource && !includeAllTiers && !isNetEaseTrack && activeTier != "" && selectedPref != qualityBest {
+			selectedPref = activeTier
 		}
-		tag, locked := "", ""
-		if isNetEaseTrack && !cloud {
-			tag, locked = levelNeeds(q.level), a.levelLocked(q.level)
+		if includeAllTiers && selectedPref != qualityBest {
+			selectedPref = normalizeQualityTier(selectedPref)
 		}
+		targetDeclared := map[string]bool{}
+		if !includeAllTiers && !isTargetNetEase {
+			if src, err := sources.Of(music.Ref{Source: targetSource}); err == nil && src != nil {
+				for _, spec := range declaredTiersForSource(src) {
+					targetDeclared[spec.tier] = true
+				}
+			}
+		}
+		// Present 可用最高音质 first when showing all tiers.
+		ordered := make([]struct{ level, label string }, 0, len(qualityLevels))
+		for _, q := range qualityLevels {
+			if q.level == qualityBest {
+				ordered = append(ordered, q)
+			}
+		}
+		for _, q := range qualityLevels {
+			if q.level != qualityBest {
+				ordered = append(ordered, q)
+			}
+		}
+		if !includeAllTiers {
+			ordered = qualityLevels
+		}
+		var rows []menuAction
+		prefNote := ""
+		for _, q := range ordered {
+			q := q
+			if !includeAllTiers && !isTargetNetEase && q.level != qualityBest && len(targetDeclared) > 0 && !targetDeclared[q.level] {
+				continue
+			}
+			on := q.level == selectedPref
+			if on {
+				prefNote = qualityShort(q.label)
+			}
+			tag, locked := "", ""
+			if isTargetNetEase && !cloud {
+				tag, locked = levelNeeds(q.level), a.levelLocked(q.level)
+			}
+			srcID := targetSource
+			rows = append(rows, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQualityFor(srcID, q.level) }})
+		}
+		return rows, prefNote
+	}
+	buildPrefRows := func() ([]menuAction, string) {
+		return buildPrefRowsFor(trSource, false)
+	}
+	buildAllSourcePrefRows := func() []menuAction {
+		orderIdx := a.sourceOrderIndexMap()
+		all := sources.All()
+		type srcItem struct {
+			id   string
+			name string
+		}
+		items := make([]srcItem, 0, len(all))
+		seen := make(map[string]bool, len(all))
+		for _, src := range all {
+			if src == nil || !src.Can("stream") {
+				continue
+			}
+			info := src.Info()
+			if info.ID == "" || info.ID == music.Local || seen[info.ID] {
+				continue
+			}
+			seen[info.ID] = true
+			name := sourceName(info.ID)
+			if name == "" {
+				name = info.Name
+			}
+			items = append(items, srcItem{id: info.ID, name: name})
+		}
+		slices.SortStableFunc(items, func(x, y srcItem) int {
+			xo, xHas := orderIdx[x.id]
+			yo, yHas := orderIdx[y.id]
+			if xHas && yHas && xo != yo {
+				return cmp.Compare(xo, yo)
+			}
+			if xHas != yHas {
+				if xHas {
+					return -1
+				}
+				return 1
+			}
+			if c := cmp.Compare(fallbackSourcePriority(x.id), fallbackSourcePriority(y.id)); c != 0 {
+				return c
+			}
+			return cmp.Compare(x.name, y.name)
+		})
+		rows := make([]menuAction, 0, len(items))
+		for _, it := range items {
+			subRows, prefNote := buildPrefRowsFor(it.id, true)
+			if len(subRows) == 0 {
+				continue
+			}
+			rows = append(rows, menuAction{
+				label: it.name,
+				note:  prefNote,
+				sub:   [][]menuAction{subRows},
+			})
+		}
+		return rows
+	}
 
-		if tr != nil && a.settings.LXQualityBestMatch && len(tierOpts) > 0 {
-			trCopy := *tr
-			flyRows := make([]menuAction, 0, len(tierOpts))
-			for _, opt := range tierOpts {
+	if tr != nil && a.settings.LXQualityBestMatch && len(probed) > 0 {
+		// Merge available sources by normalized quality tier and show ONLY tiers
+		// that have at least one available source, sorted highest to lowest.
+		type tierBucket struct {
+			tier string
+			opts []sourceQualityOption
+			seen map[string]bool
+		}
+		orderIdx := a.sourceOrderIndexMap()
+		byTier := make(map[string]*tierBucket)
+		for _, opt := range probed {
+			tier := normalizeQualityTier(opt.Level)
+			if tier == "" || opt.SourceID == "" {
+				continue
+			}
+			b := byTier[tier]
+			if b == nil {
+				b = &tierBucket{tier: tier, seen: make(map[string]bool)}
+				byTier[tier] = b
+			}
+			if b.seen[opt.SourceID] {
+				continue
+			}
+			b.seen[opt.SourceID] = true
+			b.opts = append(b.opts, opt)
+		}
+		buckets := make([]*tierBucket, 0, len(byTier))
+		for _, b := range byTier {
+			slices.SortStableFunc(b.opts, func(x, y sourceQualityOption) int {
+				if x.Verified != y.Verified {
+					if x.Verified {
+						return -1
+					}
+					return 1
+				}
+				if c := cmp.Compare(y.BitRate, x.BitRate); c != 0 {
+					return c
+				}
+				xo, xHas := orderIdx[x.SourceID]
+				yo, yHas := orderIdx[y.SourceID]
+				if xHas && yHas && xo != yo {
+					return cmp.Compare(xo, yo)
+				}
+				if xHas != yHas {
+					if xHas {
+						return -1
+					}
+					return 1
+				}
+				return cmp.Compare(fallbackSourcePriority(x.SourceID), fallbackSourcePriority(y.SourceID))
+			})
+			buckets = append(buckets, b)
+		}
+		slices.SortFunc(buckets, func(a, b *tierBucket) int {
+			return cmp.Compare(tierRank(b.tier), tierRank(a.tier))
+		})
+
+		trCopy := *tr
+		rows := make([]menuAction, 0, len(buckets))
+		note := ""
+		for _, b := range buckets {
+			if len(b.opts) == 0 {
+				continue
+			}
+			tierLabel := formatFlatQualitySpec(b.tier, b.opts[0].Format)
+			tierChecked := showPref && b.tier == activeTier
+			if tierChecked {
+				note = tierLabel
+			}
+			firstOpt := b.opts[0]
+			if len(b.opts) == 1 {
+				opt := firstOpt
+				rowNote := opt.SourceName
+				if rowNote == "" {
+					rowNote = sourceName(opt.SourceID)
+				}
+				on := tierChecked && (activeSrc == "" || activeSrc == opt.SourceID)
+				if on {
+					note = tierLabel
+				}
+				rows = append(rows, menuAction{
+					label:     tierLabel,
+					note:      rowNote,
+					keepTitle: true,
+					checked:   on,
+					do:        func() { onPick(trCopy, opt) },
+				})
+				continue
+			}
+			flyRows := make([]menuAction, 0, len(b.opts))
+			anyChecked := false
+			for _, opt := range b.opts {
 				opt := opt
+				on := tierChecked && activeSrc == opt.SourceID
+				if on {
+					anyChecked = true
+				}
+				flyNote := formatFlatQualitySpec(opt.Level, opt.Format)
+				if on {
+					flyNote = "当前"
+				}
 				flyRows = append(flyRows, menuAction{
 					label:   opt.SourceName,
-					note:    formatLevelBadge(opt.Level, opt.Format),
-					checked: on && activeSrc == opt.SourceID,
-					do:      func() { a.selectTrackSourceOption(trCopy, opt) },
+					note:    flyNote,
+					checked: on,
+					do:      func() { onPick(trCopy, opt) },
 				})
 			}
-			firstOpt := tierOpts[0]
-			rowNote := fmt.Sprintf("%d个源", len(tierOpts))
-			levels = append(levels, menuAction{
-				label:       q.label,
-				checked:     on,
-				tag:         tag,
-				note:        rowNote,
+			rows = append(rows, menuAction{
+				label:       tierLabel,
+				note:        fmt.Sprintf("%d个源", len(b.opts)),
+				keepTitle:   true,
+				checked:     anyChecked || tierChecked,
 				flyoutLeft:  flyRows,
-				flyoutTitle: qualityShort(q.label) + " · 可用音源",
+				flyoutTitle: tierLabel + " · 可用音源",
+				do:          func() { onPick(trCopy, firstOpt) },
+			})
+		}
+		if showPref && note == "" && len(buckets) > 0 {
+			note = formatFlatQualitySpec(activeTier, "")
+		}
+		groups := [][]menuAction{rows}
+		var metaGroup []menuAction
+		if probing {
+			metaGroup = append(metaGroup, menuAction{label: "正在探测更多音源…", locked: "正在探测更多音源…"})
+		}
+		if showPref {
+			prefRows, prefNote := buildPrefRowsFor(trSource, true)
+			if len(prefRows) > 0 {
+				prefGroups := [][]menuAction{prefRows}
+				if srcPrefRows := buildAllSourcePrefRows(); len(srcPrefRows) > 0 {
+					prefGroups = append(prefGroups, srcPrefRows)
+				}
+				metaGroup = append(metaGroup, menuAction{
+					label: "默认音质偏好",
+					note:  prefNote,
+					sub:   prefGroups,
+				})
+			}
+		} else {
+			metaGroup = append(metaGroup, menuAction{
+				label: "自动（最高可用）",
 				do: func() {
-					if locked != "" || !primaryHasTier {
-						a.saveQualityPref(trSource, q.level)
-						a.selectTrackSourceOption(trCopy, firstOpt)
-					} else {
-						a.setQualityFor(trSource, q.level)
-					}
+					cp := trCopy
+					cp.LocalPath = ""
+					a.startDownload(cp)
 				},
 			})
-			continue
 		}
-
-		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQualityFor(trSource, q.level) }})
+		if len(metaGroup) > 0 {
+			groups = append(groups, metaGroup)
+		}
+		return groups, note
 	}
-	return [][]menuAction{levels}, note
+
+	if !showPref {
+		return nil, ""
+	}
+	levels, note := buildPrefRows()
+	groups := [][]menuAction{levels}
+	if probing && tr != nil && a.settings.LXQualityBestMatch {
+		groups = append(groups, []menuAction{{label: "正在探测可用音源…", locked: "正在探测可用音源…"}})
+	}
+	return groups, note
 }
 
 func (a *app) qualityAction(tr *music.Track) menuAction {
@@ -559,7 +830,12 @@ func (a *app) setQualityFor(source, level string) {
 	norm := normalizeSourceQualityID(source, level)
 	for _, q := range qualityLevels {
 		if q.level == norm {
-			a.toast = "已切换为" + sourceName(source) + " · " + qualityShort(q.label) + "音质"
+			short := qualityShort(q.label)
+			suffix := "音质"
+			if strings.HasSuffix(short, "音质") {
+				suffix = ""
+			}
+			a.toast = "已切换为" + sourceName(source) + " · " + short + suffix
 			break
 		}
 	}
@@ -581,7 +857,12 @@ func (a *app) setQuality(level string) {
 	a.pl.Requality()
 	for _, q := range qualityLevels {
 		if q.level == level {
-			a.toast = "已切换为" + qualityShort(q.label) + "音质"
+			short := qualityShort(q.label)
+			suffix := "音质"
+			if strings.HasSuffix(short, "音质") {
+				suffix = ""
+			}
+			a.toast = "已切换为" + short + suffix
 		}
 	}
 }

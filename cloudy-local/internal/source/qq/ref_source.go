@@ -67,7 +67,8 @@ func (r *RefSource) Can(what string) bool {
 
 func (r *RefSource) Ext() *refmusic.Ext {
 	return &refmusic.Ext{
-		Threads: &qqThreads{r: r},
+		Threads:  &qqThreads{r: r},
+		Download: r,
 	}
 }
 
@@ -293,14 +294,41 @@ func (r *RefSource) rememberTracks(items []legacymusic.Track) {
 	r.mu.Unlock()
 }
 
+func splitQQRefID(raw string) (songMid, mediaMid string) {
+	raw = strings.TrimSpace(raw)
+	if s, m, ok := strings.Cut(raw, "|"); ok {
+		return strings.TrimSpace(s), strings.TrimSpace(m)
+	}
+	return raw, ""
+}
+
 func (r *RefSource) lookupTrack(id string) legacymusic.Track {
+	songMid, mediaMid := splitQQRefID(id)
 	r.mu.RLock()
 	tr, ok := r.tracks[id]
+	if !ok && songMid != id {
+		tr, ok = r.tracks[songMid]
+	}
 	r.mu.RUnlock()
 	if ok {
+		if mediaMid != "" && (tr.Extra == nil || tr.Extra["media_mid"] == "") {
+			extra := make(map[string]string, len(tr.Extra)+1)
+			for k, v := range tr.Extra {
+				extra[k] = v
+			}
+			extra["media_mid"] = mediaMid
+			tr.Extra = extra
+		}
+		if songMid != "" {
+			tr.ID = songMid
+		}
 		return tr
 	}
-	return legacymusic.Track{Source: "qq", ID: id}
+	tr = legacymusic.Track{Source: "qq", ID: songMid}
+	if mediaMid != "" {
+		tr.Extra = map[string]string{"media_mid": mediaMid}
+	}
+	return tr
 }
 
 func (r *RefSource) Search(ctx context.Context, query string, kind refmusic.SearchKind, limit, offset int) (*refmusic.SearchResult, error) {

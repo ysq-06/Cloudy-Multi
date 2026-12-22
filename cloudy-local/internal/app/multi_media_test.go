@@ -205,3 +205,50 @@ func TestCrossFetchPeerLyricsRetriesOtherMatchingTracks(t *testing.T) {
 		t.Fatalf("did not retry the next matching candidate: source=%q lines=%+v song=%+v", source, lines, song)
 	}
 }
+
+func TestRankFallbackMatchesRejectsCoversAndWrongArtist(t *testing.T) {
+	want := music.Track{
+		Source:   "qq",
+		ID:       "0039MnYb0qxYhV",
+		Name:     "晴天",
+		Artists:  []music.Artist{{Name: "周杰伦"}},
+		Duration: 269000,
+	}
+	coverRef := music.Ref{Source: music.NetEase, ID: "186016"}
+	cands := []music.Track{
+		{Source: music.NetEase, ID: "1", Name: "晴天", Artists: []music.Artist{{Name: "某翻唱歌手"}}, Duration: 269000},
+		{Source: music.NetEase, ID: "2", Name: "晴天 (翻唱)", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269000},
+		{Source: music.NetEase, ID: "3", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269000, CoverOf: &coverRef},
+		{Source: music.NetEase, ID: "4", Name: "晴天 (Live)", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269000},
+	}
+	if got := rankFallbackMatches(want, cands); len(got) != 0 {
+		t.Fatalf("expected covers/wrong-artist candidates to be rejected, got %+v", got)
+	}
+	exact := music.Track{Source: music.NetEase, ID: "5", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 269000}
+	got := rankFallbackMatches(want, append(cands, exact))
+	if len(got) != 1 || got[0].ID != "5" {
+		t.Fatalf("expected only exact original match ID 5, got %+v", got)
+	}
+}
+
+func TestIsLikelyPreviewStreamCatchesTrialURLsAndLowBPS(t *testing.T) {
+	meta := music.Track{Name: "晴天", Duration: 269_000}
+	cases := []struct {
+		name string
+		st   *music.Stream
+		want bool
+	}{
+		{"qq rs01 trial", &music.Stream{URL: "http://ws.stream.qqmusic.qq.com/RS01003Qui1q2u1Zho.flac"}, true},
+		{"qq rs02 trial", &music.Stream{URL: "http://ws.stream.qqmusic.qq.com/RS02003Qui1q2u1Zho.mp3"}, true},
+		{"freetrial url", &music.Stream{URL: "http://m8.music.126.net/x.mp3?freeTrial=1"}, true},
+		{"flac low bps no bitrate", &music.Stream{URL: "http://cdn/x.flac", Type: "flac", Quality: "lossless", Size: 2_500_000}, true},
+		{"mp3 320k low bps no bitrate", &music.Stream{URL: "http://cdn/x.mp3", Type: "mp3", Quality: "exhigh", Size: 1_200_000}, true},
+		{"full flac", &music.Stream{URL: "http://ws.stream.qqmusic.qq.com/F000003Qui1q2u1Zho.flac", Type: "flac", Quality: "lossless", Size: 30_000_000}, false},
+		{"full mp3 320k", &music.Stream{URL: "http://ws.stream.qqmusic.qq.com/M800003Qui1q2u1Zho.mp3", Type: "mp3", Quality: "exhigh", Size: 10_800_000}, false},
+	}
+	for _, tc := range cases {
+		if got := isLikelyPreviewStream(tc.st, meta); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -15,11 +15,12 @@ import (
 // template of the song's details (#83). Folder's "/" parts folders; empty,
 // songs go in the folder itself. Name empty is DefaultName.
 //
-//	{title}  the song's name
-//	{artist} its artists, "A, B"; in Folder, the first alone
-//	{album}  its album
-//	{track}  its number in the album, two digits
-//	{disc}   its disc's
+//	{title}   the song's name
+//	{artist}  its artists, "A, B"; in Folder, the first alone
+//	{album}   its album
+//	{track}   its number in the album, two digits
+//	{disc}    its disc's
+//	{quality} its audio quality label (e.g. FLAC, Hi-Res, 320k, 128k)
 type Layout struct {
 	Folder string
 	Name   string
@@ -31,8 +32,117 @@ const DefaultName = "{artist} - {title}"
 // The presets the settings offer, the first of each the default.
 var (
 	FolderPresets = []string{"", "{artist}", "{artist}/{album}", "{album}"}
-	NamePresets   = []string{DefaultName, "{title} - {artist}", "{track} - {title}", "{title}"}
+	NamePresets   = []string{
+		DefaultName,
+		"{title} - {artist}",
+		"{track} - {title}",
+		"{title}",
+		"{artist} - {title} - {quality}",
+		"{title} - {artist} - {quality}",
+	}
 )
+
+// QualityLabel formats a stream's quality or requested level for file naming.
+func QualityLabel(actual, fallback string) string {
+	pick := strings.ToLower(strings.TrimSpace(actual))
+	if pick == "" {
+		pick = strings.ToLower(strings.TrimSpace(fallback))
+	}
+	switch pick {
+	case "jymaster", "master":
+		return "超清母带"
+	case "hires", "flac24bit", "hr":
+		return "Hi-Res"
+	case "lossless", "flac", "sq":
+		return "FLAC"
+	case "exhigh", "high", "320k", "320":
+		return "320k"
+	case "higher", "192k", "192":
+		return "192k"
+	case "standard", "128k", "128":
+		return "128k"
+	default:
+		if pick == "" {
+			return ""
+		}
+		return clean(actual)
+	}
+}
+
+// BuildNameTemplate joins tokens (subset of "{artist}", "{title}", "{quality}")
+// using sep as the connector.
+func BuildNameTemplate(order []string, sep string) string {
+	var parts []string
+	seen := map[string]bool{}
+	for _, tok := range order {
+		switch tok {
+		case "{artist}", "{title}", "{quality}":
+			if !seen[tok] {
+				seen[tok] = true
+				parts = append(parts, tok)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return DefaultName
+	}
+	return strings.Join(parts, sep)
+}
+
+// ParseNameTemplate detects whether tmpl consists of distinct "{artist}",
+// "{title}", "{quality}" tokens joined by a single uniform separator.
+func ParseNameTemplate(tmpl string) (order []string, sep string, ok bool) {
+	tmpl = strings.TrimSpace(tmpl)
+	if tmpl == "" {
+		return []string{"{artist}", "{title}"}, " - ", true
+	}
+	rest := tmpl
+	known := []string{"{artist}", "{title}", "{quality}"}
+	seen := map[string]bool{}
+	firstSep := true
+	for len(rest) > 0 {
+		matched := ""
+		for _, tok := range known {
+			if strings.HasPrefix(rest, tok) {
+				matched = tok
+				break
+			}
+		}
+		if matched == "" || seen[matched] {
+			return nil, "", false
+		}
+		seen[matched] = true
+		order = append(order, matched)
+		rest = rest[len(matched):]
+		if len(rest) == 0 {
+			break
+		}
+		nextIdx := len(rest)
+		for _, tok := range known {
+			if idx := strings.Index(rest, tok); idx >= 0 && idx < nextIdx {
+				nextIdx = idx
+			}
+		}
+		if nextIdx == len(rest) {
+			return nil, "", false
+		}
+		curSep := rest[:nextIdx]
+		if firstSep {
+			sep = curSep
+			firstSep = false
+		} else if curSep != sep {
+			return nil, "", false
+		}
+		rest = rest[nextIdx:]
+	}
+	if len(order) == 0 {
+		return nil, "", false
+	}
+	if firstSep {
+		sep = " - "
+	}
+	return order, sep, true
+}
 
 // maxRel is how long a song's path in the download folder may run, in
 // characters, so as to stay well under Windows' 260 with the folder's own.
@@ -43,21 +153,26 @@ const maxRel = 160
 // says nothing of the song, or leaves a path too long, falls back to the
 // folder itself and DefaultName.
 func (l Layout) RelPath(tr music.Track, ext string) string {
+	return l.RelPathWithQuality(tr, ext, "")
+}
+
+// RelPathWithQuality is RelPath with {quality} filled using qualityLabel.
+func (l Layout) RelPathWithQuality(tr music.Track, ext, qualityLabel string) string {
 	ext = strings.TrimPrefix(strings.ToLower(ext), ".")
 	name := strings.TrimSpace(l.Name)
 	if name == "" {
 		name = DefaultName
 	}
-	file := fill(name, tr, false)
+	file := fillWithQuality(name, tr, false, qualityLabel)
 	if file == "" {
-		file = fill(DefaultName, tr, false)
+		file = fillWithQuality(DefaultName, tr, false, qualityLabel)
 	}
 	parts := []string{}
 	for _, seg := range strings.Split(strings.ReplaceAll(l.Folder, "\\", "/"), "/") {
 		if seg = strings.TrimSpace(seg); seg == "" {
 			continue
 		}
-		if f := fill(seg, tr, true); f != "" {
+		if f := fillWithQuality(seg, tr, true, qualityLabel); f != "" {
 			parts = append(parts, truncate(f, 60))
 		}
 	}
@@ -72,6 +187,10 @@ func (l Layout) RelPath(tr music.Track, ext string) string {
 // fill is a template filled with tr's details, made a name a file system
 // takes: "" if nothing of the song is in it.
 func fill(tmpl string, tr music.Track, folder bool) string {
+	return fillWithQuality(tmpl, tr, folder, "")
+}
+
+func fillWithQuality(tmpl string, tr music.Track, folder bool, qualityLabel string) string {
 	artist := strings.TrimSpace(tr.ArtistNames())
 	if folder && len(tr.Artists) > 0 {
 		artist = strings.TrimSpace(tr.Artists[0].Name)
@@ -95,7 +214,7 @@ func fill(tmpl string, tr music.Track, folder bool) string {
 	}
 	r := strings.NewReplacer(
 		"{title}", clean(title), "{artist}", clean(artist), "{album}", clean(album),
-		"{track}", num(tr.No), "{disc}", num(tr.Disc),
+		"{track}", num(tr.No), "{disc}", num(tr.Disc), "{quality}", clean(strings.TrimSpace(qualityLabel)),
 	)
 	out := r.Replace(tmpl)
 	if out == tmpl && !strings.Contains(tmpl, "{") {

@@ -122,13 +122,10 @@ func (a *app) deckHas(pg deckPage) bool {
 	case deckStyle:
 		return a.profile != nil && accountExtensions().Discover != nil && a.styleCardShown()
 	case deckFM:
-		return a.profile != nil && accountExtensions().Radio != nil
+		return (a.profile != nil && accountExtensions().Radio != nil) || a.qqLoggedInState()
 	case deckRadar:
 		return a.profile != nil && accountExtensions().Discover != nil && hasRadars()
 	case deckWeek:
-		if a.profile == nil {
-			return false
-		}
 		r, _ := a.deckWeekReport(time.Now())
 		return len(r.songs) > 0
 	}

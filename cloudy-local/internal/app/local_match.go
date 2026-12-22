@@ -61,21 +61,27 @@ func (a *app) noteLocalFiles() {
 // long. It is safe on any goroutine.
 func (a *app) localFileFor(t music.Track) string {
 	if path := a.downloadedFile(t.Ref()); path != "" {
-		return path
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
 	}
 	idx, _ := a.localFiles.Load().(*localIndex)
 	if idx == nil {
 		return ""
 	}
 	if path := idx.ids[t.Ref()]; path != "" {
-		return path
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
 	}
 	if idx.byName == nil || t.Duration <= 0 {
 		return ""
 	}
 	for _, c := range idx.byName[localMatchKey(t)] {
 		if c.duration > 0 && max(c.duration-t.Duration, t.Duration-c.duration) <= localMatchSlack {
-			return c.path
+			if _, err := os.Stat(c.path); err == nil {
+				return c.path
+			}
 		}
 	}
 	return ""

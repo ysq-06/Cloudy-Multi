@@ -32,3 +32,23 @@ func TestLayoutRelPath(t *testing.T) {
 		t.Errorf("odd names: %q", got)
 	}
 }
+
+func TestLayoutQualityTokenAndTemplateRoundTrip(t *testing.T) {
+	tr := music.Track{Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Album: music.Album{Name: "叶惠美"}}
+	tmpl := BuildNameTemplate([]string{"{title}", "{artist}", "{quality}"}, " _ ")
+	if tmpl != "{title} _ {artist} _ {quality}" {
+		t.Fatalf("unexpected template: %q", tmpl)
+	}
+	order, sep, ok := ParseNameTemplate(tmpl)
+	if !ok || sep != " _ " || len(order) != 3 || order[0] != "{title}" || order[2] != "{quality}" {
+		t.Fatalf("unexpected parse: ok=%v sep=%q order=%v", ok, sep, order)
+	}
+	got := (Layout{Name: tmpl}).RelPathWithQuality(tr, "flac", QualityLabel("lossless", ""))
+	if got != "晴天 _ 周杰伦 _ FLAC.flac" {
+		t.Fatalf("got %q, want %q", got, "晴天 _ 周杰伦 _ FLAC.flac")
+	}
+	// Empty quality drops out cleanly without dangling separator.
+	if got := (Layout{Name: "{artist} - {title} - {quality}"}).RelPathWithQuality(tr, "mp3", ""); got != "周杰伦 - 晴天.mp3" {
+		t.Fatalf("empty quality got %q, want %q", got, "周杰伦 - 晴天.mp3")
+	}
+}

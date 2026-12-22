@@ -12,6 +12,8 @@ import (
 	"netease-music-mygo/internal/store/legacy"
 )
 
+const downloadQualityBest = "best"
+
 // downloadLevels are the levels the listener may download at, in the
 // settings: the first follows the level songs play at.
 var downloadLevels = []struct {
@@ -19,6 +21,7 @@ var downloadLevels = []struct {
 	label string
 }{
 	{"", "跟随播放音质"},
+	{downloadQualityBest, "可用最高音质"},
 	{"standard", "标准"},
 	{"higher", "较高"},
 	{"exhigh", "极高"},
@@ -32,6 +35,9 @@ func (a *app) downloadLevel() string {
 	level := a.settings.DownloadQuality
 	if level == "" {
 		level = a.settings.Quality
+	}
+	if level == downloadQualityBest || level == qualityBest {
+		return "jymaster"
 	}
 	if level == "" {
 		level = "exhigh"

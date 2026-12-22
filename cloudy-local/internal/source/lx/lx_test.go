@@ -792,3 +792,29 @@ func TestTieredSkipVerifyStandard(t *testing.T) {
 		t.Fatalf("expected .ogg downgraded to exhigh/ogg without extra verify, got calls=%d res=%+v", verifyCalls, res)
 	}
 }
+
+func TestInferActualQualityQQPrefixesAndPipeID(t *testing.T) {
+	sm, mm := splitQQSongID("0039MnYb0qxYhV|003Qui1q2u1Zho")
+	if sm != "0039MnYb0qxYhV" || mm != "003Qui1q2u1Zho" {
+		t.Fatalf("unexpected split: sm=%q mm=%q", sm, mm)
+	}
+	cases := []struct {
+		url, req, wantQ, wantFmt, wantLevel string
+	}{
+		{"http://isure6.stream.qqmusic.qq.com/C400003Qui1q2u1Zho.m4a", "320k", "128k", "aac", "standard"},
+		{"http://isure6.stream.qqmusic.qq.com/C600003Qui1q2u1Zho.m4a", "320k", "192k", "aac", "higher"},
+		{"http://ws.stream.qqmusic.qq.com/M800003Qui1q2u1Zho.mp3", "320k", "320k", "mp3", "exhigh"},
+		{"http://ws.stream.qqmusic.qq.com/F000003Qui1q2u1Zho.flac", "flac24bit", "flac", "flac", "lossless"},
+	}
+	for _, tc := range cases {
+		gotQ := inferActualQuality(tc.url, tc.req)
+		gotFmt := inferFormat(tc.url, tc.req)
+		gotLevel := inferAppLevel(gotQ, gotFmt)
+		if gotQ != tc.wantQ || gotFmt != tc.wantFmt || gotLevel != tc.wantLevel {
+			t.Fatalf("url=%s req=%s: got (%s,%s,%s) want (%s,%s,%s)", tc.url, tc.req, gotQ, gotFmt, gotLevel, tc.wantQ, tc.wantFmt, tc.wantLevel)
+		}
+	}
+	if ord := orderLXPlatformsForID([]string{SourceNetease, SourceQQ}, "0039MnYb0qxYhV|003Qui1q2u1Zho"); len(ord) != 2 || ord[0] != SourceQQ {
+		t.Fatalf("expected QQ first for non-numeric ID, got %v", ord)
+	}
+}

@@ -1404,6 +1404,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 	k.group("QQ 音乐", func() {
 		a.settingsQQAccountRows(k)
 		qqQuals := []struct{ id, label string }{
+			{"best", "可用最高音质"},
 			{"standard", "标准（128k）"},
 			{"exhigh", "极高（320k）"},
 			{"lossless", "无损（FLAC）"},
@@ -1411,7 +1412,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 		}
 		curQQ := normalizeSourceQualityID("qq", s.QQQuality)
 		if curQQ == "" {
-			curQQ = normalizeSourceQualityID("qq", a.qualityFor("qq"))
+			curQQ = normalizeSourceQualityID("qq", a.rawQualityPrefFor("qq"))
 		}
 		labels := make([]string, len(qqQuals))
 		chosen := qqQuals[2].label

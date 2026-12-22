@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/lyrics"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
@@ -186,6 +187,7 @@ func crossFetchPeerLyrics(ctx context.Context, played music.Track, s *wordlyrics
 // useMoreWords has the player look for word-timed and bilingual lyrics across
 // multiple sources while the corresponding settings are enabled.
 func (a *app) useMoreWords() {
+	wordlyrics.DiagLog = diag.Note
 	a.syncLyricEnhancementSettings()
 	buildSong := func(played music.Track) wordlyrics.Song {
 		var artists []string

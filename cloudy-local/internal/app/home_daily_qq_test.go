@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/qq"
 )
 
 func setupQQAndNeteaseHomeApp(t *testing.T) *app {
@@ -209,5 +210,55 @@ func TestHomeDailyModePersistsAndSettingsRenders(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("主页日推展示") || !tt.HasText("仅 QQ 音乐") {
 		t.Fatalf("expected 主页日推展示 setting row and chosen label in settingsHome")
+	}
+}
+
+type stubQQOverrideSource struct {
+	music.Unsupported
+}
+
+func (stubQQOverrideSource) Info() music.Info  { return music.Info{ID: "qq", Name: "QQ JS"} }
+func (stubQQOverrideSource) Can(string) bool   { return false }
+func (stubQQOverrideSource) Ext() *music.Ext   { return nil }
+
+func TestQQNativeSourceFallsBackWhenOverriddenByAdapter(t *testing.T) {
+	oldNative := nativeQQRef
+	prevQQ, prevErr := sources.Of(music.Ref{Source: "qq"})
+	defer func() {
+		nativeQQRef = oldNative
+		if prevErr == nil && prevQQ != nil {
+			sources.Set(prevQQ)
+		} else {
+			sources.Remove("qq")
+		}
+	}()
+
+	nat := qq.New("").AsMusicSource()
+	nativeQQRef = func() music.Source { return nat }
+	sources.Set(stubQQOverrideSource{})
+
+	got, err := qqNativeSource()
+	if err != nil {
+		t.Fatalf("qqNativeSource() failed when overridden: %v", err)
+	}
+	if got != nat {
+		t.Fatalf("expected native *qq.RefSource fallback, got %p want %p", got, nat)
+	}
+}
+
+func TestDeckWeekShowsWithoutNetEaseLogin(t *testing.T) {
+	a := newTestApp()
+	a.profile = nil
+	tr := music.Track{
+		Source:   "qq",
+		ID:       "0039MnYb0qxYhV",
+		Name:     "晴天",
+		Duration: 269000,
+		Artists:  []music.Artist{{Name: "周杰伦"}},
+	}
+	now := time.Now()
+	withPlays(a, playAt(tr, now.Add(-time.Minute), 200, ""))
+	if !a.deckHas(deckWeek) {
+		t.Fatal("expected deckWeek to stay available from local history without NetEase login")
 	}
 }

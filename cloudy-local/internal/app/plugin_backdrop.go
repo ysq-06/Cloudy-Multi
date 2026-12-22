@@ -29,6 +29,7 @@ import (
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/player"
 	v12plugin "netease-music-mygo/internal/plugin"
 )
@@ -133,6 +134,10 @@ type pluginBackdropEntry struct {
 
 	sharedDirty     atomic.Bool
 	lastPaintedNano atomic.Int64
+	uiStatStartNano atomic.Int64
+	uiStatLastNano  atomic.Int64
+	uiStatFrames    atomic.Int64
+	uiStatMaxGapMs  atomic.Int64
 	startedAt       time.Time
 	drift           float64
 	lastTick        time.Time
@@ -891,8 +896,10 @@ func (a *app) resolveFFmpegPath() string {
 func (a *app) ensurePluginBackdrops() *pluginBackdropManager {
 	if a.pluginBackdrops == nil {
 		a.pluginBackdrops = newPluginBackdropManager(func() {
+			// Thread-safe & coalesced: only invalidate the main window instead of
+			// calling a.post(a.redraw), which ran syncThumbs() and invalidated all 6 windows twice.
 			if a.win != nil {
-				a.post(a.redraw)
+				a.win.Invalidate()
 			}
 		})
 	}
@@ -933,7 +940,8 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 		return
 	}
 	now := p.Now()
-	ent.markPainted(time.Now())
+	wallNow := time.Now()
+	ent.markPainted(wallNow)
 	playing := a.pl != nil && a.pl.Playing()
 	paused := ent.spec.PauseWhenAudioPaused && !playing
 	alpha := float32(ent.spec.Opacity) * opacity
@@ -943,7 +951,34 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 
 	ent.mu.RLock()
 	effKind := ent.effectiveKind
+	vidEng := ent.videoEngine
+	vidW, vidH := ent.videoW, ent.videoH
 	ent.mu.RUnlock()
+
+	if vidEng == "d3d11-mf" {
+		ns := wallNow.UnixNano()
+		if prev := ent.uiStatLastNano.Swap(ns); prev > 0 {
+			gapMs := (ns - prev) / 1e6
+			for {
+				cur := ent.uiStatMaxGapMs.Load()
+				if gapMs <= cur || ent.uiStatMaxGapMs.CompareAndSwap(cur, gapMs) {
+					break
+				}
+			}
+		}
+		ent.uiStatFrames.Add(1)
+		startNs := ent.uiStatStartNano.Load()
+		if startNs == 0 {
+			ent.uiStatStartNano.CompareAndSwap(0, ns)
+		} else if elapsed := time.Duration(ns - startNs); elapsed >= 5*time.Second {
+			if ent.uiStatStartNano.CompareAndSwap(startNs, ns) {
+				frames := ent.uiStatFrames.Swap(0)
+				maxGap := ent.uiStatMaxGapMs.Swap(0)
+				diag.Note("backdrop-ui: fps=%.1f frames=%d maxGapMs=%d out=%dx%d",
+					float64(frames)/elapsed.Seconds(), frames, maxGap, vidW, vidH)
+			}
+		}
+	}
 
 	switch effKind {
 	case "we-native":
@@ -1003,11 +1038,17 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 			p.Fill(r, ui.RGBA(0, 0, 0, float32(ent.spec.Dim)*alpha), 0)
 		}
 		if animate {
-			fps := ent.spec.FPS
-			if fps <= 0 {
-				fps = 24
+			ent.mu.RLock()
+			eng := ent.videoEngine
+			ent.mu.RUnlock()
+			// d3d11-mf drives UI wakeups directly on each PTS frame flip via onFrame.
+			if eng != "d3d11-mf" {
+				fps := ent.spec.FPS
+				if fps <= 0 {
+					fps = 24
+				}
+				p.After(time.Second / time.Duration(fps))
 			}
-			p.After(time.Second / time.Duration(fps))
 		}
 	}
 	if lightVeil {

@@ -1447,7 +1447,7 @@ func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool,
 func (a *app) settingsStoragePage(k *settingsKit) {
 	s := &a.settings
 	k.group("下载", func() {
-		if accountExtensions().Download != nil {
+		if accountExtensions().Download != nil || (nativeQQRef != nil && nativeQQRef() != nil) {
 			k.row("下载音质", "可以和播放音质不同；无损、Hi-Res 与超清母带占用的空间大得多", func() {
 				labels := make([]string, len(downloadLevels))
 				chosen := downloadLevels[0].label
@@ -1929,6 +1929,9 @@ func (v *settingsView) searching() bool { return strings.TrimSpace(v.query) != "
 // of the levels it offers until the listener picks one.
 func normalizeSourceQualityID(source, q string) string {
 	q = strings.TrimSpace(q)
+	if q == qualityBest {
+		return qualityBest
+	}
 	if source == "qq" {
 		if tier, ok := knownQualityTier(q); ok {
 			return tier
@@ -1937,7 +1940,9 @@ func normalizeSourceQualityID(source, q string) string {
 	return q
 }
 
-func (a *app) qualityFor(source string) string {
+// rawQualityPrefFor returns the listener's saved quality preference for source
+// (preserving "best" so menus and dropdowns can show 可用最高音质 as selected).
+func (a *app) rawQualityPrefFor(source string) string {
 	if source == accountSource || source == music.Local || source == "" {
 		return a.settings.Quality
 	}
@@ -1958,6 +1963,14 @@ func (a *app) qualityFor(source string) string {
 		return ""
 	}
 	return qs[len(qs)/2].ID
+}
+
+func (a *app) qualityFor(source string) string {
+	q := a.rawQualityPrefFor(source)
+	if q == qualityBest {
+		return "jymaster"
+	}
+	return q
 }
 
 // sourceQualityRow is the level of another source's songs, from the levels

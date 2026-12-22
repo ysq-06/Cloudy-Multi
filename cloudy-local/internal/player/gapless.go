@@ -320,10 +320,7 @@ func anyTimed(lines []lyrics.Line) bool {
 		}
 		return false
 	}
-	if timed*2 >= sung {
-		return true
-	}
-	return lyrics.Uneven(lines)
+	return timed*2 >= sung
 }
 
 // CoverSize is how many pixels across the cover the system's media

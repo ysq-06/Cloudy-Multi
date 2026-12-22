@@ -910,26 +910,32 @@ type homeReply struct {
 	err                          error
 }
 
+func qqNativeSource() (*qq.RefSource, error) {
+	if src, err := sources.Of(music.Ref{Source: "qq"}); err == nil {
+		if qrs, ok := src.(*qq.RefSource); ok {
+			return qrs, nil
+		}
+	}
+	if nativeQQRef != nil {
+		if qrs, ok := nativeQQRef().(*qq.RefSource); ok {
+			return qrs, nil
+		}
+	}
+	return nil, music.ErrUnsupported
+}
+
 var (
 	fetchQQDailySongs = func(ctx context.Context) ([]music.Track, error) {
-		src, err := sources.Of(music.Ref{Source: "qq"})
+		qrs, err := qqNativeSource()
 		if err != nil {
 			return nil, err
-		}
-		qrs, ok := src.(*qq.RefSource)
-		if !ok {
-			return nil, music.ErrUnsupported
 		}
 		return qrs.DailyTracks(ctx)
 	}
 	fetchQQRecPlaylists = func(ctx context.Context, limit int) ([]music.Playlist, error) {
-		src, err := sources.Of(music.Ref{Source: "qq"})
+		qrs, err := qqNativeSource()
 		if err != nil {
 			return nil, err
-		}
-		qrs, ok := src.(*qq.RefSource)
-		if !ok {
-			return nil, music.ErrUnsupported
 		}
 		return qrs.RecommendedPlaylists(ctx, limit)
 	}

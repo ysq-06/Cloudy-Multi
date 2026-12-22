@@ -20,7 +20,8 @@ type downloadState struct {
 	loaded    bool
 	err       string
 	queue     jobQueue[music.Track, songKey]
-	fixed     bool   // the downloads without tags were looked at
+	pinned    map[music.Ref]sourceQualityOption // explicit source/quality chosen from menu
+	fixed     bool                              // the downloads without tags were looked at
 	artDir    string // where covers found in the folder are kept
 	index     string // where the index of downloaded songs is kept
 	box       ui.Handle

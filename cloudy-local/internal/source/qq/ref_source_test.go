@@ -172,3 +172,14 @@ func TestRefSourceQQArtistAlbumDetailsAndLiteFallback(t *testing.T) {
 		t.Fatalf("Album detail failed: err=%v page=%+v", err, alp)
 	}
 }
+
+func TestLookupTrackSplitsPipeID(t *testing.T) {
+	ref := New("").AsMusicSource()
+	tr := ref.lookupTrack("0039MnYb0qxYhV|003Qui1q2u1Zho")
+	if tr.ID != "0039MnYb0qxYhV" {
+		t.Fatalf("expected songMid 0039MnYb0qxYhV, got %q", tr.ID)
+	}
+	if tr.Extra["media_mid"] != "003Qui1q2u1Zho" {
+		t.Fatalf("expected media_mid 003Qui1q2u1Zho, got %q", tr.Extra["media_mid"])
+	}
+}

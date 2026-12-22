@@ -145,22 +145,22 @@ func TestPhaseR5MultiMediaOverrideAndQualitySubGroups(t *testing.T) {
 		done:      true,
 		checkedAt: time.Now(),
 		options: []sourceQualityOption{
-			{SourceID: music.NetEase, SourceName: "网易云音乐", TrackID: "1001", Level: "lossless"},
-			{SourceID: "kugou", SourceName: "酷狗音乐", TrackID: "kg-777", Level: "lossless"},
+			{SourceID: "kugou", SourceName: "酷狗音乐", TrackID: "kg-777", Level: "lossless", Format: "flac", Verified: true},
+			{SourceID: music.NetEase, SourceName: "网易云音乐", TrackID: "1001", Level: "lossless", Format: "flac", Verified: true},
+			{SourceID: "bodian", SourceName: "波点音乐", TrackID: "bd-1", Level: "exhigh", Format: "mp3", Verified: true},
 		},
 	}
 	m.mu.Unlock()
 
 	sub, _ := a.qualitySubGroups(&tr)
-	foundMulti := false
-	for _, row := range sub[0] {
-		if row.note == "2个源" && len(row.flyoutLeft) == 2 {
-			foundMulti = true
-			break
-		}
+	if len(sub) == 0 || len(sub[0]) != 2 {
+		t.Fatalf("expected only 2 available merged tier rows, got %+v", sub)
 	}
-	if !foundMulti {
-		t.Fatalf("expected multi-source tier note '2个源' with flyoutLeft=2 in quality submenu, got %+v", sub[0])
+	if sub[0][0].label != "FLAC 无损" || sub[0][0].note != "2个源" || len(sub[0][0].flyoutLeft) != 2 {
+		t.Fatalf("expected merged FLAC 无损 row with 2个源 flyout, got %+v", sub[0][0])
+	}
+	if sub[0][1].label != "MP3 320k" || sub[0][1].note != "波点音乐" {
+		t.Fatalf("expected single-source MP3 320k row with source note, got %+v", sub[0][1])
 	}
 	_ = lx.SourceQQ
 }
@@ -639,11 +639,11 @@ func TestSelectTrackSourceOptionDoesNotMutateGlobalQualityAndTierRowAutoSwitches
 		t.Fatalf("expected lossless tier row in qualitySubGroups, got %+v", sub[0])
 	}
 	losslessRow.do()
-	if a.settings.Quality != "lossless" {
-		t.Fatalf("expected tier row click to update global Quality to lossless, got %q", a.settings.Quality)
+	if a.settings.Quality != "exhigh" {
+		t.Fatalf("clicking flat source row must not mutate global Quality, got %q", a.settings.Quality)
 	}
 	ov, ok := m.getOverride(tr.Ref())
 	if !ok || ov.sourceID != "alt" || ov.rawLevel != "flac24bit" {
-		t.Fatalf("expected tier row click to auto-pin alt/flac24bit, got ov=%+v ok=%v", ov, ok)
+		t.Fatalf("expected flat source row click to pin alt/flac24bit, got ov=%+v ok=%v", ov, ok)
 	}
 }

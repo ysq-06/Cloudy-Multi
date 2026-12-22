@@ -227,10 +227,18 @@ func newestManifest(ctx context.Context, feed, pre string) (update.Manifest, err
 	return p.m, nil
 }
 
-// getManifest fetches the manifest at url.
-func getManifest(ctx context.Context, url string) (update.Manifest, error) {
+// getManifest fetches the manifest at url with a cache-busting query parameter
+// so CDN/proxy edge nodes never serve a stale older release manifest.
+func getManifest(ctx context.Context, rawURL string) (update.Manifest, error) {
 	var m update.Manifest
-	body, err := httpGet(ctx, url)
+	fetchURL := rawURL
+	if u, err := url.Parse(rawURL); err == nil {
+		q := u.Query()
+		q.Set("t", strconv.FormatInt(time.Now().Unix(), 10))
+		u.RawQuery = q.Encode()
+		fetchURL = u.String()
+	}
+	body, err := httpGet(ctx, fetchURL)
 	if err != nil {
 		return m, err
 	}
@@ -577,6 +585,19 @@ func cleanUpdateLeftovers() {
 // fetches through each of the mirrors set (SetMirrors) in turn: what it
 // fetches is checked against the app's key all the same, so a mirror only
 // carries the bytes, and need not be trusted.
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
+}
+
+var preferredUpdateHost atomic.Value // string
+
 func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	if mirrorsOnly.Load() && onGitHub(rawURL) && len(mirrorList()) > 0 {
 		// The listener chose a mirror: GitHub is not asked at all.
@@ -588,6 +609,104 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 			}
 		}
 		return nil, err
+	}
+	if onGitHub(rawURL) {
+		var rewritten []string
+		for _, rw := range rewriteList() {
+			if target, ok := rw.apply(rawURL); ok {
+				rewritten = append(rewritten, target)
+			}
+		}
+		if len(rewritten) > 0 {
+			type candidate struct {
+				url  string
+				host string
+			}
+			hostOf := func(s string) string {
+				if u, err := url.Parse(s); err == nil {
+					return strings.ToLower(u.Hostname())
+				}
+				return ""
+			}
+			cands := make([]candidate, 0, 1+len(rewritten))
+			cands = append(cands, candidate{url: rawURL, host: hostOf(rawURL)})
+			for _, u := range rewritten {
+				cands = append(cands, candidate{url: u, host: hostOf(u)})
+			}
+			pref, _ := preferredUpdateHost.Load().(string)
+			if pref != "" {
+				for i := 1; i < len(cands); i++ {
+					if cands[i].host == pref {
+						cands[0], cands[i] = cands[i], cands[0]
+						break
+					}
+				}
+			}
+
+			type raceRes struct {
+				idx    int
+				body   io.ReadCloser
+				cancel context.CancelFunc
+				host   string
+				err    error
+			}
+			results := make(chan raceRes, len(cands))
+			cancels := make([]context.CancelFunc, len(cands))
+			for i, cand := range cands {
+				rCtx, rCancel := context.WithCancel(ctx)
+				cancels[i] = rCancel
+				go func(idx int, c candidate, cCtx context.Context, cCancel context.CancelFunc) {
+					b, err := httpGetOnce(cCtx, c.url)
+					results <- raceRes{idx: idx, body: b, cancel: cCancel, host: c.host, err: err}
+				}(i, cand, rCtx, rCancel)
+			}
+			var firstErr error
+			received := 0
+			for received < len(cands) {
+				res := <-results
+				received++
+				if res.err == nil && res.body != nil {
+					if res.host != "" {
+						preferredUpdateHost.Store(res.host)
+					}
+					for i, cf := range cancels {
+						if i != res.idx {
+							cf()
+						}
+					}
+					// Drain remaining losers in background so any late-arriving response bodies close cleanly.
+					rem := len(cands) - received
+					if rem > 0 {
+						go func() {
+							for range rem {
+								l := <-results
+								if l.body != nil {
+									_ = l.body.Close()
+								}
+								l.cancel()
+							}
+						}()
+					}
+					return &cancelReadCloser{ReadCloser: res.body, cancel: res.cancel}, nil
+				}
+				res.cancel()
+				if firstErr == nil {
+					firstErr = res.err
+				}
+			}
+			if ctx.Err() != nil {
+				return nil, firstErr
+			}
+			for _, prefix := range mirrorList() {
+				if b, merr := httpGetOnce(ctx, prefix+rawURL); merr == nil {
+					return b, nil
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			return nil, firstErr
+		}
 	}
 	body, err := httpGetOnce(ctx, rawURL)
 	if err == nil || ctx.Err() != nil || !onGitHub(rawURL) {

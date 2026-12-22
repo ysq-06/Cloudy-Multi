@@ -103,6 +103,8 @@ type menuAction struct {
 	liveSub     func() [][]menuAction
 	flyoutLeft  []menuAction
 	flyoutTitle string
+	// keepTitle prevents title from shrinking when note is long, truncating note instead.
+	keepTitle bool
 	// key tells the row apart from others of the same label, as two of the
 	// listener's playlists of one name (#365); nil, its label does.
 	key any
@@ -626,6 +628,9 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 	case b.Hovered() || b.FocusVisible():
 		bg = ink.hover
 	}
+	if act.keepTitle && act.locked == "" && act.note != "" {
+		b.Tooltip(act.note)
+	}
 	b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond}))
 	title := act.title
 	if title == "" {
@@ -651,12 +656,20 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 		case slot > 0:
 			ui.Box(c.Key("no-icon")).Size(slot, menuIcon).Shrink(0)
 		}
-		ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(words)
-		if act.tag != "" {
-			vipTag(c, act.tag, act.tag == "SVIP")
-		}
-		if act.note != "" {
-			ui.Text(c, act.note).FontSize(12).TextColor(ink.faint).Shrink(0)
+		if act.keepTitle && act.note != "" {
+			ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Shrink(0).TextColor(words)
+			if act.tag != "" {
+				vipTag(c, act.tag, act.tag == "SVIP")
+			}
+			ui.Text(c, act.note).FontSize(12).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextAlign(ui.End).TextColor(ink.faint)
+		} else {
+			ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(words)
+			if act.tag != "" {
+				vipTag(c, act.tag, act.tag == "SVIP")
+			}
+			if act.note != "" {
+				ui.Text(c, act.note).FontSize(12).TextColor(ink.faint).Shrink(0)
+			}
 		}
 		if act.checked {
 			ui.Icon(c, iconCheck).Size(15, 15).Shrink(0).TextColor(a.pal.accent)
