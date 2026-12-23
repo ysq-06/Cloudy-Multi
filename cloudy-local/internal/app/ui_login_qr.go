@@ -391,6 +391,9 @@ func (a *app) qrTile(c *ui.Context, id, name string, code *qr.Code, scanned, fai
 			blown = now.Sub(oldAt)
 		}
 		blow := func() {
+			if old == nil || old.code == nil {
+				return
+			}
 			og := gridIn(r, old.code.Size, qrPad)
 			for _, m := range old.mods {
 				if d, ok := dustAt(m, og, blown, true); ok {
@@ -440,10 +443,14 @@ func (a *app) qrTile(c *ui.Context, id, name string, code *qr.Code, scanned, fai
 			return
 		}
 		if now.Before(at) {
-			if fromCloud {
+			if fromCloud || old == nil || old.code == nil {
 				cloud()
 			}
-			blow()
+			if old != nil && old.code != nil {
+				blow()
+				return
+			}
+			p.AnimationFrameRate(qrFrame)
 			return
 		}
 		t := now.Sub(at)
