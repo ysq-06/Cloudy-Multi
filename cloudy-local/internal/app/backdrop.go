@@ -239,6 +239,11 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 				latent.palette = art.palette
 			}
 		}
+		// Reuse the last full-size shader frame while the reveal is composited.
+		// The reveal animation drives redraws; continue to advance the simulation.
+		if a.npK > 0 && a.npK < 1 {
+			frame = max(frame, time.Second/24)
+		}
 		due := now.Sub(bd.at) >= frame-2*time.Millisecond
 		if bd.canvas == nil || bd.art != art || bd.tint != tint || bd.fog != fog || bd.style != style || latent != nil && latent.tune != bd.latentTune || moved && due {
 			if bd.canvas == nil {

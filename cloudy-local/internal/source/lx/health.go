@@ -72,7 +72,21 @@ func probeBothPlatforms(ctx context.Context, cfg Config, quality string, timeout
 		tg := tg
 		go func() {
 			start := time.Now()
-			res, err := New(cfg).StreamURLWithMeta(probeCtx, tg.src, tg.id, quality, meta)
+			target := quality
+			if cfg.Script != "" {
+				bridge := NewRefSource(Entry{Enabled: true, Script: cfg.Script, Name: cfg.ScriptName})
+				levels := bridge.Levels(probeCtx, PlatformTrack(tg.src, tg.id))
+				if len(levels) > 0 {
+					target = levels[0].ID
+					for _, q := range levels {
+						if mapQuality(q.ID) == mapQuality(quality) {
+							target = q.ID
+							break
+						}
+					}
+				}
+			}
+			res, err := New(cfg).StreamURLWithMeta(probeCtx, tg.src, tg.id, target, meta)
 			ch <- probeRes{
 				src:     tg.src,
 				latency: time.Since(start),

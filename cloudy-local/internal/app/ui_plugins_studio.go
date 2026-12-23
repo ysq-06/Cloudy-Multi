@@ -25,12 +25,13 @@ type wpThumbEntry struct {
 var wpThumbSem = make(chan struct{}, 2)
 
 type pluginStudioState struct {
-	marketMode     bool
-	selectedKey    string // "v12:<id>" or "up:<id>"
-	detailTab      int    // 0: 设置, 1: 权限与来源, 2: 管理
-	filterQuery    string
-	filterCat      int // 0: 全部, 1: 音源, 2: 外观, 3: 工具
-	adjustExpanded bool
+	confirmRemove, removingID string
+	marketMode                bool
+	selectedKey               string // "v12:<id>" or "up:<id>"
+	detailTab                 int    // 0: 设置, 1: 权限与来源, 2: 管理
+	filterQuery               string
+	filterCat                 int // 0: 全部, 1: 音源, 2: 外观, 3: 工具
+	adjustExpanded            bool
 
 	// BetterNCM-style market state
 	marketTab    int    // 0: 全部, 1: 扩展, 2: 主题, 3: 已安装, 4: 有更新
@@ -145,6 +146,20 @@ func classifyV12Plugin(info v12plugin.PluginInfo) (cat, subtitle string) {
 	return "工具", "扩展"
 }
 
+func (a *app) marketUpdate(id, current string) (v12RegistryItem, bool) {
+	for _, item := range a.v12UI.regEntries {
+		e := item.Entry
+		if e.ID != id || e.Revoked || e.Version == "" || current == "" {
+			continue
+		}
+		newer, err := v12plugin.SatisfiesRange(e.Version, ">"+strings.TrimPrefix(current, "v"))
+		if err == nil && newer {
+			return item, true
+		}
+	}
+	return v12RegistryItem{}, false
+}
+
 func (a *app) collectStudioPlugins() []pluginStudioItem {
 	var items []pluginStudioItem
 	if a.v12Plugins != nil {
@@ -157,7 +172,8 @@ func (a *app) collectStudioPlugins() []pluginStudioItem {
 			}
 			cat, sub := classifyV12Plugin(info)
 			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
-			items = append(items, pluginStudioItem{
+			_, hasUpdate := a.marketUpdate(id, info.Manifest.Version)
+			items = append(items, pluginStudioItem{hasUpdate: hasUpdate,
 				key:      "v12:" + id,
 				id:       id,
 				name:     name,
@@ -471,12 +487,22 @@ func (a *app) settingsPluginsStudio(k *settingsKit) {
 			})
 		})
 		if btn.Clicked() {
+			st.confirmRemove = ""
 			st.marketMode = !st.marketMode
 			if st.marketMode && len(a.v12UI.regEntries) == 0 && !a.v12UI.regFetching && a.v12UI.regErr == "" && len(a.effectiveV12Registries()) > 0 {
 				a.refreshV12Registries()
 			}
 		}
 
+		if st.marketMode {
+			label := "刷新"
+			if a.v12UI.regFetching {
+				label = "刷新中…"
+			}
+			if k.button("market-refresh", label, nil, a.v12UI.regFetching, false).Clicked() {
+				a.refreshV12Registries()
+			}
+		}
 		addBtn := ui.ButtonBase(c.Key("studio-add-plugin")).Height(30).PaddingX(14).Radius(8).
 			Background(a.pal.accent).Center().Shrink(0).Cursor(ui.CursorPointer).Children(func() {
 			ui.Text(c, "+ 添加插件").FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
@@ -563,6 +589,7 @@ func (a *app) settingsPluginsStudio(k *settingsKit) {
 					})
 					if row.Clicked() {
 						st.selectedKey = it.key
+						st.confirmRemove = ""
 						st.detailTab = 0
 					}
 				}
@@ -671,6 +698,7 @@ func (a *app) studioDetailPane(k *settingsKit, it pluginStudioItem) {
 				ui.Text(c, lbl).FontSize(13.5).FontWeight(w).TextColor(fg).SingleLine()
 			})
 			if tb.Clicked() {
+				st.confirmRemove = ""
 				st.detailTab = idx
 			}
 		}
@@ -1224,13 +1252,46 @@ func (a *app) studioDetailManage(k *settingsKit, it pluginStudioItem) {
 	info := *it.v12
 	id := info.Manifest.ID
 	k.group("插件管理", func() {
+		if update, ok := a.marketUpdate(id, info.Manifest.Version); ok {
+			k.row("插件更新", a.v12RegistryName(update.RegistryURL), func() {
+				label := "更新到 " + update.Entry.Version
+				if a.v12UI.regInstalling == id {
+					label = "更新中…"
+				}
+				if k.button("v12-update-"+id, label, nil, a.v12UI.regInstalling != "" || a.v12UI.studio.removingID != "", false).Clicked() {
+					a.installV12RegistryEntry(update)
+				}
+			})
+		}
+		st := &a.v12UI.studio
+		busy := st.removingID != "" || a.v12UI.regInstalling != ""
+		if st.confirmRemove == id {
+			k.rowOf(settingRow{label: "确认卸载 " + it.name + "？", desc: "保留设置和登录数据，不删除本地媒体。", detail: true}, func() {
+				if k.button("cancel-remove-"+id, "取消", nil, busy, false).Clicked() {
+					st.confirmRemove = ""
+				}
+				if k.button("confirm-remove-"+id, "确认卸载", nil, busy, true).Clicked() {
+					a.removeStudioPlugin(id)
+				}
+			})
+		} else {
+			k.row("卸载", "", func() {
+				label := "卸载插件"
+				if st.removingID == id {
+					label = "卸载中…"
+				}
+				if k.button("v12-remove-"+id, label, nil, busy, true).Clicked() {
+					st.confirmRemove = id
+				}
+			})
+		}
 		k.stateRow("插件 ID", id, func() {})
 		k.stateRow("版本 / API", fmt.Sprintf("v%s · API %s", info.Manifest.Version, info.Manifest.APIVersion), func() {})
 		k.stateRow("目录", a.v12PluginsDir(), func() {
 			if k.button("v12-open-dir", "打开目录", nil, false, false).Clicked() {
 				mygo.Shell.ShowItemInFolder(a.v12PluginsDir())
 			}
-			if k.button("v12-rescan", "重新扫描", nil, false, false).Clicked() {
+			if k.button("v12-rescan", "重新扫描", nil, busy, false).Clicked() {
 				go func() {
 					_ = a.v12Plugins.ScanAndLoad()
 					a.post(a.redraw)
@@ -1238,30 +1299,58 @@ func (a *app) studioDetailManage(k *settingsKit, it pluginStudioItem) {
 			}
 		})
 		k.row("运行时操作", "重载插件或清空该插件本地存储与加密凭据", func() {
-			if k.button("v12-reload-"+id, "重载", nil, false, false).Clicked() {
+			if k.button("v12-reload-"+id, "重载", nil, busy, false).Clicked() {
 				a.reloadV12Plugin(id)
 			}
-			if k.button("v12-clear-"+id, "清除数据", nil, false, true).Clicked() {
+			if k.button("v12-clear-"+id, "清除数据", nil, busy, true).Clicked() {
 				a.clearV12PluginData(id)
 			}
 		})
 	})
 }
 
+func (a *app) removeStudioPlugin(id string) {
+	m := a.v12Plugins
+	st := &a.v12UI.studio
+	if m == nil || st.confirmRemove != id || st.removingID != "" || a.v12UI.regInstalling != "" {
+		return
+	}
+	st.confirmRemove, st.removingID = "", id
+	go func() {
+		err := m.Uninstall(id)
+		a.post(func() {
+			st.removingID = ""
+			if err != nil {
+				a.say("v12-plugin", "卸载失败："+err.Error())
+				return
+			}
+			if a.pluginBackdrops != nil {
+				a.pluginBackdrops.ClearPlugin(id)
+			}
+			if st.selectedKey == "v12:"+id {
+				st.selectedKey = ""
+				st.detailTab = 0
+			}
+			a.toast = "已卸载插件，已保留设置和登录数据"
+			a.redraw()
+		})
+	}()
+}
+
 type marketCardItem struct {
-	id         string
-	name       string
-	author     string
-	version    string
-	desc       string
-	category   string // "扩展" or "主题"
-	installed  bool
-	enabled    bool
-	hasUpdate  bool
-	isNew      bool
-	color      ui.Color
-	studioKey  string
-	regItem    *v12RegistryItem
+	id        string
+	name      string
+	author    string
+	version   string
+	desc      string
+	category  string // "扩展" or "主题"
+	installed bool
+	enabled   bool
+	hasUpdate bool
+	isNew     bool
+	color     ui.Color
+	studioKey string
+	regItem   *v12RegistryItem
 }
 
 func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioItem) {
@@ -1304,12 +1393,8 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 			strings.Contains(ent.ID+" "+ent.Name, "背景") || strings.Contains(ent.ID+" "+ent.Name, "wallpaper") {
 			cat = "主题"
 		}
-		inst, ok := installedByID[ent.ID]
+		_, ok := installedByID[ent.ID]
 		ev := strings.TrimPrefix(strings.TrimSpace(ent.Version), "v")
-		upd := ok && ev != "" && inst.version != ev
-		if upd {
-			hasUpdates = true
-		}
 		author := ent.Author
 		if author == "" {
 			author = "社区插件"
@@ -1325,10 +1410,10 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 			desc:      ent.Description,
 			category:  cat,
 			installed: false,
-			hasUpdate: upd,
-			isNew:     true,
-			color:     pluginBadgeColor(ent.ID, cat),
-			regItem:   &ri,
+
+			isNew:   true,
+			color:   pluginBadgeColor(ent.ID, cat),
+			regItem: &ri,
 		})
 	}
 
@@ -1359,6 +1444,9 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 				})
 				if tb.Clicked() {
 					st.marketTab = idx
+					if idx == 4 && !a.v12UI.regFetching {
+						a.refreshV12Registries()
+					}
 				}
 			}
 		})
@@ -1488,14 +1576,27 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 	availW := pw - a.settingsNavWidth(pw) - 56
 	cols := max(2, min(5, int(availW/172)))
 
-	if a.v12UI.regFetching && len(a.v12UI.regEntries) == 0 {
+	if a.v12UI.regMirror && a.v12UI.regErr == "" {
+		ui.Text(c, "已通过 Gitee 镜像获取插件列表").FontSize(12).TextColor(ink.muted)
+	}
+	if !a.v12UI.regFetching && a.v12UI.regErr != "" && !st.showRegInput {
+		ui.Text(c, a.v12UI.regErr).FontSize(12).TextColor(ink.muted)
+	}
+	if a.v12UI.regFetching && (len(a.v12UI.regEntries) == 0 || st.marketTab == 4) {
 		ui.Box(c).Padding(8, 2).Children(func() {
-			ui.Text(c, "正在拉取插件源列表（并发竞速 GitHub 与 Gitee 镜像）…").FontSize(12).TextColor(ink.muted)
+			ui.Text(c, "正在检查插件源和发布版本…").FontSize(12).TextColor(ink.muted)
 		})
 	}
 	if len(shown) == 0 {
 		ui.Box(c).Padding(48, 12).Center().Children(func() {
-			ui.Text(c, "该分类下暂无插件").FontSize(13).TextColor(ink.muted)
+			msg := "该分类下暂无插件"
+			if st.marketTab == 4 {
+				if a.v12UI.regFetching || a.v12UI.regErr != "" {
+					return
+				}
+				msg = "当前插件源未发现更高版本"
+			}
+			ui.Text(c, msg).FontSize(13).TextColor(ink.muted)
 		})
 		return
 	}
@@ -1505,7 +1606,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 			ui.Row(c.Key(fmt.Sprintf("mkt-row-%d", rowIdx))).Gap(10).AlignItems(ui.Stretch).Children(func() {
 				for _, mc := range shown[rowIdx:end] {
 					mc := mc
-					card := ui.ButtonBase(c.Key("mkt-card-"+mc.id)).Height(108).Grow(1).Shrink(1).MinWidth(0).
+					card := ui.ButtonBase(c.Key("mkt-card-" + mc.id)).Height(108).Grow(1).Shrink(1).MinWidth(0).
 						Radius(11).Clip().Cursor(ui.CursorPointer)
 					cTop := mc.color.Alpha(0.55)
 					cBot := ui.Hex("#16171d")
@@ -1558,9 +1659,13 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 					})
 					if card.Clicked() {
 						if mc.installed && mc.studioKey != "" {
+							st.filterCat, st.filterQuery = 0, ""
 							st.selectedKey = mc.studioKey
 							st.marketMode = false
 							st.detailTab = 0
+							if mc.hasUpdate || st.marketTab == 3 {
+								st.detailTab = 2
+							}
 						} else if mc.regItem != nil {
 							a.installV12RegistryEntry(*mc.regItem)
 						}

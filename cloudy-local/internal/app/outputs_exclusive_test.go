@@ -55,3 +55,22 @@ func TestExclusiveSharedReasons(t *testing.T) {
 		t.Errorf("%d distinct reasons, want 3", len(seen))
 	}
 }
+
+func TestExclusiveStatus(t *testing.T) {
+	for _, tc := range []struct {
+		f                   audio.Format
+		open, playing, warn bool
+		want                string
+	}{
+		{audio.Format{}, false, false, false, "播放时申请"},
+		{audio.Format{}, false, true, false, "等待"},
+		{audio.Format{Rate: 48000, Bits: 24}, true, true, false, "共享输出"},
+		{audio.Format{Exclusive: true, Rate: 48000, Bits: 24}, true, true, false, "独占 · 48"},
+		{audio.Format{Shared: audio.ErrDeviceInUse}, true, true, true, "占用"},
+	} {
+		got, warn := exclusiveStatus(tc.f, tc.open, tc.playing)
+		if !strings.Contains(got, tc.want) || warn != tc.warn {
+			t.Errorf("%+v: %q %v", tc, got, warn)
+		}
+	}
+}

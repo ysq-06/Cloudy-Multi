@@ -48,7 +48,7 @@ func unplayable(err error) bool {
 
 func retryWait(err error, retries int) (time.Duration, bool) {
 	var format *UnsupportedError
-	if errors.Is(err, context.Canceled) || errors.Is(err, music.ErrUnavailable) || errors.Is(err, music.ErrNoSource) || errors.As(err, &format) {
+	if errors.Is(err, music.ErrSignIn) || errors.Is(err, context.Canceled) || errors.Is(err, music.ErrUnavailable) || errors.Is(err, music.ErrNoSource) || errors.As(err, &format) {
 		return 0, false
 	}
 	var network net.Error

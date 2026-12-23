@@ -120,7 +120,7 @@ func exclusiveErr(what string, hr uintptr) error {
 
 // pickFormat finds a format the client takes exclusively, at rate or the
 // nearest it takes, in stereo or else in the device's channels.
-func (d *wasapiDevice) pickFormat(rate int, mix mixInfo) (pcmFormat, int, uint32, error) {
+func (d *wasapiDevice) pickFormat(rate int, mix mixInfo) (pcmFormat, int, waveFormatExtensible, error) {
 	layouts := []struct {
 		ch   int
 		mask uint32
@@ -136,17 +136,23 @@ func (d *wasapiDevice) pickFormat(rate int, mix mixInfo) (pcmFormat, int, uint32
 			for _, f := range candidateFormats(l.ch) {
 				w := waveFormat(f, r, l.mask)
 				hr := comCall(d.client, 7, audclntShareModeExclusive, uintptr(unsafe.Pointer(&w)), 0)
+				// Some stereo endpoints only advertise plain WAVEFORMATEX.
+				// Initialize must receive the same representation that passed.
+				if uint32(hr) == audclntEUnsupportedFormat && l.ch == 2 && !f.float && f.valid == f.bits {
+					w.formatTag, w.size = 1, 0 // WAVE_FORMAT_PCM
+					hr = comCall(d.client, 7, audclntShareModeExclusive, uintptr(unsafe.Pointer(&w)), 0)
+				}
 				switch {
 				case hr == 0:
-					return f, r, l.mask, nil
+					return f, r, w, nil
 				case uint32(hr) == audclntEDeviceInUse || uint32(hr) == audclntEExclusiveNotAllowed:
-					return pcmFormat{}, 0, 0, exclusiveErr("IAudioClient.IsFormatSupported", hr)
+					return pcmFormat{}, 0, waveFormatExtensible{}, exclusiveErr("IAudioClient.IsFormatSupported", hr)
 				}
 			}
 		}
 		refuse(d.id, r)
 	}
-	return pcmFormat{}, 0, 0, ErrNoExclusiveFormat
+	return pcmFormat{}, 0, waveFormatExtensible{}, ErrNoExclusiveFormat
 }
 
 // initExclusive initializes a client of dev for the device alone, at rate
@@ -157,14 +163,13 @@ func (d *wasapiDevice) initExclusive(dev uintptr, ahead time.Duration, rate int)
 	}
 	mix := mixFormat(d.client)
 	d.mix = mix
-	f, r, mask, err := d.pickFormat(rate, mix)
+	f, r, w, err := d.pickFormat(rate, mix)
 	if err != nil {
 		return err
 	}
 	var period, minPeriod int64 // in 100 ns
 	comCall(d.client, 9, uintptr(unsafe.Pointer(&period)), uintptr(unsafe.Pointer(&minPeriod)))
 	duration := max(int64(ahead/100), 4*period)
-	w := waveFormat(f, r, mask)
 	for try := 0; ; try++ {
 		hr := comCall(d.client, 3, audclntShareModeExclusive, 0, uintptr(duration), 0, uintptr(unsafe.Pointer(&w)), 0)
 		if !failed(hr) {

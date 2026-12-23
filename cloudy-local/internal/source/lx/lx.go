@@ -27,10 +27,12 @@ type Config struct {
 
 // StreamResult describes a resolved playable stream URL from an LX endpoint.
 type StreamResult struct {
-	URL     string
-	Format  string
-	Level   string
-	Quality string
+	Size                          int64
+	BitRate, SampleRate, BitDepth int
+	URL                           string
+	Format                        string
+	Level                         string
+	Quality                       string
 }
 
 // Client queries an LX-compatible HTTP endpoint for stream URLs.
@@ -79,6 +81,9 @@ func (c *Client) StreamURLWithMeta(ctx context.Context, source, songID, level st
 	base := strings.TrimSpace(c.cfg.BaseURL)
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		return nil, errors.New("lx: 未配置有效的 HTTP(S) 接口地址或 JS 脚本")
+	}
+	if lxQuality == "master" {
+		lxQuality = "flac24bit"
 	}
 	reqURL := buildRequestURL(base, lxSource, songID, lxQuality)
 
@@ -140,24 +145,28 @@ func skipVerifyFromContext(ctx context.Context) bool {
 }
 
 func finalizeStreamResult(ctx context.Context, resolved, requestedQuality string, durationMs int64) (*StreamResult, error) {
-	if isTrialURL(resolved) {
+	if IsTrialURL(resolved) {
 		return nil, fmt.Errorf("lx: 检测到试听片段，已跳过 (%w)", music.ErrNoPermission)
 	}
 	if isEncryptedAudioURL(resolved) {
 		return nil, fmt.Errorf("lx: 检测到加密音频格式，已跳过 (%w)", music.ErrNoPermission)
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var facts streamFacts
 	totalSize := int64(-1)
 	actualQuality := inferActualQuality(resolved, requestedQuality)
 	format := inferFormat(resolved, actualQuality)
 	needVerify := VerifyStreamURL != nil && !skipVerifyFromContext(ctx)
-	if !needVerify && VerifyStreamURL != nil && strings.HasPrefix(actualQuality, "flac") && !hasExplicitLosslessHint(resolved) {
+	if !needVerify && VerifyStreamURL != nil && (requestedQuality == "master" || requestedQuality == "flac24bit" || strings.HasPrefix(actualQuality, "flac") && !hasExplicitLosslessHint(resolved)) {
 		// Strict standard for lossless/Hi-Res: when a URL lacks an explicit FLAC
 		// indicator during fast probing, sniff the header so lossy MP3/OGG streams
 		// cannot masquerade as FLAC/Hi-Res.
 		needVerify = true
 	}
 	if needVerify {
-		finalURL, detectedFmt, sz, err := VerifyStreamURL(ctx, resolved)
+		finalURL, detectedFmt, sz, err := VerifyStreamURL(context.WithValue(ctx, factsKey{}, &facts), resolved)
 		if err != nil {
 			return nil, err
 		}
@@ -176,10 +185,37 @@ func finalizeStreamResult(ctx context.Context, resolved, requestedQuality string
 			}
 		}
 	}
+	if IsTrialURL(resolved) || isEncryptedAudioURL(resolved) {
+		return nil, music.ErrNoPermission
+	}
+	bitrate := 0
+	if totalSize > 0 && durationMs > 0 && totalSize < 1<<45 {
+		bitrate = int(totalSize * 8000 / durationMs)
+	}
+	if format == "flac" && facts.rate > 0 {
+		actualQuality = "flac"
+		if facts.bits >= 24 || facts.rate > 48000 {
+			actualQuality = "flac24bit"
+			if requestedQuality == "master" {
+				actualQuality = "master"
+			}
+		}
+	} else if format == "flac" && needVerify && (actualQuality == "flac24bit" || actualQuality == "master") {
+		actualQuality = "flac"
+	} else if format != "flac" {
+		if actualQuality == "master" {
+			actualQuality = "320k"
+		}
+		if bitrate > 0 && bitrate < 160000 {
+			actualQuality = "128k"
+		} else if bitrate >= 160000 && bitrate < 240000 && actualQuality == "320k" {
+			actualQuality = "192k"
+		}
+	}
 	if isTrialStream(resolved, format, actualQuality, totalSize, durationMs) {
 		return nil, fmt.Errorf("lx: 检测到试听片段，已跳过 (%w)", music.ErrNoPermission)
 	}
-	return &StreamResult{
+	return &StreamResult{Size: totalSize, BitRate: bitrate, SampleRate: facts.rate, BitDepth: facts.bits,
 		URL:     resolved,
 		Format:  format,
 		Level:   inferAppLevel(actualQuality, format),
@@ -199,27 +235,20 @@ func (c *Client) redactErr(err error) error {
 }
 
 func mapSource(source string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "netease", "wy":
-		return "wy", true
-	case "qq", "tx":
-		return "tx", true
-	default:
-		return "", false
+	key := strings.ToLower(strings.TrimSpace(source))
+	for _, p := range platformCodes {
+		if key == p.id || key == p.code {
+			return p.code, true
+		}
 	}
+	return "", false
 }
 
 func mapQuality(level string) string {
-	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "standard", "128k":
-		return "128k"
-	case "lossless", "sq", "flac":
-		return "flac"
-	case "hires", "flac24bit":
-		return "flac24bit"
-	default:
-		return "320k"
+	if q := canonicalQuality(level); q != "" {
+		return q
 	}
+	return "320k"
 }
 
 func buildRequestURL(base, lxSource, songID, lxQuality string) string {
@@ -348,6 +377,9 @@ func inferFormat(streamURL, lxQuality string) string {
 }
 
 func inferAppLevel(actualQuality, format string) string {
+	if actualQuality == "master" {
+		return "jymaster"
+	}
 	if actualQuality == "flac24bit" {
 		return "hires"
 	}

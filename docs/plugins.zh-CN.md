@@ -704,7 +704,7 @@ Cloudy Multi 宿主启动后会同时扫描两条扩展通道：
 
 | 命名空间 | 属性与方法 | 权限要求 | 说明 |
 | :--- | :--- | :--- | :--- |
-| 基础与探测 | `apiVersion`, `hostVersion`, `capabilities.has(name)`, `capabilities.list()` | 无 | `apiVersion` / `hostVersion` 提供契约与宿主版本；`capabilities` 返回当前运行时实际接入的命名空间或服务能力，例如 `"sources"`、`"player:control"`、`"ui:backdrop"`、`"fs:media.read"`。`"api:1.3"` 不是 capability 项 |
+| 基础与探测 | `apiVersion`, `hostVersion`, `capabilities.has(name)`, `capabilities.list()` | 无 | `apiVersion` / `hostVersion` 提供契约与宿主版本；`capabilities` 返回当前运行时实际接入的命名空间或服务能力，例如 `"sources"`、`"player:control"`、`"ui:backdrop"`、`"fs:media.read"`。宿主列出 `api:1.0` 至 `api:1.3`。能力探测不授予权限，调用仍须声明对应权限 |
 | 网络请求 | `http.request({ url, method?, query?, headers?, body?, timeoutMs?, followRedirects?, responseType?, signal? }) => Promise<{ status, headers, rawHeaders, cookies, body, url }>` | `network:http` | `responseType: "base64"` 可安全传输二进制；`cookies` 为所有 `Set-Cookie` 数组 |
 | 密码与编码 | `crypto.{md5, sha256, hmacSha256, base64Encode, base64Decode, hexEncode, hexDecode, aesEncrypt, aesDecrypt, zlibInflate, gzipDecompress, xorBase64, randomHex, krcDecode}` | 无 | 内置加解密与解压工具，AES 默认 CBC（可选 `"ecb"`） |
 | 持久化与秘密 | `storage.{get,set,delete,keys,clear}`、`secrets.{get,has,set,delete,keys}`、`cache.{get,set,delete,clear}` | `storage:local` / `secrets:local` / 缓存无需 | 均按 `pluginId` 物理隔离。`cache.set(key, val, ttlMs?)` 仅内存 |
@@ -802,7 +802,7 @@ Cloudy Multi 同时兼容**两类远程仓库格式**（见 [registry.go](file:/
 宿主通过与插件代码目录物理分离的数据文件持久化每个插件的真实安装来源（[provenance.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/provenance.go) 与 [signature.go](file:///D:/Cloudy-Multi/cloudy-multi-repo/cloudy-local/internal/plugin/signature.go)），UI 上明确区分展示三种溯源状态，**绝不以插件自报的 `kind` 字段为准**：
 
 - **`host_bundled`（内置）**：由宿主二进制直接释放/白名单认领随包分发。
-- **`registry_record`（远程/已验签）**：由注册表/远程索引原子安装并持久记录来源、SHA-256 摘要；UI 安装注册表条目（无论是 GitHub `repo`/`repository` 条目还是直接 `downloadUrl` 条目）均默认注入 `DefaultTrustedPublicKeys()` 进行 Ed25519 签名校验（如上游 `nya-owo/cloudy` 发布公钥 `F3Su/2E+0t0xrBajRl0Ial0MP4+CxMihdafm/ujNAZg=` 对 `archive.zip` / `.sig` 边车的校验），验签通过后展示“已验签”及签名者 ID；缺少匹配可信公钥或签名数据的条目则安全标注为 `unverified`（未验证签名数据）。
+- **`registry_record`（远程/已验签）**：由注册表/远程索引原子安装并持久记录来源、SHA-256 摘要；UI 安装注册表条目（无论是 GitHub `repo`/`repository` 条目还是直接 `downloadUrl` 条目）均默认注入 `DefaultTrustedPublicKeys()` 进行 Ed25519 签名校验（如上游 `nya-owo/cloudy` 发布公钥 `F3Su/2E+0t0xrBajRl0Ial0MP4+CxMihdafm/ujNAZg=` 对 `archive.zip` / `.sig` 边车的校验），验签通过后展示“已验签”及签名者 ID；未提供签名时为 `none`，有签名但信任密钥集合为空时为 `unverified`。已有可信公钥时，指定未知密钥 ID、签名格式错误或验证失败均阻止安装。若要求强制验签，仅接受 `verified`。
 - **`path_inferred`（本地）**：用户手动拷入或通过本地目录加载的插件。
 
 > [!WARNING]

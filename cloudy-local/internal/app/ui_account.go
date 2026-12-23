@@ -20,6 +20,7 @@ import (
 type loginState struct {
 	open     bool
 	gen      int // counts logins, to stop the polls of closed ones
+	cancel   func()
 	code     *qr.Code
 	scanned  bool // someone scanned the code, and confirms on their phone
 	scanner  string
@@ -174,15 +175,26 @@ func (a *app) signedIn(prof *music.Account) {
 	a.loadMyAlbums()
 }
 
+func (a *app) cancelLogin() {
+	l := &a.login
+	l.gen++
+	if l.cancel != nil {
+		cancel := l.cancel
+		l.cancel = nil
+		cancel()
+	}
+}
+
 func (a *app) openLogin() {
 	if !installedSource(accountSource) {
 		a.open(route{page: pageHome})
 		return
 	}
 	a.closePrivateMessages()
-	a.login = loginState{open: true, gen: a.login.gen + 1}
-	gen := a.login.gen
+	a.cancelLogin()
 	ctx, cancel := context.WithCancel(context.Background())
+	a.login = loginState{open: true, gen: a.login.gen, cancel: cancel}
+	gen := a.login.gen
 	go a.watchLogin(ctx, cancel, gen)
 	go func() {
 		defer cancel()
@@ -191,12 +203,18 @@ func (a *app) openLogin() {
 		if err == nil {
 			prof, err = src.SignIn(ctx, func(p music.SignInPrompt) {
 				var code *qr.Code
+				var encodeErr error
 				if p.QR != "" {
-					code, _ = qr.Encode(p.QR, qr.M)
+					code, encodeErr = qr.Encode(p.QR, qr.M)
 				}
 				a.post(func() {
 					l := &a.login
 					if gen != l.gen || !l.open {
+						return
+					}
+					if encodeErr != nil {
+						diag.Note("netease signIn qr encode failed: %v", encodeErr)
+						l.err = "生成二维码失败，请重试或改用 Cookie 登录"
 						return
 					}
 					applySignInPrompt(l, p, code)
@@ -211,6 +229,7 @@ func (a *app) openLogin() {
 			if gen != l.gen || !l.open {
 				return
 			}
+			l.cancel = nil
 			switch {
 			case err == nil && prof != nil:
 				l.finished = true
@@ -225,17 +244,74 @@ func (a *app) openLogin() {
 				l.err = "未获取到有效的账号信息，请重试或改用 Cookie 登录"
 			case l.code == nil:
 				diag.Note("netease signIn failed (no QR code): %v", err)
-				l.err = "无法获取二维码，请检查网络"
+				l.err = formatNetEaseLoginErr(err, false)
 			default:
 				diag.Note("netease signIn failed: %v", err)
-				msg := cmp.Or(refusal(err), err.Error(), "登录失败，请稍后再试")
-				if strings.Contains(strings.ToLower(msg), "operation was aborted") || strings.Contains(strings.ToLower(msg), "aborterror") {
-					msg = "登录确认超时或请求被中断，请点击重试（或改用 Cookie 登录）"
-				}
-				l.err = msg
+				l.err = formatNetEaseLoginErr(err, true)
 			}
 		})
 	}()
+}
+
+func formatNetEaseLoginErr(err error, hasQR bool) string {
+	prefix := "无法获取二维码："
+	fallback := "无法获取二维码，请检查网络"
+	if hasQR {
+		prefix = ""
+		fallback = "登录失败，请稍后再试"
+	}
+	if err == nil {
+		return fallback
+	}
+	if errors.Is(err, music.ErrUnsupported) {
+		return "当前网易云插件不支持扫码登录，请在插件市场重新安装官方网易云插件（或改用 Cookie 登录）"
+	}
+	if errors.Is(err, music.ErrNoSource) {
+		return "网易云插件尚未就绪，请在插件管理中重新安装或启用后重试（或改用 Cookie 登录）"
+	}
+	raw := strings.TrimSpace(cmp.Or(refusal(err), err.Error()))
+	low := strings.ToLower(raw)
+	switch {
+	case errors.Is(err, context.Canceled) ||
+		strings.Contains(low, "sign-in cancelled") ||
+		strings.Contains(low, "operation was aborted") ||
+		strings.Contains(low, "aborterror"):
+		return "登录请求已取消或被中断，请点击刷新重试（或改用 Cookie 登录）"
+	case errors.Is(err, context.DeadlineExceeded) ||
+		strings.Contains(low, "deadline exceeded") ||
+		strings.Contains(low, "timed out") ||
+		strings.Contains(low, "timeout"):
+		return "获取二维码超时，请检查网络或代理设置后重试"
+	case strings.Contains(low, "proxyconnect") ||
+		strings.Contains(low, "socks") ||
+		strings.Contains(low, "no such host") ||
+		strings.Contains(low, "connection refused") ||
+		strings.Contains(low, "network is unreachable") ||
+		strings.Contains(low, "tls") ||
+		strings.Contains(low, "x509") ||
+		strings.Contains(low, "eof"):
+		return "连接网易云失败，请检查网络或代理设置后重试"
+	}
+	if msg := sanitizeLoginErr(raw); msg != "" {
+		return prefix + msg
+	}
+	return fallback
+}
+
+func sanitizeLoginErr(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	msg = strings.ReplaceAll(msg, "\n", " ")
+	msg = strings.ReplaceAll(msg, "\r", " ")
+	if i := strings.Index(msg, "?"); i >= 0 {
+		msg = msg[:i]
+	}
+	r := []rune(strings.TrimSpace(msg))
+	if len(r) > 80 {
+		return string(r[:80]) + "…"
+	}
+	return string(r)
 }
 
 func applySignInPrompt(l *loginState, p music.SignInPrompt, code *qr.Code) {
@@ -286,7 +362,7 @@ func (a *app) closeLoginSoon(gen int) {
 }
 
 func (a *app) signOut() {
-	a.login.gen++
+	a.cancelLogin()
 	// First, so that what signedIn(nil) loads is nobody's.
 	if src, err := sources.Of(accountRef("")); err == nil {
 		src.SignOut(context.Background())
@@ -384,6 +460,9 @@ func (a *app) loginDialog(c *ui.Context) {
 			l.cookie, l.cookieErr = true, ""
 		}
 	})
+	if !l.open && l.cancel != nil {
+		a.cancelLogin()
+	}
 }
 
 // cookieLogin is the other face of the login dialog: a field for the

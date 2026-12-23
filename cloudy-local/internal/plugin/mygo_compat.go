@@ -736,13 +736,53 @@ type mygoAlbum struct {
 	ImageURL string `json:"imageUrl"`
 }
 
+// mygoExtraMap decodes plugin extra metadata while tolerating numeric and
+// boolean values (for example NetEase extra.fee: 1) without failing the whole
+// search or playlist response.
+type mygoExtraMap map[string]string
+
+func (m *mygoExtraMap) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*m = nil
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var raw map[string]any
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		*m = nil
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		switch val := v.(type) {
+		case string:
+			out[k] = val
+		case json.Number:
+			out[k] = val.String()
+		case bool:
+			out[k] = strconv.FormatBool(val)
+		}
+	}
+	if len(out) == 0 {
+		*m = nil
+		return nil
+	}
+	*m = out
+	return nil
+}
+
 type mygoTrack struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	Artists  []mygoArtist      `json:"artists"`
-	Album    mygoAlbum         `json:"album"`
-	Duration int64             `json:"duration"`
-	Extra    map[string]string `json:"extra,omitempty"`
+	ID       string       `json:"id"`
+	Name     string       `json:"name"`
+	Artists  []mygoArtist `json:"artists"`
+	Album    mygoAlbum    `json:"album"`
+	Duration int64        `json:"duration"`
+	Extra    mygoExtraMap `json:"extra,omitempty"`
 }
 
 type mygoSearchResult struct {

@@ -190,3 +190,65 @@ func TestFallbackMediaSourceCooldownSkipsDeadSources(t *testing.T) {
 		t.Fatal("success should reset cooldown")
 	}
 }
+
+// A trial must never survive as the best available stream, even on a cached route.
+func TestFallbackMediaRejectsTrialRoutes(t *testing.T) {
+	withSources(t)
+	tr := music.Track{Source: "alpha", ID: "1", Name: "Example", Artists: []music.Artist{{Name: "Artist"}}, Duration: 240000}
+	trial := &music.Stream{URL: "https://cdn.example/preview/test.mp3", Type: "mp3", BitRate: 128000}
+	sources.Set(&raceStubSource{Source: testmusic.Source{ID: "alpha"}, streamOut: trial})
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.CrossSourceFallback = true
+	a.settings.LXQualityBestMatch = true
+	a.pl.Cue([]music.Track{tr})
+	m := &fallbackMedia{app: a}
+	m.setCachedRoute(tr.Ref(), cachedRoute{sourceID: "alpha", trackID: "1", level: "lossless"})
+	alt := tr
+	alt.Source = "beta"
+	peer := &raceStubSource{Source: testmusic.Source{ID: "beta"}, track: alt, streamOut: trial}
+	sources.Set(peer)
+	resolve := func() (*music.Stream, error) { return m.Stream(context.Background(), tr.Ref(), "lossless") }
+	if st, err := resolve(); err == nil || st != nil {
+		t.Fatalf("trial-only result: %v %v", st, err)
+	}
+	if _, ok := m.getCachedRoute(tr.Ref()); ok {
+		t.Fatal("trial route retained")
+	}
+	peer.streamOut = &music.Stream{URL: "https://cdn.example/full.flac?preview=false&trial=0", Type: "flac"}
+	if st, err := resolve(); err != nil || st == nil || st.URL != peer.streamOut.URL {
+		t.Fatalf("full fallback: %v %v", st, err)
+	}
+	a.settings.CrossSourceFallback = false
+	if st, err := resolve(); err == nil || st != nil {
+		t.Fatalf("direct trial: %v %v", st, err)
+	}
+}
+
+// With one slot the first eligible source in the user's order wins without starting the next.
+func TestFallbackMediaHonorsSourceOrder(t *testing.T) {
+	withSources(t)
+	prev := maxFallbackConcurrency
+	maxFallbackConcurrency = 1
+	defer func() { maxFallbackConcurrency = prev }()
+	tr := music.Track{Source: music.NetEase, ID: "1", Name: "Example", Artists: []music.Artist{{Name: "Artist"}}, Duration: 240000}
+	sources.Set(&raceStubSource{Source: testmusic.Source{ID: tr.Source}})
+	add := func(id string) *raceStubSource {
+		alt := tr
+		alt.Source = id
+		src := &raceStubSource{Source: testmusic.Source{ID: id}, track: alt, streamOut: &music.Stream{URL: "https://cdn.example/" + id + ".flac", Type: "flac"}}
+		sources.Set(src)
+		return src
+	}
+	second, first := add("alpha"), add("beta")
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.CrossSourceFallback = true
+	a.settings.SourceOrder = []string{"beta", "alpha"}
+	a.pl.Cue([]music.Track{tr})
+	m := &fallbackMedia{app: a}
+	st, err := m.Stream(context.Background(), tr.Ref(), "lossless")
+	if err != nil || st == nil || st.URL != first.streamOut.URL || second.searchCalls.Load() != 0 {
+		t.Fatalf("priority ignored: %v %v", st, err)
+	}
+}

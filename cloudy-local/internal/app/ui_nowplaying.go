@@ -98,7 +98,7 @@ func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 			Background(ui.RGB(0, 0, 0)).Opacity(dim)
 	}
 	layer := ui.Box(c.Key("now-playing-layer")).Absolute()
-	if !open && settled || a.pl.Current() == nil {
+	if !open && (settled || k == 0) || a.pl.Current() == nil {
 		// Closed: nothing to paint or click.
 		if a.backdropCache.canvas != nil || a.backdropCache.before != nil {
 			a.releaseSoon()
@@ -209,8 +209,10 @@ func (a *app) nowPlayingView(c *ui.Context) {
 		if k < 1 {
 			body.Opacity(easeRange(k, npTextStart, 0.95))
 		}
-		a.commentDrawer(c, tr, w)
-		a.npCalmCover(c)
+		if k > npTextStart || a.npDrawer > 0 {
+			a.commentDrawer(c, tr, w)
+			a.npCalmCover(c)
+		}
 	})
 }
 
@@ -477,7 +479,10 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 				// Eased: going over to the card or back moves the cover's top,
 				// which the lyrics would follow in one jump.
 				ui.Box(c).Height(pane.AnimateTo("pane-top", a.npPaneTop, ui.Animation{Duration: 300 * time.Millisecond, Ease: motionEase}))
-				tools = a.npPaneBody(c, tr, h)
+				// Keep the cover and flight anchors laid out while the pane is transparent.
+				if a.npK > npTextStart {
+					tools = a.npPaneBody(c, tr, h)
+				}
 			})
 			// The lyrics' tools go under the volume, in the room the column
 			// leaves at its foot: out of its flow, which moves nothing in it.
@@ -1008,7 +1013,12 @@ func (a *app) lyricsPane(c *ui.Context, tr *music.Track, h float32) lyricToolSet
 	}
 	// The perspective lyrics blur as they always did; the regular view
 	// as the listener chose. Never to save power.
+	// Avoid stacking per-line blur passes on the full-window reveal.
+	// AnimateTo eases depth back in when the reveal has completed.
 	st.blurLevel = clamp01(float32(a.settings.LyricBlurLevel))
+	if a.npK > 0 && a.npK < 1 {
+		st.blurLevel = 0
+	}
 	st.blur = (st.focusY > 0 || a.settings.LyricBlur) && !a.settings.PowerSaver && st.blurLevel > 0
 	dim, quiet := a.quietShown(c, scroll, tr, lines, loaded)
 	if dim > 0.98 {

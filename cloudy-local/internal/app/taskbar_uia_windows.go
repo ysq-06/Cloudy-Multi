@@ -94,6 +94,7 @@ type taskbarUIABounds struct {
 	TrayLeft    int
 	StartLeft   int
 	ButtonCount int
+	Obstacles   []taskbarRect
 }
 
 // probeTaskbarUIABounds uses Windows UI Automation COM directly to read the exact
@@ -179,6 +180,7 @@ func probeTaskbarUIABounds(barHWND uintptr, bar taskbarRect) taskbarUIABounds {
 		if br.Empty() || br.Right <= bar.Left || br.Left >= bar.Right {
 			continue
 		}
+
 		isTray := strings.HasPrefix(cls, "SystemTray.") || aid == "SystemTrayIcon"
 		if isTray {
 			if !hasTray || br.Left < trayLeft {
@@ -190,7 +192,10 @@ func probeTaskbarUIABounds(barHWND uintptr, bar taskbarRect) taskbarUIABounds {
 		if aid == "StartButton" && startLeft == 0 {
 			startLeft = br.Left
 		}
-		if strings.Contains(aid, "Widget") {
+		// Standalone toolbar buttons and widgets may be far from the task list.
+		// They occupy their own intervals, not the entire gap between them.
+		if cls == "Button" || strings.Contains(aid, "Widget") {
+			out.Obstacles = append(out.Obstacles, br)
 			continue
 		}
 		if !hasIcons || br.Left < iconsLeft {

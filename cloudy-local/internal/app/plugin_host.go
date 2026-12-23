@@ -269,6 +269,7 @@ func (a *app) startPlugins() {
 				return p.Info().ID != accountSource || claimAccount(m.host, p) == nil
 			}
 			a.offerNetEase()
+			a.migrateMisinstalledV12NetEase()
 			a.refreshPluginPlayer()
 			a.bootAccount()
 			a.consumePluginLink()

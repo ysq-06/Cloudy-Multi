@@ -130,20 +130,18 @@ func TestTaskbarLyricsHoverAndSplitScales(t *testing.T) {
 	xIdle, _, wIdle, _, ok1 := a.taskbarTargetRectPx(layout)
 	a.taskbar.hovered = true
 	xHov, _, wHov, _, ok2 := a.taskbarTargetRectPx(layout)
-	if !ok1 || !ok2 || wHov <= wIdle || xHov+wHov != xIdle+wIdle {
-		t.Fatalf("expected right-anchored expand left: idle=(%d,%d) hov=(%d,%d)", xIdle, wIdle, xHov, wHov)
+	if !ok1 || !ok2 || wHov != wIdle || xHov+wHov != xIdle+wIdle {
+		t.Fatalf("expected stable right anchor: idle=(%d,%d) hov=(%d,%d)", xIdle, wIdle, xHov, wHov)
 	}
 	a.settings.TaskbarArea = "left"
 	a.taskbar.hovered = false
-	a.taskbar.ctrlWinOpen = false
 	lxIdle, _, lwIdle, _, _ := a.taskbarTargetRectPx(layout)
 	a.taskbar.hovered = true
-	a.taskbar.ctrlWinOpen = true
 	lxHov, _, lwHov, _, _ := a.taskbarTargetRectPx(layout)
-	if lwHov <= lwIdle || lxHov != lxIdle {
-		t.Fatalf("expected left-anchored expand right: idle=(%d,%d) hov=(%d,%d)", lxIdle, lwIdle, lxHov, lwHov)
+	if lwHov != lwIdle || lxHov != lxIdle {
+		t.Fatalf("expected stable left anchor: idle=(%d,%d) hov=(%d,%d)", lxIdle, lwIdle, lxHov, lwHov)
 	}
-	// While collapsing (hovered=false, ctrlWinOpen=true), window width must stay expanded.
+	// The window remains the same size after the last collapse frame.
 	a.taskbar.hovered = false
 	_, _, lwCollapsing, _, _ := a.taskbarTargetRectPx(layout)
 	if lwCollapsing != lwHov {
@@ -180,7 +178,6 @@ func TestTaskbarLyricsHoverAndSplitScales(t *testing.T) {
 	// Pinned controls (autoHideControls=false) always keep control width reserved.
 	setBoolPtr(&a.settings.TaskbarAutoHideControls, false)
 	a.taskbar.hovered = false
-	a.taskbar.ctrlWinOpen = false
 	_, _, lwPinned, _, _ := a.taskbarTargetRectPx(layout)
 	if lwPinned != lwHov {
 		t.Fatalf("expected pinned controls to reserve width: pinned=%d hov=%d", lwPinned, lwHov)
@@ -214,6 +211,7 @@ func TestTaskbarLyricsHoverAndSplitScales(t *testing.T) {
 func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
+	setBoolPtr(&a.settings.TaskbarShowControls, false)
 	a.settings.TaskbarMaxWidth = 300
 	a.settings.TaskbarMarginLeft = 10
 	a.settings.TaskbarMarginRight = 10
@@ -242,6 +240,7 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 		t.Fatalf("unexpected 125%% DPI rect: x=%d y=%d w=%d h=%d vis=%v", x2, y2, w2, h2, vis2)
 	}
 
+	setBoolPtr(&a.settings.TaskbarShowControls, true)
 	// Verify taskbar font selection helpers reuse lyric font semantics.
 	a.settings.TaskbarFont = ""
 	if a.taskbarFontLabel() != followLyricFont {
@@ -260,7 +259,6 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 	a.settings.TaskbarArea = "right"
 	a.settings.TaskbarWinAlign = "auto"
 	a.taskbar.hovered = false
-	a.taskbar.ctrlWinOpen = false
 	a.taskbar.measuredW = 140
 	fx1, _, fw1, _, _ := a.taskbarTargetRectPx(layout)
 	a.taskbar.measuredW = 460
@@ -351,6 +349,67 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("taskbar lyrics settings subpage missing control %q", want)
+		}
+	}
+}
+
+func TestTaskbarHoverExit(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	_, _, strip := a.settings.taskbarControlSizes()
+	if a.taskbarPointerInside(20, 12, int(strip)+59, 40) || a.settings.taskbarStripWidth(strip+60) != strip {
+		t.Fatal("narrow taskbar must reserve at least 60 DIP for lyrics")
+	}
+	w := 200 + int(strip)
+	for _, side := range []string{"left", "center", "right"} {
+		a.settings.TaskbarArea = side
+		for _, dir := range []string{"auto", "left", "right"} {
+			a.settings.TaskbarCtrlDir = dir
+			left, _ := a.taskbarCtrlPlacement()
+			idle := taskbarBodyOffset(side, left, strip, 0)
+			if !a.taskbarPointerInside(int(idle)+100, 12, w, 40) {
+				t.Fatal("missing lyric hit area", side)
+			}
+			x := w - 5
+			if side != "left" {
+				x = 5
+			}
+			if a.taskbarPointerInside(x, 12, w, 40) {
+				t.Fatal("invisible strip captured pointer", side)
+			}
+			st := &a.taskbar
+			t0 := time.Now()
+			st.updateHover(t0, true, true)
+			st.stepControls(t0.Add(200*time.Millisecond), false, false)
+			if !a.taskbarPointerInside(x, 12, w, 40) {
+				t.Fatal("visible strip not interactive")
+			}
+			t1 := t0.Add(time.Second)
+			st.updateHover(t1, false, true)
+			if st.updateHover(t1.Add(179*time.Millisecond), false, true) {
+				t.Fatal("left too early")
+			}
+			t2 := t1.Add(180 * time.Millisecond)
+			if !st.updateHover(t2, false, true) {
+				t.Fatal("did not collapse")
+			}
+			st.stepControls(t2.Add(80*time.Millisecond), false, false)
+			partial := st.ctrlReveal
+			if partial <= 0 || partial >= 1 {
+				t.Fatal(partial)
+			}
+			t3 := t2.Add(90 * time.Millisecond)
+			st.updateHover(t3, true, true)
+			st.stepControls(t3, false, false)
+			if st.ctrlReveal != partial {
+				t.Fatal("jump on reversal")
+			}
+			st.updateHover(t3, false, true)
+			st.updateHover(t3.Add(200*time.Millisecond), false, true)
+			st.stepControls(t3.Add(400*time.Millisecond), false, false)
+			if st.ctrlReveal != 0 || taskbarBodyOffset(side, left, strip, st.ctrlReveal) != idle || a.taskbarPointerInside(x, 12, w, 40) {
+				t.Fatal("unstable idle", side, dir)
+			}
 		}
 	}
 }

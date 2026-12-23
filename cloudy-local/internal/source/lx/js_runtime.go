@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -108,6 +109,8 @@ func (j *scriptJob) finish(streamURL string, err error) {
 }
 
 type scriptWorker struct {
+	ready      chan struct{}
+	caps       atomic.Pointer[capabilities]
 	key        [sha256.Size]byte
 	scriptName string
 	script     string
@@ -120,7 +123,7 @@ func getOrStartScriptWorker(scriptName, script string) *scriptWorker {
 	if v, ok := scriptWorkerCache.Load(key); ok {
 		return v.(*scriptWorker)
 	}
-	w := &scriptWorker{
+	w := &scriptWorker{ready: make(chan struct{}),
 		key:        key,
 		scriptName: scriptName,
 		script:     script,
@@ -302,6 +305,10 @@ func (w *scriptWorker) run() {
 		w.scriptName,
 		func(fn goja.Callable) {
 			reqHandler = fn
+		}, func(c *capabilities) {
+			if c != nil {
+				w.caps.Store(c)
+			}
 		},
 	)
 
@@ -322,7 +329,7 @@ func (w *scriptWorker) run() {
 	}
 
 	// Wait briefly (up to 800ms) for scripts that register lx.on('request') asynchronously.
-	for attempts := 0; reqHandler == nil && attempts < 16; attempts++ {
+	for attempts := 0; (reqHandler == nil || (attempts < 2 && w.caps.Load() == nil)) && attempts < 16; attempts++ {
 		tm := time.NewTimer(50 * time.Millisecond)
 	drainInit:
 		for {
@@ -342,6 +349,7 @@ func (w *scriptWorker) run() {
 		return
 	}
 
+	close(w.ready)
 	dispatchJob := func(job *scriptJob) {
 		if job == nil {
 			return
@@ -358,9 +366,14 @@ func (w *scriptWorker) run() {
 			job.finish(streamURL, err)
 		}
 		withJob(job, func() {
+			wire, wireErr := w.caps.Load().wire(job.lxSource, job.lxQuality)
+			if wireErr != nil {
+				jobFinish("", wireErr)
+				return
+			}
 			songID := job.songID
 			mediaMid := job.songID
-			if job.lxSource == SourceQQ {
+			if job.lxSource == "tx" || job.lxSource == SourceQQ {
 				if sm, mm := splitQQSongID(job.songID); sm != "" {
 					songID = sm
 					if mm != "" {
@@ -374,7 +387,7 @@ func (w *scriptWorker) run() {
 				"source": job.lxSource,
 				"action": "musicUrl",
 				"info": map[string]any{
-					"type": job.lxQuality,
+					"type": wire,
 					"musicInfo": map[string]any{
 						"id":          songID,
 						"songmid":     songID,
@@ -383,11 +396,13 @@ func (w *scriptWorker) run() {
 						"hash":        songID,
 						"copyrightId": songID,
 						"rid":         songID,
-						"name":        job.meta.Name,
-						"singer":      job.meta.Artist,
-						"albumName":   job.meta.Album,
-						"album":       job.meta.Album,
-						"source":      job.lxSource,
+						"name":        job.meta.Name, "title": job.meta.Name,
+						"duration":   job.meta.DurationMs / 1000,
+						"durationMs": job.meta.DurationMs,
+						"singer":     job.meta.Artist,
+						"albumName":  job.meta.Album,
+						"album":      job.meta.Album,
+						"source":     job.lxSource,
 					},
 				},
 			}
@@ -506,7 +521,7 @@ func installJSGlobals(
 	currentJob func() *scriptJob,
 	withJob func(*scriptJob, func()),
 	script, scriptName string,
-	onRegisterRequest func(goja.Callable),
+	onRegisterRequest func(goja.Callable), onInit func(*capabilities),
 ) {
 	g := vm.GlobalObject()
 	_ = g.Set("window", g)
@@ -759,6 +774,9 @@ func installJSGlobals(
 			return vm.ToValue(p)
 		},
 		"send": func(call goja.FunctionCall) goja.Value {
+			if call.Argument(0).String() == "inited" {
+				onInit(parseCapabilities(call.Argument(1)))
+			}
 			p, res, _ := vm.NewPromise()
 			_ = res(goja.Undefined())
 			return vm.ToValue(p)

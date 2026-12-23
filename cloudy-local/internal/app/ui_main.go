@@ -141,8 +141,10 @@ func (a *app) view(c *ui.Context) {
 				a.content(c, foreground)
 				// The bars float over the page, which scrolls under them:
 				// positioned, they paint over it.
-				a.pageTop(c, foreground)
-				a.pageDrawer(c, foreground)
+				if foreground > 0 {
+					a.pageTop(c, foreground)
+					a.pageDrawer(c, foreground)
+				}
 				a.playerBar(c, foreground)
 				a.batchBar(c, foreground)
 			})

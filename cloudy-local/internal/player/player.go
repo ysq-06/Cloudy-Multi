@@ -1075,6 +1075,10 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration, di
 }
 
 func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, direction, retries int) {
+	p.prepareTrack(at, skipped, play, from, direction, retries, false)
+}
+
+func (p *Player) prepareTrack(at, skipped int, play bool, from time.Duration, direction, retries int, deferAudio bool) {
 	// Moving on to another track: how long this one was listened to. A
 	// retry of the same one is no move.
 	if at >= 0 && at < len(p.order) && p.track != nil && p.queue[p.order[at]].Ref() != p.track.Ref() {
@@ -1085,6 +1089,10 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 		next = p.queue[p.order[at]]
 	}
 	level := p.level(next)
+	if _, picked := p.playbackOverride(next); picked && p.pre != nil {
+		p.pre.discard()
+		p.pre = nil
+	}
 	pre := p.takePreload(at, level, from, retries)
 	crossIn, overlaps := p.fadeInNext, p.crossNext
 	p.fadeInNext, p.crossNext = 0, nil
@@ -1166,6 +1174,16 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 	}
 	p.showLyrics(t, words)
 
+	// A paused QQ session can be restored before its source is signed in.
+	// Keep artwork and lyrics available. TogglePlay loads at p.pending.
+	if deferAudio && pre == nil {
+		cancel()
+		p.cancelLoad = nil
+		p.loading = false
+		p.sync()
+		return
+	}
+
 	// A preload with its audio in plays now, with no wait for a post:
 	// the end of one track runs into the start of the next.
 	if pre != nil && pre.ready() {
@@ -1218,6 +1236,11 @@ func (p *Player) opened(gen int, t music.Track, info *Stream, s stream, err erro
 		p.err = err.Error()
 		var format *UnsupportedError
 		switch {
+		case errors.Is(err, music.ErrSignIn):
+			p.err = "请先登录歌曲所属的音源"
+			if t.Source == "qq" {
+				p.err = "请先登录 QQ 音乐"
+			}
 		case errors.Is(err, music.ErrNoSource):
 			p.err = music.MissingSongSource(t.Source)
 		case errors.As(err, &format):
@@ -1372,7 +1395,8 @@ func (p *Player) openContext(ctx context.Context, t music.Track, level string) (
 	if t.LocalPath != "" {
 		return openLocal(t.LocalPath, t.Duration)
 	}
-	if p.LocalFile != nil && online(t) && !t.IsEpisode() {
+	_, picked := p.playbackOverride(t)
+	if !picked && p.LocalFile != nil && online(t) && !t.IsEpisode() {
 		// Downloaded: from its file, whatever page it was started from. A
 		// file that fails to open plays from the network instead.
 		if path := p.LocalFile(t); path != "" {
@@ -1381,7 +1405,11 @@ func (p *Player) openContext(ctx context.Context, t music.Track, level string) (
 			}
 		}
 	}
-	dl, info, ok := p.Cache.lookup(cacheName(t), level)
+	cache := p.Cache
+	if picked {
+		cache = nil
+	}
+	dl, info, ok := cache.lookup(cacheName(t), level)
 	if ok {
 		s, err := openStream(dl, t.Duration)
 		if err == nil {
@@ -1467,7 +1495,8 @@ func (p *Player) Restore(s Session) bool {
 	p.queue, p.order = s.Queue, s.Order
 	p.shuffle, p.repeat = s.Shuffle, s.Repeat%3
 	p.normalizeMode()
-	p.loadSkipping(s.At, 0, false, time.Duration(s.Position)*time.Millisecond, 1)
+	current := s.Queue[s.Order[s.At]]
+	p.prepareTrack(s.At, 0, false, time.Duration(s.Position)*time.Millisecond, 1, 0, current.Source == "qq" && current.LocalPath == "")
 	return true
 }
 

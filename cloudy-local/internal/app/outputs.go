@@ -59,21 +59,36 @@ func (a *app) exclusiveRow(k *settingsKit) {
 	s := &a.settings
 	r := settingRow{label: "独占模式", desc: exclusiveDesc()}
 	if s.Exclusive {
-		if f, open := audio.OutputFormat(); open {
-			switch {
-			case f.Exclusive:
-				r.desc, r.keep = "独占 · "+formatLabel(f)+" · "+pathNote(f, signalPath{
-					trackRate: a.pl.SampleRate(), volume: a.volume, speed: a.pl.Speed(),
-					normalize: s.Normalize, effects: s.Effects.On,
-				}), true
-			case f.Shared != nil:
-				r.desc, r.warn = sharedReason(f.Shared), true
-			}
+		f, open := audio.OutputFormat()
+		r.tip = r.desc
+		r.desc, r.warn = exclusiveStatus(f, open, a.pl != nil && a.pl.Playing())
+		r.detail = true
+		if open && f.Exclusive && a.pl != nil {
+			r.desc += " · " + pathNote(f, signalPath{trackRate: a.pl.SampleRate(), volume: a.volume, speed: a.pl.Speed(), normalize: s.Normalize, effects: s.Effects.On})
+		}
+		// The audio thread reopens devices asynchronously after this UI frame.
+		if !k.probe && k.c != nil {
+			k.c.After(500 * time.Millisecond)
 		}
 	}
 	k.rowOf(r, func() {
 		k.toggle("exclusive", "独占模式", &s.Exclusive, false, a.applyOutput)
 	})
+}
+
+func exclusiveStatus(f audio.Format, open, playing bool) (string, bool) {
+	switch {
+	case open && f.Exclusive:
+		return "独占 · " + formatLabel(f), false
+	case open && f.Shared != nil:
+		return sharedReason(f.Shared), true
+	case !playing:
+		return "已开启，播放时申请独占设备", false
+	case open:
+		return "当前为共享输出 · " + formatLabel(f), false
+	default:
+		return "等待音频设备打开", false
+	}
 }
 
 // signalPath is what stands between the track as decoded and the output.
@@ -123,7 +138,7 @@ func formatLabel(f audio.Format) string {
 func sharedReason(err error) string {
 	switch {
 	case errors.Is(err, audio.ErrDeviceInUse):
-		return "其他程序正在独占这个设备，现在按共享模式播放"
+		return "设备正被占用，关闭占用程序后暂停几秒再继续即可重试独占。现在按共享模式播放"
 	case errors.Is(err, audio.ErrExclusiveNotAllowed) && runtime.GOOS == "darwin":
 		return "这个设备不允许独占，现在按共享模式播放"
 	case errors.Is(err, audio.ErrExclusiveNotAllowed):

@@ -466,6 +466,10 @@ export interface WorkshopItem {
   previewPath?: string;
   scenePkgPath?: string;
   hasScenePkg?: boolean;
+  /** Reserved. Current workshop scans do not probe scene media or dimensions. */
+  sceneMediaKind?: 'video' | 'image' | 'none';
+  sceneWidth?: number;
+  sceneHeight?: number;
   tags?: string[];
 }
 
@@ -484,7 +488,7 @@ export interface RegistryEntry {
   downloadUrl: string;
   /** Integrity digest of the ZIP archive against the index entry only; does NOT attest safety. */
   sha256: string;
-  /** Unverified publisher signature string for display only (signature verification is NOT yet implemented). */
+  /** Optional Ed25519 signature over the raw ZIP. Only host verification establishes signer identity. */
   signature?: string;
   deprecated?: boolean;
   deprecatedReason?: string;
@@ -623,6 +627,8 @@ export interface CloudyHostAPI {
   };
   readonly fs: {
     scanWorkshop(rootDir: string): WorkshopItem[];
+    /** Requires fs:media.read. Accepts a single media file or directory within authorized roots. */
+    scanLocalMedia(path: string): WorkshopItem[];
   };
   readonly settings: {
     getSnapshot(): HostSettingsSnapshot;

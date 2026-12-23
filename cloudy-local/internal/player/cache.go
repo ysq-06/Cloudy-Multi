@@ -104,7 +104,11 @@ func (c *Cache) lookup(name, level string) (*download, *Stream, bool) {
 		return nil, nil, false
 	}
 	dir := c.Dir()
-	at := max(slices.Index(cacheLevels, level), 0)
+	at := slices.Index(cacheLevels, level)
+	if at < 0 && level != "" {
+		return nil, nil, false
+	}
+	at = max(at, 0)
 	for _, lv := range cacheLevels[at:] {
 		key := cacheKey(name, lv)
 		meta, err := os.ReadFile(filepath.Join(dir, key+".json"))

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -89,8 +90,52 @@ func readAllStrictLimit(r io.Reader, limit int64, label string) ([]byte, error) 
 	return data, nil
 }
 
+type registryHTTPError int
+
+func (e registryHTTPError) Error() string { return fmt.Sprintf("registry: HTTP %d", int(e)) }
+
 // FetchRegistry downloads and parses a remote RegistryIndex JSON document.
 func FetchRegistry(ctx context.Context, registryURL string) (*RegistryIndex, error) {
+	body, err := registryDocument(ctx, registryURL, maxRegistryJSONBytes)
+	if err != nil {
+		return nil, err
+	}
+	return parseRegistryIndex(body)
+}
+
+// FetchGiteeMirrorIndex reads the same catalog from the official repository
+// when the release download gateways are unavailable.
+func FetchGiteeMirrorIndex(ctx context.Context) (*RegistryIndex, error) {
+	b, err := registryDocument(ctx, "https://gitee.com/api/v5/repos/shuoqi628/cloudy-plugins/contents/index.json", 2*maxRegistryJSONBytes)
+	if err != nil {
+		return nil, err
+	}
+	var file struct{ Encoding, Content string }
+	if json.Unmarshal(b, &file) != nil || file.Encoding != "base64" {
+		return nil, errors.New("invalid catalog response")
+	}
+	body, err := base64.StdEncoding.DecodeString(file.Content)
+	if err != nil || len(body) > maxRegistryJSONBytes {
+		return nil, errors.New("invalid catalog content")
+	}
+	return parseRegistryIndex(body)
+}
+
+func registryDocument(ctx context.Context, u string, limit int64) ([]byte, error) {
+	body, err := registryGet(ctx, u, limit)
+	switch err {
+	case registryHTTPError(502), registryHTTPError(503), registryHTTPError(504):
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+			return registryGet(ctx, u, limit)
+		}
+	}
+	return body, err
+}
+
+func registryGet(ctx context.Context, registryURL string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, registryURL, nil)
 	if err != nil {
 		return nil, err
@@ -102,12 +147,11 @@ func FetchRegistry(ctx context.Context, registryURL string) (*RegistryIndex, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("registry: HTTP %d", resp.StatusCode)
+		return nil, registryHTTPError(resp.StatusCode)
 	}
-	body, err := readAllStrictLimit(resp.Body, maxRegistryJSONBytes, "registry: index")
-	if err != nil {
-		return nil, err
-	}
+	return readAllStrictLimit(resp.Body, limit, "registry: index")
+}
+func parseRegistryIndex(body []byte) (*RegistryIndex, error) {
 	var idx RegistryIndex
 	trimmed := bytes.TrimSpace(body)
 	if bytes.HasPrefix(trimmed, []byte("[")) {

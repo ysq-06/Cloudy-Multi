@@ -130,7 +130,19 @@ func (p *Player) takePreload(at int, level string, from time.Duration, retries i
 	return nil
 }
 
+func (p *Player) playbackOverride(t music.Track) (string, bool) {
+	if m, ok := p.Media.(interface {
+		PlaybackOverride(music.Ref) (string, bool)
+	}); ok {
+		return m.PlaybackOverride(t.Ref())
+	}
+	return "", false
+}
+
 func (p *Player) level(t music.Track) string {
+	if level, ok := p.playbackOverride(t); ok {
+		return level
+	}
 	if p.Quality != nil {
 		return p.Quality(t.Source)
 	}

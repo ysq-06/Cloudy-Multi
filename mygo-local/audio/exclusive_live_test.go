@@ -73,3 +73,29 @@ func waitFormat(done func(Format) bool) (Format, bool) {
 	}
 	return f, ok
 }
+
+// Switching from a running shared client should reopen the device without changing tracks.
+func TestExclusiveSwitchLive(t *testing.T) {
+	if os.Getenv("MYGO_AUDIO_LIVE") == "" {
+		t.Skip("MYGO_AUDIO_LIVE unset")
+	}
+	mu.Lock()
+	testMode = false
+	mu.Unlock()
+	SetExclusive(false)
+	defer SetExclusive(false)
+	SetRate(48000)
+	defer SetRate(0)
+	quiet := NewSound(sampleRate, 2, make([]float32, 2*sampleRate*10)).NewPlayer()
+	defer quiet.Close()
+	quiet.Play()
+	if _, ok := waitFormat(func(f Format) bool { return !f.Exclusive && f.Shared == nil }); !ok {
+		t.Fatal("shared client did not start")
+	}
+	SetExclusive(true)
+	f, ok := waitFormat(func(f Format) bool { return f.Exclusive || f.Shared != nil })
+	t.Logf("shared to exclusive: %+v", f)
+	if !ok || !f.Exclusive {
+		t.Fatalf("could not switch: %v / %v", f.Shared, Err())
+	}
+}

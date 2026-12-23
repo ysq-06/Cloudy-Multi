@@ -29,24 +29,16 @@ type Entry struct {
 	LastHealthLabel string   `json:"lastHealthLabel,omitempty"`
 }
 
-// NormalizePlatforms deduplicates platform IDs and returns them in canonical
-// order ("netease", "qq"), ignoring unknown values.
+// NormalizePlatforms keeps recognized providers in a stable order.
 func NormalizePlatforms(platforms []string) []string {
-	var hasNE, hasQQ bool
-	for _, p := range platforms {
-		switch strings.ToLower(strings.TrimSpace(p)) {
-		case SourceNetease, "wy":
-			hasNE = true
-		case SourceQQ, "tx":
-			hasQQ = true
-		}
-	}
 	var out []string
-	if hasNE {
-		out = append(out, SourceNetease)
-	}
-	if hasQQ {
-		out = append(out, SourceQQ)
+	for _, p := range platformCodes {
+		for _, value := range platforms {
+			if code, ok := mapSource(value); ok && code == p.code {
+				out = append(out, p.id)
+				break
+			}
+		}
 	}
 	return out
 }

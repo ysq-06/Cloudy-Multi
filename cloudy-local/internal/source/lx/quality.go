@@ -12,7 +12,7 @@ import (
 	"netease-music-mygo/internal/legacymusic"
 )
 
-var qualityOrder = []string{"128k", "320k", "flac", "flac24bit"}
+var qualityOrder = []string{"128k", "192k", "320k", "flac", "flac24bit", "master"}
 
 // Candidate represents an enabled, healthy LX source endpoint or JS script
 // considered during concurrent quality selection.
@@ -25,14 +25,15 @@ type Candidate struct {
 }
 
 // QualityIndex returns the ordered tier index for an LX quality string
-// ("128k"->0, "320k"->1, "flac"->2, "flac24bit"->3).
+// Unknown values use the 320k rank.
 func QualityIndex(q string) int {
+	q = canonicalQuality(q)
 	for i, tier := range qualityOrder {
 		if q == tier {
 			return i
 		}
 	}
-	return 1
+	return 2
 }
 
 // CompareQuality returns <0 if a is preferable to b for target, >0 if b is

@@ -15,6 +15,7 @@ import (
 
 	v12plugin "netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/lx"
+	"netease-music-mygo/internal/sourceplugin"
 )
 
 const officialMultisourcePluginID = "cloudy.official.multisource"
@@ -41,6 +42,7 @@ type v12PluginView struct {
 	regEditingURL       string
 	regEditName         string
 	regFetchedNames     map[string]string
+	regMirror           bool
 	regFetching         bool
 	regInstalling       string
 	regErr              string
@@ -158,6 +160,9 @@ func (a *app) ensureV12Manager() *v12plugin.Manager {
 		PluginsDir:  a.v12PluginsDir(),
 		DataDir:     a.v12PluginDataDir(),
 		RefSources:  sources,
+		CanRegisterRefSource: func(id string) bool {
+			return !strings.EqualFold(strings.TrimSpace(id), accountSource)
+		},
 		DisabledIDs: slices.Clone(a.settings.DisabledV12Plugins),
 		Configs:     cloneV12Configs(a.settings.V12PluginConfigs),
 		OnSourcesChanged: func() {
@@ -356,7 +361,7 @@ const defaultGiteePluginRegistry = "https://gitee.com/shuoqi628/cloudy-plugins/r
 var (
 	officialPluginRegistryURL = defaultOfficialPluginRegistry
 	giteePluginRegistryURL    = defaultGiteePluginRegistry
-	primaryRegistryTimeout    = 5 * time.Second
+	primaryRegistryTimeout    = 10 * time.Second
 	mirrorRegistryTimeout     = 12 * time.Second
 	primaryInstallTimeout     = 12 * time.Second
 	mirrorInstallTimeout      = 45 * time.Second
@@ -381,9 +386,18 @@ func isGitHubPluginEntry(ent v12plugin.RegistryEntry) bool {
 	return ok
 }
 
-// fetchOfficialRegistryFast races GitHub and the Gitee mirror concurrently so
-// users in China receive the Gitee catalog in milliseconds instead of waiting
-// for a GitHub timeout, while users with fast GitHub access get GitHub first.
+func registryFailure(name string, err error) string {
+	reason := "请求失败"
+	if err != nil && strings.HasPrefix(err.Error(), "registry: HTTP ") {
+		reason = strings.TrimPrefix(err.Error(), "registry: ")
+	}
+	if err == context.DeadlineExceeded {
+		reason = "连接超时"
+	}
+	return name + "（" + reason + "）"
+}
+
+// Fetch both in parallel, but a fast stale mirror must not mask new releases.
 func fetchOfficialRegistryFast(ctx context.Context, ghURL, gtURL string) (srcURL string, idx *v12plugin.RegistryIndex, usedMirror bool, errs []string) {
 	type result struct {
 		url    string
@@ -405,23 +419,32 @@ func fetchOfficialRegistryFast(ctx context.Context, ghURL, gtURL string) (srcURL
 	launch(ghURL, false, primaryRegistryTimeout)
 	launch(gtURL, true, mirrorRegistryTimeout)
 
-	var firstErr, secondErr error
+	var fallback *v12plugin.RegistryIndex
+
 	for range 2 {
 		r := <-ch
 		if r.err == nil && r.idx != nil {
-			return r.url, r.idx, r.mirror, nil
+			if r.mirror {
+				fallback = r.idx
+				continue
+			}
+			return r.url, r.idx, false, nil
 		}
-		if firstErr == nil {
-			firstErr = r.err
-		} else {
-			secondErr = r.err
+		name := "GitHub"
+		if r.mirror {
+			name = "Gitee"
 		}
+		errs = append(errs, registryFailure(name, r.err))
 	}
-	if firstErr != nil {
-		errs = append(errs, firstErr.Error())
+	if fallback != nil {
+		return gtURL, fallback, true, nil
 	}
-	if secondErr != nil {
-		errs = append(errs, secondErr.Error())
+	if gtURL == defaultGiteePluginRegistry && ghURL == defaultOfficialPluginRegistry && ctx.Err() == nil {
+		backupCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		if idx, err := v12plugin.FetchGiteeMirrorIndex(backupCtx); err == nil {
+			return gtURL, idx, true, nil
+		}
 	}
 	return "", nil, false, errs
 }
@@ -461,7 +484,7 @@ func (a *app) fetchV12Registries(ctx context.Context, urls []string) (collected 
 		idx, err := v12plugin.FetchRegistry(reqCtx, u)
 		cancel()
 		if err != nil {
-			errs = append(errs, err.Error())
+			errs = append(errs, registryFailure(inferRegistryName(u), err))
 			continue
 		}
 		appendIndex(u, idx)
@@ -494,6 +517,9 @@ func (a *app) installV12EntryWithFallback(ctx context.Context, item v12RegistryI
 	log.Printf("[v12-plugin] install %s from %s failed (%v), routing to Gitee mirror %s", item.Entry.ID, item.RegistryURL, err, giteePluginRegistryURL)
 	mIdxCtx, mIdxCancel := context.WithTimeout(ctx, mirrorRegistryTimeout)
 	gIdx, gErr := v12plugin.FetchRegistry(mIdxCtx, giteePluginRegistryURL)
+	if gErr != nil && giteePluginRegistryURL == defaultGiteePluginRegistry {
+		gIdx, gErr = v12plugin.FetchGiteeMirrorIndex(mIdxCtx)
+	}
 	mIdxCancel()
 	if gErr != nil {
 		return v12plugin.Manifest{}, false, fmt.Errorf("%w（Gitee 镜像索引失败：%v）", err, gErr)
@@ -507,6 +533,13 @@ func (a *app) installV12EntryWithFallback(ctx context.Context, item v12RegistryI
 	}
 	if match == nil {
 		return v12plugin.Manifest{}, false, fmt.Errorf("%w（Gitee 镜像未收录 %s）", err, item.Entry.ID)
+	}
+	// An update selected by version must not silently install an older mirror package.
+	if item.Entry.Version != "" {
+		if match.Version != "" && strings.TrimPrefix(match.Version, "v") != strings.TrimPrefix(item.Entry.Version, "v") {
+			return v12plugin.Manifest{}, false, err
+		}
+		match.Version = strings.TrimPrefix(item.Entry.Version, "v")
 	}
 	mInstCtx, mInstCancel := context.WithTimeout(ctx, mirrorInstallTimeout)
 	defer mInstCancel()
@@ -622,6 +655,66 @@ func (a *app) removeV12Registry(rawURL string) {
 	a.redraw()
 }
 
+// Some catalogs contain only owner/repo. Resolve tags only for installed extensions.
+func latestMarketTag(ctx context.Context, entry v12plugin.RegistryEntry) (string, error) {
+	repo := strings.TrimSpace(entry.Repo)
+	if repo == "" {
+		repo = strings.TrimSpace(entry.Repository)
+	}
+	owner, name, ok := v12plugin.ParseGiteeRepo(repo)
+	resolve := v12plugin.ResolveGiteeLatestRelease
+	if !ok {
+		owner, name, ok = v12plugin.ParseGitHubRepo(repo)
+		resolve = v12plugin.ResolveGitHubLatestRelease
+	}
+	if !ok {
+		return "", fmt.Errorf("invalid repository")
+	}
+	release, err := resolve(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	return release.Tag, nil
+}
+
+func resolveMarketVersions(ctx context.Context, items []v12RegistryItem, installed map[string]bool, lookup func(context.Context, v12plugin.RegistryEntry) (string, error)) int {
+	jobs := make(chan int, len(items))
+	for i, item := range items {
+		e := item.Entry
+		if installed[e.ID] && !e.Revoked && e.Version == "" && e.DownloadURL == "" && (e.Repo != "" || e.Repository != "") {
+			jobs <- i
+		}
+	}
+	close(jobs)
+	workers := min(3, len(jobs))
+	results := make(chan int, workers)
+	for range workers {
+		go func() {
+			failed := 0
+			for i := range jobs {
+				e := &items[i].Entry
+				tag, err := lookup(ctx, *e)
+				version := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+				if err != nil || version == "" {
+					failed++
+					continue
+				}
+				if _, err := v12plugin.SatisfiesRange(version, "*"); err != nil {
+					failed++
+					continue
+				}
+				e.Version = version
+			}
+			results <- failed
+		}()
+	}
+	failed := 0
+	for range workers {
+		failed += <-results
+	}
+	return failed
+}
+
 func (a *app) refreshV12Registries() {
 	urls := a.effectiveV12Registries()
 	if len(urls) == 0 {
@@ -633,24 +726,41 @@ func (a *app) refreshV12Registries() {
 	if a.v12UI.regFetching {
 		return
 	}
+	installed := map[string]bool{}
+	if a.v12Plugins != nil {
+		for _, info := range a.v12Plugins.List() {
+			installed[info.Manifest.ID] = true
+		}
+	}
+	a.v12UI.regMirror = false
 	a.v12UI.regFetching = true
 	a.v12UI.regErr = ""
 	a.redraw()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		collected, fetchedNames, _, errs := a.fetchV12Registries(ctx, urls)
+		collected, fetchedNames, mirror, errs := a.fetchV12Registries(ctx, urls)
+		failed := resolveMarketVersions(ctx, collected, installed, latestMarketTag)
 		a.post(func() {
+			a.v12UI.regMirror = mirror
 			a.v12UI.regFetching = false
-			a.v12UI.regEntries = collected
+			if len(collected) > 0 || len(errs) == 0 {
+				a.v12UI.regEntries = collected
+			}
 			if len(fetchedNames) > 0 {
 				if a.v12UI.regFetchedNames == nil {
 					a.v12UI.regFetchedNames = map[string]string{}
 				}
 				maps.Copy(a.v12UI.regFetchedNames, fetchedNames)
 			}
-			if len(errs) > 0 && len(collected) == 0 {
-				a.v12UI.regErr = errs[0]
+			if len(errs) > 0 {
+				if len(collected) > 0 {
+					a.v12UI.regErr = "部分源不可用，已显示其余结果：" + strings.Join(errs, "、")
+				} else {
+					a.v12UI.regErr = "插件源暂不可用：" + strings.Join(errs, "、") + "。请检查网络或代理后刷新。"
+				}
+			} else if failed > 0 {
+				a.v12UI.regErr = fmt.Sprintf("%d 个插件未能获取发布版本，请重新检查更新", failed)
 			}
 			a.redraw()
 		})
@@ -689,10 +799,127 @@ func (a *app) installLocalV12Plugin(path string) error {
 	})
 }
 
-func (a *app) installV12RegistryEntry(item v12RegistryItem) {
-	if a.v12Plugins == nil || a.v12UI.regInstalling != "" {
+var fetchOfficialNetEasePlugin = func(dir string) (*plugin.Pending, error) {
+	return plugin.Fetch(netEaseRepo, dir)
+}
+
+func (a *app) installOfficialNetEaseFromMarket(item v12RegistryItem) {
+	if a.plugins.dir == "" || a.v12UI.regInstalling != "" || a.v12UI.studio.removingID != "" {
 		return
 	}
+	a.v12UI.regInstalling = accountSource
+	a.v12UI.regErr = ""
+	a.redraw()
+	m := &a.plugins
+	targetDir := m.dir
+	old := m.installed[accountSource]
+	go func() {
+		p, err := fetchOfficialNetEasePlugin(targetDir)
+		if err != nil {
+			a.post(func() {
+				a.v12UI.regInstalling = ""
+				a.v12UI.regErr = "安装网易云官方插件失败：" + err.Error()
+				a.say("v12-plugin", a.v12UI.regErr)
+				a.redraw()
+			})
+			return
+		}
+		if p.Manifest.ID != accountSource || !p.Official || p.Manifest.Cloudy.Claims != accountSource {
+			p.Discard()
+			a.post(func() {
+				a.v12UI.regInstalling = ""
+				a.v12UI.regErr = errReservedSource.Error()
+				a.say("v12-plugin", a.v12UI.regErr)
+				a.redraw()
+			})
+			return
+		}
+		if err := p.Check(targetDir); err != nil {
+			p.Discard()
+			a.post(func() {
+				a.v12UI.regInstalling = ""
+				a.v12UI.regErr = "安装网易云官方插件失败：" + err.Error()
+				a.say("v12-plugin", a.v12UI.regErr)
+				a.redraw()
+			})
+			return
+		}
+		if old != nil {
+			old.StopAndWait()
+		}
+		installErr := p.Install(targetDir)
+		if installErr != nil && old == nil {
+			p.Discard()
+			a.post(func() {
+				a.v12UI.regInstalling = ""
+				a.v12UI.regErr = "安装网易云官方插件失败：" + installErr.Error()
+				a.say("v12-plugin", a.v12UI.regErr)
+				a.redraw()
+			})
+			return
+		}
+		finish, reloadErr := a.reloadPlugin(accountSource, filepath.Join(targetDir, accountSource), installErr)
+		a.post(func() {
+			a.v12UI.regInstalling = ""
+			if finish != nil {
+				finish()
+				a.refreshPluginPlayer()
+			}
+			if reloadErr != nil {
+				a.v12UI.regErr = "安装网易云官方插件失败：" + reloadErr.Error()
+				a.say("v12-plugin", a.v12UI.regErr)
+			} else {
+				a.removeMisinstalledV12NetEase()
+				a.toast = "已安装插件：" + p.Manifest.Name + " v" + p.Manifest.Version
+			}
+			a.redraw()
+		})
+	}()
+}
+
+// removeMisinstalledV12NetEase cleans up a legacy v12-plugins/netease folder
+// once the official sourceplugin copy is active.
+func (a *app) removeMisinstalledV12NetEase() {
+	root := filepath.Clean(a.v12PluginsDir())
+	legacy := filepath.Join(root, accountSource)
+	if filepath.Dir(legacy) != root {
+		return
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		return
+	}
+	if a.v12Plugins != nil {
+		_ = a.v12Plugins.Uninstall(accountSource)
+		return
+	}
+	_ = os.RemoveAll(legacy)
+}
+
+func (a *app) migrateMisinstalledV12NetEase() {
+	if isolatedProfile || a.plugins.dir == "" {
+		return
+	}
+	legacy := filepath.Join(a.v12PluginsDir(), accountSource)
+	if _, err := os.Stat(legacy); err != nil {
+		return
+	}
+	if a.plugins.installed[accountSource] != nil {
+		go a.removeMisinstalledV12NetEase()
+		return
+	}
+	log.Printf("[v12-plugin] detected misinstalled v12-plugins/%s; migrating to official sourceplugin channel", accountSource)
+	a.installOfficialNetEaseFromMarket(v12RegistryItem{})
+}
+
+func (a *app) installV12RegistryEntry(item v12RegistryItem) {
+	if strings.EqualFold(strings.TrimSpace(item.Entry.ID), accountSource) {
+		a.installOfficialNetEaseFromMarket(item)
+		return
+	}
+	if a.v12Plugins == nil || a.v12UI.regInstalling != "" || a.v12UI.studio.removingID != "" {
+		return
+	}
+	item.Entry.Version = strings.TrimPrefix(strings.TrimSpace(item.Entry.Version), "v")
 	a.v12UI.regInstalling = item.Entry.ID
 	a.v12UI.regErr = ""
 	a.redraw()
@@ -706,8 +933,12 @@ func (a *app) installV12RegistryEntry(item v12RegistryItem) {
 		var depIDs []string
 		if err == nil {
 			depNote, depIDs = a.ensureV12Dependencies(ctx, a.v12Plugins, manifest, "")
-			_ = a.v12Plugins.ScanAndLoad()
+			err = a.v12Plugins.LoadDir(filepath.Join(targetRoot, manifest.ID))
 			for _, depID := range depIDs {
+				if depErr := a.v12Plugins.LoadDir(filepath.Join(targetRoot, depID)); depErr != nil {
+					err = depErr
+					break
+				}
 				_ = a.v12Plugins.Enable(depID)
 			}
 		}

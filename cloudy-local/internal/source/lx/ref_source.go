@@ -2,7 +2,11 @@ package lx
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	refmusic "netease-music-mygo/internal/music"
 )
@@ -11,8 +15,11 @@ import (
 // upstream refmusic.Source so it can participate directly in refmusic.Sources.
 type RefSource struct {
 	refmusic.Unsupported
-	entry  Entry
-	client *Client
+	known   atomic.Pointer[capabilities]
+	statsMu sync.Mutex
+	stats   map[string]TierStats
+	entry   Entry
+	client  *Client
 }
 
 // NewRefSource wraps entry as a refmusic.Source backed by lx.Client.
@@ -42,7 +49,7 @@ func (r *RefSource) SourceID() string {
 }
 
 func (r *RefSource) Info() refmusic.Info {
-	return refmusic.Info{
+	info := refmusic.Info{
 		ID:   r.SourceID(),
 		Name: r.entry.Name,
 		Qualities: []refmusic.Quality{
@@ -52,6 +59,10 @@ func (r *RefSource) Info() refmusic.Info {
 			{ID: "hires", Label: "Hi-Res"},
 		},
 	}
+	if c := r.known.Load(); c != nil {
+		info.Qualities = c.levels("")
+	}
+	return info
 }
 
 func (r *RefSource) Can(what string) bool {
@@ -66,14 +77,26 @@ func (r *RefSource) Stream(ctx context.Context, id, quality string) (*refmusic.S
 	if !r.entry.Enabled {
 		return nil, refmusic.ErrNoSource
 	}
-	platforms := NormalizePlatforms(r.entry.Platforms)
-	if len(platforms) == 0 {
-		platforms = []string{SourceNetease, SourceQQ}
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	platforms := r.AvailablePlatforms(ctx)
+	platform, id := splitPlatformTrack(id)
 	ordered := orderLXPlatformsForID(platforms, id)
+	if platform != "" {
+		if !slices.Contains(platforms, platform) {
+			return nil, refmusic.ErrNoSource
+		}
+		ordered = []string{platform}
+	}
+	meta, _ := ctx.Value(trackMetaKey{}).(TrackMeta)
 	var lastErr error
 	for _, plat := range ordered {
-		res, err := r.client.StreamURL(ctx, plat, id, quality)
+		start := time.Now()
+		res, err := r.client.StreamURLWithMeta(ctx, plat, id, quality, meta)
+		if ctx.Err() != context.Canceled {
+			r.recordTier(plat, quality, time.Since(start), err == nil && res != nil && canonicalQuality(res.Quality) == mapQuality(quality))
+		}
 		if err == nil && res != nil && strings.TrimSpace(res.URL) != "" {
 			format := strings.ToLower(strings.TrimSpace(res.Format))
 			if format == "" {
@@ -87,6 +110,8 @@ func (r *RefSource) Stream(ctx context.Context, id, quality string) (*refmusic.S
 				URL:     res.URL,
 				Type:    format,
 				Quality: q,
+				Size:    max(res.Size, 0),
+				BitRate: res.BitRate,
 			}, nil
 		}
 		if err != nil {

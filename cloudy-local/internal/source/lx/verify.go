@@ -3,10 +3,12 @@ package lx
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,7 +17,30 @@ import (
 	"netease-music-mygo/internal/netproxy"
 )
 
+type streamFacts struct{ rate, bits int }
+type factsKey struct{}
+
+func audioFacts(head []byte) streamFacts {
+	if len(head) < 42 || string(head[:4]) != "fLaC" || head[4]&127 != 0 || head[5] != 0 || head[6] != 0 || head[7] != 34 {
+		return streamFacts{}
+	}
+	packed := binary.BigEndian.Uint64(head[18:26])
+	rate, bits := int(packed>>44), int(packed>>36&31)+1
+	if rate < 8000 || rate > 768000 || bits < 4 {
+		return streamFacts{}
+	}
+	return streamFacts{rate, bits}
+}
+func recordFacts(ctx context.Context, f streamFacts) {
+	if ctx != nil {
+		if dst, ok := ctx.Value(factsKey{}).(*streamFacts); ok {
+			*dst = f
+		}
+	}
+}
+
 type cachedVerifiedStream struct {
+	facts    streamFacts
 	at       time.Time
 	finalURL string
 	format   string
@@ -76,6 +101,7 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 		verifyCacheMu.RLock()
 		if c, ok := verifyCache[rawURL]; ok && now.Sub(c.at) < 2*time.Minute {
 			verifyCacheMu.RUnlock()
+			recordFacts(ctx, c.facts)
 			return c.finalURL, c.format, c.size, nil
 		}
 		verifyCacheMu.RUnlock()
@@ -139,12 +165,14 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 		}
 	}
 
+	facts := audioFacts(head)
+	recordFacts(ctx, facts)
 	saveVerify := func(fURL, fmtName string, sz int64) {
 		verifyCacheMu.Lock()
 		if len(verifyCache) >= 256 {
 			clear(verifyCache)
 		}
-		verifyCache[rawURL] = cachedVerifiedStream{at: time.Now(), finalURL: fURL, format: fmtName, size: sz}
+		verifyCache[rawURL] = cachedVerifiedStream{facts: facts, at: time.Now(), finalURL: fURL, format: fmtName, size: sz}
 		verifyCacheMu.Unlock()
 	}
 
@@ -181,19 +209,36 @@ func isEncryptedAudioURL(rawURL string) bool {
 	return false
 }
 
-func isTrialURL(rawURL string) bool {
-	upper := strings.ToUpper(rawURL)
-	if strings.Contains(upper, "/RS02") || strings.Contains(upper, "/RS01") {
+// IsTrialURL recognizes trial paths and explicit flags without matching unrelated query values.
+func IsTrialURL(rawURL string) bool {
+	path, query, _ := strings.Cut(strings.TrimSpace(rawURL), "?")
+	if u, err := url.Parse(rawURL); err == nil {
+		path, query = u.Path, u.RawQuery
+	}
+	path = strings.ToLower(path)
+	if strings.Contains(path, "/rs02") || strings.Contains(path, "/rs01") ||
+		strings.Contains(path, "freetrial") || strings.Contains(path, "audition") || strings.Contains(path, "/preview/") {
 		return true
 	}
-	lower := strings.ToLower(rawURL)
-	return strings.Contains(lower, "freetrial") ||
-		strings.Contains(lower, "trial=") ||
-		strings.Contains(lower, "audition")
+	params, _ := url.ParseQuery(query)
+	for key, values := range params {
+		switch strings.ToLower(key) {
+		case "trial", "freetrial", "preview", "audition":
+			for _, v := range values {
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "0", "false", "no", "off":
+					continue
+				default:
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isTrialStream(rawURL, format, quality string, totalSize, durationMs int64) bool {
-	if isTrialURL(rawURL) {
+	if IsTrialURL(rawURL) {
 		return true
 	}
 	if durationMs >= 90_000 && totalSize > 0 {

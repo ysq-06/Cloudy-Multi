@@ -818,12 +818,8 @@ func (a *app) setQualityFor(source, level string) {
 		a.setQuality(level)
 		return
 	}
-	if a.multiMedia != nil && a.pl != nil {
-		if cur := a.pl.Current(); cur != nil {
-			a.multiMedia.clearOverride(cur.Ref())
-		}
-	}
-	if !a.saveQualityPref(source, level) {
+	cleared := a.clearQualityOverride()
+	if !a.saveQualityPref(source, level) && !cleared {
 		return
 	}
 	a.pl.Requality()
@@ -844,12 +840,8 @@ func (a *app) setQualityFor(source, level string) {
 // setQuality streams at level from now on, what plays too, again from
 // where it is.
 func (a *app) setQuality(level string) {
-	if a.multiMedia != nil && a.pl != nil {
-		if cur := a.pl.Current(); cur != nil {
-			a.multiMedia.clearOverride(cur.Ref())
-		}
-	}
-	if level == a.settings.Quality {
+	cleared := a.clearQualityOverride()
+	if level == a.settings.Quality && !cleared {
 		return
 	}
 	a.settings.Quality = level
@@ -865,4 +857,15 @@ func (a *app) setQuality(level string) {
 			a.toast = "已切换为" + short + suffix
 		}
 	}
+}
+
+func (a *app) clearQualityOverride() bool {
+	if a.multiMedia == nil || a.pl == nil || a.pl.Current() == nil {
+		return false
+	}
+	ref := a.pl.Current().Ref()
+	_, picked := a.multiMedia.getOverride(ref)
+	a.multiMedia.clearOverride(ref)
+	a.multiMedia.deleteCachedRoute(ref)
+	return picked
 }

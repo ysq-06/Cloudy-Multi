@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"unsafe"
 
@@ -115,6 +117,34 @@ func systemTaskbarCentered() bool {
 	return v != 0
 }
 
+// Keep the widest clear interval, including padding around each isolated button.
+func clearTaskbarSpan(area taskbarRect, obstacles []taskbarRect, pad int) taskbarRect {
+	if area.Empty() || len(obstacles) == 0 {
+		return area
+	}
+	slices.SortFunc(obstacles, func(a, b taskbarRect) int { return cmp.Compare(a.Left, b.Left) })
+	cursor := area.Left
+	best := area
+	best.Right = best.Left
+	for _, b := range obstacles {
+		if b.Empty() || b.Bottom <= area.Top || b.Top >= area.Bottom || b.Right+pad <= cursor {
+			continue
+		}
+		end := min(area.Right, b.Left-pad)
+		if end-cursor > best.Width() {
+			best.Left, best.Right = cursor, end
+		}
+		cursor = max(cursor, b.Right+pad)
+		if cursor >= area.Right {
+			return best
+		}
+	}
+	if area.Right-cursor > best.Width() {
+		best.Left, best.Right = cursor, area.Right
+	}
+	return best
+}
+
 func probeTaskbarLayout(area string) taskbarLayout {
 	out := taskbarLayout{DPI: 96, TaskbarDark: systemTaskbarDark()}
 	className, err := syscall.UTF16PtrFromString("Shell_TrayWnd")
@@ -206,6 +236,8 @@ func probeTaskbarLayout(area string) taskbarLayout {
 		}
 		out.LeftArea = taskbarRect{Left: bar.Left + pad, Top: bar.Top, Right: max(bar.Left+pad, leftEnd), Bottom: bar.Bottom}
 		out.RightArea = taskbarRect{Left: rightStart, Top: bar.Top, Right: max(rightStart, trayLeft-pad), Bottom: bar.Bottom}
+		out.LeftArea = clearTaskbarSpan(out.LeftArea, uia.Obstacles, pad)
+		out.RightArea = clearTaskbarSpan(out.RightArea, uia.Obstacles, pad)
 		if out.RightArea.Width() >= out.LeftArea.Width() {
 			out.CenterArea = out.RightArea
 		} else {
@@ -218,6 +250,7 @@ func probeTaskbarLayout(area string) taskbarLayout {
 		freeLeft := iconsRight + pad
 		freeRight := max(freeLeft, trayLeft-pad)
 		free := taskbarRect{Left: freeLeft, Top: bar.Top, Right: freeRight, Bottom: bar.Bottom}
+		free = clearTaskbarSpan(free, uia.Obstacles, pad)
 		out.LeftArea = free
 		out.CenterArea = free
 		out.RightArea = free
@@ -231,7 +264,7 @@ func probeTaskbarLayout(area string) taskbarLayout {
 	case "right":
 		out.ChosenArea = out.RightArea
 	default:
-		if out.Aligned == "center" && out.LeftArea.Width() >= dipToPx(240, out.DPI) && out.LeftArea.Width() >= out.RightArea.Width() {
+		if out.Aligned == "center" && out.LeftArea.Width() >= out.RightArea.Width() {
 			out.ChosenArea = out.LeftArea
 		} else {
 			out.ChosenArea = out.RightArea

@@ -135,6 +135,9 @@ func run() {
 		idle := time.Duration(0)
 		per := frames(int64(n), rate)
 		open, _ := OutputFormat()
+		// A busy endpoint may become free during a pause. Drop the temporary
+		// shared client on Yield so the next Play retries exclusive access.
+		releaseOnPause := open.Exclusive || errors.Is(open.Shared, ErrDeviceInUse)
 		tail := frames(hold, rate)
 		for {
 			busy, ok := mixFor(buf, lat)
@@ -150,7 +153,7 @@ func run() {
 			}
 			if busy {
 				idle = 0
-			} else if idle += per; idleDone(idle, open.Exclusive, yielding(), tail) {
+			} else if idle += per; idleDone(idle, releaseOnPause, yielding(), tail) {
 				break
 			}
 		}

@@ -699,7 +699,7 @@ go run ./cmd/cloudy-plugin pack ../plugins/examples/my-plugin --out ./my-plugin.
 ### 7.3 来源标注、Ed25519 验签与 GitHub / `plugin.json` 兼容
 
 - **宿主独占溯源存储**：通过远程 `Registry JSON` 或 GitHub 仓库安装时，仅在全部解压、清单/版本/兼容性校验与暂存切换完成后，才由宿主在自有数据目录（`<DataDir>/provenance/<pluginId>.json`）写入安装记录，**不会把插件目录内的自述文件或 `manifest.kind: "official"` 当作可信来源依据**。设置页区分「随安装包内置（宿主确认）」「远程插件源记录（已通过宿主公钥验签）」「远程插件源记录（未验签）」与「安装路径推断（本地/未知来源）」。
-- **Ed25519 签名验证（`cloudy.sig`）**：支持对远程索引中的 `signature` 字段以及 GitHub Release 附带的 `cloudy.sig`（原始包字节的 Base64 Ed25519 签名）使用宿主信任公钥验签。验签成功标记 `SignatureVerified` 并记录 `signerId`（例如 `nya-owo/cloudy`），签名损坏或校验失败则直接阻断安装并保留旧版本；无对应信任公钥时保持 `SignatureUnverified`。注意：**签名仅证明发布者身份与包完整性，插件仍运行在沙盒权限约束中**；`sha256` 仅证明安装包字节与索引条目一致。索引维护方可通过 `revoked: true` / `deprecated: true` 标记问题版本，客户端会阻断安装已撤销条目。
+- **Ed25519 签名验证（`cloudy.sig`）**：支持对远程索引中的 `signature` 字段以及 GitHub Release 附带的 `cloudy.sig`（原始包字节的 Base64 Ed25519 签名）使用宿主信任公钥验签。验签成功标记 `SignatureVerified` 并记录 `signerId`（例如 `nya-owo/cloudy`），签名损坏或校验失败则直接阻断安装并保留旧版本；有签名但信任密钥集合为空时为 `SignatureUnverified`，已有可信公钥时指定未知密钥 ID 会阻止安装，未提供签名时为 `SignatureNone`。强制验签时仅接受 `SignatureVerified`。注意：**签名仅证明发布者身份与包完整性，插件仍运行在沙盒权限约束中**；`sha256` 仅证明安装包字节与索引条目一致。索引维护方可通过 `revoked: true` / `deprecated: true` 标记问题版本，客户端会阻断安装已撤销条目。
 - **GitHub 仓库直装与无版本号索引**：支持直接输入 `owner/repo`（如 `nya-owo/cloudy-netease`）自动解析最新 Release ZIP 与 `cloudy.sig`，也支持上游 `cloudy-plugins` 的无版本号 JSON 数组索引格式（`[{"id": "...", "repo": "owner/repo", ...}]`）。
 - **上游 `plugin.json` 兼容与内置网易云解耦**：通过内置 `moejs` ES 模块运行时兼容加载符合 `mygo-music` / Cloudy 1.5.5 规范的 `plugin.json` 音源插件（支持 `fetch`、`host.storage`、`host.secrets`、`host.crypto`、`requestHeaders` 等），并在「设置 → 插件与扩展 → 插件目录与隔离」提供「解耦内置网易云音乐」开关，支持将 Cloudy 设为纯本地播放器或完全交由插件提供网易云音乐源。
 

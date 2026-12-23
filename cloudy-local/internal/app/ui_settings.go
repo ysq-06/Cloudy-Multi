@@ -458,6 +458,7 @@ type settingRow struct {
 	label, desc string
 	avatar      string // optional circular avatar shown on account/source rows
 	tip         string // said in full as the pointer is over the ⓘ
+	detail      bool   // persistent description below the label, including narrow windows
 	warn        bool   // its desc is a word of caution
 	badge       string // a word on a capsule beside its label, as 未开放
 	sub         bool   // it belongs to the row above it
@@ -642,7 +643,7 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	// Under its name only a caution, or anything while searching, where it
 	// may be what was found. How things stand is its value, at its end
 	// (keep); what it is, said as the pointer rests on its name.
-	said := r.desc != "" && (r.warn || k.searching)
+	said := r.desc != "" && (r.detail || r.warn || k.searching)
 	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
 	row.Padding(4, 12, 4, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).
@@ -1182,13 +1183,12 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 		a.exclusiveRow(k)
 	})
 	k.group("多源解析与缓冲", func() {
-		k.rowOf(settingRow{label: "跨源自动回退", desc: "主源失败或超时时，在最多 3 个并发通道内竞速查询其他可用音源，达标即刻返回并缓存路由（不降音质）", keep: true}, func() {
+		k.row("跨源自动回退", "", func() {
 			k.toggle("cross-source-fallback", "跨源自动回退", &s.CrossSourceFallback, false, nil)
 		})
-		k.sub("音质最佳匹配", "开启后若主源仅提供低于目标的音质（如试听或 128k），继续并发查找达到目标音质的完整音源", s.CrossSourceFallback, func() {
+		k.sub("音质最佳匹配", "", s.CrossSourceFallback, func() {
 			k.toggle("lx-quality-best", "音质最佳匹配", &s.LXQualityBestMatch, false, nil)
 		})
-		k.rowOf(settingRow{label: "低占用策略", desc: "单源搜索限时 3s、取链 4s、竞速总预算 8s；路由缓存上限 512 条（30 分钟），并在播放时后台预热下一首", keep: true}, func() {})
 	})
 	k.group("播放方式", func() {
 		k.row("私人 FM 推荐卡片", "登录对应音源后显示心动模式或 QQ 猜你喜欢；关闭后隐藏对应入口", func() {

@@ -240,6 +240,9 @@ func TestIsLikelyPreviewStreamCatchesTrialURLsAndLowBPS(t *testing.T) {
 	}{
 		{"qq rs01 trial", &music.Stream{URL: "http://ws.stream.qqmusic.qq.com/RS01003Qui1q2u1Zho.flac"}, true},
 		{"qq rs02 trial", &music.Stream{URL: "http://ws.stream.qqmusic.qq.com/RS02003Qui1q2u1Zho.mp3"}, true},
+		{"disabled flags", &music.Stream{URL: "https://cdn/x.mp3?preview=false&trial=0&freeTrial=off"}, false},
+		{"unrelated query", &music.Stream{URL: "https://cdn/x.mp3?notrial=1&name=audition"}, false},
+		{"repeated preview", &music.Stream{URL: "https://cdn/x.mp3?Preview=0&Preview=1"}, true},
 		{"freetrial url", &music.Stream{URL: "http://m8.music.126.net/x.mp3?freeTrial=1"}, true},
 		{"flac low bps no bitrate", &music.Stream{URL: "http://cdn/x.flac", Type: "flac", Quality: "lossless", Size: 2_500_000}, true},
 		{"mp3 320k low bps no bitrate", &music.Stream{URL: "http://cdn/x.mp3", Type: "mp3", Quality: "exhigh", Size: 1_200_000}, true},

@@ -60,9 +60,10 @@ type ManagerConfig struct {
 	Host             *HostBridge
 	PluginsDir       string
 	DataDir          string
-	Bridge           *multi.Bridge
-	RefSources       *refmusic.Sources
-	AllowLoopback    bool
+	Bridge               *multi.Bridge
+	RefSources           *refmusic.Sources
+	CanRegisterRefSource func(id string) bool
+	AllowLoopback        bool
 	DisableNetwork   bool
 	HTTPClient       HTTPDoer
 	CallTimeout      time.Duration
@@ -332,7 +333,8 @@ func (m *Manager) activatePlugin(id string) error {
 		if m.cfg.Bridge != nil {
 			m.cfg.Bridge.RegisterProvider(wrapped)
 		}
-		if m.cfg.RefSources != nil {
+		allowRef := m.cfg.RefSources != nil && (m.cfg.CanRegisterRefSource == nil || m.cfg.CanRegisterRefSource(string(p.Name())))
+		if allowRef {
 			m.cfg.RefSources.Set(NewRefSourceAdapter(wrapped, desc))
 		}
 		m.mu.Lock()
@@ -351,7 +353,7 @@ func (m *Manager) activatePlugin(id string) error {
 			if m.cfg.Bridge != nil {
 				m.cfg.Bridge.UnregisterProvider(p.Name())
 			}
-			if m.cfg.RefSources != nil {
+			if allowRef {
 				m.cfg.RefSources.Remove(string(p.Name()))
 			}
 			m.mu.Lock()
@@ -543,6 +545,55 @@ func (m *Manager) Disable(id string) error {
 		mygoRt.Close()
 	}
 	m.bus.Emit("plugin:disabled", map[string]any{"id": id})
+	return nil
+}
+
+// Uninstall removes only a registered package. Stage it outside the scanner's
+// direct children before releasing the runtime. Settings and data stay intact.
+func (m *Manager) Uninstall(id string) error {
+	m.mu.Lock()
+	mp := m.plugins[id]
+	if mp == nil || m.cfg.PluginsDir == "" || slices.Contains(m.cfg.BundledIDs, id) {
+		m.mu.Unlock()
+		return errors.New("插件不存在或由应用内置")
+	}
+	root := filepath.Clean(m.cfg.PluginsDir)
+	dir := filepath.Clean(mp.info.Dir)
+	if filepath.Dir(dir) != root || dir == root || !filepath.IsLocal(filepath.Base(dir)) {
+		m.mu.Unlock()
+		return errors.New("插件目录不在安装目录内")
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		m.mu.Unlock()
+		return errors.New("插件目录不存在或为链接")
+	}
+	manifest, err := parseDirManifest(dir)
+	if err != nil || manifest.ID != id {
+		m.mu.Unlock()
+		return errors.New("插件清单已变化，请重新扫描")
+	}
+	stage, err := os.MkdirTemp(root, ".uninstall-")
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err = os.Rename(dir, filepath.Join(stage, "package")); err != nil {
+		_ = os.Remove(stage)
+		m.mu.Unlock()
+		return err
+	}
+	delete(m.plugins, id)
+	m.order = slices.DeleteFunc(m.order, func(key string) bool { return key == id })
+	m.mu.Unlock()
+	m.unloadRuntime(mp.rt)
+	if mp.mygoRt != nil {
+		mp.mygoRt.Close()
+	}
+	m.emitSourcesChanged()
+	if err := os.RemoveAll(stage); err != nil {
+		log.Printf("plugin %s uninstalled, temporary files remain: %v", id, err)
+	}
 	return nil
 }
 
