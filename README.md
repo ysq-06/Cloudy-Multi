@@ -6,7 +6,7 @@
 
 **原生、轻量的插件化多音源桌面音乐客户端（Windows 主线 · Android 实验端）**
 
-![版本](https://img.shields.io/badge/版本-v1.20.0%20%2F%20261224-e0606a)
+![版本](https://img.shields.io/badge/版本-v1.20.1%20%2F%20261224-e0606a)
 ![平台](https://img.shields.io/badge/平台-Windows%20x64%20·%20Android（实验）-555)
 ![上游基线](https://img.shields.io/badge/上游基线-Cloudy%20v1.5.5（插件化）-6c757d)
 ![插件契约](https://img.shields.io/badge/Plugin%20API-v1.3%20%2B%20Upstream%20v1-4c8bf5)
@@ -39,7 +39,7 @@
 
 **Cloudy Multi** 派生自上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（源头为 [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），基于 [MyGo](https://github.com/egoist/mygo) 原生 GUI 框架构建，界面全程 GPU 自绘、无 WebView。
 
-- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.20.0 / 261224`）。
+- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.20.1 / 261224`）。
 - **Android PE 端（`cloudy-android/`）**：共享同一套 Go 音频与扩展核心的阶段性/实验端。
 - **插件宿主**：同时兼容 Cloudy Multi API `v1.3`（`manifest.json`）与上游 `cloudy api: 1`（`plugin.json`）双契约。
 
@@ -94,7 +94,7 @@
 | **前置解码组件（示例）** | [`cloudy-local/plugins/addons/cloudy.media.ffmpeg`](cloudy-local/plugins/addons/cloudy.media.ffmpeg) | 可选精简 LGPL FFmpeg 插件定义，用于无原生硬解时的视频回退 |
 | **动态背景示例** | [`cloudy-local/plugins/examples/aurora-backdrop`](cloudy-local/plugins/examples/aurora-backdrop) | 最小 GPU Shader 动态背景示例 |
 | **工坊与本地壁纸插件** | [`cloudy-local/plugins/upstream-compat/dist/community.wallpaper-engine`](cloudy-local/plugins/upstream-compat/dist/community.wallpaper-engine) | `community.wallpaper-engine` `v1.4.0`：Steam 工坊图片/视频 + 任意本地视频/图片目录与单文件，支持首帧预览缩略图 |
-| **上游兼容音源适配** | [`cloudy-local/plugins/upstream-compat`](cloudy-local/plugins/upstream-compat) | 面向 `cloudy api: 1` 契约的适配插件源码 |
+| **上游兼容音源适配** | [`cloudy-local/plugins/upstream-compat`](cloudy-local/plugins/upstream-compat) | 仓库内历史适配范例（QQ / 酷狗 / 波点 / B 站 / 飞牛 / 洛雪）；纯上游 `nya-owo/cloudy` 最新规范（`6d7b2ae` / `api: 1`）独立适配版 `v1.2.0` 已分离维护（移除 `*` 通配与冗余设置、修正 `fnos` 音质升序、改用 `accept` + `{setting:key}` 动态域名），与聚合版插件彻底解耦 |
 
 ---
 

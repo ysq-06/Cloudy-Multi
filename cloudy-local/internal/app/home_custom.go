@@ -352,34 +352,73 @@ func (a *app) showQQDaily() bool {
 
 // dailyRecommendedPlaylists returns the playlists shown in "今日为你推荐"
 // according to HomeDailyMode, keeping radars in their dedicated section.
+// The result slice is cached across frames until inputs change.
 func (a *app) dailyRecommendedPlaylists() []music.Playlist {
-	ncmRecs := slices.DeleteFunc(slices.Clone(a.recPlaylists), func(pl music.Playlist) bool {
-		return isRadar(pl.ID)
-	})
-	switch a.homeDailyMode() {
-	case homeDailyNone:
-		return nil
-	case homeDailyNetease:
-		return ncmRecs
-	case homeDailyQQ:
-		return slices.Clone(a.qqRecPlaylists)
-	default:
-		if len(a.qqRecPlaylists) == 0 {
-			return ncmRecs
-		}
-		if len(ncmRecs) == 0 {
-			return slices.Clone(a.qqRecPlaylists)
-		}
-		out := make([]music.Playlist, 0, len(ncmRecs)+len(a.qqRecPlaylists))
-		n := max(len(ncmRecs), len(a.qqRecPlaylists))
-		for i := range n {
-			if i < len(ncmRecs) {
-				out = append(out, ncmRecs[i])
-			}
-			if i < len(a.qqRecPlaylists) {
-				out = append(out, a.qqRecPlaylists[i])
-			}
-		}
-		return out
+	mode := a.homeDailyMode()
+	var ncmHead, qqHead *music.Playlist
+	var ncmFirst, qqFirst string
+	if len(a.recPlaylists) > 0 {
+		ncmHead = &a.recPlaylists[0]
+		ncmFirst = a.recPlaylists[0].ID
 	}
+	if len(a.qqRecPlaylists) > 0 {
+		qqHead = &a.qqRecPlaylists[0]
+		qqFirst = a.qqRecPlaylists[0].ID
+	}
+	cache := &a.dailyRecCache
+	if cache.mode == mode &&
+		cache.ncmLen == len(a.recPlaylists) &&
+		cache.qqLen == len(a.qqRecPlaylists) &&
+		cache.ncmHead == ncmHead &&
+		cache.qqHead == qqHead &&
+		cache.ncmFirst == ncmFirst &&
+		cache.qqFirst == qqFirst {
+		return cache.playlists
+	}
+	var out []music.Playlist
+	switch mode {
+	case homeDailyNone:
+		out = nil
+	case homeDailyNetease:
+		out = make([]music.Playlist, 0, len(a.recPlaylists))
+		for _, pl := range a.recPlaylists {
+			if !isRadar(pl.ID) {
+				out = append(out, pl)
+			}
+		}
+	case homeDailyQQ:
+		out = slices.Clone(a.qqRecPlaylists)
+	default:
+		ncmRecs := make([]music.Playlist, 0, len(a.recPlaylists))
+		for _, pl := range a.recPlaylists {
+			if !isRadar(pl.ID) {
+				ncmRecs = append(ncmRecs, pl)
+			}
+		}
+		if len(a.qqRecPlaylists) == 0 {
+			out = ncmRecs
+		} else if len(ncmRecs) == 0 {
+			out = slices.Clone(a.qqRecPlaylists)
+		} else {
+			out = make([]music.Playlist, 0, len(ncmRecs)+len(a.qqRecPlaylists))
+			n := max(len(ncmRecs), len(a.qqRecPlaylists))
+			for i := range n {
+				if i < len(ncmRecs) {
+					out = append(out, ncmRecs[i])
+				}
+				if i < len(a.qqRecPlaylists) {
+					out = append(out, a.qqRecPlaylists[i])
+				}
+			}
+		}
+	}
+	cache.mode = mode
+	cache.ncmLen = len(a.recPlaylists)
+	cache.qqLen = len(a.qqRecPlaylists)
+	cache.ncmHead = ncmHead
+	cache.qqHead = qqHead
+	cache.ncmFirst = ncmFirst
+	cache.qqFirst = qqFirst
+	cache.playlists = out
+	return out
 }

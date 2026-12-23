@@ -25,7 +25,8 @@ var (
 	fallbackRaceBudget     = 8 * time.Second
 	maxFallbackConcurrency = 3
 	routeCacheTTL          = 30 * time.Minute
-	routeCacheMaxEntries   = 512
+	routeCacheMaxEntries   = 256
+	probeCacheMaxEntries   = 128
 	sourceFailThreshold    = 2
 	sourceCooldownDuration = 5 * time.Minute
 )
@@ -1825,13 +1826,28 @@ func (a *app) ensureTrackQualityProbe(tr *music.Track) {
 		return
 	}
 	if p != nil && p.done {
-		ttl := 5 * time.Minute
+		ttl := 10 * time.Minute
 		if len(p.options) == 0 {
-			ttl = 30 * time.Second
+			ttl = 2 * time.Minute
 		}
 		if time.Since(p.checkedAt) < ttl {
 			m.mu.Unlock()
 			return
+		}
+	}
+	if len(m.probes) >= probeCacheMaxEntries {
+		var oldestRef music.Ref
+		var oldestAt time.Time
+		for k, v := range m.probes {
+			if v == nil || v.probing || k == ref {
+				continue
+			}
+			if oldestRef.IsZero() || v.checkedAt.Before(oldestAt) {
+				oldestRef, oldestAt = k, v.checkedAt
+			}
+		}
+		if !oldestRef.IsZero() {
+			delete(m.probes, oldestRef)
 		}
 	}
 	var prevOpts []sourceQualityOption

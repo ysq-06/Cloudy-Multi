@@ -48,6 +48,7 @@ type jsResult struct {
 
 var (
 	compiledProgramCache sync.Map // [sha256.Size]byte -> *goja.Program
+	compiledProgramSizes sync.Map // [sha256.Size]byte -> int
 	scriptWorkerCache    sync.Map // [sha256.Size]byte -> *scriptWorker
 
 	jsHTTPTransport = netproxy.RegisterTransport(&http.Transport{
@@ -66,7 +67,23 @@ var (
 	}
 )
 
-const workerIdleTimeout = 5 * time.Minute
+const (
+	workerIdleTimeout     = 90 * time.Second
+	maxCachedProgramBytes = 100 * 1024
+)
+
+// EvictLargeProgramCache drops compiled goja programs larger than
+// maxCachedProgramBytes so bulky obfuscated LX scripts do not remain resident
+// after workers go idle or the app hides to the tray.
+func EvictLargeProgramCache() {
+	compiledProgramSizes.Range(func(k, v any) bool {
+		if sz, ok := v.(int); ok && sz > maxCachedProgramBytes {
+			compiledProgramCache.Delete(k)
+			compiledProgramSizes.Delete(k)
+		}
+		return true
+	})
+}
 
 type scriptJob struct {
 	ctx       context.Context
@@ -152,6 +169,7 @@ func compileLXProgram(scriptName, script string) (*goja.Program, error) {
 		return nil, err
 	}
 	compiledProgramCache.Store(key, prog)
+	compiledProgramSizes.Store(key, len(script))
 	return prog, nil
 }
 
@@ -442,6 +460,10 @@ func (w *scriptWorker) run() {
 			resetIdle()
 		case <-idle.C:
 			scriptWorkerCache.CompareAndDelete(w.key, w)
+			if len(w.script) > maxCachedProgramBytes {
+				compiledProgramCache.Delete(w.key)
+				compiledProgramSizes.Delete(w.key)
+			}
 			return
 		}
 	}

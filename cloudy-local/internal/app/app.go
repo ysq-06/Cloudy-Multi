@@ -407,7 +407,17 @@ type app struct {
 
 	settings     settings
 	settingsView settingsView    // the settings panel
-	shownLines   shownCache      // the lyrics shown, without credits if hidden
+	shownLines    shownCache      // the lyrics shown, without credits if hidden
+	dailyRecCache struct {
+		mode      string
+		ncmLen    int
+		qqLen     int
+		ncmHead   *music.Playlist
+		qqHead    *music.Playlist
+		ncmFirst  string
+		qqFirst   string
+		playlists []music.Playlist
+	}
 	update       updateState     // the update pane, and the update it found
 	whatsNew     whatsNewState   // what the version updated to brought, said once
 	support      supportState    // the support page (支持 Cloudy), under 关于

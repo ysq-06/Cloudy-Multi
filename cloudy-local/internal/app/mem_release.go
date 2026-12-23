@@ -1,13 +1,17 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"runtime/pprof"
 	"time"
 
 	"github.com/egoist/mygo"
 	"netease-music-mygo/internal/diag"
+	"netease-music-mygo/internal/source/lx"
 )
 
 // Left to itself, Go collects an idle heap only every two minutes, and
@@ -40,8 +44,9 @@ const (
 	eventGap = 15 * time.Second
 	// quietWorth and eventWorth are the least memory that sending back
 	// takes, for a look or for a blur or page change to do it.
-	quietWorth = 32 << 20
-	eventWorth = 16 << 20
+	quietWorth      = 32 << 20
+	eventWorth      = 16 << 20
+	idleUnrelWorth  = 32 << 20
 )
 
 // memRelease is when memory last went back, and the release on its way.
@@ -107,23 +112,69 @@ func (a *app) quietCheck() {
 	a.syncSystemPowerSaver()
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	diag.Note("mem-diag: goAllocMB=%.1f goHeapSysMB=%.1f goStackMB=%.1f goSysMB=%.1f numGC=%d",
+	var idleUnrel uint64
+	if ms.HeapIdle > ms.HeapReleased {
+		idleUnrel = ms.HeapIdle - ms.HeapReleased
+	}
+	diag.Note("mem-diag: goAllocMB=%.1f heapInuseMB=%.1f heapIdleMB=%.1f heapRelMB=%.1f idleUnrelMB=%.1f goHeapSysMB=%.1f goStackMB=%.1f goSysMB=%.1f numGC=%d numG=%d",
 		float64(ms.HeapAlloc)/(1<<20),
+		float64(ms.HeapInuse)/(1<<20),
+		float64(ms.HeapIdle)/(1<<20),
+		float64(ms.HeapReleased)/(1<<20),
+		float64(idleUnrel)/(1<<20),
 		float64(ms.HeapSys)/(1<<20),
 		float64(ms.StackSys)/(1<<20),
 		float64(ms.Sys)/(1<<20),
 		ms.NumGC,
+		runtime.NumGoroutine(),
 	)
+	maybeDumpHeapProfile()
 	m := &a.mem
-	if m.pending || a.npMoving() || time.Since(m.last) < quietGap || reclaimable() < quietWorth {
+	if m.pending || a.npMoving() || time.Since(m.last) < quietGap {
+		return
+	}
+	if reclaimable() < quietWorth && idleUnrel < idleUnrelWorth {
 		return
 	}
 	a.freeOSMemory()
 }
 
+func maybeDumpHeapProfile() {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil || dir == "" {
+		return
+	}
+	trig := filepath.Join(dir, "dump-heap.trigger")
+	if _, err := os.Stat(trig); err != nil {
+		return
+	}
+	_ = os.Remove(trig)
+	outPath := filepath.Join(dir, "heap.pprof")
+	go func() {
+		runtime.GC()
+		f, err := os.Create(outPath)
+		if err != nil {
+			diag.Note("mem-diag: heap profile create failed: %v", err)
+			return
+		}
+		err = pprof.WriteHeapProfile(f)
+		_ = f.Close()
+		if err != nil {
+			diag.Note("mem-diag: heap profile write failed: %v", err)
+			return
+		}
+		diag.Note("mem-diag: wrote heap profile to %s", outPath)
+	}()
+}
+
 // watchQuiet has quietCheck look every quietEvery for as long as the app
 // runs.
 func (a *app) watchQuiet() {
+	// Gently lower GC target (unless user explicitly set GOGC) so heap peaks
+	// stay smaller without triggering excessive GC CPU overhead.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(75)
+	}
 	go func() {
 		for range time.Tick(quietEvery) {
 			mygo.RunOnMain(a.quietCheck)
@@ -143,6 +194,7 @@ func (a *app) releaseHidden(tray bool) {
 	if tray {
 		a.art.setHidden(true)
 		a.releaseViews()
+		lx.EvictLargeProgramCache()
 	}
 	a.trimPageCaches()
 	a.trimAutoCache()
