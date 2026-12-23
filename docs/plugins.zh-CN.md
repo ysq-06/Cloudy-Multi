@@ -1,6 +1,6 @@
 # Cloudy Multi 聚合版插件制作规范
 
-在 Cloudy Multi 聚合版（当前宿主契约版本：`1.13.0`）中，音乐音源与功能扩展完全运行在宿主受控的隔离 JavaScript 虚拟机中。宿主本身通过公开契约向插件提供网络代理、加密辅助、隔离存储、凭据保险库与界面的声明式接入能力——插件**不接触** Go 宿主内部对象、DOM 或真实用户数据目录。
+在 Cloudy Multi 聚合版（当前宿主版本：`v1.20.0`，标准扩展契约：`apiVersion: "1.3"`，上游兼容契约：`cloudy api: 1`，已同步 `nya-owo/cloudy` `ccea66b` 插件接口增强）中，音乐音源与功能扩展完全运行在宿主受控的隔离 JavaScript 虚拟机中。宿主本身通过公开契约向插件提供网络代理、加密辅助、隔离存储、凭据保险库与界面的声明式接入能力——插件**不接触** Go 宿主内部对象、DOM 或真实用户数据目录。
 
 为兼顾社区复用与聚合生态扩展，Cloudy Multi 当前**同时支持两套插件契约**：
 
@@ -317,6 +317,8 @@ Cloudy Multi 宿主启动后会同时扫描两条扩展通道：
 | `number` | 数字输入（文本解析） | `number` | 支持数字校验与默认数值 |
 | `select` | 下拉选择器 | `string` | 必须提供非空 `options: [{ value, label }]` |
 | `secret` | 掩码密码框 | `string` | 用于在设置 UI 中填写轻量配置密钥（**敏感会话凭据仍应通过 `cloudy.secrets` 加密存储**） |
+| `action` | 操作按钮 | — | 支持 `button` 自定义按钮文案，触发插件配置的动作回调 |
+| `file` | 文件选择按钮 | `string` | 支持 `accept` 扩展名过滤，交由宿主读取 UTF-8 文本文件 |
 
 #### 2. 兼容音源 `plugin.json` 的 `settings`（含聚合版 UI 增强）
 
@@ -328,13 +330,20 @@ Cloudy Multi 宿主启动后会同时扫描两条扩展通道：
 | `password` | 掩码输入框 | 掩码输入框 | 常用于 Cookie、Token、NAS 密码手动粘贴 |
 | `boolean` | 开关 | 开关（`key === "webLogin"` 时在通用表单自动隐藏，改由插件卡原生登录按钮控制） | 插件可通过在 `setSetting` 中抛出错误 / reject Promise 阻止保存（仅返回值不会阻止） |
 | `select` | 下拉框 | 下拉框 | `options: [{ value, label }]` |
-| **`file`（聚合版新增）** | 未知类型回退为普通 `text` 输入框 | **渲染原生 OS 文件选择按钮**（过滤扩展名、限制最大 **`2 MiB`**），读取后序列化为 JSON 字符串 `{"name":"文件名","content":"UTF-8内容"}` 传给 `setSetting` | 极其适合洛雪 `.js`/`.json` 等脚本导入。**跨平台写法**：在 `setSetting` 同时兼容解析 JSON `{name, content}`、纯脚本全文和 `http(s)://` 链接，并附上与示例一样的 `help` 文案，即可在原版 Cloudy 与聚合版无缝通用！ |
+| **`file`（`A5` / 聚合版）** | 原生 OS 文件选择器（仅传递 `{ name, content }`，不暴露真实路径） | **渲染原生 OS 文件选择按钮**（过滤扩展名、限制最大 **`4 MiB`**），UTF-8 校验并去除 BOM 后传 `{ key, value: name, file: { name, content } }` 给 `setSetting` | 适合洛雪 `.js`/`.json` 等脚本导入。兼容层同时兼容直接传入 JSON 字符串或纯文本。 |
+| **`action`（`A5`）** | 操作按钮 | 渲染操作按钮，点击调用插件导出的 `action({ key })` 并展示返回提示文本 | 适合测速、刷新、重新扫描、清除凭据等操作 |
 
 **聚合版 `settings` 扩展特性与字段**：
 
 - **`link`**：外链按钮文案为「去获取」，点击调用系统浏览器打开文档或开放平台取 Cookie 地址。
 - **`page`**：控制设置项合并到宿主的哪一页：原版支持 `playback`、`nowPlaying`、`lyrics`、`appearance`、`home`、`storage`、`shortcuts`；**Cloudy Multi 聚合版额外支持 `page: "sources"`**，可将该音源设置分组直接渲染在「**设置 → 音源管理**」对应插件卡片下（在不支持 `"sources"` 的原版宿主机中，未命中的 `page` 会自动回落到「设置 → 插件」该插件自己的详情页，安全无副作用）。
-- **原生登录态卡片与按钮增强（`ui_plugins.go`）**：对于实现了 `account` / `signIn` / `signOut` 的兼容插件，Cloudy Multi 会在插件页详情与「音源管理」自动读取并显示当前登录账号头像、昵称，并自动呈现「扫码登录 / QQ 扫码 / 微信扫码」与「退出登录」按钮，无需再依赖用户手拨 `"webLogin"` 开关。
+- **原生登录态卡片、统一登录中心与动态域名授权（`v1.20.0`）**：
+  - 对于实现了 `account` / `signIn` / `signOut` 的兼容插件，Cloudy Multi 会在插件页详情与「音源管理」自动读取并显示账号头像、昵称，并在统一登录窗口渲染 `cloudy.signInMethods`（`{ id, label }`）声明的多种登录方式（支持 `qr` 文本二维码、`qrImage` 图片二维码、网页登录会话隔离、切换/刷新即时取消上一轮请求与登录成功头像飞入动效）。
+  - **QQ 音乐增强**：统一登录窗口自动前置原生 **`QQ 扫码`** 页签（`QQ 扫码` / `微信扫码` / `网页登录`），并与 `v12` 插件及音源管理页双向同步登录/退出态。
+  - **动态域名授权（`A5`）**：`permissions.network` 与 `requestHeaders[].hosts` 支持 `{setting:key}` 引用用户填写的服务器地址（如飞牛 NAS）；当某插件所有动态域名均未填写或返回配置缺失错误（`ErrSetup`）时，宿主自动将其跳过并发回退池、聚合搜索池与搜索顶部标签页，保存配置后自动恢复。
+  - **`extra` 回传与宽容解码（`A3`）**：播放、歌词、喜欢、歌单增删、下载完整回传 `extra`；`mygo_compat` 兼容将字符串、数字与布尔类型的 `extra` 字段归一化为 `map[string]string`。
+  - **彩色会员标签（`A11`）**：支持 `MemberPlan`（`{ id?, name, level?, color?, expires? }`）与 `Quality.needs`（`{ label, name?, color?, plans? }`），仅作彩色徽标展示，不硬锁高音质档位。
+  - **仓库内置范例说明**：`cloudy-local/plugins/upstream-compat/` 中 QQ/酷狗/波点/飞牛/B 站 5 款插件均已重写设置页；波点 `v1.1.1` 移除 `audition` 试听回退避免循环试听，QQ `v1.1.1` 补齐 `hires`（`AI00`）档位。
 
 ---
 

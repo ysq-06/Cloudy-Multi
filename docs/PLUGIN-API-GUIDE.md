@@ -1,6 +1,6 @@
-# Cloudy Multi 插件开发与 API 接口指南（API v1.3 / 宿主 v1.16.4）
+# Cloudy Multi 插件开发与 API 接口指南（API v1.3 / 宿主 v1.20.0）
 
-本文档整理了 Cloudy Multi 当前版本（宿主 `1.11.0`，契约 `apiVersion: "1.2"`，向下完全兼容 `"1.0"` 与 `"1.1"`）开放给插件与社区开发者的全部目录规范、Manifest 声明、生命周期、`cloudy` 运行时全局接口、错误码约定、动态挂载模式与远程仓库（`RegistryIndex`）发布标准。
+本文档整理了 Cloudy Multi 当前版本（宿主 `v1.20.0`，标准扩展契约 `apiVersion: "1.3"`，向下完全兼容 `"1.0"`、`"1.1"` 与 `"1.2"`，同时兼容上游 `plugin.json` `cloudy api: 1`）开放给插件与社区开发者的全部目录规范、Manifest 声明、生命周期、`cloudy` 运行时全局接口、错误码约定、动态挂载模式与远程仓库（`RegistryIndex`）发布标准。
 
 - **TypeScript 类型定义**：[cloudy-plugin.d.ts](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/sdk/cloudy-plugin.d.ts)
 - **最小示例插件**：[hello-source](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/examples/hello-source/index.js) · [quick-command](file:///D:/Cloudy-Multi/cloudy-multi-repo/plugins/examples/quick-command/index.js)
@@ -146,7 +146,7 @@ my.custom.plugin/
 ]
 ```
 
-支持的 `type`：`boolean` | `string` | `number` | `select` | `secret`。
+支持的 `type`：`boolean` | `string` | `number` | `select` | `secret` | `action` | `file`（`action` 可搭配 `button` 文案；`file` 可搭配 `accept` 扩展名列表）。
 
 ---
 
@@ -701,7 +701,14 @@ go run ./cmd/cloudy-plugin pack ../plugins/examples/my-plugin --out ./my-plugin.
 - **宿主独占溯源存储**：通过远程 `Registry JSON` 或 GitHub 仓库安装时，仅在全部解压、清单/版本/兼容性校验与暂存切换完成后，才由宿主在自有数据目录（`<DataDir>/provenance/<pluginId>.json`）写入安装记录，**不会把插件目录内的自述文件或 `manifest.kind: "official"` 当作可信来源依据**。设置页区分「随安装包内置（宿主确认）」「远程插件源记录（已通过宿主公钥验签）」「远程插件源记录（未验签）」与「安装路径推断（本地/未知来源）」。
 - **Ed25519 签名验证（`cloudy.sig`）**：支持对远程索引中的 `signature` 字段以及 GitHub Release 附带的 `cloudy.sig`（原始包字节的 Base64 Ed25519 签名）使用宿主信任公钥验签。验签成功标记 `SignatureVerified` 并记录 `signerId`（例如 `nya-owo/cloudy`），签名损坏或校验失败则直接阻断安装并保留旧版本；有签名但信任密钥集合为空时为 `SignatureUnverified`，已有可信公钥时指定未知密钥 ID 会阻止安装，未提供签名时为 `SignatureNone`。强制验签时仅接受 `SignatureVerified`。注意：**签名仅证明发布者身份与包完整性，插件仍运行在沙盒权限约束中**；`sha256` 仅证明安装包字节与索引条目一致。索引维护方可通过 `revoked: true` / `deprecated: true` 标记问题版本，客户端会阻断安装已撤销条目。
 - **GitHub 仓库直装与无版本号索引**：支持直接输入 `owner/repo`（如 `nya-owo/cloudy-netease`）自动解析最新 Release ZIP 与 `cloudy.sig`，也支持上游 `cloudy-plugins` 的无版本号 JSON 数组索引格式（`[{"id": "...", "repo": "owner/repo", ...}]`）。
-- **上游 `plugin.json` 兼容与内置网易云解耦**：通过内置 `moejs` ES 模块运行时兼容加载符合 `mygo-music` / Cloudy 1.5.5 规范的 `plugin.json` 音源插件（支持 `fetch`、`host.storage`、`host.secrets`、`host.crypto`、`requestHeaders` 等），并在「设置 → 插件与扩展 → 插件目录与隔离」提供「解耦内置网易云音乐」开关，支持将 Cloudy 设为纯本地播放器或完全交由插件提供网易云音乐源。
+- **上游 `plugin.json` 兼容与内置网易云解耦（`v1.20.0` 同步 `nya-owo/cloudy` `ccea66b`）**：通过内置 `moejs` ES 模块运行时兼容加载符合 `mygo-music` / Cloudy `ccea66b` 规范的 `plugin.json` 音源插件（支持 `fetch`、`host.storage`、`host.secrets`、`host.crypto`、`requestHeaders` 等），并新增/完善以下契约能力：
+  - **`extra` 全链路回传（`A3`）与宽容解码**：播放、歌词、喜欢、歌单增删、下载完整回传插件歌曲的 `extra` 数据；`mygo_compat` 通过 `mygoExtraMap` 将字符串/数字/布尔值统一归一化为 `map[string]string`。
+  - **账号、二维码与统一登录中心（`A1`/`A4`/`A7`/`A9`）**：支持 `cloudy.signInMethods`（`{ id, label }`）、`qrImage` 图片二维码、网页登录会话隔离、扫码切 Cookie 即时取消上一轮请求；聚合版统一登录窗口为 QQ 音乐额外挂载原生 `QQ 扫码` 页签，并与 `v12` 插件及音源管理页双向同步登录/退出态（`CallMyGoSetSetting` / `CallMyGoSignOut`）。
+  - **设置控件与动态域名（`A5`）**：`type: "file"` 原生文件选择器上限提升至 **`4 MiB`**（向 `setSetting` 传 `{ key, value: name, file: { name, content } }`）；支持 `type: "action"` 操作按钮调用 `action({ key })`；`permissions.network` 与 `requestHeaders[].hosts` 支持 `{setting:key}` 动态域名授权。
+  - **彩色会员标签（`A11`）**：支持 `MemberPlan`（`id`/`name`/`level`/`color`/`expires`）与 `Quality.needs`（`label`/`name`/`color`/`plans`）；聚合版仅作彩色标签展示，不硬锁高音质档位。
+  - **未配置音源自动隔离**：当插件所有动态域名 `{setting:key}` 均未填写，或运行时返回配置缺失错误（`ErrSetup`）时，自动排除出播放回退并发池、聚合搜索池与搜索顶部标签页；配置保存后自动恢复。
+  - **预打包音源适配**：本地 `cloudy-local/plugins/upstream-compat/` 下 5 款音源插件（QQ、酷狗、波点、飞牛、B 站）已统一重写设置页体验（波点 `v1.1.1` 移除 `audition` 试听回退，QQ `v1.1.1` 补齐 `hires` 档位）。
+  - 在「设置 → 插件与扩展 → 插件目录与隔离」保留「解耦内置网易云音乐」开关；`netease` 保留源由 `sourceplugin` 通道通过官方签名安装路由加载，禁止第三方包抢占。
 
 ### 7.4 API 弃用与版本迁移策略
 

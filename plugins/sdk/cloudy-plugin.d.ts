@@ -1,5 +1,5 @@
 /**
- * Cloudy Multi Plugin SDK Type Definitions (API v1.3, backward-compatible with v1.0 / v1.1 / v1.2)
+ * Cloudy Multi Plugin SDK Type Definitions (API v1.3, host v1.20.0; backward-compatible with v1.0 / v1.1 / v1.2)
  *
  * Plugins run inside an isolated goja JavaScript sandbox and communicate
  * exclusively through the global `cloudy` object and exported lifecycle hooks.
@@ -66,10 +66,12 @@ export interface ConfigOption {
 
 export interface ConfigField {
   key: string;
-  type: 'boolean' | 'string' | 'number' | 'select' | 'secret';
+  type: 'boolean' | 'string' | 'number' | 'select' | 'secret' | 'action' | 'file';
   label: string;
   description?: string;
   placeholder?: string;
+  button?: string;
+  accept?: string[];
   default?: unknown;
   options?: ConfigOption[];
 }
