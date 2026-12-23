@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
-	"github.com/MoeForge/moejs/webapi"
 
 	"netease-music-mygo/internal/music"
 )
@@ -39,11 +38,15 @@ func SetOpenURL(open func(string) error) { openURL = open }
 // WebSignIn is a sign-in on a page the app shows, in a window of its own, as
 // host.webSignIn asks for one: what a plugin has nothing else to sign in with,
 // as a service's website is the only way in. The page is apart from every
-// other, the listener's browser too, and forgotten after.
+// other, the listener's browser too, and forgotten after, so each sign-in
+// starts with nobody signed in.
 type WebSignIn struct {
 	// Plugin and Name are the plugin's ID and its name, for the window.
 	Plugin string `json:"-"`
 	Name   string `json:"-"`
+	// Done is closed as the sign-in the page is for ends, and the page with
+	// it. It is nil outside of signIn.
+	Done <-chan struct{} `json:"-"`
 	// URL is the page to sign in on.
 	URL string `json:"url"`
 	// CookiesOf is where the cookies are for: those a request to this
@@ -283,6 +286,9 @@ func (p *Plugin) webSignIn(v *vm) native {
 			return moejs.Undefined(), err
 		}
 		o.Plugin, o.Name = p.manifest.ID, p.manifest.Name
+		if v.prompt != nil {
+			o.Done = v.prompt.done
+		}
 		promise, settle := v.loop.NewPromise()
 		go func() {
 			cookie, err := webSignIn(o)
@@ -298,8 +304,7 @@ func (p *Plugin) webSignIn(v *vm) native {
 }
 
 func (p *Plugin) checkWebSignIn(o WebSignIn) error {
-	network := p.manifest.Permissions.Network
-	if len(network) == 0 {
+	if len(p.manifest.Permissions.Network) == 0 {
 		return errors.New("webSignIn needs the network permission")
 	}
 	if u, err := url.Parse(o.URL); err != nil || u.Scheme != "https" || u.Host == "" {
@@ -309,7 +314,7 @@ func (p *Plugin) checkWebSignIn(o WebSignIn) error {
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return fmt.Errorf("cookiesOf isn't a secure web address: %s", o.CookiesOf)
 	}
-	if err := webapi.AllowHosts(network...)(&http.Request{URL: u}); err != nil {
+	if err := p.allow()(&http.Request{URL: u}); err != nil {
 		return fmt.Errorf("the plugin can't reach %s, so it can't have its cookies", u.Hostname())
 	}
 	if len(o.Until) == 0 {

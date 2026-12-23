@@ -13,7 +13,7 @@ import (
 // WAV (#54), and since 1.3.10 AIFF and WMA, which Windows decodes (#65).
 func Playable(ext string) bool {
 	switch strings.ToLower(ext) {
-	case ".mp3", ".flac", ".wav", ".m4a", ".m4b", ".aac", ".dsf", ".dff", ".aif", ".aiff", ".aifc", ".wma":
+	case ".mp3", ".flac", ".wav", ".m4a", ".m4b", ".aac", ".dsf", ".dff", ".aif", ".aiff", ".aifc", ".wma", ".ogg", ".oga":
 		return true
 	}
 	return false

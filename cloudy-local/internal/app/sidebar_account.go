@@ -4,8 +4,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-
-	"netease-music-mygo/internal/source/qq"
 )
 
 const sidebarAccountAuto = "auto"
@@ -211,7 +209,7 @@ func (a *app) openSidebarAccountAction(ent sidebarAccountEntry) {
 	if !ent.loggedIn {
 		switch ent.sourceID {
 		case "qq":
-			a.openQQQRLogin(qq.QRChannelQQ)
+			a.openQQUnifiedLogin("qq", true)
 			return
 		default:
 			if p := a.plugins.installed[ent.sourceID]; p != nil && pluginActive(p) && p.Can("signIn") {

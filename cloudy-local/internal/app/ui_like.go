@@ -16,13 +16,10 @@ import (
 // These like or unlike a song or an episode (by its episode's Ref) with its
 // source, and ask which episodes the listener likes; tests replace them.
 var (
-	likeSong      = likeSourceSong
-	likeProgram   = likeSourceEpisode
+	likeSong      = sourceLike
+	likeProgram   = sourceLikeEpisode
 	programsLiked = accountEpisodesLiked
 )
-
-func likeSourceSong(ref music.Ref, on bool) error    { return sourceLike(ref, false, on) }
-func likeSourceEpisode(ref music.Ref, on bool) error { return sourceLike(ref, true, on) }
 
 // accountEpisodesLiked says which of the episodes refs the listener likes,
 // at the account's source, whose they are.

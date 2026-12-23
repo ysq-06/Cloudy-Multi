@@ -16,7 +16,6 @@ import (
 
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/source/lx"
-	"netease-music-mygo/internal/source/qq"
 )
 
 type lxFileInput struct {
@@ -37,6 +36,7 @@ type pluginAuthCacheEntry struct {
 	loggedIn    bool
 	accountName string
 	avatarURL   string
+	err         string
 	checkedAt   time.Time
 }
 
@@ -360,6 +360,7 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []string) {
 	a.ensureLXSourcesMigrated()
 	var importedBundle *lx.ExportBundle
+	var overlapNotes []string
 	for _, f := range files {
 		ext := strings.ToLower(filepath.Ext(f.Name))
 		if ext == ".json" || (ext == "" && strings.HasPrefix(strings.TrimSpace(f.Content), "{")) {
@@ -397,14 +398,23 @@ func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []st
 			baseURL = ""
 			scriptContent = parsed.RawScript
 		}
-		a.upsertLXEntry(lx.Entry{
+		entry := lx.Entry{
 			ID:      a.nextLXEntryID(name),
 			Name:    name,
 			BaseURL: baseURL,
 			APIKey:  parsed.APIKey,
 			Script:  scriptContent,
 			Enabled: true,
-		})
+		}
+		rep := lx.CheckOverlap(entry, a.settings.LXSources)
+		if rep.ExactMatchName != "" {
+			errs = append(errs, fmt.Sprintf("%s: 与已有音源「%s」完全重复，已跳过", filepath.Base(f.Name), rep.ExactMatchName))
+			continue
+		}
+		if rep.BestMatchCount > 0 && rep.TotalHosts > 0 {
+			overlapNotes = append(overlapNotes, fmt.Sprintf("与「%s」重合 %d/%d 个接口", rep.BestMatchName, rep.BestMatchCount, rep.TotalHosts))
+		}
+		a.upsertLXEntry(entry)
 		imported++
 	}
 	if importedBundle != nil {
@@ -421,11 +431,14 @@ func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []st
 		a.syncLXRefSources()
 		a.changed()
 		if len(errs) > 0 {
-			a.toast = fmt.Sprintf("已导入 %d 个洛雪音源，%d 个失败", imported, len(errs))
+			a.toast = fmt.Sprintf("已导入 %d 个洛雪音源，%d 个跳过/失败（%s）", imported, len(errs), errs[0])
 		} else if imported == 1 && len(a.settings.LXSources) > 0 {
 			a.toast = "已导入洛雪音源：" + a.settings.LXSources[len(a.settings.LXSources)-1].Name
 		} else {
 			a.toast = fmt.Sprintf("已批量导入 %d 个洛雪音源", imported)
+		}
+		if len(overlapNotes) > 0 {
+			a.toast += "（" + overlapNotes[0] + "）"
 		}
 	} else if len(errs) > 0 {
 		a.toast = errs[0]
@@ -1277,7 +1290,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 					qrLbl = "重新扫码"
 				}
 				if k.button("overview-qq-qr", qrLbl, nil, false, false).Clicked() {
-					a.openQQQRLogin(qq.QRChannelQQ)
+					a.openQQUnifiedLogin("qq", true)
 				}
 				if upSt.loggedIn {
 					if k.button("overview-qq-upsignout", "退出", nil, false, true).Clicked() {
@@ -1291,14 +1304,14 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			}
 			if qqLogged {
 				if k.button("overview-qq-qr-re", "重新扫码", nil, false, false).Clicked() {
-					a.openQQQRLogin(qq.QRChannelQQ)
+					a.openQQUnifiedLogin("qq", true)
 				}
 				if k.button("overview-qq-out", "退出", nil, false, true).Clicked() {
 					a.signOutQQ()
 				}
 			} else {
 				if k.button("overview-qq-qr", "扫码登录", nil, false, false).Clicked() {
-					a.openQQQRLogin(qq.QRChannelQQ)
+					a.openQQUnifiedLogin("qq", true)
 				}
 				browserLbl := "浏览器登录（备用）"
 				if a.v12UI.qqBrowserBusy {
@@ -1792,7 +1805,7 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 									}
 									if settingButton(c.Key("pllogin"), k.ink, inLbl, nil, false, false).Height(28).PaddingX(12).Clicked() {
 										if sid == "qq" {
-											a.openQQQRLogin(qq.QRChannelQQ)
+											a.openQQUnifiedLogin("qq", true)
 										} else {
 											a.openUpstreamPluginLogin(sid)
 										}

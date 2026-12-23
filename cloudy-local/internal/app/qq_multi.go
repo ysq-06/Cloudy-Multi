@@ -16,6 +16,7 @@ import (
 
 	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/music"
+	v12plugin "netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/source/qq"
 )
 
@@ -175,6 +176,20 @@ func (a *app) setQQSession(sess qq.Session) {
 			}, err
 		})
 	}
+	if info, ok := a.v12MyGoInfo("qq"); ok && info.Status == v12plugin.StatusEnabled {
+		a.invalidateV12MyGoAccount("qq")
+		mgr := a.v12Plugins
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			_ = mgr.CallMyGoSetSetting(ctx, "qq", "cookie", trimmed)
+			cancel()
+			a.post(func() {
+				a.invalidateV12MyGoAccount("qq")
+				a.refreshV12MyGoAccount("qq")
+				a.redraw()
+			})
+		}()
+	}
 	a.v12UI.qqProfileCheckedUIN = ""
 	a.v12UI.qqProfileChecking = false
 	a.changed()
@@ -235,6 +250,49 @@ func (a *app) signOutQQ() {
 			})
 		}()
 	}
+	if info, ok := a.v12MyGoInfo("qq"); ok && info.Status == v12plugin.StatusEnabled {
+		displayName := strings.TrimSpace(info.Manifest.Name)
+		if displayName == "" {
+			displayName = "qq"
+		}
+		if a.sourcesUI.authCache == nil {
+			a.sourcesUI.authCache = make(map[string]pluginAuthCacheEntry)
+		}
+		a.sourcesUI.authCache["qq"] = pluginAuthCacheEntry{
+			loaded:    true,
+			loggedIn:  false,
+			checkedAt: time.Now(),
+		}
+		mgr := a.v12Plugins
+		alreadyToasted := a.plugins.installed["qq"] != nil && pluginActive(a.plugins.installed["qq"])
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			_ = mgr.CallMyGoSetSetting(ctx, "qq", "cookie", "")
+			var signOutErr error
+			if mgr.HasMyGoExport("qq", "signOut") {
+				signOutErr = mgr.CallMyGoSignOut(ctx, "qq")
+			}
+			cancel()
+			a.post(func() {
+				if signOutErr != nil {
+					a.say("plugin", "退出登录失败："+signOutErr.Error())
+					return
+				}
+				if a.sourcesUI.authCache == nil {
+					a.sourcesUI.authCache = make(map[string]pluginAuthCacheEntry)
+				}
+				a.sourcesUI.authCache["qq"] = pluginAuthCacheEntry{
+					loaded:    true,
+					loggedIn:  false,
+					checkedAt: time.Now(),
+				}
+				if !alreadyToasted {
+					a.toast = "已退出 " + displayName + " 登录"
+				}
+				a.redraw()
+			})
+		}()
+	}
 	a.changed()
 	clearAggSearchCache()
 	a.searches = map[route]*searchData{}
@@ -256,7 +314,7 @@ func (a *app) addToQQPlaylist(playlistID, playlistName string, song music.Track)
 	go func() {
 		ctx, cancel := sourceContext()
 		defer cancel()
-		err := src.AddToPlaylist(ctx, playlistID, []string{song.ID})
+		err := src.AddToPlaylist(music.WithTracks(ctx, song), playlistID, []string{song.ID})
 		a.post(func() {
 			if gen != a.qqGen {
 				return

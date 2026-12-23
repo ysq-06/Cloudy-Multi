@@ -111,7 +111,7 @@ func (a *app) view(c *ui.Context) {
 				if !sharedGlass {
 					side.Background(p.bg.Alpha(0.16))
 				}
-			case a.settings.PowerSaver || !c.Vibrancy() || mainGlass:
+			case a.powerSaving() || !c.Vibrancy() || mainGlass:
 				a.sideColor = side.AnimateColor("tint", a.sidebarColor(), ui.Animation{Duration: 700 * time.Millisecond})
 				side.Background(a.sideColor)
 			case a.chosenAccent() != "":
@@ -157,7 +157,6 @@ func (a *app) view(c *ui.Context) {
 	a.dialogsUp = 0 // counted as they are built, for the keys after (seekKeys)
 	// Under the dialogs its songs' menus open.
 	a.songRecognitionDialog(c)
-	a.loginDialog(c)
 	a.playlistNameDialog(c)
 	a.playlistLinkImportDialog(c)
 	a.stylePickerDialog(c)
@@ -167,6 +166,9 @@ func (a *app) view(c *ui.Context) {
 	a.cloudDeleteDialog(c)
 	a.settingsPanel(c)
 	a.privateMessagesPanel(c)
+	// Over the settings, whose plugin page opens it.
+	a.loginDialog(c)
+	a.accountFlightView(c)
 	a.globalGlassDialog(c)
 	a.pluginDialogs(c)
 	a.automixDownloadDialog(c)

@@ -19,7 +19,7 @@ func TestLyricsFallBackToFileWhenNetEaseHasNone(t *testing.T) {
 	song := filepath.Join(dir, "a.mp3")
 	os.WriteFile(song, []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(dir, "a.lrc"), []byte("[00:01.00]第一句\n[00:03.00]第二句\n"), 0o644)
-	lines := (&Player{Media: testMedia{}}).fetchLyrics(music.Track{Source: "netease", ID: "5", LocalPath: song})
+	lines, _ := (&Player{Media: testMedia{}}).fetchLyrics(music.Track{Source: "netease", ID: "5", LocalPath: song})
 	if len(lines) != 2 || lines[0].Text != "第一句" {
 		t.Fatalf("lines %+v", lines)
 	}

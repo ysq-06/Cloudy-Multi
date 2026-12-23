@@ -1,20 +1,22 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/music"
-	"netease-music-mygo/internal/source/qq"
 	"netease-music-mygo/internal/sourceplugin"
 )
 
@@ -25,6 +27,12 @@ import (
 
 var iconPuzzle = strokeIcon(`<path d="M9 4.5a2 2 0 0 1 4 0V6h3.5a1.5 1.5 0 0 1 1.5 1.5V11h-1.5a2 2 0 0 0 0 4H18v3.5a1.5 1.5 0 0 1-1.5 1.5H13v-1.5a2 2 0 0 0-4 0V20H5.5A1.5 1.5 0 0 1 4 18.5V15h1.5a2 2 0 0 0 0-4H4V7.5A1.5 1.5 0 0 1 5.5 6H9z"/>`)
 
+// pluginActionResult keeps the last message returned by a plugin action button.
+type pluginActionResult struct {
+	text string
+	err  bool
+}
+
 // pluginView is what the plugin dialogs show between frames.
 type pluginView struct {
 	removing, clearLogin bool
@@ -32,6 +40,7 @@ type pluginView struct {
 	detail               string // the plugin whose page is open
 	scroll               ui.ScrollState
 	drafts               map[string]string // plugin settings being typed
+	showSecret           map[string]bool   // password settings revealed temporarily
 	adding               bool              // the dialog that adds a plugin is open
 	repo                 string            // what is typed into it
 	asked                bool              // it asked for something that hasn't answered yet
@@ -44,6 +53,10 @@ type pluginView struct {
 	// oneClick, that the plugin fetched is to install without asking
 	// again, as one click asked for it.
 	offer, oneClick bool
+	accounts        map[string]*pluginAccount // by plugin, who is signed in
+	login           pluginLogin
+	acting          map[string]bool               // the actions under way, by their rows' keys
+	actionResults   map[string]pluginActionResult // last result text of each action button
 }
 
 // pluginServiceNames say what each of the host's services lets a plugin do.
@@ -360,19 +373,18 @@ func (a *app) showPlugin(id string) {
 func (a *app) pluginDetails(k *settingsKit, id string) {
 	p := a.plugins.installed[id]
 	info := p.Info()
-	ui.Row(k.c.Key("back-row")).Children(func() {
-		if k.button("back-plugins", "全部插件", iconBack, false, false).Clicked() {
-			a.showPlugin("")
-		}
-	})
+	k.back("back-plugins", "插件", func() { a.showPlugin("") })
 	repo := p.Repository()
 	if repo == "" || strings.Contains(repo, ":") {
 		repo = "本地安装"
 	}
-	k.group(info.Name, func() {
+	k.group("", func() {
+		if id != "qq" {
+			a.pluginAccountRow(k, p)
+		}
 		k.stateRow("版本", info.Version, func() {})
 		k.stateRow("来源仓库", repo, func() {})
-		if pluginActive(p) && p.Can("signIn") {
+		if pluginActive(p) && p.Can("signIn") && id == "qq" {
 			a.refreshUpstreamPluginAccount(id)
 			st := a.sourcesUI.upstreamAuthCache[id]
 			acctDesc := "未登录"
@@ -402,10 +414,10 @@ func (a *app) pluginDetails(k *settingsKit, id string) {
 			k.rowOf(settingRow{label: "账号状态", desc: acctDesc, badge: acctBadge, avatar: acctAvatar}, func() {
 				if id == "qq" {
 					if k.button(id+"-qq-qr", "QQ 扫码", nil, false, false).Clicked() {
-						a.openQQQRLogin(qq.QRChannelQQ)
+						a.openQQUnifiedLogin("qq", true)
 					}
 					if k.button(id+"-wx-qr", "微信扫码", nil, false, false).Clicked() {
-						a.openQQQRLogin(qq.QRChannelWeChat)
+						a.openQQUnifiedLogin("wechat", true)
 					}
 					if st.loggedIn && p.Can("signOut") {
 						if k.button(id+"-upstream-signout", "退出登录", nil, false, true).Clicked() {
@@ -499,81 +511,262 @@ func (a *app) pluginSettingsOn(k *settingsKit, page settingsCategory) {
 // pluginSettingGroup shows those of p's settings keep picks, as a group
 // called title. Each value goes back through the plugin, which may refuse it.
 func (a *app) pluginSettingGroup(k *settingsKit, p *plugin.Plugin, title string, keep func(plugin.Setting) bool) {
-	var settings []plugin.Setting
+	var regular, actions []plugin.Setting
 	for _, st := range p.Manifest().Settings {
 		if st.Key == "webLogin" {
 			continue
 		}
-		if keep(st) {
-			settings = append(settings, st)
+		if !keep(st) {
+			continue
+		}
+		if title == "插件设置" && st.Type == "action" {
+			actions = append(actions, st)
+		} else {
+			regular = append(regular, st)
 		}
 	}
-	if len(settings) == 0 {
+	if len(regular) == 0 && len(actions) == 0 {
 		return
 	}
 	id := p.Info().ID
 	set := func(key, value string) {
 		if err := a.setPluginSetting(id, key, value); err != nil {
 			a.say("plugin", pluginError(err))
+			return
+		}
+		if stIdx := slices.IndexFunc(p.Manifest().Settings, func(s plugin.Setting) bool { return s.Key == key }); stIdx >= 0 {
+			lbl := p.Manifest().Settings[stIdx].Label
+			if lbl != "" {
+				a.toast = "已保存：" + lbl
+				a.redraw()
+			}
 		}
 	}
-	k.group(title, func() {
-		for _, st := range settings {
-			value := p.Setting(st.Key)
-			key := "plugin-setting-" + id + "-" + st.Key
-			k.row(st.Label, st.Help, func() {
-				if st.Link != "" && k.button(key+"-link", "去获取", nil, false, false).Clicked() {
-					openURL(st.Link)
-				}
-				switch st.Type {
-				case "boolean":
-					on := value == "true"
-					k.toggle(key, st.Label, &on, false, func() { set(st.Key, strconv.FormatBool(on)) })
-				case "select":
-					labels := make([]string, len(st.Options))
-					chosen := "未设置"
-					for i, o := range st.Options {
-						labels[i] = o.Label
-						if o.Value == value {
-							chosen = o.Label
-						}
-					}
-					k.choose(key, st.Label, chosen, labels, func(i int) { set(st.Key, st.Options[i].Value) })
-				case "file":
-					a.pluginFileSetting(k, key, st, value, set)
-				default: // text, password, and types this Cloudy doesn't know
-					a.pluginTextSetting(k, key, st, value, set)
-				}
-			})
+	renderRow := func(st plugin.Setting) {
+		value := p.Setting(st.Key)
+		key := "plugin-setting-" + id + "-" + st.Key
+		desc := st.Help
+		warn := false
+		if st.Type == "action" {
+			if res, ok := a.pluginUI.actionResults[key]; ok && res.text != "" {
+				desc = res.text
+				warn = res.err
+			}
 		}
-	})
+		// Stacked full-width layout for text/password inputs so descriptions and
+		// long URLs/tokens have plenty of horizontal breathing room.
+		if st.Type == "" || st.Type == "text" || st.Type == "password" {
+			if !k.match(st.Label, desc) {
+				return
+			}
+			if k.probe {
+				k.hits++
+				return
+			}
+			first := k.rows == 0
+			k.rows++
+			line := k.ink.line.Alpha(0.75)
+			ui.Column(k.c.Key(key+"-stacked")).Padding(10, 16, 12, 16).Gap(6).
+				Draw(func(pt *ui.Painter, b ui.Rect) {
+					if !first {
+						pt.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 16, H: 1}, line, 0)
+					}
+				}).Children(func() {
+				ui.Row(k.c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(k.c, st.Label).FontSize(14).FontWeight(500).TextColor(k.ink.text).Grow(1).Shrink(1).MinWidth(0)
+					if st.Link != "" && k.button(key+"-link", "去获取", nil, false, false).Clicked() {
+						openURL(st.Link)
+					}
+				})
+				if desc != "" {
+					ui.Text(k.c, desc).FontSize(12).TextColor(k.ink.muted).LineHeight(1.35)
+				}
+				a.pluginTextSetting(k, key, st, value, set, true)
+			})
+			return
+		}
+		k.rowOf(settingRow{label: st.Label, desc: desc, detail: desc != "", warn: warn}, func() {
+			if st.Link != "" && k.button(key+"-link", "去获取", nil, false, false).Clicked() {
+				openURL(st.Link)
+			}
+			switch st.Type {
+			case "boolean":
+				on := value == "true"
+				k.toggle(key, st.Label, &on, false, func() { set(st.Key, strconv.FormatBool(on)) })
+			case "select":
+				labels := make([]string, len(st.Options))
+				chosen := "未设置"
+				for i, o := range st.Options {
+					labels[i] = o.Label
+					if o.Value == value {
+						chosen = o.Label
+					}
+				}
+				k.choose(key, st.Label, chosen, labels, func(i int) { set(st.Key, st.Options[i].Value) })
+			case "action":
+				a.pluginAction(k, key, p, st)
+			case "file":
+				a.pluginFileSetting(k, key, p, st, value, set)
+			default: // unknown future types
+				a.pluginTextSetting(k, key, st, value, set, false)
+			}
+		})
+	}
+	if len(regular) > 0 {
+		k.group(title, func() {
+			for _, st := range regular {
+				renderRow(st)
+			}
+		})
+	}
+	if len(actions) > 0 {
+		k.group("操作与诊断", func() {
+			for _, st := range actions {
+				renderRow(st)
+			}
+		})
+	}
 }
 
-// pluginTextSetting is typed into a draft and written on Enter or on
+// pluginAction is a button of the plugin's own, which says what came of it.
+func (a *app) pluginAction(k *settingsKit, key string, p *plugin.Plugin, st plugin.Setting) {
+	label := st.Button
+	if label == "" {
+		label = "执行"
+	}
+	busy := a.pluginUI.acting[key]
+	if busy {
+		label = "正在处理…"
+	}
+	if !k.button(key, label, nil, busy || !p.Can("action"), false).Clicked() {
+		return
+	}
+	if a.pluginUI.acting == nil {
+		a.pluginUI.acting = map[string]bool{}
+	}
+	if a.pluginUI.actionResults == nil {
+		a.pluginUI.actionResults = map[string]pluginActionResult{}
+	}
+	a.pluginUI.acting[key] = true
+	delete(a.pluginUI.actionResults, key)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginActionTime)
+		defer cancel()
+		said, err := p.Act(ctx, st.Key)
+		a.post(func() {
+			delete(a.pluginUI.acting, key)
+			if err != nil {
+				msg := pluginError(err)
+				a.pluginUI.actionResults[key] = pluginActionResult{text: msg, err: true}
+				a.say("plugin", msg)
+			} else if said != "" {
+				msg := clampText(said, 200)
+				a.pluginUI.actionResults[key] = pluginActionResult{text: msg, err: false}
+				a.say("plugin", msg)
+			}
+			a.redraw()
+		})
+	}()
+}
+
+// pluginActionTime is how long an action may take, as a speed test does.
+const pluginActionTime = 2 * time.Minute
+
+// chooseSettingFile asks for the file of a setting; tests replace it.
+var chooseSettingFile = func(parent *mygo.Window, st plugin.Setting) (string, error) {
+	o := mygo.OpenDialogOptions{Parent: parent, Title: st.Label}
+	var exts []string
+	for _, e := range st.Accept {
+		if e = strings.TrimPrefix(strings.TrimSpace(e), "."); e != "" {
+			exts = append(exts, e)
+		}
+	}
+	if len(exts) == 0 {
+		for _, opt := range st.Options {
+			if e := strings.TrimPrefix(strings.TrimSpace(opt.Value), "."); e != "" {
+				exts = append(exts, e)
+			}
+		}
+	}
+	if len(exts) > 0 {
+		o.Filters = []mygo.FileFilter{{Name: st.Label, Extensions: exts}}
+	}
+	paths, err := mygo.Dialog.Open(o)
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// pluginTextSetting is typed into a draft and written on Enter, Save, or on
 // leaving the field, so the plugin isn't asked about every keystroke.
-func (a *app) pluginTextSetting(k *settingsKit, key string, st plugin.Setting, value string, set func(key, value string)) {
+func (a *app) pluginTextSetting(k *settingsKit, key string, st plugin.Setting, value string, set func(key, value string), expand bool) {
 	v := &a.pluginUI
 	draft, typing := v.drafts[key]
 	if !typing {
 		draft = value
 	}
-	box := ui.Row(k.c.Key(key)).Width(220).Height(32).Padding(0, 10).Radius(8).AlignItems(ui.Center).Background(k.ink.press)
-	box.Children(func() {
-		in := ui.TextInputBase(k.c.Key("in"), &draft).Grow(1).MinWidth(0).FontSize(13).TextColor(k.ink.text).Label(st.Label)
-		if st.Type == "password" {
-			in.Password()
+	isSecret := st.Type == "password"
+	revealed := isSecret && v.showSecret[key]
+	placeholder := "输入后按回车保存"
+	if isSecret {
+		if value != "" {
+			placeholder = "已保存（清空或点清除可移除）"
+		} else {
+			placeholder = "粘贴凭据或密码"
 		}
-		switch {
-		case in.Submitted() || typing && !in.Focused():
-			delete(v.drafts, key)
-			if draft != value {
+	}
+	dirty := typing && draft != value
+	row := ui.Row(k.c.Key(key)).Gap(6).AlignItems(ui.Center)
+	row.Children(func() {
+		box := ui.Row(k.c.Key("box")).Height(34).Padding(0, 10).Radius(8).AlignItems(ui.Center).Background(k.ink.press)
+		if expand {
+			box.Grow(1).Shrink(1).MinWidth(0)
+		} else {
+			box.Width(250)
+		}
+		box.Children(func() {
+			in := ui.TextInputBase(k.c.Key("in"), &draft).Grow(1).MinWidth(0).FontSize(13).TextColor(k.ink.text).
+				Placeholder(placeholder).Label(st.Label)
+			if isSecret && !revealed {
+				in.Password()
+			}
+			switch {
+			case in.Submitted() || typing && !in.Focused():
+				delete(v.drafts, key)
+				if draft != value {
+					set(st.Key, draft)
+				}
+			case in.Focused():
+				if v.drafts == nil {
+					v.drafts = map[string]string{}
+				}
+				v.drafts[key] = draft
+			}
+		})
+		if dirty {
+			if k.button(key+"-save", "保存", nil, false, false).Clicked() {
+				delete(v.drafts, key)
 				set(st.Key, draft)
 			}
-		case in.Focused():
-			if v.drafts == nil {
-				v.drafts = map[string]string{}
+		}
+		if isSecret && (value != "" || draft != "") {
+			lbl := "显示"
+			if revealed {
+				lbl = "隐藏"
 			}
-			v.drafts[key] = draft
+			if k.button(key+"-eye", lbl, nil, false, false).Clicked() {
+				if v.showSecret == nil {
+					v.showSecret = map[string]bool{}
+				}
+				v.showSecret[key] = !revealed
+			}
+		}
+		if isSecret && value != "" && !dirty {
+			if k.button(key+"-clear", "清除", nil, false, true).Clicked() {
+				delete(v.drafts, key)
+				set(st.Key, "")
+			}
 		}
 	})
 }
@@ -607,71 +800,67 @@ func parsePluginFileSetting(raw string) (name, content string, ok bool) {
 		}
 		return n, p.Content, true
 	}
-	return "已导入内容", raw, true
+	return trimmed, raw, true
 }
 
-func (a *app) pluginFileSetting(k *settingsKit, key string, st plugin.Setting, value string, set func(key, value string)) {
+func (a *app) pluginFileSetting(k *settingsKit, key string, p *plugin.Plugin, st plugin.Setting, value string, set func(key, value string)) {
 	fileName, _, hasFile := parsePluginFileSetting(value)
 	ui.Row(k.c.Key(key)).Gap(8).AlignItems(ui.Center).Children(func() {
 		if hasFile {
 			ui.Text(k.c, fileName).FontSize(12.5).FontWeight(500).TextColor(k.ink.text).SingleLine()
 		} else {
-			ui.Text(k.c, "未导入文件").FontSize(12.5).TextColor(k.ink.muted).SingleLine()
+			ui.Text(k.c, "未选择文件").FontSize(12.5).TextColor(k.ink.muted).SingleLine()
 		}
 		if k.button(key+"-pick", "选择文件…", iconFolder, false, false).Clicked() {
-			exts := make([]string, 0, len(st.Options))
-			for _, o := range st.Options {
-				v := strings.TrimPrefix(strings.TrimSpace(o.Value), ".")
-				if v != "" {
-					exts = append(exts, v)
-				}
-			}
-			if len(exts) == 0 {
-				exts = []string{"js", "json"}
-			}
+			useNative := len(st.Accept) > 0 || p.Info().ID != "lx"
 			win := a.win
-			label := st.Label
-			if label == "" {
-				label = "选择文件"
-			}
+			id := p.Info().ID
 			go func() {
-				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-					Parent:   win,
-					Title:    label,
-					Multiple: false,
-					Filters:  []mygo.FileFilter{{Name: "支持的脚本或配置文件", Extensions: exts}},
-				})
-				if err != nil || len(paths) == 0 {
+				path, err := chooseSettingFile(win, st)
+				if err != nil || path == "" {
+					if err != nil {
+						a.post(func() { a.say("plugin", "选择文件失败："+err.Error()) })
+					}
+					return
+				}
+				base := filepath.Base(path)
+				if useNative {
+					err = p.SetFile(st.Key, path)
+					a.post(func() {
+						if err != nil {
+							switch {
+							case errors.Is(err, plugin.ErrFileTooBig):
+								a.say("plugin", "文件过大（超过 4MB 限制）")
+							case errors.Is(err, plugin.ErrFileNotText):
+								a.say("plugin", "请选择 UTF-8 文本文件")
+							default:
+								a.say("plugin", pluginError(err))
+							}
+							return
+						}
+						a.toast = "已导入：" + base
+						a.redraw()
+					})
 					return
 				}
 				const maxPluginFileBytes = 2 << 20
-				info, statErr := os.Stat(paths[0])
+				info, statErr := os.Stat(path)
 				if statErr != nil {
-					a.post(func() {
-						a.toast = "读取文件失败：" + statErr.Error()
-						a.redraw()
-					})
+					a.post(func() { a.say("plugin", "读取文件失败："+statErr.Error()) })
 					return
 				}
 				if info.Size() > maxPluginFileBytes {
-					a.post(func() {
-						a.toast = "文件过大（超过 2MB 限制）"
-						a.redraw()
-					})
+					a.post(func() { a.say("plugin", "文件过大（超过 2MB 限制）") })
 					return
 				}
-				data, rErr := os.ReadFile(paths[0])
+				data, rErr := os.ReadFile(path)
 				if rErr != nil {
-					a.post(func() {
-						a.toast = "读取文件失败：" + rErr.Error()
-						a.redraw()
-					})
+					a.post(func() { a.say("plugin", "读取文件失败："+rErr.Error()) })
 					return
 				}
-				base := filepath.Base(paths[0])
 				payload := formatPluginFileSetting(base, string(data))
 				a.post(func() {
-					if err := a.setPluginSetting(a.pluginSettingOwnerID(st.Key, key), st.Key, payload); err != nil {
+					if err := a.setPluginSetting(id, st.Key, payload); err != nil {
 						a.say("plugin", pluginError(err))
 						return
 					}
@@ -686,18 +875,11 @@ func (a *app) pluginFileSetting(k *settingsKit, key string, st plugin.Setting, v
 	})
 }
 
-func (a *app) pluginSettingOwnerID(stKey, fullKey string) string {
-	const prefix = "plugin-setting-"
-	rest := strings.TrimPrefix(fullKey, prefix)
-	suffix := "-" + stKey
-	return strings.TrimSuffix(rest, suffix)
-}
-
 // pluginSummary is what a plugin's row says as the pointer rests on its
 // name: what it reaches and where it came from.
 func pluginSummary(p installedPlugin) string {
 	var parts []string
-	if hosts := p.Permissions.Network; len(hosts) > 0 {
+	if hosts := pluginHosts(p.Manifest); len(hosts) > 0 {
 		parts = append(parts, "联网："+shortList(hosts, 3))
 	}
 	if progs := p.Permissions.Process; len(progs) > 0 {
@@ -707,6 +889,24 @@ func pluginSummary(p installedPlugin) string {
 		return "不联网，也不运行程序"
 	}
 	return strings.Join(parts, "；")
+}
+
+// pluginHosts are the hosts m reaches, those of a setting by its name.
+func pluginHosts(m plugin.Manifest) []string {
+	hosts := slices.Clone(m.Permissions.Network)
+	for i, h := range hosts {
+		key, ok := plugin.SettingOf(h)
+		if !ok {
+			continue
+		}
+		for _, st := range m.Settings {
+			if st.Key == key && st.Label != "" {
+				key = st.Label
+			}
+		}
+		hosts[i] = "你在“" + key + "”里填写的地址"
+	}
+	return hosts
 }
 
 // shortList names the first n of items, and how many more there are.
@@ -722,12 +922,18 @@ func pluginError(err error) string {
 	switch {
 	case errors.Is(err, plugin.ErrNoRepo):
 		return "GitHub 上没有这个公开仓库"
+	case errors.Is(err, plugin.ErrLimited):
+		return "GitHub 暂时限制了当前网络的访问，请过一小时再试，或换个网络"
 	case errors.Is(err, fs.ErrNotExist):
 		// A repository with no release has its source, not a plugin built
 		// to install.
 		return "没有找到可安装的插件：仓库需要发布一个带 plugin.json 和 index.js 的版本"
 	case errors.Is(err, errPluginBusy):
 		return "插件正在处理上一件事，请稍后再试"
+	case errors.Is(err, plugin.ErrFileTooBig):
+		return "文件太大，最多 4 MB"
+	case errors.Is(err, plugin.ErrFileNotText):
+		return "这不是文本文件，插件读不了"
 	}
 	msg := err.Error()
 	if msg == "" {
@@ -931,7 +1137,7 @@ func pluginFacts(p *plugin.Pending) [][2]string {
 	}
 	facts := [][2]string{{"来源", from}, {"大小", sizeText(p.Size)}, {"签名", sig}}
 	net := "不联网"
-	if hosts := p.Manifest.Permissions.Network; len(hosts) > 0 {
+	if hosts := pluginHosts(p.Manifest); len(hosts) > 0 {
 		net = strings.Join(hosts, "、")
 	}
 	facts = append(facts, [2]string{"联网", net})

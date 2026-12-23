@@ -91,10 +91,12 @@ type ConfigOption struct {
 // ConfigField describes a user-editable configuration item declared by a plugin.
 type ConfigField struct {
 	Key         string         `json:"key"`
-	Type        string         `json:"type"` // "boolean" | "string" | "number" | "select" | "secret"
+	Type        string         `json:"type"` // "boolean" | "string" | "number" | "select" | "secret" | "action" | "file"
 	Label       string         `json:"label"`
 	Description string         `json:"description,omitempty"`
 	Placeholder string         `json:"placeholder,omitempty"`
+	Button      string         `json:"button,omitempty"`
+	Accept      []string       `json:"accept,omitempty"`
 	Default     any            `json:"default,omitempty"`
 	Options     []ConfigOption `json:"options,omitempty"`
 }
@@ -150,6 +152,7 @@ type Manifest struct {
 	License          string        `json:"license,omitempty"`
 	Homepage         string        `json:"homepage,omitempty"`
 	Kind             string        `json:"kind,omitempty"` // "official" | "community"
+	Color            string        `json:"color,omitempty"`
 	Engines          Engines       `json:"engines,omitempty"`
 	Dependencies     []string      `json:"dependencies,omitempty"`
 	Main             string        `json:"main"`

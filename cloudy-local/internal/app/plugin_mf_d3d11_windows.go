@@ -651,7 +651,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 		baseTS := firstTS
 		lastTS := firstTS
 		baseTime := time.Now()
-		lastPresent := baseTime
+		afterEOF := false
 
 		statStart := baseTime
 		statFrames := 0
@@ -691,7 +691,6 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				// Re-sync clock cleanly upon waking from idle so we never burst frames.
 				baseTS = -1
 				lastTS = -1
-				lastPresent = time.Time{}
 				statStart = now
 				idleTimer := time.NewTimer(100 * time.Millisecond)
 				select {
@@ -729,7 +728,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				}
 				baseTS = -1
 				lastTS = -1
-				// Preserve lastPresent so frame 0 of the next loop stays paced by minInterval.
+				afterEOF = true
 				flushStats(time.Now())
 				continue
 			}
@@ -748,16 +747,16 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			if baseTS < 0 || (lastTS >= 0 && ts < lastTS) || (ts-baseTS) > 2*10_000_000 {
 				baseTS = ts
 				baseTime = time.Now()
-			}
-			lastTS = ts
-			// Wait until the frame's exact presentation timestamp (clamped to minInterval)
-			// before flipping the front slot and waking the UI thread.
-			targetAt := baseTime.Add(time.Duration(ts-baseTS) * 100 * time.Nanosecond)
-			if !lastPresent.IsZero() {
-				if minAt := lastPresent.Add(minInterval); minAt.After(targetAt) {
-					targetAt = minAt
+				if afterEOF {
+					afterEOF = false
+					// Pace frame 0 of the new loop cleanly by one frame interval.
+					baseTime = baseTime.Add(minInterval)
 				}
 			}
+			lastTS = ts
+			// Pace strictly against source PTS so a single late timer tick never
+			// accumulates permanent drift against baseTime.
+			targetAt := baseTime.Add(time.Duration(ts-baseTS) * 100 * time.Nanosecond)
 			if wait := time.Until(targetAt); wait > 1*time.Millisecond {
 				if wait > 250*time.Millisecond {
 					baseTS = ts
@@ -772,8 +771,6 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 					}
 				}
 			}
-			presentNow := time.Now()
-			lastPresent = presentNow
 			ent.mu.Lock()
 			ent.videoFrame = sharedBmps[slot]
 			ent.mu.Unlock()
@@ -783,7 +780,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			}
 			statFrames++
 			statDecodeTotal += decElapsed
-			flushStats(presentNow)
+			flushStats(time.Now())
 		}
 	}()
 

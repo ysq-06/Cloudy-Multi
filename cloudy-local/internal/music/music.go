@@ -113,7 +113,8 @@ type Track struct {
 	// listener's own file. Cloudy's alone: a source's answer can't set it.
 	LocalPath string `json:"-"`
 
-	// Extra is the source's own, kept and given back to it as it was.
+	// Extra is the source's own, kept and given back to it as it was in the
+	// calls about the track (WithTracks).
 	Extra json.RawMessage `json:"extra,omitempty"`
 }
 
@@ -402,6 +403,19 @@ func Lossless(level string) bool {
 type Quality struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	// Needs is the membership the level takes, or nil for none.
+	Needs *Needs `json:"needs,omitempty"`
+}
+
+// Needs is a membership badge declared by a source for a quality level.
+type Needs struct {
+	// Label marks it in a word (e.g. "VIP", "SVIP"); Name is its full label.
+	Label string `json:"label"`
+	Name  string `json:"name,omitempty"`
+	// Color fills the badge, #rrggbb.
+	Color string `json:"color,omitempty"`
+	// Plans names MemberPlan IDs that satisfy this tier (display-only in Cloudy Multi).
+	Plans []string `json:"plans,omitempty"`
 }
 
 // SizedImage is the URL to fetch the picture at u with to show it px

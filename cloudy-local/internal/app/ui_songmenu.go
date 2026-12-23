@@ -255,6 +255,12 @@ func (a *app) sourceSongActions(song music.Track, pid music.Ref, next []menuActi
 		copies = append(copies, menuAction{label: "复制链接", icon: iconLink, do: func() { copyText(song.URL) }})
 	}
 	groups = append(groups, copies)
+	if song.LocalPath != "" {
+		groups = append(groups, []menuAction{
+			{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }},
+			{label: "复制文件路径", icon: iconCopy, do: func() { copyText(song.LocalPath) }},
+		})
+	}
 	var files []menuAction
 	if save, ok := a.downloadMenuAction(&song); ok {
 		files = append(files, save)
@@ -494,10 +500,19 @@ func (a *app) qualityTierSubGroups(tr *music.Track, onPick func(music.Track, sou
 			selectedPref = normalizeQualityTier(selectedPref)
 		}
 		targetDeclared := map[string]bool{}
-		if !includeAllTiers && !isTargetNetEase {
+		targetNeeds := map[string]*music.Needs{}
+		if !isTargetNetEase {
 			if src, err := sources.Of(music.Ref{Source: targetSource}); err == nil && src != nil {
-				for _, spec := range declaredTiersForSource(src) {
-					targetDeclared[spec.tier] = true
+				for _, dq := range src.Info().Qualities {
+					if dq.Needs != nil && dq.Needs.Label != "" {
+						targetNeeds[dq.ID] = dq.Needs
+						targetNeeds[normalizeQualityTier(dq.ID)] = dq.Needs
+					}
+				}
+				if !includeAllTiers {
+					for _, spec := range declaredTiersForSource(src) {
+						targetDeclared[spec.tier] = true
+					}
 				}
 			}
 		}
@@ -527,12 +542,18 @@ func (a *app) qualityTierSubGroups(tr *music.Track, onPick func(music.Track, sou
 			if on {
 				prefNote = qualityShort(q.label)
 			}
-			tag, locked := "", ""
+			tag, tagColor, locked := "", "", ""
 			if isTargetNetEase && !cloud {
-				tag, locked = levelNeeds(q.level), a.levelLocked(q.level)
+				if n := neteaseNeeds(q.level); n != nil {
+					tag, tagColor = n.Label, n.Color
+				}
+				locked = a.levelLocked(q.level)
+			} else if n := targetNeeds[q.level]; n != nil {
+				// A11: display-only badge & color from plugin; never lock third-party tiers.
+				tag, tagColor = n.Label, n.Color
 			}
 			srcID := targetSource
-			rows = append(rows, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQualityFor(srcID, q.level) }})
+			rows = append(rows, menuAction{label: q.label, checked: on, tag: tag, tagColor: tagColor, locked: locked, do: func() { a.setQualityFor(srcID, q.level) }})
 		}
 		return rows, prefNote
 	}

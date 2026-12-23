@@ -274,6 +274,14 @@ func (a *app) setPluginSetting(id, key, value string) error {
 	return a.pluginJob(func() (func(), error) { return nil, p.SetSetting(key, value) })
 }
 
+func (a *app) setPluginFile(id, key, path string) error {
+	p := a.plugins.installed[id]
+	if p == nil || !pluginActive(p) {
+		return music.ErrNoSource
+	}
+	return a.pluginJob(func() (func(), error) { return nil, p.SetFile(key, path) })
+}
+
 // Checking releases must not block adding or removing plugins.
 func (a *app) checkInstalledPlugins() {
 	for id, p := range a.plugins.installed {

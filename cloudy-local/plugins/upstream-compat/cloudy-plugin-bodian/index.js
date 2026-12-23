@@ -7,8 +7,31 @@ const SIGN_SEED = "kuwotest";
 const UA = "Dart/3.3 (dart:io)";
 const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function emitAccountChanged() {
+  if (host.emit && typeof host.emit === "function") {
+    try { host.emit("accountChanged", null); } catch (_) {}
+  }
+}
+
+function sleep(ms, signal) {
+  if (signal && signal.aborted) {
+    return Promise.reject(new Error("登录已取消"));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === "function") {
+        try { signal.removeEventListener("abort", onAbort); } catch (_) {}
+      }
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new Error("登录已取消"));
+    }
+    if (signal && typeof signal.addEventListener === "function") {
+      try { signal.addEventListener("abort", onAbort, { once: true }); } catch (_) {}
+    }
+  });
 }
 
 function md5Lower(s) {
@@ -118,12 +141,14 @@ async function setLoginStatus(msg) {
 async function saveSession(sess) {
   if (host.storage && typeof host.storage.set === "function") {
     await host.storage.set("bodian_session", sess);
+    try { await host.storage.remove("bodian_cookie"); } catch (_) {}
   }
   if (host.secrets && typeof host.secrets.set === "function" && sess.uid && sess.token) {
     try {
       await host.secrets.set("cookie", "bodian_uid=" + sess.uid + "; bodian_token=" + sess.token);
     } catch (_) {}
   }
+  emitAccountChanged();
 }
 
 async function apiRequest(endpoint, params, opts, signal) {
@@ -228,22 +253,33 @@ export async function account() {
   return null;
 }
 
-export async function signIn() {
-  const data = await apiRequest("ucenter/login/qrCode", {}, { signed: true });
+export async function signIn(arg) {
+  const signal = arg && arg.signal;
+  if (signal && signal.aborted) {
+    throw new Error("登录已取消");
+  }
+  const data = await apiRequest("ucenter/login/qrCode", {}, { signed: true }, signal);
   const qrCode = String((data && data.qrCode) || "").trim();
   if (!qrCode) {
     throw new Error("波点音乐没有返回登录二维码");
   }
   host.signInPrompt({
-    qr: QR_CONTENT_PREFIX + "&id=" + encodeURIComponent(qrCode)
+    qr: QR_CONTENT_PREFIX + "&id=" + encodeURIComponent(qrCode),
+    text: "请使用波点音乐 App 扫码登录"
   });
 
   for (let i = 0; i < 90; i++) {
-    await sleep(1500);
+    await sleep(1500, signal);
+    if (signal && signal.aborted) {
+      throw new Error("登录已取消");
+    }
     let stData;
     try {
-      stData = await apiRequest("ucenter/login/qrCodeStatus", { qrCode }, { signed: true });
-    } catch (_) {
+      stData = await apiRequest("ucenter/login/qrCodeStatus", { qrCode }, { signed: true }, signal);
+    } catch (e) {
+      if ((signal && signal.aborted) || (e && e.name === "AbortError")) {
+        throw new Error("登录已取消");
+      }
       continue;
     }
     const status = Number(stData && stData.status);
@@ -255,7 +291,7 @@ export async function signIn() {
         method: "POST",
         signed: true,
         body: { authType: 10, qrCode }
-      });
+      }, signal);
       const user = (loginData && loginData.userInfo) || {};
       const uid = String((loginData && loginData.id) || user.id || "");
       const token = String((loginData && loginData.token) || "");
@@ -289,22 +325,36 @@ export async function signOut() {
     try { await host.storage.remove("bodian_cookie"); } catch (_) {}
   }
   await setLoginStatus("已退出登录");
+  emitAccountChanged();
 }
 
-export async function setSetting({ key, value }) {
+export async function action({ key }) {
   if (key === "checkStatus") {
     const acct = await account();
     const sess = await getSession();
     const status = await getLoginStatus();
-    let summary = "";
     if (sess.uid && sess.token) {
-      summary = "已登录：" + (acct ? acct.name : ("波点用户 " + sess.uid)) + "（UID: " + sess.uid + "）" + (status ? " | " + status : "");
-    } else if (sess.cookie) {
-      summary = "已配置波点 Cookie（未解析到 UID/Token）" + (status ? " | " + status : "");
-    } else {
-      summary = "当前未登录" + (status ? " | 最近状态：" + status : " | 请开启下方扫码登录开关（请使用酷我账号登录或手机号快捷登录）或填写 Cookie");
+      return "已登录：" + (acct ? acct.name : ("波点用户 " + sess.uid)) + "（UID: " + sess.uid + "）" + (status ? " · " + status : "");
     }
-    throw new Error(summary);
+    if (sess.cookie) {
+      return "已配置 Cookie（未解析到 UID / Token）" + (status ? " · " + status : "");
+    }
+    return "当前未登录" + (status ? " · " + status : "，可点击上方「登录」或填写 Cookie");
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    return "已退出登录并清除波点音乐凭据";
+  }
+  return "";
+}
+
+export async function setSetting({ key, value }) {
+  if (key === "checkStatus") {
+    return;
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    return;
   }
   if (key === "webLogin") {
     if (String(value) === "true") {
@@ -317,6 +367,9 @@ export async function setSetting({ key, value }) {
       if (!res || !res.cookie) {
         throw new Error("未获取到酷我/波点网页登录 Cookie");
       }
+      if (host.storage && typeof host.storage.remove === "function") {
+        try { await host.storage.remove("bodian_session"); } catch (_) {}
+      }
       if (host.secrets && typeof host.secrets.set === "function") {
         try { await host.secrets.set("cookie", res.cookie); } catch (_) {}
       }
@@ -324,6 +377,7 @@ export async function setSetting({ key, value }) {
         try { await host.storage.set("bodian_cookie", res.cookie); } catch (_) {}
       }
       await setLoginStatus("网页登录成功");
+      emitAccountChanged();
     } else {
       await signOut();
     }
@@ -333,9 +387,18 @@ export async function setSetting({ key, value }) {
     const val = String(value || "").trim();
     if (!val) {
       await signOut();
-    } else if (host.secrets && typeof host.secrets.set === "function") {
+      return;
+    }
+    // Clear previous QR session so stale UID/token/nickname never bleed through.
+    if (host.storage && typeof host.storage.remove === "function") {
+      try { await host.storage.remove("bodian_session"); } catch (_) {}
+      try { await host.storage.remove("bodian_cookie"); } catch (_) {}
+    }
+    if (host.secrets && typeof host.secrets.set === "function") {
       try { await host.secrets.set("cookie", val); } catch (_) {}
     }
+    await setLoginStatus("已更新手动 Cookie");
+    emitAccountChanged();
   }
 }
 
@@ -409,23 +472,7 @@ export async function stream({ id, quality, signal }) {
     } catch (_) {}
   }
 
-  try {
-    const check = await apiRequest("play/music/v2/checkRight", {
-      musicId,
-      freeSign: ""
-    }, { signed: true }, signal);
-    const audition = (check && check.audition) || {};
-    const trialUrl = normalizeImageUrl(audition.https || audition.url || audition.car_url_https || "");
-    if (trialUrl && trialUrl.startsWith("http")) {
-      return {
-        url: trialUrl,
-        type: "mp3",
-        quality: "standard",
-        headers: { "User-Agent": UA }
-      };
-    }
-  } catch (_) {}
-  throw new Error("波点音乐未能获取到可播放音频流");
+  throw new Error("波点音乐未能获取到完整可播放音频流");
 }
 
 function buildLrcFromList(list) {

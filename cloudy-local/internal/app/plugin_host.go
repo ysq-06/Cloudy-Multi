@@ -228,6 +228,7 @@ func (a *app) startPlugins() {
 	m.dir = filepath.Join(root, "plugins", "installed")
 	m.data = filepath.Join(root, "plugins", "data")
 	m.updates = make(map[string]*plugin.Release)
+	m.onEvent = a.pluginEvent
 
 	m.busy = true
 	for _, arg := range os.Args[1:] {

@@ -78,7 +78,25 @@ type MyGoSetting struct {
 	Label   string              `json:"label"`
 	Help    string              `json:"help,omitempty"`
 	Type    string              `json:"type,omitempty"`
+	Button  string              `json:"button,omitempty"`
+	Accept  []string            `json:"accept,omitempty"`
 	Options []MyGoSettingOption `json:"options,omitempty"`
+}
+
+// MyGoSignInMethod mirrors `cloudy.signInMethods` in `plugin.json`.
+type MyGoSignInMethod struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// MyGoSignInPrompt mirrors `host.signInPrompt` payloads during plugin sign-in.
+type MyGoSignInPrompt struct {
+	QR      string `json:"qr,omitempty"`
+	QRImage string `json:"qrImage,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Avatar  string `json:"avatar,omitempty"`
+	Scanned bool   `json:"scanned,omitempty"`
 }
 
 var mygoIDRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$`)
@@ -91,11 +109,13 @@ type MyGoQuality struct {
 
 // MyGoCloudyMeta captures optional `cloudy` metadata in `plugin.json`.
 type MyGoCloudyMeta struct {
-	API        int           `json:"api,omitempty"`
-	MinVersion string        `json:"minVersion,omitempty"`
-	Qualities  []MyGoQuality `json:"qualities,omitempty"`
-	Services   []string      `json:"services,omitempty"`
-	Claims     string        `json:"claims,omitempty"`
+	API           int                `json:"api,omitempty"`
+	MinVersion    string             `json:"minVersion,omitempty"`
+	Color         string             `json:"color,omitempty"`
+	SignInMethods []MyGoSignInMethod `json:"signInMethods,omitempty"`
+	Qualities     []MyGoQuality      `json:"qualities,omitempty"`
+	Services      []string           `json:"services,omitempty"`
+	Claims        string             `json:"claims,omitempty"`
 }
 
 // MyGoManifest represents an upstream mygo-music / nya-owo/cloudy `plugin.json` descriptor.
@@ -166,6 +186,10 @@ func ParseMyGoManifest(path string) (MyGoManifest, Manifest, error) {
 			typ = "secret"
 		case "select":
 			typ = "select"
+		case "action":
+			typ = "action"
+		case "file":
+			typ = "file"
 		}
 		var opts []ConfigOption
 		for _, o := range st.Options {
@@ -180,6 +204,8 @@ func ParseMyGoManifest(path string) (MyGoManifest, Manifest, error) {
 			Type:        typ,
 			Label:       lbl,
 			Description: st.Help,
+			Button:      strings.TrimSpace(st.Button),
+			Accept:      append([]string(nil), st.Accept...),
 			Options:     opts,
 		})
 	}
@@ -206,6 +232,7 @@ func ParseMyGoManifest(path string) (MyGoManifest, Manifest, error) {
 		Description:      desc,
 		Author:           strings.TrimSpace(mg.Author),
 		Kind:             "community",
+		Color:            strings.TrimSpace(mg.Cloudy.Color),
 		ActivationEvents: []string{"onStartup"},
 		Main:             entryClean,
 		CompatFormat:     "mygo",
@@ -262,9 +289,11 @@ type MyGoRuntime struct {
 	api         *webapi.API
 	helper      moejs.Value
 	exports     map[string]bool
-	stopped     chan struct{}
-	closed      atomic.Bool
-	callTimeout time.Duration
+	stopped        chan struct{}
+	closed         atomic.Bool
+	callTimeout    time.Duration
+	signInMu       sync.Mutex
+	onSignInPrompt func(MyGoSignInPrompt)
 }
 
 // NewMyGoRuntime boots a MoeJS ES module runtime for a `plugin.json` plugin and mounts its source adapter.
@@ -389,7 +418,37 @@ func (mr *MyGoRuntime) buildWebOptions(opts RuntimeOptions, mg MyGoManifest) web
 	if slices.Contains(mg.Permissions.Network, "*") {
 		return wOpts
 	}
-	wOpts.Allow = webapi.AllowHosts(mg.Permissions.Network...)
+	hasDynamic := slices.ContainsFunc(mg.Permissions.Network, func(h string) bool {
+		return strings.HasPrefix(h, "{setting:") && strings.HasSuffix(h, "}")
+	})
+	if !hasDynamic {
+		wOpts.Allow = webapi.AllowHosts(mg.Permissions.Network...)
+		return wOpts
+	}
+	wOpts.Allow = func(req *http.Request) error {
+		var hosts []string
+		for _, h := range mg.Permissions.Network {
+			if key, ok := strings.CutPrefix(h, "{setting:"); ok {
+				key = strings.TrimSuffix(key, "}")
+				if mr.opts.Config != nil {
+					if raw, exists := mr.opts.Config.Get(key); exists && raw != nil {
+						s := strings.TrimSpace(fmt.Sprint(raw))
+						if s != "" {
+							if !strings.Contains(s, "://") {
+								s = "http://" + s
+							}
+							if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+								hosts = append(hosts, u.Hostname())
+							}
+						}
+					}
+				}
+				continue
+			}
+			hosts = append(hosts, h)
+		}
+		return webapi.AllowHosts(hosts...)(req)
+	}
 	return wOpts
 }
 
@@ -421,6 +480,26 @@ func (mr *MyGoRuntime) installHostGlobals() error {
 		}),
 		"t": mr.rt.Function("t", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			return moejs.String(moejs.Arg(args, 0).String()), nil
+		}),
+		"signInPrompt": mr.rt.Function("signInPrompt", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			raw, err := mr.rt.AppendJSON(nil, moejs.Arg(args, 0))
+			if err != nil {
+				return moejs.Undefined(), nil
+			}
+			var prompt MyGoSignInPrompt
+			if json.Unmarshal(raw, &prompt) != nil {
+				return moejs.Undefined(), nil
+			}
+			mr.signInMu.Lock()
+			cb := mr.onSignInPrompt
+			mr.signInMu.Unlock()
+			if cb != nil {
+				cb(prompt)
+			}
+			return moejs.Undefined(), nil
+		}),
+		"emit": mr.rt.Function("emit", 2, func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+			return moejs.Undefined(), nil
 		}),
 		"setting": mr.rt.Function("setting", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			key := moejs.Arg(args, 0).String()

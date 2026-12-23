@@ -166,7 +166,10 @@ func ExecuteScriptStream(ctx context.Context, script, scriptName, lxSource, song
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	execCtx, cancelExec := context.WithTimeout(ctx, 5*time.Second)
+	execCtx, cancelExec := ctx, func() {}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		execCtx, cancelExec = context.WithTimeout(ctx, 10*time.Second)
+	}
 	defer cancelExec()
 
 	var (
@@ -941,8 +944,8 @@ func startHTTPAsync(
 	if timeout < 500*time.Millisecond {
 		timeout = 500 * time.Millisecond
 	}
-	if timeout > 5*time.Second {
-		timeout = 5 * time.Second
+	if timeout > 8*time.Second {
+		timeout = 8 * time.Second
 	}
 
 	reqCtx, cancel := context.WithTimeout(execCtx, timeout)

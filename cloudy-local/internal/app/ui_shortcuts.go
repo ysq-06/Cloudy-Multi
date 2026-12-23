@@ -86,6 +86,7 @@ func (a *app) holderColor(ink paneInk) ui.Color {
 func (a *app) shortcutsGroup(k *settingsKit) {
 	s := &a.settings
 	k.group("快捷键", func() {
+		a.shortcutBoard(k)
 		k.row("全局快捷键", "在其他软件里也能用", func() {
 			if n := len(a.keys.taken); s.GlobalKeys && n > 0 {
 				color := a.holderColor(k.ink)

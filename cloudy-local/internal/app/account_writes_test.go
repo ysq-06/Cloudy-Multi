@@ -16,7 +16,7 @@ func TestBatchLikesEndWithLogin(t *testing.T) {
 		oldPause, oldLike := batchLikePause, likeSong
 		started, gate := make(chan int64, 9), make(chan bool)
 		batchLikePause = pause
-		likeSong = func(ref music.Ref, _ bool) error { id := neteaseNum(ref.ID); started <- id; <-gate; return nil }
+		likeSong = func(t music.Track, _ bool) error { id := neteaseNum(t.ID); started <- id; <-gate; return nil }
 		a.likeAll([]music.Track{fixtureSong(1), fixtureSong(2), fixtureSong(3)})
 		<-started
 		a.nextLogin()
@@ -40,7 +40,7 @@ func TestBatchLikesSendAll(t *testing.T) {
 	defer func() { batchLikePause, likeSong = oldPause, oldLike }()
 	started := make(chan int64, 9)
 	batchLikePause = time.Millisecond
-	likeSong = func(ref music.Ref, _ bool) error { id := neteaseNum(ref.ID); started <- id; return nil }
+	likeSong = func(t music.Track, _ bool) error { id := neteaseNum(t.ID); started <- id; return nil }
 	a.likeAll([]music.Track{fixtureSong(1), fixtureSong(2), fixtureSong(3)})
 	for want := int64(1); want <= 3; want++ {
 		select {

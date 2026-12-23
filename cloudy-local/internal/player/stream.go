@@ -1276,10 +1276,12 @@ func (s *checkedStream) SetPosition(frame int64) error {
 // whole reports whether all of the song's bytes came in, without error.
 func (s *checkedStream) whole() bool {
 	dl, _ := s.source()
-	if dl == nil {
-		return false
-	}
-	d := dl.root()
+	return dl != nil && dl.whole()
+}
+
+// whole reports whether all of the song's bytes came in, without error.
+func (d *download) whole() bool {
+	d = d.root()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.done && d.err == nil && (d.size <= 0 || d.n >= d.size)
@@ -1353,6 +1355,8 @@ func openStream(dl *download, durationMs int64) (stream, error) {
 			return s, nil
 		}
 		return nil, &UnsupportedError{Format: format}
+	} else if format == "OGG" {
+		return openOggStream(dl, off, durationMs)
 	} else if format != "" {
 		if s, err := openOther(dl, durationMs, format); err == nil {
 			return s, nil

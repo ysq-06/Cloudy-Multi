@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,11 +52,24 @@ func TestSpreadWords(t *testing.T) {
 	for _, x := range w {
 		got = append(got, x.Text)
 	}
-	if len(w) != 4 || got[0] != "我" || got[1] != "爱" || got[2] != "you " || got[3] != "all" {
+	if len(w) != 4 || got[0] != "我" || got[1] != "爱 " || got[2] != "you " || got[3] != "all" {
 		t.Fatalf("words %q", got)
 	}
 	if w[0].Start != 0 || w[3].End > 10*time.Second || w[1].Start != w[0].End {
 		t.Errorf("times %+v", w)
+	}
+}
+
+// Korean words keep the spaces between them, each character a word of its
+// own (#516).
+func TestSpreadWordsKeepsKoreanSpaces(t *testing.T) {
+	text := "아직도 가리고  환각을 펼친 너"
+	var b strings.Builder
+	for _, w := range SpreadWords(text, 0, 10*time.Second) {
+		b.WriteString(w.Text)
+	}
+	if got, want := strings.TrimSpace(b.String()), "아직도 가리고 환각을 펼친 너"; got != want {
+		t.Errorf("words make %q, want %q", got, want)
 	}
 }
 

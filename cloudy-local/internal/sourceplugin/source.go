@@ -2,6 +2,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -19,6 +20,23 @@ import (
 )
 
 type args map[string]any
+
+// withExtra adds to a call about track id the extra the plugin gave with
+// it, where ctx carries it (music.WithTracks).
+func (a args) withExtra(ctx context.Context, id string) args {
+	if x, ok := music.ExtrasOf(ctx, id)[id]; ok {
+		a["extra"] = x
+	}
+	return a
+}
+
+// withExtras is withExtra for a call about several tracks, by their ID.
+func (a args) withExtras(ctx context.Context, ids []string) args {
+	if x := music.ExtrasOf(ctx, ids...); x != nil {
+		a["extras"] = x
+	}
+	return a
+}
 
 func (p *Plugin) Info() music.Info {
 	m := p.manifest
@@ -70,7 +88,32 @@ func result[T any](ctx context.Context, p *Plugin, method string, a args) (T, er
 	return out, nil
 }
 
+// maxSignInMethods is how many ways to sign in the login window has room for.
+const maxSignInMethods = 4
+
+// SignInMethods are the ways to sign in the plugin names, in its order.
+func (s *Plugin) SignInMethods() []SignInMethod {
+	var list []SignInMethod
+	for _, m := range s.manifest.Cloudy.SignInMethods {
+		if m.ID == "" || slices.ContainsFunc(list, func(had SignInMethod) bool { return had.ID == m.ID }) {
+			continue
+		}
+		m.Label = cmp.Or(s.t(m.Label), m.ID)
+		if list = append(list, m); len(list) == maxSignInMethods {
+			break
+		}
+	}
+	return list
+}
+
+// SignIn signs in the first way the plugin has.
 func (s *Plugin) SignIn(ctx context.Context, prompt func(music.SignInPrompt)) (*music.Account, error) {
+	return s.SignInWith(ctx, "", prompt)
+}
+
+// SignInWith signs in the way of the ID method, or the first if the plugin
+// has no such.
+func (s *Plugin) SignInWith(ctx context.Context, method string, prompt func(music.SignInPrompt)) (*music.Account, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -82,8 +125,12 @@ func (s *Plugin) SignIn(ctx context.Context, prompt func(music.SignInPrompt)) (*
 	}
 	s.signInCancel = cancel
 	s.mu.Unlock()
-	ctx = context.WithValue(ctx, promptKey{}, &loginPrompt{prompt})
-	return result[*music.Account](ctx, s, "signIn", args{})
+	ctx = context.WithValue(ctx, promptKey{}, &loginPrompt{show: prompt, done: ctx.Done()})
+	a := args{}
+	if list := s.SignInMethods(); len(list) > 0 {
+		a["method"] = list[max(0, slices.IndexFunc(list, func(m SignInMethod) bool { return m.ID == method }))].ID
+	}
+	return result[*music.Account](ctx, s, "signIn", a)
 }
 
 func (s *Plugin) SignOut(ctx context.Context) error {
@@ -131,7 +178,7 @@ func (s *Plugin) IsLiked(ctx context.Context, ids []string) (map[string]bool, er
 }
 
 func (s *Plugin) Like(ctx context.Context, id string, on bool) error {
-	return s.callContext(ctx, "like", args{"id": id, "on": on}, nil)
+	return s.callContext(ctx, "like", args{"id": id, "on": on}.withExtra(ctx, id), nil)
 }
 
 func (s *Plugin) LikeEpisode(ctx context.Context, id string, on bool) error {
@@ -151,11 +198,11 @@ func (s *Plugin) DeletePlaylist(ctx context.Context, id string) error {
 }
 
 func (s *Plugin) AddToPlaylist(ctx context.Context, id string, trackIDs []string) error {
-	return s.callContext(ctx, "addToPlaylist", args{"id": id, "trackIds": trackIDs}, nil)
+	return s.callContext(ctx, "addToPlaylist", args{"id": id, "trackIds": trackIDs}.withExtras(ctx, trackIDs), nil)
 }
 
 func (s *Plugin) RemoveFromPlaylist(ctx context.Context, id string, trackIDs []string) error {
-	return s.callContext(ctx, "removeFromPlaylist", args{"id": id, "trackIds": trackIDs}, nil)
+	return s.callContext(ctx, "removeFromPlaylist", args{"id": id, "trackIds": trackIDs}.withExtras(ctx, trackIDs), nil)
 }
 
 func (s *Plugin) SavePlaylist(ctx context.Context, id string, on bool) error {
@@ -207,15 +254,15 @@ func (s *Plugin) PostComment(ctx context.Context, trackID, text string) (*music.
 }
 
 func (s *Plugin) Lyrics(ctx context.Context, id string) (*music.Lyrics, error) {
-	return result[*music.Lyrics](ctx, s, "lyrics", args{"id": id})
+	return result[*music.Lyrics](ctx, s, "lyrics", args{"id": id}.withExtra(ctx, id))
 }
 
 func (s *Plugin) Played(ctx context.Context, t music.Track) error {
-	return s.callContext(ctx, "played", args{"id": t.ID}, nil)
+	return s.callContext(ctx, "played", args{"id": t.ID}.withExtra(music.WithTracks(ctx, t), t.ID), nil)
 }
 
 func (s *Plugin) Stream(ctx context.Context, id, quality string) (*music.Stream, error) {
-	return s.stream(ctx, "stream", args{"id": id, "quality": quality})
+	return s.stream(ctx, "stream", args{"id": id, "quality": quality}.withExtra(ctx, id))
 }
 
 type membership struct{ *Plugin }
@@ -486,7 +533,7 @@ func (s listening) Listens(ctx context.Context, cursor string, size int) ([]musi
 type download struct{ *Plugin }
 
 func (s download) Stream(ctx context.Context, id, quality string) (*music.Stream, error) {
-	return s.Plugin.stream(ctx, "cloudy.download.stream", args{"id": id, "quality": quality})
+	return s.Plugin.stream(ctx, "cloudy.download.stream", args{"id": id, "quality": quality}.withExtra(ctx, id))
 }
 
 type recognize struct{ *Plugin }

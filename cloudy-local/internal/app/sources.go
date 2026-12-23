@@ -18,11 +18,11 @@ var sources = &music.Sources{}
 // for the source to know whose library it reads.
 var accountUID atomic.Int64
 
-// sourceLyrics asks ref's source for its lyrics, giving it a while.
-func sourceLyrics(ref music.Ref) (*music.Lyrics, error) {
+// sourceLyrics asks t's source for its lyrics, giving it a while.
+func sourceLyrics(t music.Track) (*music.Lyrics, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return sources.Lyrics(ctx, ref)
+	return sources.Lyrics(music.WithTracks(ctx, t), t.Ref())
 }
 
 // neteaseRef names a resource returned by the numeric NetEase APIs.
@@ -48,8 +48,19 @@ func (r route) neteaseID() int64 {
 	return neteaseNum(r.ref.ID)
 }
 
-// sourceLike takes the episode's own reference when liking a show episode.
-func sourceLike(ref music.Ref, episode, on bool) error {
+// sourceLike likes song, or no longer does, with its source.
+func sourceLike(song music.Track, on bool) error {
+	return sourceHeart(song.Ref(), func(ctx context.Context, src music.Source) error {
+		return src.Like(music.WithTracks(ctx, song), song.ID, on)
+	})
+}
+
+// sourceLikeEpisode takes the episode's own reference, not its sound's.
+func sourceLikeEpisode(ref music.Ref, on bool) error {
+	return sourceHeart(ref, func(ctx context.Context, src music.Source) error { return src.LikeEpisode(ctx, ref.ID, on) })
+}
+
+func sourceHeart(ref music.Ref, set func(context.Context, music.Source) error) error {
 	src, err := sources.Of(ref)
 	if ref.Source == "qq" && nativeQQRef != nil {
 		native := nativeQQRef()
@@ -67,10 +78,7 @@ func sourceLike(ref music.Ref, episode, on bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if episode {
-		return src.LikeEpisode(ctx, ref.ID, on)
-	}
-	return src.Like(ctx, ref.ID, on)
+	return set(ctx, src)
 }
 
 func sourceForLike(ref music.Ref, registered, native music.Source) music.Source {
@@ -81,7 +89,7 @@ func sourceForLike(ref music.Ref, registered, native music.Source) music.Source 
 }
 
 // sourceEditTracks checks the whole selection before handing any IDs to the playlist's source.
-func sourceEditTracks(list music.Ref, tracks []music.Ref, add bool) error {
+func sourceEditTracks(list music.Ref, tracks []music.Track, add bool) error {
 	src, err := sources.Of(list)
 	if err != nil {
 		return err
@@ -90,7 +98,8 @@ func sourceEditTracks(list music.Ref, tracks []music.Ref, add bool) error {
 		return music.ErrUnavailable
 	}
 	ids := make([]string, len(tracks))
-	for i, r := range tracks {
+	for i, t := range tracks {
+		r := t.Ref()
 		if r.Source != list.Source {
 			return music.ErrWrongSource
 		}
@@ -101,16 +110,17 @@ func sourceEditTracks(list music.Ref, tracks []music.Ref, add bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	ctx = music.WithTracks(ctx, tracks...)
 	if add {
 		return src.AddToPlaylist(ctx, list.ID, ids)
 	}
 	return src.RemoveFromPlaylist(ctx, list.ID, ids)
 }
 
-func addSourceTracks(list music.Ref, tracks []music.Ref) error {
+func addSourceTracks(list music.Ref, tracks []music.Track) error {
 	return sourceEditTracks(list, tracks, true)
 }
-func removeSourceTracks(list music.Ref, tracks []music.Ref) error {
+func removeSourceTracks(list music.Ref, tracks []music.Track) error {
 	return sourceEditTracks(list, tracks, false)
 }
 

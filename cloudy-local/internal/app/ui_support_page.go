@@ -32,19 +32,7 @@ func (a *app) supportPage(k *settingsKit) {
 	st := &a.support
 	wall := a.supportWall()
 
-	back := ui.ButtonBase(c.Key("support-back")).Height(28).PaddingX(10).Gap(4).Radius(999).AlignItems(ui.Center).
-		AlignSelf(ui.Start).FocusRing(false).Label("返回关于").Margin(0, 0, 10, -6)
-	bg := ui.Color{}
-	if back.Hovered() {
-		bg = ink.hover
-	}
-	back.Background(back.AnimateColor("bg", bg, motionHover)).TextColor(ink.muted).Children(func() {
-		ui.Icon(c, iconBack).Size(14, 14)
-		ui.Text(c, "关于").FontSize(13)
-	})
-	if back.Clicked() {
-		st.page = false
-	}
+	k.back("support-back", "关于", func() { st.page = false })
 
 	a.supportHead(c, ink, wall)
 	a.supportPay(k, ink)

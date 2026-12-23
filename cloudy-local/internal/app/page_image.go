@@ -59,7 +59,7 @@ func (s settings) pageImageShowOf() float32 {
 // loaded. Saving power, the window is plain.
 func (a *app) pageImageOn() bool {
 	s := &a.settings
-	if s.PowerSaver {
+	if s.saving() {
 		return false
 	}
 	if s.PageImage == "" {

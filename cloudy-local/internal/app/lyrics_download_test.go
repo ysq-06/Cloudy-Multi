@@ -112,7 +112,7 @@ func TestLyricDownloadOfflineAndCancel(t *testing.T) {
 	}
 	oldFetch, oldChoose := downloadLyricsOf, chooseLyricPath
 	defer func() { downloadLyricsOf, chooseLyricPath = oldFetch, oldChoose }()
-	downloadLyricsOf = func(music.Ref) (*music.Lyrics, error) { return nil, errors.New("offline") }
+	downloadLyricsOf = func(music.Track) (*music.Lyrics, error) { return nil, errors.New("offline") }
 	called := 0
 	chooseLyricPath = func(opts mygo.SaveDialogOptions) (string, error) { called++; return "", nil }
 	r := lyricDownloadRequest{song: song, format: "txt", folder: dir}
@@ -127,7 +127,7 @@ func TestLyricDownloadOfflineAndCancel(t *testing.T) {
 	if _, err := r.save(); err == nil || called != 1 {
 		t.Fatal("network failure opened the save dialog")
 	}
-	downloadLyricsOf = func(music.Ref) (*music.Lyrics, error) { return &music.Lyrics{}, nil }
+	downloadLyricsOf = func(music.Track) (*music.Lyrics, error) { return &music.Lyrics{}, nil }
 	if _, err := r.save(); err == nil || called != 1 {
 		t.Fatal("missing lyrics opened the save dialog")
 	}
@@ -502,7 +502,7 @@ func TestDownloadOwnLyrics(t *testing.T) {
 	own, of := player.OwnLyrics, downloadLyricsOf
 	defer func() { player.OwnLyrics, downloadLyricsOf = own, of }()
 	a.useOwnLyrics()
-	downloadLyricsOf = func(music.Ref) (*music.Lyrics, error) {
+	downloadLyricsOf = func(music.Track) (*music.Lyrics, error) {
 		return &music.Lyrics{LRC: "[00:01]server"}, nil
 	}
 	song := namedSong(7, "sample")

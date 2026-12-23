@@ -162,6 +162,19 @@ func (a *app) moreResults(r route, d *searchData) {
 	offset := d.res.Len() - d.extra
 	isAgg := r.searchSource() == searchSourceAll
 	orderCopy := slices.Clone(a.settings.SourceOrder)
+	var skipUnconfigured map[string]bool
+	if isAgg {
+		m := a.ensureMediaBridge()
+		for _, s := range searchableSourcesOrdered(orderCopy) {
+			id := s.Info().ID
+			if m.isSourceUnconfigured(id) {
+				if skipUnconfigured == nil {
+					skipUnconfigured = make(map[string]bool)
+				}
+				skipUnconfigured[id] = true
+			}
+		}
+	}
 	go func() {
 		var (
 			res     music.SearchResult
@@ -169,7 +182,10 @@ func (a *app) moreResults(r route, d *searchData) {
 			err     error
 		)
 		if isAgg {
-			res, srcMeta, err = aggregateSearchWithSources(r, searchLimit, offset, orderCopy)
+			res, srcMeta, err = aggregateSearchWithFilter(r, searchLimit, offset, orderCopy, skipUnconfigured, func(sid string) {
+				a.ensureMediaBridge().markSourceNeedsSetup(sid)
+				clearAggSearchCache()
+			})
 		} else {
 			res, err = searchResults(r, searchLimit, offset)
 		}
@@ -517,6 +533,19 @@ func searchableSourcesOrdered(sourceOrder []string) []music.Source {
 	return out
 }
 
+func (a *app) activeSearchableSources() []music.Source {
+	all := searchableSourcesOrdered(a.settings.SourceOrder)
+	m := a.ensureMediaBridge()
+	out := make([]music.Source, 0, len(all))
+	for _, s := range all {
+		if m.isSourceUnconfigured(s.Info().ID) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // searchHeader is what was searched for, how many it found, and the tabs
 // of what it may look for instead.
 func (a *app) searchHeader(c *ui.Context, d *searchData) {
@@ -532,7 +561,7 @@ func (a *app) searchHeader(c *ui.Context, d *searchData) {
 		}
 	}
 	a.heading(c, "“"+r.query+"”", sub)
-	if srcs := searchableSourcesOrdered(a.settings.SourceOrder); len(srcs) > 1 {
+	if srcs := a.activeSearchableSources(); len(srcs) > 1 {
 		srcLabels := make([]string, 0, 1+len(srcs))
 		srcIDs := make([]string, 0, 1+len(srcs))
 		srcLabels = append(srcLabels, "聚合")

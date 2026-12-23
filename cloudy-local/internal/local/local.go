@@ -175,6 +175,8 @@ func Read(path string) (*Song, error) {
 		readAIFF(f, info.Size(), s)
 	case ".wma":
 		readWMA(f, info.Size(), s)
+	case ".ogg", ".oga":
+		readOGG(f, info.Size(), s)
 	default:
 		return nil, fmt.Errorf("local: %s is not a song the player plays", path)
 	}
@@ -705,6 +707,8 @@ func readVorbisComment(b []byte, s *Song) {
 			if s.Disc == 0 {
 				s.Disc = number(value)
 			}
+		case "METADATA_BLOCK_PICTURE":
+			readCommentPicture(value, s)
 		case "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS", "SYNCEDLYRICS":
 			// Timed lyrics win over plain ones.
 			if s.Lyrics == "" || !timed(s.Lyrics) && timed(value) {

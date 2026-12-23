@@ -6,6 +6,7 @@ import "encoding/json"
 
 type taskbarLayout struct {
 	OK          bool        `json:"ok"`
+	TaskbarHWND uintptr     `json:"-"`
 	DPI         int         `json:"dpi"`
 	Bar         taskbarRect `json:"bar"`
 	Start       taskbarRect `json:"start"`

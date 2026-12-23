@@ -79,8 +79,8 @@ func strIDs(ids ...int64) []string {
 
 // These let a test keep a fake by NetEase's numbers for what now takes
 // music's references.
-func numEdit(f func(pid int64, songs ...int64) error) func(music.Ref, []music.Ref) error {
-	return func(list music.Ref, songs []music.Ref) error {
+func numEdit(f func(pid int64, songs ...int64) error) func(music.Ref, []music.Track) error {
+	return func(list music.Ref, songs []music.Track) error {
 		ids := make([]int64, len(songs))
 		for i, r := range songs {
 			ids[i] = neteaseNum(r.ID)

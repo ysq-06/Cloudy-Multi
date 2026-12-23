@@ -41,7 +41,7 @@ type deleteDialog struct {
 	open    bool
 	id      music.Ref
 	name    string
-	songs   []music.Ref
+	songs   []music.Track
 	aggKeys []music.TrackKey
 	gen     int
 	busy    bool
@@ -357,9 +357,9 @@ func (a *app) setPlaylistName(ref music.Ref, name string) {
 
 // addTo adds tr to the listener's playlist list; a toast says how it went.
 func (a *app) addTo(list music.Ref, tr *music.Track) {
-	song := tr.Ref()
+	song := *tr
 	go func() {
-		err := addToPlaylist(list, []music.Ref{song})
+		err := addToPlaylist(list, []music.Track{song})
 		a.post(func() {
 			switch {
 			case errors.Is(err, music.ErrInPlaylist):
@@ -376,30 +376,30 @@ func (a *app) addTo(list music.Ref, tr *music.Track) {
 
 // addableSongs are those of tracks playlist list can hold, once each:
 // songs of its source, not episodes or files of the computer.
-func addableSongs(list music.Ref, tracks []music.Track) []music.Ref {
-	var refs []music.Ref
+func addableSongs(list music.Ref, tracks []music.Track) []music.Track {
+	var songs []music.Track
 	seen := map[music.Ref]bool{}
 	for i := range tracks {
 		t := &tracks[i]
 		r := t.Ref()
 		if t.Source == list.Source && t.ID != "" && !t.IsEpisode() && !seen[r] {
 			seen[r] = true
-			refs = append(refs, r)
+			songs = append(songs, *t)
 		}
 	}
-	return refs
+	return songs
 }
 
 // addAllTo adds tracks to the listener's playlist list at once; a toast
 // says how it went.
 func (a *app) addAllTo(list music.Ref, tracks []music.Track) {
-	refs := addableSongs(list, tracks)
-	if len(refs) == 0 {
+	songs := addableSongs(list, tracks)
+	if len(songs) == 0 {
 		a.toast = "没有可以加入歌单的歌曲"
 		return
 	}
 	go func() {
-		err := addToPlaylist(list, refs)
+		err := addToPlaylist(list, songs)
 		a.post(func() {
 			switch {
 			case errors.Is(err, music.ErrInPlaylist):
@@ -407,7 +407,7 @@ func (a *app) addAllTo(list music.Ref, tracks []music.Track) {
 			case err != nil:
 				a.toast = "添加失败，请稍后再试"
 			default:
-				a.toast = fmt.Sprintf("已添加 %d 首到歌单", len(refs))
+				a.toast = fmt.Sprintf("已添加 %d 首到歌单", len(songs))
 				a.playlistChanged(list)
 			}
 		})
@@ -482,7 +482,7 @@ func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
 // app and then with its source, which may refuse: the song comes back
 // then.
 func (a *app) removeFrom(list music.Ref, tr *music.Track) {
-	song := tr.Ref()
+	gone, song := *tr, tr.Ref()
 	pl := a.playlists[list]
 	var before []music.Track
 	if pl != nil {
@@ -491,7 +491,7 @@ func (a *app) removeFrom(list music.Ref, tr *music.Track) {
 		pl.Tracks = slices.DeleteFunc(slices.Clone(before), func(t music.Track) bool { return t.Ref() == song && !t.IsEpisode() })
 	}
 	go func() {
-		err := removeFromPlaylist(list, []music.Ref{song})
+		err := removeFromPlaylist(list, []music.Track{gone})
 		a.post(func() {
 			if err != nil {
 				if pl != nil && a.playlists[list] == pl {
@@ -548,7 +548,7 @@ func (a *app) removeChosen() {
 			if pl := a.playlists[list]; pl != nil {
 				removed := make(map[music.Ref]bool, len(songs))
 				for _, song := range songs {
-					removed[song] = true
+					removed[song.Ref()] = true
 				}
 				// A new list: the player may be playing the old one.
 				pl.Tracks = slices.DeleteFunc(slices.Clone(pl.Tracks), func(t music.Track) bool { return !t.IsEpisode() && removed[t.Ref()] })

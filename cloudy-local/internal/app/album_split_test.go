@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -127,5 +128,81 @@ func TestDownloadScanReadsChangedFiles(t *testing.T) {
 	}
 	if it := by[ours]; it.Track.Name != "下载的歌" || it.Track.ID != "7" {
 		t.Errorf("Cloudy's own download made anew: %+v", it.Track)
+	}
+}
+
+// numbered is fileSong at its place in its album, in folder dir.
+func numbered(dir, name, artist, album, albumArtist string, no int) music.Track {
+	t := fileSong(name, artist, album, albumArtist)
+	t.LocalPath = dir + `\` + name + ".flac"
+	t.No = no
+	return t
+}
+
+// A soundtrack whose songs are of different artists is one album when its
+// folder holds it whole, numbered, though no file names its album artist
+// (#607).
+func TestFolderAlbumOfManyArtists(t *testing.T) {
+	dir := `D:\music\COWBOY BEBOP`
+	songs := []music.Track{
+		numbered(dir, "Tank!", "Seatbelts", "COWBOY BEBOP", "", 1),
+		numbered(dir, "Rush", "Seatbelts", "COWBOY BEBOP", "", 2),
+		numbered(dir, "Spokey Dokey", "Seatbelts feat. Mai Yamane", "COWBOY BEBOP", "", 3),
+		numbered(dir, "Bad Dog No Biscuits", "Steve Conte", "COWBOY BEBOP", "", 4),
+		numbered(dir, "Piano Black", "Yoko Kanno", "COWBOY BEBOP", "", 5),
+	}
+	g := sortedAlbums(songs)
+	if len(g) != 1 || g[0].n != len(songs) {
+		t.Fatalf("groups %+v, want one of %d", g, len(songs))
+	}
+	if g[0].artist != "Seatbelts" {
+		t.Errorf("album artist %q, want the one most songs lead", g[0].artist)
+	}
+	// One of its files names the album artist: the others go with it.
+	songs[0].Album.TagArtist = "Seatbelts"
+	songs[0].No, songs[1].No = 0, 0
+	if g := sortedAlbums(songs); len(g) != 1 {
+		t.Errorf("with one album artist named, groups %+v", g)
+	}
+}
+
+// A folder of two albums of one name, or of others' songs, does not make
+// them one.
+func TestFolderAlbumsKeepApart(t *testing.T) {
+	dir := `D:\music\精选`
+	twice := []music.Track{
+		numbered(dir, "a", "歌手甲", "精选", "", 1),
+		numbered(dir, "b", "歌手乙", "精选", "", 1),
+	}
+	if g := sortedAlbums(twice); len(g) != 2 {
+		t.Errorf("the same places twice made %+v", g)
+	}
+	mixed := []music.Track{
+		numbered(dir, "a", "歌手甲", "精选", "", 1),
+		numbered(dir, "b", "歌手乙", "精选", "", 2),
+		numbered(dir, "c", "歌手丙", "别的专辑", "", 1),
+	}
+	if g := sortedAlbums(mixed); len(g) != 3 {
+		t.Errorf("a folder of two albums made %+v", g)
+	}
+	two := []music.Track{
+		numbered(dir, "a", "歌手甲", "精选", "歌手甲", 1),
+		numbered(dir, "b", "歌手乙", "精选", "歌手乙", 2),
+		numbered(dir, "c", "歌手丙", "精选", "", 3),
+	}
+	if g := sortedAlbums(two); len(g) != 3 {
+		t.Errorf("two album artists named made %+v", g)
+	}
+}
+
+// The folder's name keeps its case where file names do (review).
+func TestFileFolderCase(t *testing.T) {
+	dir, ok := fileFolder(`C:\Music\ABC\01.flac`)
+	want := `c:\music\abc`
+	if runtime.GOOS == "linux" {
+		want = `C:\Music\ABC`
+	}
+	if !ok || dir != want {
+		t.Fatalf("folder %q, want %q", dir, want)
 	}
 }

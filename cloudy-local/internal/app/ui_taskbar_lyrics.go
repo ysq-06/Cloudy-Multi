@@ -22,11 +22,13 @@ import (
 type taskbarLyricsState struct {
 	win          *mygo.Window
 	testWin      *mygo.Window
+	scan         *tbScanner
 	done         chan struct{}
 	pollRate     string
 	pollArea     string
 	lastPlaying  bool
 	layout       taskbarLayout
+	placed       taskbarRect
 	through      bool
 	hovered      bool
 	ctrlFrom     float32 // reveal at the last pointer reversal
@@ -179,7 +181,7 @@ func (s *settings) taskbarControlSizes() (btnSz, icSz, totalW float32) {
 	sc := s.taskbarArtScale()
 	btnSz = float32(math.Round(float64(max(18, min(28, 22*sc)))))
 	icSz = float32(math.Round(float64(max(10, min(16, 12*sc)))))
-	totalW = btnSz*3 + 2*2 + 8 // 3 buttons + gaps + margin toward text
+	totalW = btnSz*4 + 2*3 + 8 // 4 buttons (like/prev/play/next) + gaps + margin toward text
 	return btnSz, icSz, totalW
 }
 
@@ -280,6 +282,56 @@ func (a *app) toggleTaskbarLyrics() {
 	a.applyTaskbarLyrics()
 }
 
+func (a *app) openTaskbarLyricsWindow(layout taskbarLayout) {
+	if a.win == nil {
+		return
+	}
+	w, h := 280, 48
+	if !layout.ChosenArea.Empty() {
+		w = min(max(96, pxToDIP(layout.ChosenArea.Width(), layout.DPI)), 480)
+		h = max(32, pxToDIP(layout.ChosenArea.Height(), layout.DPI))
+	}
+	opts := mygo.FlyoutOptions{
+		Hidden:  true,
+		Width:   w,
+		Height:  h,
+		Content: ui.View(a.taskbarLyricsView),
+	}
+	if a.tray != nil {
+		opts.Tray = a.tray
+	} else {
+		opts.Parent = a.win
+	}
+	win := mygo.NewFlyout(opts)
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if !a.quitting {
+			e.PreventDefault()
+		}
+	})
+	// When Explorer restarts it destroys Shell_TrayWnd and its child windows;
+	// clearing win/placed lets the next scan callback rebuild and re-attach.
+	win.OnClosed(func() {
+		if a.taskbar.win == win {
+			a.taskbar.win = nil
+			a.taskbar.lastPlacedOK = false
+			a.taskbar.placed = taskbarRect{}
+			tbSetOwn(taskbarRect{})
+		}
+	})
+	if opts.Parent != nil {
+		off := a.win.OnMove(func() {
+			a.taskbar.lastPlacedOK = false
+			a.taskbar.placed = taskbarRect{}
+			a.placeTaskbarLyricsLayout(a.taskbar.layout, true)
+		})
+		win.OnClosed(off)
+	}
+	a.taskbar.win = win
+	a.taskbar.through = false
+	a.taskbar.lastPlacedOK = false
+	a.taskbar.placed = taskbarRect{}
+}
+
 func (a *app) applyTaskbarLyrics() {
 	if a.win == nil {
 		return
@@ -291,39 +343,29 @@ func (a *app) applyTaskbarLyrics() {
 	if a.settings.TaskbarFont != "" {
 		a.loadFontOf(a.settings.TaskbarFont)
 	}
-	if a.taskbar.win == nil {
-		layout := probeTaskbarLayout(a.settings.TaskbarArea)
-		a.taskbar.layout = layout
-		w, h := 280, 40
-		if !layout.ChosenArea.Empty() {
-			w = min(max(96, pxToDIP(layout.ChosenArea.Width(), layout.DPI)), 480)
-			h = max(32, pxToDIP(layout.ChosenArea.Height(), layout.DPI))
-		}
-		win := a.floatWindow(" 任务栏歌词", 0, 0, w, h, a.taskbarLyricsView, func() {
-			a.settings.TaskbarLyrics = false
-			a.stopTaskbarLyrics()
-		})
-		a.taskbar.win = win
-		a.taskbar.through = true
-		// mygo keeps WS_EX_LAYERED while opacity < 1. This rounds to alpha
-		// 255 in Win32, without changing the compositing path on mouse leave.
-		win.SetOpacity(taskbarLayerOpacity)
-		win.SetIgnoreMouseEvents(true)
-		a.placeTaskbarLyricsLayout(layout, true)
-		a.startTaskbarLyricsWatch(true)
-		return
-	}
-	a.placeTaskbarLyrics(true)
 	a.startTaskbarLyricsWatch(false)
-	a.taskbar.win.Invalidate()
+	if a.taskbar.layout.OK {
+		a.placeTaskbarLyricsLayout(a.taskbar.layout, true)
+	}
+	if a.taskbar.win != nil {
+		a.taskbar.win.Invalidate()
+	}
 }
 
 func (a *app) stopTaskbarLyrics() {
+	if a.taskbar.scan != nil {
+		a.taskbar.scan.stop()
+		a.taskbar.scan = nil
+	}
 	if a.taskbar.done != nil {
 		close(a.taskbar.done)
 		a.taskbar.done = nil
 		a.taskbar.pollRate = ""
+		a.taskbar.pollArea = ""
 	}
+	tbSetOwn(taskbarRect{})
+	a.taskbar.placed = taskbarRect{}
+	a.taskbar.layout = taskbarLayout{}
 	if w := a.taskbar.win; w != nil {
 		a.taskbar.win = nil
 		w.Hide()
@@ -361,9 +403,12 @@ func (a *app) stopTaskbarLyrics() {
 func (a *app) startTaskbarLyricsWatch(force bool) {
 	rate := a.settings.TaskbarPollRate
 	area := a.settings.TaskbarArea
-	pollEvery := a.settings.taskbarPollInterval()
-	if !force && a.taskbar.done != nil && a.taskbar.pollRate == rate && a.taskbar.pollArea == area {
+	if !force && a.taskbar.done != nil && a.taskbar.scan != nil && a.taskbar.pollArea == area && a.taskbar.pollRate == rate {
 		return
+	}
+	if a.taskbar.scan != nil {
+		a.taskbar.scan.stop()
+		a.taskbar.scan = nil
 	}
 	if a.taskbar.done != nil {
 		close(a.taskbar.done)
@@ -373,55 +418,80 @@ func (a *app) startTaskbarLyricsWatch(force bool) {
 	a.taskbar.done = done
 	a.taskbar.pollRate = rate
 	a.taskbar.pollArea = area
+	a.taskbar.scan = startTaskbarScan(area, func(l taskbarLayout) {
+		mygo.RunOnMain(func() {
+			if a.taskbar.done != done || !a.settings.TaskbarLyrics || a.quitting {
+				return
+			}
+			prev := a.taskbar.layout
+			changed := l.OK != prev.OK ||
+				l.TaskbarHWND != prev.TaskbarHWND ||
+				l.DPI != prev.DPI ||
+				l.TaskbarDark != prev.TaskbarDark ||
+				!sameTaskbarRectNear(l.Bar, prev.Bar, 3) ||
+				!sameTaskbarRectNear(l.ChosenArea, prev.ChosenArea, 3)
+			a.taskbar.layout = l
+			if changed || a.taskbar.win == nil {
+				a.placeTaskbarLyricsLayout(l, changed)
+			}
+			if a.taskbar.win != nil && a.taskbar.win.IsVisible() {
+				a.taskbar.win.Invalidate()
+			}
+		})
+	})
 	go func() {
-		// Poll hover state briskly (60ms) while probing UIA taskbar layout on the
-		// background goroutine so COM never stalls the UI main thread.
-		const hoverTick = 60 * time.Millisecond
-		lastPoll := time.Now()
-		ticker := time.NewTicker(hoverTick)
-		defer ticker.Stop()
+		// Dynamic cadence: 60ms only while playing (non-power-saver) or animating
+		// hover controls; 250ms in power saver playback; 400ms when idle.
+		// UIA layout probing is event-driven on tbScanner's dedicated COM thread.
+		const (
+			activeTick     = 60 * time.Millisecond
+			powerSaverTick = 250 * time.Millisecond
+			idleTick       = 400 * time.Millisecond
+		)
+		delay := idleTick
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
 		for {
 			select {
 			case <-done:
 				return
-			case now := <-ticker.C:
-				doPoll := now.Sub(lastPoll) >= pollEvery
-				var probed *taskbarLayout
-				if doPoll {
-					lastPoll = now
-					l := probeTaskbarLayout(area)
-					probed = &l
-				}
-				// Hover polling must not redraw the player and every auxiliary window.
+			case <-timer.C:
+				next := make(chan time.Duration, 1)
 				mygo.RunOnMain(func() {
-					if a.taskbar.done != done || a.taskbar.win == nil || !a.settings.TaskbarLyrics {
+					d := idleTick
+					defer func() { next <- d }()
+					if a.taskbar.done != done || !a.settings.TaskbarLyrics || a.quitting {
 						return
 					}
-					if probed != nil {
-						prev := a.taskbar.layout
-						changed := probed.OK != prev.OK ||
-							probed.DPI != prev.DPI || probed.TaskbarDark != prev.TaskbarDark ||
-							!sameTaskbarRectNear(probed.Bar, prev.Bar, 3) ||
-							!sameTaskbarRectNear(probed.ChosenArea, prev.ChosenArea, 3)
-						if changed {
-							a.taskbar.layout = *probed
-						}
-					}
-					// Visibility can change even when Explorer's geometry does not.
 					playing := a.pl != nil && a.pl.Playing()
-					if probed != nil || playing != a.taskbar.lastPlaying {
+					animating := a.taskbar.hovered || !a.taskbar.ctrlAnimAt.IsZero() || !a.taskbar.swapAt.IsZero() || !a.taskbar.subSwapAt.IsZero()
+					if playing != a.taskbar.lastPlaying || (a.taskbar.win == nil && a.taskbar.layout.OK) {
 						a.taskbar.lastPlaying = playing
 						a.placeTaskbarLyricsLayout(a.taskbar.layout, false)
-						if a.taskbar.win.IsVisible() {
-							keepOverTaskbar(a.taskbar.win.NativeHandle())
-						}
 					}
-					// Keep lyrics advancing even when the main window is minimized.
-					if a.taskbar.win.IsVisible() && (playing || probed != nil) {
+					if a.taskbar.win != nil && a.taskbar.win.IsVisible() && (playing || animating) {
 						a.taskbar.win.Invalidate()
 					}
-					a.updateTaskbarClickThrough()
+					if animating || a.taskbar.hovered {
+						a.updateTaskbarClickThrough()
+					}
+					switch {
+					case animating:
+						d = activeTick
+					case playing && a.powerSaving():
+						d = powerSaverTick
+					case playing:
+						d = activeTick
+					default:
+						d = idleTick
+					}
 				})
+				select {
+				case <-done:
+					return
+				case delay = <-next:
+					timer.Reset(delay)
+				}
 			}
 		}
 	}()
@@ -544,8 +614,10 @@ func (a *app) taskbarTargetRectPx(layout taskbarLayout) (x, y, w, h int, visible
 }
 
 func (a *app) placeTaskbarLyrics(forceZ bool) {
-	win := a.taskbar.win
-	if win == nil {
+	if a.taskbar.scan != nil {
+		a.taskbar.scan.wake()
+	}
+	if a.taskbar.win == nil {
 		return
 	}
 	layout := probeTaskbarLayout(a.settings.TaskbarArea)
@@ -554,28 +626,66 @@ func (a *app) placeTaskbarLyrics(forceZ bool) {
 }
 
 func (a *app) placeTaskbarLyricsLayout(layout taskbarLayout, forceZ bool) {
-	win := a.taskbar.win
-	if win == nil {
+	if !a.settings.TaskbarLyrics || a.quitting {
 		return
 	}
 	x, y, w, h, visible := a.taskbarTargetRectPx(layout)
 	if !visible {
-		if win.IsVisible() {
-			win.Hide()
+		tbSetOwn(taskbarRect{})
+		if a.taskbar.win != nil && a.taskbar.win.IsVisible() {
+			a.taskbar.win.Hide()
 		}
 		return
 	}
+	if a.taskbar.win == nil {
+		a.openTaskbarLyricsWindow(layout)
+		if a.taskbar.win == nil {
+			return
+		}
+	}
+	win := a.taskbar.win
 	st := &a.taskbar
+	hwnd := win.NativeHandle()
+	if tbHostSupported && layout.TaskbarHWND != 0 {
+		if tbParent(hwnd) != layout.TaskbarHWND {
+			if !tbAttach(hwnd, layout.TaskbarHWND) {
+				st.win = nil
+				st.lastPlacedOK = false
+				st.placed = taskbarRect{}
+				tbSetOwn(taskbarRect{})
+				win.Hide()
+				win.Destroy()
+				return
+			}
+			st.lastPlacedOK = false
+			st.placed = taskbarRect{}
+			forceZ = true
+		}
+		rel := tbRelativeRect(layout, x, y, w, h)
+		if forceZ || !st.lastPlacedOK || rel != st.placed {
+			tbMove(hwnd, rel.Left, rel.Top, rel.Width(), rel.Height())
+			st.placed = rel
+			st.lastPlacedOK = true
+			st.lastPlacedX, st.lastPlacedY, st.lastPlacedW, st.lastPlacedH = x, y, w, h
+			tbSetOwn(taskbarRect{Left: x, Top: y, Right: x + w, Bottom: y + h})
+		}
+		if !win.IsVisible() {
+			win.ShowInactive()
+			win.Invalidate()
+		}
+		return
+	}
 	if !win.IsVisible() {
-		win.Show()
+		win.ShowInactive()
 		win.Invalidate()
 		forceZ = true
 		st.lastPlacedOK = false
 	}
 	if forceZ || !st.lastPlacedOK || st.lastPlacedX != x || st.lastPlacedY != y || st.lastPlacedW != w || st.lastPlacedH != h {
-		placeTaskbarWindowPx(win.NativeHandle(), x, y, w, h, forceZ)
+		placeTaskbarWindowPx(hwnd, x, y, w, h, forceZ)
 		st.lastPlacedOK = true
 		st.lastPlacedX, st.lastPlacedY, st.lastPlacedW, st.lastPlacedH = x, y, w, h
+		tbSetOwn(taskbarRect{Left: x, Top: y, Right: x + w, Bottom: y + h})
 	}
 }
 
@@ -666,11 +776,9 @@ func (a *app) updateTaskbarClickThrough() {
 	if st.updateHover(time.Now(), inside, a.settings.taskbarShowControls() && a.settings.taskbarAutoHideControls()) {
 		win.Invalidate()
 	}
-	wantThrough := !inside
-	if wantThrough != st.through {
-		st.through = wantThrough
-		win.SetIgnoreMouseEvents(wantThrough)
-	}
+	// Embedded Shell_TrayWnd child flyouts keep DirectComposition transparency
+	// without toggling WS_EX_LAYERED / WS_EX_TRANSPARENT on hover transitions.
+	st.through = !inside
 }
 
 func taskbarArtistText(t *music.Track) string {
@@ -1178,6 +1286,16 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 				st.ctrlRect = r
 			})
 		row.Children(func() {
+			if tr := func() *music.Track {
+				if a.pl == nil {
+					return nil
+				}
+				return a.pl.Current()
+			}(); tr != nil && !heartless(tr) {
+				a.heartButton(c.Key("tb-like"), tr, icSz, fg, ui.Hex("#ff3b43"), iconHeart, iconHeartFill).Size(btnSz, btnSz)
+			} else {
+				ui.Box(c.Key("tb-like")).Size(btnSz, btnSz)
+			}
 			mkBtn := func(key, label string, icon *ui.SVG, fn func()) {
 				b := ui.ButtonBase(c.Key(key)).Size(btnSz, btnSz).Radius(999).Center().FocusRing(false).Label(label).Cursor(ui.CursorPointer)
 				if b.Hovered() {
@@ -1377,8 +1495,20 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 		if emergeUnder {
 			drawCtrlsLayer()
 		}
-		ui.Row(c.Key("tb-body")).Absolute().Left(0).Top(0).Bottom(0).Width(bodyW).
-			Padding(0, 6).Gap(8).AlignItems(ui.Center).Translate(bodyShift, 0).Children(func() {
+		body := ui.Row(c.Key("tb-body")).Absolute().Left(0).Top(0).Bottom(0).Width(bodyW).
+			Padding(0, 6).Gap(8).AlignItems(ui.Center).Translate(bodyShift, 0)
+		body.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerDown && ev.Button == 1 {
+				if a.tray != nil {
+					a.toggleTrayPopup()
+				} else if win := a.taskbar.win; win != nil {
+					a.post(func() { a.trayMenu().Popup(win) })
+				}
+				return true
+			}
+			return a.scrollVolume(ev)
+		})
+		body.Children(func() {
 			if !artOnRight {
 				renderArt()
 			}

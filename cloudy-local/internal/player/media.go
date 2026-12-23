@@ -39,6 +39,10 @@ type Stream struct {
 	// unknown.
 	Gain float64 `json:"gain"`
 	Peak float64 `json:"peak"`
+
+	// ownLevel says Level is another source's name for it, rather than one
+	// of NetEase's (cacheLevels).
+	ownLevel bool
 }
 
 func streamOf(s *music.Stream) *Stream {
@@ -74,11 +78,13 @@ func (p *Player) streamOf(ctx context.Context, t music.Track, level string) (*St
 	if p.Media == nil {
 		return nil, music.ErrNoSource
 	}
-	st, err := p.Media.Stream(ctx, t.Ref(), level)
+	st, err := p.Media.Stream(music.WithTracks(ctx, t), t.Ref(), level)
 	if err != nil {
 		return nil, sourceErr(ctx, err)
 	}
-	return streamOf(st), nil
+	out := streamOf(st)
+	out.ownLevel = t.Source != music.NetEase
+	return out, nil
 }
 
 // sourceErr is err, of a source's stream, as the player tells its kinds

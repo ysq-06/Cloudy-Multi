@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -39,6 +40,9 @@ type Release struct {
 	url     string // of the archive
 	sig     string
 	digest  string
+	// signed is set on a release found without the API, which alone gives a
+	// digest: it installs only with Cloudy's signature on it.
+	signed bool
 }
 
 // Pending is a plugin downloaded and checked, waiting for the listener to say
@@ -57,6 +61,11 @@ type Pending struct {
 
 // ErrNoRepo says there's no such public repository.
 var ErrNoRepo = errors.New("no such public repository on GitHub")
+
+// ErrLimited says GitHub's API answers this address no more for now: without
+// an account it takes 60 requests an hour from one, which a proxy's or a
+// company's listeners share (#640).
+var ErrLimited = errors.New("GitHub says to slow down; try again in a while")
 
 const (
 	githubAPI = "https://api.github.com"
@@ -160,7 +169,7 @@ func githubGet(path string, out any) (int, error) {
 	case http.StatusNotFound:
 		return res.StatusCode, nil
 	case http.StatusForbidden, http.StatusTooManyRequests:
-		return res.StatusCode, errors.New("GitHub says to slow down; try again in a while")
+		return res.StatusCode, ErrLimited
 	}
 	return res.StatusCode, fmt.Errorf("GitHub answered %s", res.Status)
 }
@@ -182,6 +191,11 @@ func Latest(repo string) (*Release, error) {
 		} `json:"assets"`
 	}
 	status, err := githubGet("/repos/"+repo+"/releases/latest", &rel)
+	if errors.Is(err, ErrLimited) {
+		if r := latestSigned(repo); r != nil {
+			return r, nil
+		}
+	}
 	if err != nil {
 		if gm := giteeMirrorFor(repo); gm != "" {
 			if r, gerr := giteeLatest(repo, gm); gerr == nil {
@@ -221,6 +235,45 @@ func Latest(repo string) (*Release, error) {
 	}
 	return &Release{Repo: repo, Version: commit.SHA[:min(len(commit.SHA), 12)], url: githubAPI + "/repos/" + repo + "/zipball/" + commit.SHA}, nil
 }
+
+// latestSigned finds a repository's latest release from its pages, which have
+// no such limit as the API: where releases/latest leads names the tag. Without
+// the API's list, only a release signed by Cloudy is taken, its zip named for
+// the repository and the tag as cloudy-netease's are; nil for any other.
+func latestSigned(repo string) *Release {
+	client := *installClient
+	client.Timeout = 20 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	head := func(address string) (*http.Response, bool) {
+		res, err := client.Head(address)
+		if err != nil {
+			return nil, false
+		}
+		res.Body.Close()
+		return res, res.StatusCode == http.StatusFound
+	}
+	res, ok := head("https://github.com/" + repo + "/releases/latest")
+	if !ok {
+		return nil
+	}
+	_, tag, ok := strings.Cut(res.Header.Get("Location"), "/releases/tag/")
+	if !ok || !releaseTag.MatchString(tag) {
+		return nil
+	}
+	_, name, _ := strings.Cut(repo, "/")
+	files := "https://github.com/" + repo + "/releases/download/" + tag + "/"
+	r := &Release{Repo: repo, Version: tag, url: files + name + "-" + tag + ".zip", sig: files + "cloudy.sig", signed: true}
+	// A file that is there leads on to where it is kept.
+	for _, address := range []string{r.url, r.sig} {
+		if _, ok := head(address); !ok {
+			return nil
+		}
+	}
+	return r
+}
+
+// releaseTag is a tag that can go into an address as it is.
+var releaseTag = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // pickAsset chooses the zip for a platform: the one named for it, or else one
 // named for none. A release of zips for other platforms alone has none to offer,
@@ -302,7 +355,7 @@ func pending(dir string, into func(tmp string) (*Pending, error)) (*Pending, err
 
 func fetchInto(rel *Release, tmp string) (*Pending, error) {
 	archive := filepath.Join(tmp, "archive.zip")
-	if err := fetchFile(rel.url, archive, maxArchive, rel.digest); err != nil {
+	if err := fetchFile(rel.url, archive, maxArchive, rel.digest, rel.signed); err != nil {
 		return nil, err
 	}
 	unpacked := filepath.Join(tmp, "unpacked")
@@ -311,9 +364,12 @@ func fetchInto(rel *Release, tmp string) (*Pending, error) {
 	}
 	p := &Pending{Release: *rel}
 	if rel.sig != "" {
-		if err := fetchFile(rel.sig, filepath.Join(tmp, "cloudy.sig"), 1024, ""); err == nil {
+		if err := fetchFile(rel.sig, filepath.Join(tmp, "cloudy.sig"), 1024, "", true); err == nil {
 			p.Official = validSignature(tmp)
 		}
+	}
+	if rel.signed && !p.Official {
+		return nil, errors.New("the plugin's signature could not be checked")
 	}
 	return checked(unpacked, tmp, rel.Repo, p)
 }
@@ -462,14 +518,15 @@ func githubAsset(address string) bool {
 	return false
 }
 
-func fetchFile(address, path string, limit int64, digest string) error {
+func fetchFile(address, path string, limit int64, digest string, signed bool) error {
 	err := downloadFile(address, path, limit, digest)
 	if err == nil || !githubAsset(address) {
 		return err
 	}
-	// Without an API digest we cannot authenticate a mirrored archive.
-	// Signatures can travel through mirrors since we verify them ourselves.
-	if limit == maxArchive && !strings.HasPrefix(digest, "sha256:") {
+	// Without an API digest we cannot authenticate a mirrored archive, unless
+	// it must be signed. Signatures, and what they sign, can travel through
+	// mirrors since we verify them ourselves.
+	if !signed && !strings.HasPrefix(digest, "sha256:") {
 		return err
 	}
 	var prefixes []string

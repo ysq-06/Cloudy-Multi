@@ -1,6 +1,7 @@
 package player
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -144,5 +145,73 @@ func TestPreloadedLyricsLookForWords(t *testing.T) {
 	run()
 	if p.lyrics[0].Text != "word by word" {
 		t.Fatalf("lines %+v", p.lyrics)
+	}
+}
+
+// A lyrics fetch that fails is tried again, and lyrics that come on a later
+// try show; one that keeps failing says so, not that the song has none
+// (#545).
+func TestFailedLyricsRetryThenSayFailed(t *testing.T) {
+	p, _ := lyricsFixture(t)
+	old := lyricsRetry
+	t.Cleanup(func() { lyricsRetry = old })
+	lyricsRetry = []time.Duration{time.Millisecond, time.Millisecond}
+	tries := 0
+	lyricsOf = func(int64) (music.Lyrics, error) {
+		tries++
+		if tries < 3 {
+			return music.Lyrics{}, errors.New("connection reset")
+		}
+		return music.Lyrics{LRC: "[00:01]back"}, nil
+	}
+	load := p.startLyrics(*p.track)
+	<-load.done
+	if load.failed || len(load.lines) != 1 || tries != 3 {
+		t.Fatalf("after %d tries: failed %v, lines %+v", tries, load.failed, load.lines)
+	}
+	tries = -10
+	load = p.startLyrics(*p.track)
+	<-load.done
+	if !load.failed || len(load.lines) != 0 || tries != -7 {
+		t.Fatalf("after %d tries: failed %v, lines %+v", tries+10, load.failed, load.lines)
+	}
+	p.showLyrics(*p.track, load)
+	if !p.LyricsFailed() {
+		t.Fatal("lyrics that could not be fetched show as none")
+	}
+}
+
+// Lyrics a source has none to give of are not asked again, and show as
+// none, not as failed; ones no one waits for stop being asked (review).
+func TestLyricsRetryOnlyWhatMayCome(t *testing.T) {
+	p, _ := lyricsFixture(t)
+	old := lyricsRetry
+	t.Cleanup(func() { lyricsRetry = old })
+	lyricsRetry = []time.Duration{time.Millisecond, time.Millisecond}
+	tries := 0
+	lyricsOf = func(int64) (music.Lyrics, error) {
+		tries++
+		return music.Lyrics{}, music.ErrUnsupported
+	}
+	load := p.startLyrics(*p.track)
+	<-load.done
+	if load.failed || tries != 1 {
+		t.Fatalf("unsupported: %d tries, failed %v", tries, load.failed)
+	}
+	lyricsRetry = []time.Duration{time.Hour}
+	tries = 0
+	lyricsOf = func(int64) (music.Lyrics, error) {
+		tries++
+		return music.Lyrics{}, errors.New("connection reset")
+	}
+	load = p.startLyrics(*p.track)
+	load.abandon()
+	select {
+	case <-load.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("an abandoned load waits out its retry")
+	}
+	if tries != 1 {
+		t.Fatalf("%d tries", tries)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -524,6 +525,76 @@ func TestSignInReplacesPrompt(t *testing.T) {
 	a, err := p.SignIn(ctx, func(m music.SignInPrompt) { prompts <- m.Text })
 	if err != nil || a.ID != "2" || take(t, prompts) != "2" || take(t, first) != context.Canceled {
 		t.Fatal(a, err)
+	}
+}
+
+// What an ended sign-in still says, not minding its signal, never shows as the
+// next one's: the listener would scan the code of the way they left.
+func TestSignInLatePrompt(t *testing.T) {
+	p := loadTest(t, `{"id":"late","cloudy":{"signInMethods":[{"id":"qq","label":"QQ"},{"id":"wechat","label":"微信"}]}}`, `
+ export async function signIn({method}){
+ host.signInPrompt({text:method+" asks"});
+ await new Promise(done=>setTimeout(done,method==="qq"?150:400));
+ host.signInPrompt({qr:method});
+ return {id:method};
+ }`)
+	first := make(chan string, 2)
+	ctx, cancel := context.WithCancel(t.Context())
+	go p.SignInWith(ctx, "qq", func(m music.SignInPrompt) { first <- m.Text })
+	if got := take(t, first); got != "qq asks" {
+		t.Fatal(got)
+	}
+	cancel()
+	var said []string
+	a, err := p.SignInWith(t.Context(), "wechat", func(m music.SignInPrompt) { said = append(said, m.Text+m.QR) })
+	if err != nil || a.ID != "wechat" || !slices.Equal(said, []string{"wechat asks", "wechat"}) {
+		t.Fatal(a, err, said)
+	}
+}
+
+// A sign-in left takes the page it showed with it.
+func TestSignInClosesWebPage(t *testing.T) {
+	shown, closed := make(chan bool, 1), make(chan bool, 1)
+	was := webSignIn
+	t.Cleanup(func() { webSignIn = was })
+	webSignIn = func(o WebSignIn) (string, error) {
+		shown <- true
+		<-o.Done
+		closed <- true
+		return "", errors.New("closed")
+	}
+	p := loadTest(t, `{"id":"web","permissions":{"network":["example.com"]}}`, `
+ export const signIn = () => host.webSignIn({url:"https://example.com/",cookiesOf:"https://example.com/",until:["a"]});`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go p.SignIn(ctx, func(music.SignInPrompt) {})
+	take(t, shown)
+	cancel()
+	take(t, closed)
+}
+
+// The ways to sign in are those a plugin names, the first until one is
+// picked; one that names none is told of none.
+func TestSignInMethods(t *testing.T) {
+	const script = `export function signIn(a){ return {id: "method" in a ? a.method : "none"}; }`
+	many := loadTest(t, `{"id":"many","cloudy":{"signInMethods":[{"id":"qq","label":"QQ"},{"id":""},{"id":"qq","label":"again"},
+		{"id":"wechat"},{"id":"phone","label":"手机号"},{"id":"mail","label":"邮箱"},{"id":"fifth","label":"多余"}]}}`, script)
+	want := []SignInMethod{{"qq", "QQ"}, {"wechat", "wechat"}, {"phone", "手机号"}, {"mail", "邮箱"}}
+	if got := many.SignInMethods(); !slices.Equal(got, want) {
+		t.Errorf("methods %v", got)
+	}
+	none := loadTest(t, `{"id":"none"}`, script)
+	for _, c := range []struct {
+		p            *Plugin
+		method, want string
+	}{{many, "", "qq"}, {many, "wechat", "wechat"}, {many, "gone", "qq"}, {none, "", "none"}, {none, "qq", "none"}} {
+		a, err := c.p.SignInWith(t.Context(), c.method, func(music.SignInPrompt) {})
+		if err != nil || a.ID != c.want {
+			t.Errorf("%s with %q: %v %v, want %s", c.p.manifest.ID, c.method, a, err, c.want)
+		}
+	}
+	if a, err := many.SignIn(t.Context(), func(music.SignInPrompt) {}); err != nil || a.ID != "qq" {
+		t.Error(a, err)
 	}
 }
 

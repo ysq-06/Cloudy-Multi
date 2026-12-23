@@ -7,11 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Cache keeps the songs played on disk, so that they play again at once,
@@ -84,12 +87,12 @@ func (c *Cache) SetDir(dir string) {
 
 func cacheKey(name, level string) string { return name + "-" + level }
 
-// cacheLevels are the qualities a song may be kept at, from the lowest:
-// NetEase's, whose names the cache's files have had since 1.0.
+// cacheLevels are the qualities a song of NetEase's may be kept at, from the
+// lowest: their names are in the cache's files since 1.0.
 var cacheLevels = []string{"standard", "higher", "exhigh", "lossless", "hires", "jymaster"}
 
 // streamTypes are the formats the player takes from a source's stream.
-var streamTypes = []string{"mp3", "flac", "wav", "m4a", "aac", "wma"}
+var streamTypes = []string{"mp3", "flac", "ogg", "wav", "m4a", "aac", "wma"}
 
 // keepable reports whether a song of level and type ext may be kept: they
 // name its file, so only those known, which keep it in the cache's folder.
@@ -97,52 +100,90 @@ func keepable(level, ext string) bool {
 	return slices.Contains(cacheLevels, level) && slices.Contains(streamTypes, ext)
 }
 
-// lookup returns a song kept at level or a better one, open to read, with
-// its stream.
+// ownLevelName is what another source may call a level for its songs to be
+// kept: it is part of a file's name.
+var ownLevelName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+// keepable reports whether the cache may keep the song of st.
+func (st *Stream) keepable() bool {
+	if st.ownLevel {
+		return ownLevelName.MatchString(st.Level) && slices.Contains(streamTypes, st.Type)
+	}
+	return keepable(st.Level, st.Type)
+}
+
+// lookupTrack returns t kept at level, open to read, with its stream: for a
+// song of NetEase's, or at a better one. Another source's levels may each be
+// another mix, and Cloudy doesn't know their order, so only the very one
+// asked for will do: a listener going up from 128k got the 128k kept before.
+func (c *Cache) lookupTrack(t music.Track, level string) (*download, *Stream, bool) {
+	if t.Source == music.NetEase {
+		return c.lookup(cacheName(t), level)
+	}
+	if c == nil {
+		return nil, nil, false
+	}
+	return c.kept(cacheName(t), level, true)
+}
+
+// lookup returns a song of NetEase's kept at level or a better one, open to
+// read, with its stream.
 func (c *Cache) lookup(name, level string) (*download, *Stream, bool) {
 	if c == nil {
 		return nil, nil, false
 	}
-	dir := c.Dir()
 	at := slices.Index(cacheLevels, level)
 	if at < 0 && level != "" {
 		return nil, nil, false
 	}
 	at = max(at, 0)
 	for _, lv := range cacheLevels[at:] {
-		key := cacheKey(name, lv)
-		meta, err := os.ReadFile(filepath.Join(dir, key+".json"))
-		if err != nil {
-			continue
+		if dl, st, ok := c.kept(name, lv, false); ok {
+			return dl, st, true
 		}
-		var st Stream
-		if json.Unmarshal(meta, &st) != nil || !keepable(lv, st.Type) {
-			continue
-		}
-		path := filepath.Join(dir, key+"."+st.Type)
-		f, err := os.Open(path)
-		if err != nil {
-			continue
-		}
-		if info, err := f.Stat(); err != nil || info.Size() != st.Size {
-			f.Close()
-			continue
-		}
-		if want := normalizeStreamMD5(st.MD5); want != "" {
-			h := md5.New()
-			if _, err := io.Copy(h, io.NewSectionReader(f, 0, st.Size)); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want) {
-				f.Close()
-				c.remove(path)
-				_ = os.Remove(filepath.Join(dir, key+".json"))
-				continue
-			}
-		}
-		// Played now: the last to go.
-		now := time.Now()
-		os.Chtimes(path, now, now)
-		return opened(f, st.Size), &st, true
 	}
 	return nil, nil, false
+}
+
+// kept returns the song kept as name at level alone, ownLevel for one its
+// source named (Stream.ownLevel).
+func (c *Cache) kept(name, level string, ownLevel bool) (*download, *Stream, bool) {
+	if !(&Stream{Level: level, Type: streamTypes[0], ownLevel: ownLevel}).keepable() {
+		return nil, nil, false
+	}
+	key := filepath.Join(c.Dir(), cacheKey(name, level))
+	meta, err := os.ReadFile(key + ".json")
+	if err != nil {
+		return nil, nil, false
+	}
+	st := Stream{ownLevel: ownLevel}
+	// The names of two levels may differ by case alone, which a file's
+	// doesn't on Windows.
+	if json.Unmarshal(meta, &st) != nil || !st.keepable() || ownLevel && st.Level != level {
+		return nil, nil, false
+	}
+	path := key + "." + st.Type
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, false
+	}
+	if info, err := f.Stat(); err != nil || info.Size() != st.Size {
+		f.Close()
+		return nil, nil, false
+	}
+	if want := normalizeStreamMD5(st.MD5); want != "" {
+		h := md5.New()
+		if _, err := io.Copy(h, io.NewSectionReader(f, 0, st.Size)); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want) {
+			f.Close()
+			c.remove(path)
+			_ = os.Remove(key + ".json")
+			return nil, nil, false
+		}
+	}
+	// Played now: the last to go.
+	now := time.Now()
+	os.Chtimes(path, now, now)
+	return opened(f, st.Size), &st, true
 }
 
 // download fetches the song into a file. Songs the cache does not keep use
@@ -209,7 +250,7 @@ func (c *Cache) keep(name string, st *Stream, part string, n int64) (string, boo
 		kept.Type = "mp3"
 	}
 	kept.Size = n
-	if !keepable(kept.Level, kept.Type) {
+	if !kept.keepable() {
 		return part, false
 	}
 	key := cacheKey(name, kept.Level)

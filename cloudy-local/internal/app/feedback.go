@@ -117,7 +117,7 @@ func (a *app) feedbackCard(c *ui.Context, ink paneInk) {
 			if feedbackMailOpen && settingButton(c.Key("feedback-send"), ink, "用邮件发送", nil, f.sending || empty, false).Clicked() {
 				a.sendFeedback()
 			}
-			if settingAction(c.Key("feedback-bilibili"), ink, a.pal.accent, "发到 B 站私信", nil, empty, false).Clicked() {
+			if settingAction(c.Key("feedback-bilibili"), ink, ink.text, "发到 B 站私信", nil, empty, false).Clicked() {
 				a.feedbackToBilibili()
 			}
 			if primaryButton(c.Key("feedback-issue"), "去 GitHub 反馈", iconExternal, a.pal, false).Clicked() {

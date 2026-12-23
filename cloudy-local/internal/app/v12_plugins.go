@@ -319,11 +319,31 @@ func (a *app) setV12PluginConfig(pluginID, key string, val any) {
 	}
 	cfg[key] = val
 	a.settings.V12PluginConfigs[pluginID] = cfg
+	if a.multiMedia != nil {
+		a.multiMedia.clearSourceNeedsSetup(pluginID)
+	}
 	if a.v12Plugins != nil {
 		mgr := a.v12Plugins
 		pid := pluginID
 		snapshot := map[string]any{key: val}
-		go mgr.SetPluginConfig(pid, snapshot)
+		strVal := fmt.Sprint(val)
+		go func() {
+			mgr.SetPluginConfig(pid, snapshot)
+			if mgr.HasMyGoExport(pid, "setSetting") {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err := mgr.CallMyGoSetSetting(ctx, pid, key, strVal)
+				cancel()
+				a.post(func() {
+					if err != nil {
+						a.say("plugin", clampText(err.Error(), 200))
+					} else {
+						a.toast = "已保存设置"
+					}
+					a.invalidateV12MyGoAccount(pid)
+					a.redraw()
+				})
+			}
+		}()
 	}
 	a.changed()
 	a.redraw()

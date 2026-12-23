@@ -858,13 +858,38 @@ func (a *app) studioDetailSettings(k *settingsKit, it pluginStudioItem) {
 		}
 	}
 
-	// Standard ConfigSchema block
+	// Standard ConfigSchema block (with Image-1 account card + full-width inputs + action card for mygo-compat plugins)
+	a.studioV12AuthBlock(k, info)
 	if len(info.Manifest.ConfigSchema) > 0 {
-		k.group("", func() {
-			for _, field := range info.Manifest.ConfigSchema {
-				a.renderV12ConfigField(k, id, field, it.enabled)
+		var regular, actions []v12plugin.ConfigField
+		for _, field := range info.Manifest.ConfigSchema {
+			if field.Key == "webLogin" {
+				continue
 			}
-		})
+			if field.Type == "action" {
+				actions = append(actions, field)
+			} else {
+				regular = append(regular, field)
+			}
+		}
+		if len(regular) > 0 {
+			groupTitle := ""
+			if info.Manifest.CompatFormat == "mygo" {
+				groupTitle = "插件设置"
+			}
+			k.group(groupTitle, func() {
+				for _, field := range regular {
+					a.renderV12ConfigField(k, id, field, it.enabled)
+				}
+			})
+		}
+		if len(actions) > 0 {
+			k.group("操作与诊断", func() {
+				for _, field := range actions {
+					a.renderV12ActionField(k, id, field)
+				}
+			})
+		}
 	} else {
 		ui.Box(c).Padding(18, 12).Children(func() {
 			ui.Text(c, "该插件没有可配置项。").FontSize(13).TextColor(ink.muted)
@@ -873,13 +898,116 @@ func (a *app) studioDetailSettings(k *settingsKit, it pluginStudioItem) {
 	a.studioPluginCommandsBlock(k, id)
 }
 
+func (a *app) renderV12ActionField(k *settingsKit, id string, field v12plugin.ConfigField) {
+	fLabel := cmp0(field.Label, field.Key)
+	resKey := "v12-action-" + id + "-" + field.Key
+	desc := field.Description
+	warn := false
+	if res, ok := a.pluginUI.actionResults[resKey]; ok && res.text != "" {
+		desc = res.text
+		warn = res.err
+	}
+	btnLabel := cmp0(field.Button, "执行")
+	busy := a.pluginUI.acting[resKey]
+	if busy {
+		btnLabel = "正在处理…"
+	}
+	canAct := a.v12Plugins != nil && a.v12Plugins.HasMyGoExport(id, "action")
+	k.rowOf(settingRow{label: fLabel, desc: desc, detail: desc != "", warn: warn}, func() {
+		if k.button(resKey, btnLabel, nil, busy || !canAct, false).Clicked() {
+			a.runV12MyGoAction(id, field)
+		}
+	})
+}
+
 func (a *app) renderV12ConfigField(k *settingsKit, id string, field v12plugin.ConfigField, enabled bool) {
 	c := k.c
-	fLabel := field.Label
-	if fLabel == "" {
-		fLabel = field.Key
+	fLabel := cmp0(field.Label, field.Key)
+	if field.Type == "string" || field.Type == "secret" || field.Type == "" {
+		if !k.match(fLabel, field.Description) {
+			return
+		}
+		if k.probe {
+			k.hits++
+			return
+		}
+		first := k.rows == 0
+		k.rows++
+		line := k.ink.line.Alpha(0.75)
+		draftKey := id + ":" + field.Key
+		if a.v12UI.fieldDrafts == nil {
+			a.v12UI.fieldDrafts = make(map[string]string)
+		}
+		curVal := a.v12PluginConfigString(id, field)
+		draft, ok := a.v12UI.fieldDrafts[draftKey]
+		if !ok {
+			draft = curVal
+		}
+		isSecret := field.Type == "secret"
+		revealed := isSecret && a.pluginUI.showSecret[draftKey]
+		placeholder := cmp0(field.Placeholder, "输入后按回车或点保存")
+		if isSecret {
+			if curVal != "" {
+				placeholder = "已保存（清空或点清除可移除）"
+			} else {
+				placeholder = cmp0(field.Placeholder, "粘贴凭据或密码")
+			}
+		}
+		dirty := draft != curVal
+		ui.Column(c.Key("v12-stacked-"+draftKey)).Padding(10, 16, 12, 16).Gap(6).
+			Draw(func(pt *ui.Painter, b ui.Rect) {
+				if !first {
+					pt.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 16, H: 1}, line, 0)
+				}
+			}).Children(func() {
+			ui.Text(c, fLabel).FontSize(14).FontWeight(500).TextColor(k.ink.text)
+			if field.Description != "" {
+				ui.Text(c, field.Description).FontSize(12).TextColor(k.ink.muted).LineHeight(1.35)
+			}
+			ui.Row(c.Key("v12-row-"+draftKey)).Gap(6).AlignItems(ui.Center).Children(func() {
+				box := ui.Row(c.Key("v12-box-"+draftKey)).Height(34).Padding(0, 10).Radius(8).
+					AlignItems(ui.Center).Background(k.ink.press).Grow(1).Shrink(1).MinWidth(0)
+				box.Children(func() {
+					in := ui.TextInputBase(c.Key("v12-cfg-in-"+draftKey), &draft).Grow(1).MinWidth(0).
+						FontSize(13).TextColor(k.ink.text).Placeholder(placeholder).Label(fLabel)
+					if isSecret && !revealed {
+						in.Password()
+					}
+					a.v12UI.fieldDrafts[draftKey] = draft
+					if in.Submitted() {
+						delete(a.v12UI.fieldDrafts, draftKey)
+						a.setV12PluginConfig(id, field.Key, draft)
+					}
+				})
+				if dirty {
+					if k.button("v12-cfg-save-"+draftKey, "保存", nil, false, false).Clicked() {
+						delete(a.v12UI.fieldDrafts, draftKey)
+						a.setV12PluginConfig(id, field.Key, draft)
+					}
+				}
+				if isSecret && (curVal != "" || draft != "") {
+					lbl := "显示"
+					if revealed {
+						lbl = "隐藏"
+					}
+					if k.button("v12-cfg-eye-"+draftKey, lbl, nil, false, false).Clicked() {
+						if a.pluginUI.showSecret == nil {
+							a.pluginUI.showSecret = map[string]bool{}
+						}
+						a.pluginUI.showSecret[draftKey] = !revealed
+					}
+				}
+				if isSecret && curVal != "" && !dirty {
+					if k.button("v12-cfg-clear-"+draftKey, "清除", nil, false, true).Clicked() {
+						delete(a.v12UI.fieldDrafts, draftKey)
+						a.setV12PluginConfig(id, field.Key, "")
+					}
+				}
+			})
+		})
+		return
 	}
-	k.sub(fLabel, field.Description, enabled, func() {
+	k.rowOf(settingRow{label: fLabel, desc: field.Description, detail: field.Description != ""}, func() {
 		switch field.Type {
 		case "boolean":
 			if authID := pluginFieldAuthSourceID(field.Key); authID != "" && a.v12Plugins != nil && a.v12Plugins.HasAuth(authID) {
@@ -926,29 +1054,6 @@ func (a *app) renderV12ConfigField(k *settingsKit, id string, field v12plugin.Co
 			}
 			k.choose("v12-cfg-"+id+"-"+field.Key, fLabel, chosen, labels, func(idx int) {
 				a.setV12PluginConfig(id, field.Key, field.Options[idx].Value)
-			})
-		default:
-			draftKey := id + ":" + field.Key
-			if a.v12UI.fieldDrafts == nil {
-				a.v12UI.fieldDrafts = make(map[string]string)
-			}
-			draft, ok := a.v12UI.fieldDrafts[draftKey]
-			if !ok {
-				draft = a.v12PluginConfigString(id, field)
-			}
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInput(c.Key("v12-cfg-in-"+draftKey), &draft).
-					Placeholder(field.Placeholder).Label(fLabel).FontSize(12.5).Width(180)
-				if field.Type == "secret" {
-					in.Password()
-				}
-				a.v12UI.fieldDrafts[draftKey] = draft
-				if in.Submitted() {
-					a.setV12PluginConfig(id, field.Key, draft)
-				}
-				if k.button("v12-cfg-save-"+draftKey, "保存", nil, false, false).Clicked() {
-					a.setV12PluginConfig(id, field.Key, draft)
-				}
 			})
 		}
 	})
@@ -1050,65 +1155,238 @@ func (a *app) studioPluginCommandsBlock(k *settingsKit, pluginID string) {
 	})
 }
 
+func studioAccountHint(id string) string {
+	switch id {
+	case accountSource:
+		return "支持手机网易云扫码或 Cookie 登录"
+	case "qq":
+		return "支持手机 QQ / 微信直接扫码，或网页登录"
+	case "kugou":
+		return "使用酷狗音乐 App 扫码快速登录"
+	case "bodian":
+		return "使用波点音乐 App 扫码快速登录"
+	case "bilibili":
+		return "使用哔哩哔哩 App 扫码登录，解锁更高音质"
+	case "fnos":
+		return "填好 NAS 地址后，支持账号密码或 HTTPS 网页登录"
+	default:
+		return "点击按钮前往统一登录窗口完成登录"
+	}
+}
+
+func (a *app) studioAccountCard(k *settingsKit, id, name, avatar, accountName, statusText, hint string, loggedIn, loading, stackActions bool, actions func()) {
+	c, ink := k.c, k.ink
+	brand := a.sourceColor(id)
+	fill, edge := a.cardColors()
+	tintFrom := brand.Alpha(0.14)
+	if !a.pal.dark {
+		tintFrom = brand.Alpha(0.10)
+	}
+	borderCol := edge
+	if loggedIn {
+		borderCol = ui.Hex("#22c55e").Alpha(0.35)
+	} else {
+		borderCol = brand.Alpha(0.28)
+	}
+	ui.Text(c, "账号").FontSize(12.5).FontWeight(600).TextColor(ink.muted).Margin(14, 0, 8, 16)
+	card := ui.Column(c.Key("studio-acct-card-"+id)).Padding(14, 18, 14, 16).Gap(12).
+		Radius(16).Border(0.75, borderCol).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, fill, 16)
+			p.FillGradient(r, ui.LinearGradient{Angle: 135, From: tintFrom, To: ui.Transparent, End: 0.72}, 16)
+		})
+	card.Children(func() {
+		ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
+			// Circular avatar or crisp plugin emblem with brand ring and online dot.
+			ui.Box(c).Size(50, 50).Shrink(0).Center().Children(func() {
+				ui.Box(c).Absolute().Top(0).Left(0).Size(50, 50).Radius(25).Border(1.5, brand.Alpha(0.45))
+				if avatar != "" {
+					a.avatar(c, avatar, 42, ink.press)
+				} else {
+					studioIconBadge(c, id, pluginBadgeGlyph(name, id), brand, 42, 21, 18)
+				}
+				dotCol := ink.faint
+				if loggedIn {
+					dotCol = ui.Hex("#22c55e")
+				}
+				ui.Box(c).Absolute().Right(1).Bottom(1).Size(12, 12).Radius(6).Background(a.settingsPlate()).Center().Children(func() {
+					ui.Box(c).Size(8, 8).Radius(4).Background(dotCol)
+				})
+			})
+			// Status text column (gets full remaining width when actions stack).
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					title := "未登录"
+					if loggedIn {
+						title = cmp0(accountName, "已登录")
+					} else if loading {
+						title = "正在读取…"
+					}
+					ui.Text(c, title).FontSize(15).FontWeight(700).TextColor(ink.text).SingleLine().Shrink(1).MinWidth(0)
+					badgeBg := ink.hover
+					badgeFg := ink.muted
+					if loggedIn {
+						badgeBg = ui.Hex("#22c55e").Alpha(0.18)
+						badgeFg = ui.Hex("#22c55e")
+						if !a.pal.dark {
+							badgeFg = ui.Hex("#15803d")
+						}
+					}
+					ui.Box(c).Height(20).PaddingX(8).Radius(999).Center().Shrink(0).Background(badgeBg).Children(func() {
+						ui.Text(c, statusText).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
+					})
+				})
+				ui.Text(c, hint).FontSize(12).TextColor(ink.muted).LineHeight(1.35)
+			})
+			if !stackActions {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(actions)
+			}
+		})
+		if stackActions {
+			ui.Row(c).Gap(8).Padding(0, 0, 0, 64).AlignItems(ui.Center).Children(actions)
+		}
+	})
+}
+
 func (a *app) studioUpstreamAuthBlock(k *settingsKit, id string, p *sourceplugin.Plugin) {
-	if !pluginActive(p) || !p.Can("signIn") {
+	if !pluginActive(p) {
 		return
 	}
-	a.refreshUpstreamPluginAccount(id)
-	st := a.sourcesUI.upstreamAuthCache[id]
-	acctDesc := "未登录"
-	acctBadge := "未登录"
-	acctAvatar := st.avatarURL
+	c, ink := k.c, k.ink
+	brand := a.sourceColor(id)
+	name := cmp0(p.Info().Name, id)
+	hint := studioAccountHint(id)
+
+	// NetEase (official signed plugin)
+	if id == accountSource {
+		loggedIn := a.profile != nil
+		acctName, acctAvatar, status := "", "", "未登录"
+		if loggedIn {
+			status = "已登录"
+			acctName = cmp0(strings.TrimSpace(a.profile.Name), "网易云账号")
+			acctAvatar = a.profile.ImageURL
+		}
+		a.studioAccountCard(k, id, name, acctAvatar, acctName, status, hint, loggedIn, false, true, func() {
+			if !loggedIn {
+				if pillButton(c.Key("netease-qr-login"), iconQR, "扫码登录", brand, white).Height(32).PaddingX(14).Clicked() {
+					a.openLoginFor(accountSource)
+				}
+				if settingButton(c.Key("netease-cookie-login"), ink, "Cookie 登录", nil, false, false).Height(32).PaddingX(12).Clicked() {
+					a.openLoginFor(accountSource)
+					a.showCookieLogin()
+				}
+				return
+			}
+			if pillButton(c.Key("netease-manage-login"), nil, "管理账号", brand, white).Height(32).PaddingX(14).Clicked() {
+				a.openLoginFor(accountSource)
+			}
+			k.confirm("netease-studio-signout", "退出登录", false, func() {
+				a.signOut()
+			})
+		})
+		return
+	}
+
+	if !p.Can("signIn") {
+		return
+	}
+
+	// QQ Music: expose native direct QQ & WeChat QR scan buttons prominently!
 	if id == "qq" {
+		a.refreshUpstreamPluginAccount(id)
+		st := a.sourcesUI.upstreamAuthCache[id]
+		loggedIn, acctName, acctAvatar := st.loggedIn, st.accountName, st.avatarURL
 		if _, qName, qAvatar, qOk := a.qqAccountInfo(); qOk {
-			st.loggedIn = true
+			loggedIn = true
 			if qName != "" {
-				st.accountName = qName
+				acctName = qName
 			}
 			if qAvatar != "" {
 				acctAvatar = qAvatar
 			}
 		}
-	}
-	if st.checking && !st.loaded && !st.loggedIn {
-		acctDesc = "正在检查登录状态…"
-	} else if st.loggedIn {
-		acctBadge = "已登录"
-		if st.accountName != "" {
-			acctDesc = "已登录：" + st.accountName
-		} else {
-			acctDesc = "已登录"
+		status := "未登录"
+		if loggedIn {
+			status = "已登录"
+		} else if st.checking && !st.loaded {
+			status = "检查中"
 		}
-	}
-	k.group("账号", func() {
-		k.rowOf(settingRow{label: "账号状态", desc: acctDesc, badge: acctBadge, avatar: acctAvatar}, func() {
-			if id == "qq" {
-				if k.button(id+"-qq-qr", "QQ 扫码", nil, false, false).Clicked() {
-					a.openQQQRLogin("qq")
+		a.studioAccountCard(k, id, name, acctAvatar, acctName, status, hint, loggedIn, st.checking && !st.loaded && !loggedIn, true, func() {
+			if !loggedIn {
+				if pillButton(c.Key("qq-qr-btn"), iconQR, "QQ 扫码", brand, white).Height(32).PaddingX(14).Clicked() {
+					a.openQQUnifiedLogin("qq", true)
 				}
-				if k.button(id+"-wx-qr", "微信扫码", nil, false, false).Clicked() {
-					a.openQQQRLogin("wechat")
+				if settingButton(c.Key("qq-wx-btn"), ink, "微信扫码", iconQR, false, false).Height(32).PaddingX(12).Clicked() {
+					a.openQQUnifiedLogin("wechat", true)
 				}
-				if st.loggedIn && p.Can("signOut") {
-					if k.button(id+"-upstream-signout", "退出登录", nil, false, true).Clicked() {
-						a.signOutQQ()
+				if len(p.SignInMethods()) > 0 {
+					if k.button("qq-web-login", "网页登录", nil, false, false).Clicked() {
+						a.openQQUnifiedLogin("web", true)
 					}
 				}
 				return
 			}
-			lbl := "扫码登录"
-			if st.loggedIn {
-				lbl = "重新扫码"
+			if pillButton(c.Key("qq-rescan-btn"), iconRefresh, "重扫", brand, white).Height(32).PaddingX(14).Clicked() {
+				a.openQQUnifiedLogin("qq", true)
 			}
-			if k.button(id+"-upstream-signin", lbl, nil, false, false).Clicked() {
-				a.openUpstreamPluginLogin(id)
-			}
-			if st.loggedIn && p.Can("signOut") {
-				if k.button(id+"-upstream-signout", "退出登录", nil, false, true).Clicked() {
-					a.signOutUpstreamPlugin(id)
-				}
+			if p.Can("signOut") {
+				k.confirm("qq-upstream-signout", "退出登录", false, func() {
+					a.signOutQQ()
+				})
 			}
 		})
+		return
+	}
+
+	// Kugou, Bodian, Bilibili, fnOS, and any third-party source plugin.
+	s := a.pluginAccountOf(p)
+	if !s.asked {
+		a.askPluginAccount(p, nil)
+	}
+	loggedIn := s.prof != nil
+	acctName, acctAvatar := "", ""
+	if loggedIn {
+		acctName = s.prof.Name
+		acctAvatar = s.prof.ImageURL
+	}
+	status := "未登录"
+	loading := !s.known && !s.failed
+	switch {
+	case loggedIn:
+		status = "已登录"
+	case s.failed:
+		status = "读取失败"
+	case loading:
+		status = "检查中"
+	}
+	btnLabel := "扫码登录"
+	btnIcon := iconQR
+	if id == "fnos" {
+		btnLabel = "登录"
+		btnIcon = iconUser
+	} else if loggedIn {
+		btnLabel = "重新扫码"
+		btnIcon = iconRefresh
+	}
+	if id == "fnos" && loggedIn {
+		btnLabel = "切换账号"
+		btnIcon = iconRefresh
+	}
+	a.studioAccountCard(k, id, name, acctAvatar, acctName, status, hint, loggedIn, loading, loggedIn && p.Can("signOut"), func() {
+		if !loggedIn {
+			if pillButton(c.Key("plugin-sign-in"), btnIcon, btnLabel, brand, white).Height(32).PaddingX(14).Clicked() {
+				a.openPluginLogin(p)
+			}
+			return
+		}
+		if pillButton(c.Key("plugin-resign-in"), btnIcon, btnLabel, brand, white).Height(32).PaddingX(14).Clicked() {
+			a.openPluginLogin(p)
+		}
+		if p.Can("signOut") {
+			k.confirm("plugin-sign-out", "退出登录", s.leaving, func() {
+				a.pluginSignOut(p)
+			})
+		}
 	})
 }
 
@@ -1610,17 +1888,11 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 						Radius(11).Clip().Cursor(ui.CursorPointer)
 					cTop := mc.color.Alpha(0.55)
 					cBot := ui.Hex("#16171d")
-					edgeCol := ui.Transparent
-					if mc.hasUpdate {
-						edgeCol = ui.Hex("#f59e0b")
-					} else if mc.installed && mc.enabled {
-						edgeCol = ui.Hex("#84cc16")
-					}
 					card.Draw(func(p *ui.Painter, r ui.Rect) {
 						p.FillGradient(r, ui.LinearGradient{Angle: 145, From: cTop, To: cBot}, 11)
 						p.FillGradient(r, ui.LinearGradient{Angle: 180, From: ui.RGBA(0, 0, 0, 0.08), To: ui.RGBA(0, 0, 0, 0.72)}, 11)
-						if edgeCol.A > 0 {
-							p.Fill(ui.Rect{X: r.X + r.W - 4, Y: r.Y, W: 4, H: r.H}, edgeCol, 0)
+						if mc.hasUpdate {
+							p.Stroke(r, ui.RGBA(245, 158, 11, 0.55), 11, 1)
 						}
 					})
 					card.Children(func() {
@@ -1628,6 +1900,19 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 						ui.Box(c).Absolute().Right(-6).Top(4).Size(70, 70).Center().PassThrough().Children(func() {
 							ui.Icon(c, mIcon).Size(54, 54).TextColor(white.Alpha(0.14))
 						})
+						if mc.installed && !mc.hasUpdate {
+							dotCol := ui.RGBA(255, 255, 255, 0.35)
+							stateLbl := "已停用"
+							if mc.enabled {
+								dotCol = ui.Hex("#22c55e")
+								stateLbl = "已启用"
+							}
+							ui.Row(c).Absolute().Top(10).Right(10).Gap(4).AlignItems(ui.Center).
+								Padding(2, 7).Radius(999).Background(ui.RGBA(0, 0, 0, 0.38)).PassThrough().Children(func() {
+								ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
+								ui.Text(c, stateLbl).FontSize(10).FontWeight(600).TextColor(white.Alpha(0.88)).SingleLine()
+							})
+						}
 						ui.Row(c).Absolute().Top(9).Left(9).Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Box(c).Size(24, 24).Radius(7).Background(mc.color.Alpha(0.92)).Center().Children(func() {
 								ui.Icon(c, mIcon).Size(14, 14).TextColor(white)

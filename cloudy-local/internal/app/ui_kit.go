@@ -493,7 +493,7 @@ func (a *app) segmentedOf(c *ui.Context, name string, selected *int, segs []segm
 	}
 	// Full motion, or full as it was chosen in this very control: the
 	// slide away from it still lifts.
-	liquid := !a.settings.PowerSaver && !a.settings.opaque && (a.motion == motionFull || time.Since(a.mk.fullAt) < 800*time.Millisecond)
+	liquid := !a.powerSaving() && !a.settings.opaque && (a.motion == motionFull || time.Since(a.mk.fullAt) < 800*time.Millisecond)
 	if a.motion == motionFull {
 		a.mk.fullAt = time.Now()
 	}

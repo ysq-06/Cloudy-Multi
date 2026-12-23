@@ -501,6 +501,13 @@ func startNativeWEScene(ent *pluginBackdropEntry, hostHWND uintptr, scenePkgPath
 						procShowWindowWE.Call(surfHWND, swHideWE)
 						visible = false
 					}
+					sleepTimer := time.NewTimer(120 * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						sleepTimer.Stop()
+						return
+					case <-sleepTimer.C:
+					}
 					continue
 				}
 

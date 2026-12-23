@@ -47,7 +47,7 @@ func flushTestLike(a *app, id int64) {
 func TestUnlikeKeepsPlaylistAndScroll(t *testing.T) {
 	old := likeSong
 	calls := make(chan int64, 2)
-	likeSong = func(ref music.Ref, like bool) error { id := neteaseNum(ref.ID); calls <- id; return nil }
+	likeSong = func(t music.Track, like bool) error { id := neteaseNum(t.ID); calls <- id; return nil }
 	defer func() { likeSong = old }()
 	a, pl := likedTestPage()
 	original := slices.Clone(pl.Tracks)
@@ -111,7 +111,7 @@ func TestUnlikeKeepsPlaybackQueue(t *testing.T) {
 func TestLikeRapidClicksSerialize(t *testing.T) {
 	old := likeSong
 	calls := make(chan bool, 4)
-	likeSong = func(_ music.Ref, like bool) error { calls <- like; return nil }
+	likeSong = func(_ music.Track, like bool) error { calls <- like; return nil }
 	defer func() { likeSong = old }()
 	a, pl := likedTestPage()
 	tr := pl.Tracks[20]

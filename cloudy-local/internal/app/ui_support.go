@@ -73,7 +73,7 @@ func (a *app) supportGlow(p *ui.Painter, r ui.Rect, radius float32, strength flo
 // supportMoves says whether the light drifts: in full motion, and not to
 // save power.
 func (a *app) supportMoves() bool {
-	return a.motion == motionFull && !a.settings.PowerSaver
+	return a.motion == motionFull && !a.powerSaving()
 }
 
 // supportCard is the card under 关于 that opens the page.

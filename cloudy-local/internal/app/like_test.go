@@ -20,8 +20,8 @@ import (
 
 func TestLikeFromPlayerBar(t *testing.T) {
 	calls := make(chan bool, 4)
-	likeSong = func(_ music.Ref, like bool) error { calls <- like; return nil }
-	defer func() { likeSong = likeSourceSong }()
+	likeSong = func(_ music.Track, like bool) error { calls <- like; return nil }
+	defer func() { likeSong = sourceLike }()
 
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -68,9 +68,9 @@ func TestLikeEpisode(t *testing.T) {
 	}
 	calls := make(chan call, 4)
 	likeProgram = func(ref music.Ref, like bool) error { id := neteaseNum(ref.ID); calls <- call{id, like}; return nil }
-	likeSong = func(music.Ref, bool) error { t.Error("liked the episode's audio as a song"); return nil }
+	likeSong = func(music.Track, bool) error { t.Error("liked the episode's audio as a song"); return nil }
 	defer func() {
-		programsLiked, likeProgram, likeSong = accountEpisodesLiked, likeSourceEpisode, likeSourceSong
+		programsLiked, likeProgram, likeSong = accountEpisodesLiked, sourceLikeEpisode, sourceLike
 	}()
 
 	a := newTestApp()
@@ -110,7 +110,7 @@ func TestLikeEpisode(t *testing.T) {
 func TestEpisodeLikeClickBeatsAnswer(t *testing.T) {
 	programsLiked = func([]music.Ref) (map[music.Ref]bool, error) { return nil, nil }
 	likeProgram = func(music.Ref, bool) error { return nil }
-	defer func() { programsLiked, likeProgram = accountEpisodesLiked, likeSourceEpisode }()
+	defer func() { programsLiked, likeProgram = accountEpisodesLiked, sourceLikeEpisode }()
 	a := newTestApp()
 	a.profile = &music.Account{ID: "1"}
 	a.askProgramLikes([]music.Ref{neteaseRef(3), neteaseRef(4)})
@@ -134,7 +134,7 @@ func TestLikeEpisodeRow(t *testing.T) {
 	programsLiked = func([]music.Ref) (map[music.Ref]bool, error) { return nil, nil }
 	liked := make(chan int64, 4)
 	likeProgram = func(ref music.Ref, like bool) error { id := neteaseNum(ref.ID); liked <- id; return nil }
-	defer func() { programsLiked, likeProgram = accountEpisodesLiked, likeSourceEpisode }()
+	defer func() { programsLiked, likeProgram = accountEpisodesLiked, sourceLikeEpisode }()
 	a := catalogApp()
 	a.profile = &music.Account{ID: "1"}
 	a.setProgramLiked(neteaseRef(40), true)
@@ -168,8 +168,8 @@ func TestLikeBurstFrames(t *testing.T) {
 	if dir == "" {
 		t.Skip()
 	}
-	likeSong = func(music.Ref, bool) error { return nil }
-	defer func() { likeSong = likeSourceSong }()
+	likeSong = func(music.Track, bool) error { return nil }
+	defer func() { likeSong = sourceLike }()
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.profile = &music.Account{ID: "1"}
@@ -463,8 +463,8 @@ func TestSegmentedFrames(t *testing.T) {
 
 // ⌘D likes the song playing, and again unlikes it, saying so in a toast.
 func TestLikeCurrent(t *testing.T) {
-	likeSong = func(music.Ref, bool) error { return nil }
-	defer func() { likeSong = likeSourceSong }()
+	likeSong = func(music.Track, bool) error { return nil }
+	defer func() { likeSong = sourceLike }()
 	a := newTestApp()
 	a.pl.Cue([]music.Track{namedSong(7, "宝船")})
 	a.profile = &music.Account{ID: "1"}
@@ -478,7 +478,7 @@ func TestLikeCurrent(t *testing.T) {
 	}
 	// An episode playing: the episode, not its audio.
 	likeProgram = func(music.Ref, bool) error { return nil }
-	defer func() { likeProgram = likeSourceEpisode }()
+	defer func() { likeProgram = sourceLikeEpisode }()
 	a.pl.Cue([]music.Track{fixtureTrack(13, music.Track{Name: "第一期", EpisodeID: "3"})})
 	a.likeCurrent()
 	if !a.likedPrograms[neteaseRef(3)] || a.liked[neteaseRef(13)] {

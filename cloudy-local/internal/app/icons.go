@@ -106,6 +106,8 @@ var (
 	iconCommentNotch   = strokeIcon(`<path d="M13.46 3.12A9 9 0 0 0 4 16.1L2 22l5.9-2A9 9 0 0 0 20.81 10.18"/>`)
 	iconPlus           = strokeIcon(`<path d="M12 5v14"/><path d="M5 12h14"/>`)
 	iconCheck          = strokeIcon(`<path d="m5 12 4 4L19 6"/>`)
+	iconPhone          = strokeIcon(`<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/>`)
+	iconQR             = strokeIcon(`<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v3h-1M14 20h3M20 20h1M6.5 6.5h.01M17.5 6.5h.01M6.5 17.5h.01"/>`)
 	iconX              = strokeIcon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
 	iconMore           = fillIcon(`<circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/>`)
 	iconCopy           = strokeIcon(`<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)

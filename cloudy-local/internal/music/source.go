@@ -82,6 +82,11 @@ type Source interface {
 type SignInPrompt struct {
 	// QR is what to show as a QR code, for signing in from a phone.
 	QR string `json:"qr,omitempty"`
+	// QRImage is the code as a picture, for a service that answers one
+	// and not what it says: a PNG or JPEG in base64, or a data: URL of it.
+	QRImage string `json:"qrImage,omitempty"`
+	// Scanned says someone scanned it, and confirms on their phone.
+	Scanned bool `json:"scanned,omitempty"`
 	// Text says what to do, or how it's going.
 	Text string `json:"text,omitempty"`
 	// Avatar and Name are who scanned it, once someone has.

@@ -18,6 +18,7 @@ var (
 
 type taskbarLayout struct {
 	OK          bool         `json:"ok"`
+	TaskbarHWND uintptr      `json:"-"`
 	DPI         int          `json:"dpi"`
 	Bar         taskbarRect  `json:"bar"`
 	Start       taskbarRect  `json:"start"`
@@ -168,6 +169,7 @@ func probeTaskbarLayout(area string) taskbarLayout {
 		return out
 	}
 	out.OK = true
+	out.TaskbarHWND = barHWND
 	out.Bar = bar
 
 	for _, cls := range []string{"Start", "TrayNotifyWnd", "ReBarWindow32", "MSTaskSwWClass", "Windows.UI.Composition.DesktopWindowContentBridge"} {
@@ -194,7 +196,7 @@ func probeTaskbarLayout(area string) taskbarLayout {
 	}
 
 	// Query real Windows 11 XAML icon & tray button edges via UI Automation.
-	uia := probeTaskbarUIABounds(barHWND, bar)
+	uia := probeTaskbarUIABounds(barHWND, bar, tbOwn())
 	pad := dipToPx(8, out.DPI)
 	trayLeft := bar.Right - dipToPx(180, out.DPI)
 	if uia.OK && uia.TrayLeft > bar.Left {

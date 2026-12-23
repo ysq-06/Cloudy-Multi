@@ -37,7 +37,11 @@ func TestAccountAtBootRetries(t *testing.T) {
 
 func TestAddableSongs(t *testing.T) {
 	got := addableSongs(neteaseRef(5), []music.Track{fixtureSong(1), fixtureSong(2), fixtureSong(1), fixtureTrack(-3, music.Track{LocalPath: "a.mp3"}), fixtureTrack(4, music.Track{EpisodeID: "9"})})
-	if !slices.Equal(got, []music.Ref{neteaseRef(1), neteaseRef(2)}) {
+	var refs []music.Ref
+	for _, tr := range got {
+		refs = append(refs, tr.Ref())
+	}
+	if !slices.Equal(refs, []music.Ref{neteaseRef(1), neteaseRef(2)}) {
 		t.Fatalf("addable = %v", got)
 	}
 }

@@ -1174,7 +1174,7 @@ func (a *app) anLyrics(c *ui.Context, s float32) {
 	switch {
 	case len(lines) == 0:
 		if loaded {
-			main = "纯音乐，请欣赏"
+			main = a.noLyricsText()
 		}
 	case !lyrics.IsPlain(lines):
 		var cur int

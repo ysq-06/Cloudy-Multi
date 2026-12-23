@@ -4,8 +4,31 @@ const BILI_API = "https://api.bilibili.com";
 const PASSPORT_API = "https://passport.bilibili.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function emitAccountChanged() {
+  if (host.emit && typeof host.emit === "function") {
+    try { host.emit("accountChanged", null); } catch (_) {}
+  }
+}
+
+function sleep(ms, signal) {
+  if (signal && signal.aborted) {
+    return Promise.reject(new Error("登录已取消"));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === "function") {
+        try { signal.removeEventListener("abort", onAbort); } catch (_) {}
+      }
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new Error("登录已取消"));
+    }
+    if (signal && typeof signal.addEventListener === "function") {
+      try { signal.addEventListener("abort", onAbort, { once: true }); } catch (_) {}
+    }
+  });
 }
 
 const MIXIN_KEY_ENC_TAB = [
@@ -77,11 +100,19 @@ async function getCookie() {
 async function saveBiliCookie(cookie) {
   const val = String(cookie || "").trim();
   if (host.secrets && typeof host.secrets.set === "function") {
-    try { await host.secrets.set("cookie", val); } catch (_) {}
+    try {
+      await host.secrets.set("cookie", val);
+      if (host.storage && typeof host.storage.remove === "function") {
+        try { await host.storage.remove("bili_cookie"); } catch (_) {}
+      }
+      emitAccountChanged();
+      return;
+    } catch (_) {}
   }
   if (host.storage && typeof host.storage.set === "function") {
     try { await host.storage.set("bili_cookie", val); } catch (_) {}
   }
+  emitAccountChanged();
 }
 
 function extractBiliCookiesFromUrl(urlStr) {
@@ -286,10 +317,15 @@ function extractBiliCookiesFromHeaders(headers) {
   return pairs.join("; ");
 }
 
-export async function signIn() {
+export async function signIn(arg) {
+  const signal = arg && arg.signal;
+  if (signal && signal.aborted) {
+    throw new Error("登录已取消");
+  }
   const genRes = await fetch(PASSPORT_API + "/x/passport-login/web/qrcode/generate", {
     method: "GET",
-    headers: buildHeaders("")
+    headers: buildHeaders(""),
+    signal
   });
   if (!genRes.ok) {
     throw new Error("获取 B 站登录二维码失败 (" + genRes.status + ")");
@@ -300,18 +336,25 @@ export async function signIn() {
   if (!key || !url) {
     throw new Error("B 站接口未返回有效二维码");
   }
-  host.signInPrompt({ qr: String(url) });
+  host.signInPrompt({ qr: String(url), text: "请使用哔哩哔哩 App 扫码登录" });
 
   for (let i = 0; i < 90; i++) {
-    await sleep(2000);
+    await sleep(2000, signal);
+    if (signal && signal.aborted) {
+      throw new Error("登录已取消");
+    }
     let pollRes;
     try {
       const qs = toQuery({ qrcode_key: String(key), source: "main-fe-header" });
       pollRes = await fetch(PASSPORT_API + "/x/passport-login/web/qrcode/poll?" + qs, {
         method: "GET",
-        headers: buildHeaders("")
+        headers: buildHeaders(""),
+        signal
       });
-    } catch (_) {
+    } catch (e) {
+      if ((signal && signal.aborted) || (e && e.name === "AbortError")) {
+        throw new Error("登录已取消");
+      }
       continue;
     }
     if (!pollRes.ok) continue;
@@ -322,7 +365,7 @@ export async function signIn() {
       throw new Error("B 站二维码已过期，请刷新重试");
     }
     if (code === 86090) {
-      host.signInPrompt({ name: "已扫码，请在手机确认" });
+      host.signInPrompt({ scanned: true, name: "已扫码，请在手机确认" });
       continue;
     }
     if (code === 0) {
@@ -351,6 +394,26 @@ export async function signOut() {
   if (host.storage && typeof host.storage.remove === "function") {
     try { await host.storage.remove("bili_cookie"); } catch (_) {}
   }
+  emitAccountChanged();
+}
+
+export async function action({ key }) {
+  if (key === "checkStatus") {
+    const cookie = await getCookie();
+    if (!cookie) {
+      return "当前未登录，可点击上方「登录」或填写含 SESSDATA 的 Cookie";
+    }
+    const acct = await account();
+    if (acct) {
+      return "已登录：" + acct.name + "（UID: " + acct.id + "）";
+    }
+    return "已填写 Cookie，但校验未通过（可能已过期）";
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    return "已退出登录并清除 B 站 Cookie";
+  }
+  return "";
 }
 
 export async function setSetting({ key, value }) {

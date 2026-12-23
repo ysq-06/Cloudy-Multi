@@ -79,7 +79,7 @@ func TestAutomationSetLiked(t *testing.T) {
 		like bool
 	}
 	calls := make(chan call, 2)
-	likeSong = func(ref music.Ref, like bool) error { id := neteaseNum(ref.ID); calls <- call{id, like}; return nil }
+	likeSong = func(t music.Track, like bool) error { id := neteaseNum(t.ID); calls <- call{id, like}; return nil }
 	a := newTestApp()
 	a.profile = &music.Account{ID: "1"}
 	tr := fixtureTrack(7, music.Track{LocalPath: "matched.mp3"})

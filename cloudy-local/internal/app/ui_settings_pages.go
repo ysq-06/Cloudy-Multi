@@ -418,6 +418,7 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 		return
 	}
 	s := &a.settings
+	a.lyricPicture(k)
 	k.group("歌词内容", func() {
 		k.row("原文下方", "意译是翻译，音译是日语、韩语等的读音；播放页歌词上方和播放栏的翻译按钮也能切换", func() {
 			under := a.lyricUnder()
@@ -809,11 +810,30 @@ func (a *app) materialGroup(k *settingsKit) {
 				a.setPowerSaver(on)
 			}
 		})
+		k.row("跟随系统省电模式", "Windows 开启省电/节能模式时自动启用省电效果，退出后自动恢复", func() {
+			on := s.followSystemPowerSaver()
+			if settingSwitch(c.Key("follow-system-power-saver"), &on).Label("跟随系统省电模式").Changed() {
+				setBoolPtr(&s.FollowSystemPowerSaver, on)
+				a.syncSystemPowerSaver()
+				a.changed()
+			}
+		})
+		k.row("省电时暂停动态壁纸", "省电模式下暂停视频壁纸解码和着色器动画，停在当前画面", func() {
+			on := s.powerSaverPauseBackdrop()
+			if settingSwitch(c.Key("power-saver-pause-backdrop"), &on).Label("省电时暂停动态壁纸").Changed() {
+				setBoolPtr(&s.PowerSaverPauseBackdrop, on)
+				if a.pluginBackdrops != nil {
+					a.pluginBackdrops.setPowerPaused(a.backdropPausedByPowerSaver())
+				}
+				a.changed()
+			}
+		})
 	})
 }
 
 func (a *app) settingsAppearancePage(k *settingsKit) {
 	c, s := k.c, &a.settings
+	a.lookPicture(k)
 	a.settingsThemeGroup(k)
 	a.materialGroup(k)
 	k.group("动效", func() {
@@ -858,6 +878,7 @@ func (a *app) settingsAppearancePage(k *settingsKit) {
 
 func (a *app) settingsHomePage(k *settingsKit) {
 	s := &a.settings
+	a.homePicture(k)
 	a.deckSettings(k)
 	k.group("侧边栏", func() {
 		a.sideSettings(k)

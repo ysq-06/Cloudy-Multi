@@ -263,7 +263,7 @@ func mergeLyrics(lrc, translation string) []Line {
 }
 
 // SpreadWords splits text into words, each Chinese, Japanese or Korean
-// character one of them, and shares the time from start to end among them
+// character one of them, a space after one going with it, and shares the time from start to end among them
 // by their lengths, for lines whose words have no times of their own.
 func SpreadWords(text string, start, end time.Duration) []Word {
 	var words []string
@@ -280,6 +280,12 @@ func SpreadWords(text string, start, end time.Duration) []Word {
 			if cur.Len() > 0 {
 				cur.WriteRune(' ')
 				flush()
+			} else if n := len(words); n > 0 && !strings.HasSuffix(words[n-1], " ") {
+				// After a character of its own, as between Korean words:
+				// the space goes with it, as parseYRC has it, and the
+				// line showed its words run together until word times
+				// came from elsewhere (#516).
+				words[n-1] += " "
 			}
 		case isCJK(r):
 			flush()

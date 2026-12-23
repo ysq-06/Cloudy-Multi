@@ -1,9 +1,9 @@
 {
   "id": "bodian",
   "name": "波点音乐",
-  "version": "1.0.0",
-  "description": "Cloudy 1.5.5 上游兼容波点音乐音源插件（搜索 / 播放 / 歌词）",
-  "author": "Cloudy Multi",
+  "version": "1.1.1",
+  "description": "Cloudy 波点音乐音源插件（搜索 / 播放 / 歌词 / 扫码登录）",
+  "author": "ysq-06",
   "playback": "stream",
   "permissions": {
     "network": [
@@ -29,47 +29,46 @@
   ],
   "cloudy": {
     "api": 1,
+    "color": "#475569",
     "qualities": [
       { "id": "standard", "label": "标准 128k" },
       { "id": "high", "label": "极高 320k" },
       { "id": "lossless", "label": "无损 FLAC" }
     ],
-    "services": ["secrets"],
+    "services": ["secrets", "emit"],
     "extensions": {}
   },
   "settings": [
     {
-      "key": "checkStatus",
-      "label": "查看当前登录状态（单击右侧开关获取登录状态）",
-      "help": "单击右侧开关获取登录状态：立即弹窗提示当前波点音乐登录账号、UID / Cookie 状态及最近一次登录结果（开关会自动回弹）",
-      "type": "boolean",
-      "page": "sources"
-    },
-    {
-      "key": "webLogin",
-      "label": "网页扫码登录（请使用酷我账号登录或手机号快捷登录）",
-      "help": "请使用酷我账号登录或手机号快捷登录。开启将弹出酷我/波点网页登录窗口并自动保存登录凭据；关闭则退出登录",
-      "type": "boolean",
-      "page": "sources"
-    },
-    {
-      "key": "cookie",
-      "label": "波点音乐 Cookie",
-      "help": "可选：填入波点音乐鉴权 Cookie / Token 以提升会员曲库可用性",
-      "type": "password",
-      "page": "sources"
-    },
-    {
       "key": "defaultQuality",
-      "label": "波点默认请求音质",
-      "help": "当宿主未指定或需降级时使用的目标音质",
+      "label": "默认音质",
+      "help": "当宿主未指定或需要降级时使用的目标音质",
       "type": "select",
-      "page": "sources",
       "options": [
         { "value": "standard", "label": "标准 128k" },
         { "value": "high", "label": "极高 320k" },
         { "value": "lossless", "label": "无损 FLAC" }
       ]
+    },
+    {
+      "key": "cookie",
+      "label": "波点音乐 Cookie",
+      "help": "可选：填入波点/酷我鉴权 Cookie（更新时会覆盖旧的扫码会话）",
+      "type": "password"
+    },
+    {
+      "key": "checkStatus",
+      "label": "登录状态诊断",
+      "help": "查看当前账号、UID / Cookie 与最近一次登录结果",
+      "type": "action",
+      "button": "检查状态"
+    },
+    {
+      "key": "clearLogin",
+      "label": "清除登录凭据",
+      "help": "退出波点音乐账号并清除已保存的 Cookie 与扫码会话",
+      "type": "action",
+      "button": "清除凭据"
     }
   ]
 }

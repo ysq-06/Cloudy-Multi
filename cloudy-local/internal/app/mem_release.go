@@ -1,11 +1,13 @@
 package app
 
 import (
+	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"time"
 
 	"github.com/egoist/mygo"
+	"netease-music-mygo/internal/diag"
 )
 
 // Left to itself, Go collects an idle heap only every two minutes, and
@@ -102,6 +104,16 @@ func (a *app) releaseDue() {
 // quietCheck gives back the memory piled up, unused, when quietEvery
 // finds quietWorth of it quietGap after it last went back.
 func (a *app) quietCheck() {
+	a.syncSystemPowerSaver()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	diag.Note("mem-diag: goAllocMB=%.1f goHeapSysMB=%.1f goStackMB=%.1f goSysMB=%.1f numGC=%d",
+		float64(ms.HeapAlloc)/(1<<20),
+		float64(ms.HeapSys)/(1<<20),
+		float64(ms.StackSys)/(1<<20),
+		float64(ms.Sys)/(1<<20),
+		ms.NumGC,
+	)
 	m := &a.mem
 	if m.pending || a.npMoving() || time.Since(m.last) < quietGap || reclaimable() < quietWorth {
 		return
@@ -125,6 +137,9 @@ func (a *app) watchQuiet() {
 // may stay hidden for hours. Minimized, it keeps them: it is often back
 // soon.
 func (a *app) releaseHidden(tray bool) {
+	if a.pluginBackdrops != nil {
+		a.pluginBackdrops.setHidden(true)
+	}
 	if tray {
 		a.art.setHidden(true)
 		a.releaseViews()

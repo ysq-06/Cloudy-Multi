@@ -1,9 +1,9 @@
 {
   "id": "bilibili",
   "name": "哔哩哔哩音乐",
-  "version": "1.0.0",
-  "description": "Cloudy 1.5.5 上游兼容哔哩哔哩音源插件（WBI 搜索 / 音轨播放 / CC 字幕歌词）",
-  "author": "Cloudy Multi",
+  "version": "1.1.0",
+  "description": "Cloudy 哔哩哔哩音源插件（WBI 搜索 / 音轨播放 / CC 字幕歌词）",
+  "author": "ysq-06",
   "playback": "stream",
   "permissions": {
     "network": [
@@ -33,40 +33,46 @@
   ],
   "cloudy": {
     "api": 1,
+    "color": "#fb7299",
     "qualities": [
       { "id": "standard", "label": "标准 64K" },
       { "id": "high", "label": "高品 192K" },
       { "id": "lossless", "label": "Hi-Res / 无损" }
     ],
-    "services": ["secrets"],
+    "services": ["secrets", "emit"],
     "extensions": {}
   },
   "settings": [
     {
-      "key": "webLogin",
-      "label": "网页扫码登录（兼容原版 Cloudy）",
-      "help": "开启将弹出哔哩哔哩官方登录页，扫码登录并检测到 SESSDATA 后自动保存；关闭则退出登录",
-      "type": "boolean",
-      "page": "sources"
-    },
-    {
-      "key": "cookie",
-      "label": "B站 Cookie (含 SESSDATA)",
-      "help": "可选：填入含 SESSDATA 的 B 站 Cookie，可解锁更高音质流及个人状态",
-      "type": "password",
-      "page": "sources"
-    },
-    {
       "key": "defaultQuality",
-      "label": "B站默认音质",
-      "help": "当宿主未指定或需降级时使用的目标音质",
+      "label": "默认音质",
+      "help": "当宿主未指定或需要降级时使用的目标音质",
       "type": "select",
-      "page": "sources",
       "options": [
         { "value": "standard", "label": "标准 64K" },
         { "value": "high", "label": "高品 192K" },
         { "value": "lossless", "label": "Hi-Res / 无损" }
       ]
+    },
+    {
+      "key": "cookie",
+      "label": "B 站 Cookie（含 SESSDATA）",
+      "help": "可选：填入含 SESSDATA 的 B 站 Cookie，解锁更高音质与账号状态",
+      "type": "password"
+    },
+    {
+      "key": "checkStatus",
+      "label": "登录状态诊断",
+      "help": "校验当前 B 站登录态与账号信息",
+      "type": "action",
+      "button": "检查状态"
+    },
+    {
+      "key": "clearLogin",
+      "label": "清除登录凭据",
+      "help": "退出当前 B 站账号并移除已保存的 Cookie",
+      "type": "action",
+      "button": "清除凭据"
     }
   ]
 }

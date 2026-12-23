@@ -106,6 +106,7 @@ func downscaleImageMax(img image.Image, maxW, maxH int) (image.Image, int, int) 
 var lookPathFFmpeg = exec.LookPath
 
 type pluginBackdropEntry struct {
+	mgr           *pluginBackdropManager
 	pluginID      string
 	spec          v12plugin.HostBackdropSpec
 	effectiveKind string // "shader" | "image" | "video" | "we-native"
@@ -145,9 +146,15 @@ type pluginBackdropEntry struct {
 
 func (e *pluginBackdropEntry) markPainted(now time.Time) {
 	e.lastPaintedNano.Store(now.UnixNano())
+	if e.mgr != nil && e.mgr.hidden.Load() {
+		e.mgr.hidden.Store(false)
+	}
 }
 
 func (e *pluginBackdropEntry) isIdle(now time.Time) bool {
+	if e.mgr != nil && (e.mgr.powerPaused.Load() || e.mgr.hidden.Load()) {
+		return true
+	}
 	last := e.lastPaintedNano.Load()
 	if last == 0 {
 		return now.Sub(e.startedAt) > 5*time.Second
@@ -445,8 +452,24 @@ type pluginBackdropManager struct {
 	cacheDir       string
 	hostHWND       uintptr
 	materialHidden bool
+	powerPaused    atomic.Bool
+	hidden         atomic.Bool
 	ffmpegResolver func() string
 	onFrame        func()
+}
+
+func (m *pluginBackdropManager) setPowerPaused(paused bool) {
+	if m == nil {
+		return
+	}
+	m.powerPaused.Store(paused)
+}
+
+func (m *pluginBackdropManager) setHidden(hidden bool) {
+	if m == nil {
+		return
+	}
+	m.hidden.Store(hidden)
 }
 
 func (m *pluginBackdropManager) syncMainWindowMaterialLocked() {
@@ -517,6 +540,7 @@ func (m *pluginBackdropManager) startVideoPlayback(ent *pluginBackdropEntry, med
 
 func (m *pluginBackdropManager) Set(pluginID string, spec v12plugin.HostBackdropSpec) error {
 	ent := &pluginBackdropEntry{
+		mgr:           m,
 		pluginID:      pluginID,
 		spec:          spec,
 		effectiveKind: spec.Kind,
@@ -943,7 +967,7 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 	wallNow := time.Now()
 	ent.markPainted(wallNow)
 	playing := a.pl != nil && a.pl.Playing()
-	paused := ent.spec.PauseWhenAudioPaused && !playing
+	paused := a.backdropPausedByPowerSaver() || (ent.spec.PauseWhenAudioPaused && !playing)
 	alpha := float32(ent.spec.Opacity) * opacity
 	if alpha <= 0 {
 		return

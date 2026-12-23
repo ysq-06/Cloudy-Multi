@@ -56,11 +56,11 @@ func checkRequestHeaders(m *Manifest) error {
 			}
 		}
 		for _, h := range r.Hosts {
-			if key, ok := strings.CutPrefix(h, "{setting:"); ok {
-				if key, ok = strings.CutSuffix(key, "}"); !ok || key == "" || strings.ContainsAny(key, "{}") {
-					return fmt.Errorf("requestHeaders[%d]: host %q is neither a host nor {setting:key}", i, h)
-				}
+			if _, ok := SettingOf(h); ok {
 				continue
+			}
+			if strings.HasPrefix(h, "{setting:") {
+				return fmt.Errorf("requestHeaders[%d]: host %q is neither a host nor {setting:key}", i, h)
 			}
 			if h == "*" || strings.ContainsAny(h, "{}/:") {
 				return fmt.Errorf("requestHeaders[%d]: host %q isn't a host or *.domain", i, h)
@@ -146,8 +146,8 @@ func (p *Plugin) HeadersFor(u *url.URL, kind string) map[string]string {
 // only while the network permission reaches it too. The caller holds p.mu.
 func (p *Plugin) ruleReaches(r RequestHeaders, host string) bool {
 	for _, h := range r.Hosts {
-		if key, ok := strings.CutPrefix(h, "{setting:"); ok {
-			if serverHost(p.settings[strings.TrimSuffix(key, "}")]) == host && p.manifest.Permissions.reaches(host) {
+		if key, ok := SettingOf(h); ok {
+			if slices.Contains(serverHosts(p.settings[key]), host) && p.network().reaches(host) {
 				return true
 			}
 			continue

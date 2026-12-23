@@ -145,6 +145,7 @@ func leadArtist(names string) string {
 // the album of songs of tracks it does know, of their name and artist: one
 // album's songs found on NetEase and those not were two albums (#347).
 func joinKnownAlbums(tracks []music.Track) {
+	joinFolderAlbums(tracks)
 	type known struct {
 		id      string
 		pic     string
@@ -701,7 +702,10 @@ func (a *app) playlistTop(c *ui.Context) {
 		return
 	}
 	p := a.pal
-	bar := ui.Row(c.Key("list-top")).Gap(10).AlignItems(ui.Center).Margin(0, 0, 0, 8).Padding(4, 4, 4, 4)
+	// As tall as its cover and button with their padding, whatever the
+	// font: Pango's taller line stretched it and the button sat low in
+	// it (#108).
+	bar := ui.Row(c.Key("list-top")).Gap(10).AlignItems(ui.Center).Margin(0, 0, 0, 8).Padding(4, 4, 4, 4).Height(36)
 	k := b2f(a.headGone > 250)
 	if a.motion != motionOff {
 		k = bar.AnimateTo("in", k, motionPane)
@@ -715,7 +719,7 @@ func (a *app) playlistTop(c *ui.Context) {
 		bar.Translate(0, 6*(1-k))
 	}
 	bar.Children(func() {
-		up := ui.ButtonBase(c.Key("up")).Gap(10).AlignItems(ui.Center).FocusRing(false).Label("回到歌单开头")
+		up := ui.ButtonBase(c.Key("up")).Height(28).Gap(10).AlignItems(ui.Center).FocusRing(false).Label("回到歌单开头")
 		up.Children(func() {
 			a.cover(c, a.playlistCover(a.route.ref, pl), 96, 28, 8)
 			ui.Text(c, pl.Name).FontSize(13.5).FontWeight(700).SingleLine().MaxWidth(320)
@@ -723,7 +727,7 @@ func (a *app) playlistTop(c *ui.Context) {
 		if up.Clicked() {
 			a.trackList.ScrollTo(0, ui.Start)
 		}
-		play := iconButton(c.Key("list-play"), iconPlay, 13, p.onAccent, "播放").Size(28, 28).Background(p.accent)
+		play := iconButton(c.Key("list-play"), iconPlay, 13, p.onAccent, "播放").Size(28, 28).Background(p.accent).AlignSelf(ui.Center)
 		if play.Clicked() {
 			a.playList(pl.Tracks, false)
 		}

@@ -19,7 +19,9 @@ import (
 // loginState is a QR code login under way.
 type loginState struct {
 	open     bool
-	gen      int // counts logins, to stop the polls of closed ones
+	pick     string // which source the unified login window shows
+	leaving  bool   // asking before signing out from the login window
+	gen      int    // counts logins, to stop the polls of closed ones
 	cancel   func()
 	code     *qr.Code
 	scanned  bool // someone scanned the code, and confirms on their phone
@@ -193,7 +195,7 @@ func (a *app) openLogin() {
 	a.closePrivateMessages()
 	a.cancelLogin()
 	ctx, cancel := context.WithCancel(context.Background())
-	a.login = loginState{open: true, gen: a.login.gen, cancel: cancel}
+	a.login = loginState{open: true, gen: a.login.gen, cancel: cancel, pick: accountSource}
 	gen := a.login.gen
 	go a.watchLogin(ctx, cancel, gen)
 	go func() {
@@ -205,7 +207,7 @@ func (a *app) openLogin() {
 				var code *qr.Code
 				var encodeErr error
 				if p.QR != "" {
-					code, encodeErr = qr.Encode(p.QR, qr.M)
+					code, encodeErr = qr.Encode(p.QR, qr.Q)
 				}
 				a.post(func() {
 					l := &a.login
@@ -238,7 +240,9 @@ func (a *app) openLogin() {
 				if prof != nil {
 					a.pickUp(neteaseNum(prof.ID))
 				}
-				a.closeLoginSoon(gen)
+				if !a.loginWentThrough(music.NetEase, prof) {
+					a.closeLoginSoon(gen)
+				}
 			case err == nil:
 				diag.Note("netease signIn: nil profile returned")
 				l.err = "未获取到有效的账号信息，请重试或改用 Cookie 登录"
@@ -400,69 +404,65 @@ func (a *app) signOutDialog(c *ui.Context) {
 	})
 }
 
-// loginDialog shows the QR code to scan with the NetEase app on a phone.
-func (a *app) loginDialog(c *ui.Context) {
+// neteaseLogin is NetEase's side of the login window: the QR code to scan
+// with its app on a phone, or the cookie field.
+func (a *app) neteaseLogin(c *ui.Context, panel ui.Element) {
 	p := a.pal
 	l := &a.login
-	a.dialog(c, "login", 0.35, &l.open, func(panel ui.Element) {
-		a.dialogPane(panel, 26, false)
-		panel.Width(340).Padding(28, 28, 26, 28).Gap(6).AlignItems(ui.Center)
-		if l.cookie && !l.finished {
-			a.cookieLogin(c, panel)
-			return
-		}
-		title, sub := "扫码登录", "打开"+accountSourceName()+" App，扫一扫登录"
-		switch {
-		case l.finished:
-			title, sub = "登录成功", "欢迎回来，"+a.profileName()
-		case l.err != "":
-			sub = l.err
-		case l.scanned:
-			title, sub = "扫描成功", "请在手机上确认登录"
-		}
-		ui.Text(c, title).FontSize(20).FontWeight(700)
-		ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).Margin(0, 0, 14, 0)
-
-		ui.Box(c).Size(212, 212).Radius(14).Background(ui.RGB(255, 255, 255)).Border(1, p.hairline).Children(func() {
-			if l.code != nil {
-				code := l.code
-				opacity := float32(1)
-				if l.scanned || l.finished || l.err != "" {
-					opacity = 0.12
-				}
-				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Opacity(opacity).
-					Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 14) })
-			} else if l.err == "" {
-				// On white whatever the appearance, as the code is.
-				s := shimmer{base: ui.RGBA(0, 0, 0, 0.08), sheen: ui.RGBA(0, 0, 0, 0.03)}.in(c)
-				qrSkeleton(c, s, 14).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-			}
-			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
-				switch {
-				case l.finished || l.scanned:
-					if bmp := bitmap(a.art.get(sizedImage(l.avatar, 160), false)); bmp != nil {
-						pic := ui.Box(c).Size(72, 72).Radius(36).Shadow(0, 6, 16, -4, ui.RGBA(0, 0, 0, 0.3))
-						in := artIn(pic, bmp)
-						pic.Children(func() { artImage(c, bmp, 36, in) })
-					}
-					if l.scanner != "" {
-						ui.Text(c, l.scanner).FontSize(14).FontWeight(600).TextColor(ui.Hex("#1d1d1f"))
-					}
-				case l.err != "":
-					if pillButton(c.Key("refresh"), iconRefresh, "刷新二维码", p.accent, p.onAccent).Clicked() {
-						a.openLogin()
-					}
-				}
-			})
-		})
-		ui.Text(c, "登录后，每日推荐与歌单将根据你的口味生成").FontSize(11.5).TextColor(p.faint).Margin(16, 0, 0, 0)
-		if !l.finished && textLink(c.Key("to-cookie"), "没有手机 App？使用 Cookie 登录", p.muted).Clicked() {
-			l.cookie, l.cookieErr = true, ""
-		}
-	})
-	if !l.open && l.cancel != nil {
-		a.cancelLogin()
+	if l.cookie && !l.finished {
+		a.cookieLogin(c, panel)
+		return
 	}
+	title, sub := "扫码登录", "打开"+accountSourceName()+" App，扫一扫登录"
+	switch {
+	case l.finished:
+		title, sub = "登录成功", "欢迎回来，"+a.profileName()
+	case l.err != "":
+		sub = l.err
+	case l.scanned:
+		title, sub = "扫描成功", "请在手机上确认登录"
+	}
+	ui.Text(c, title).FontSize(20).FontWeight(700)
+	ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).Margin(0, 0, 14, 0)
+
+	tile := ui.Box(c.Key("login-tile")).Size(212, 212).Radius(14).Background(ui.RGB(255, 255, 255)).Border(1, p.hairline).Clip()
+	a.loginTilePop(c, tile)
+	tile.Children(func() {
+		a.loginTileMotion(c, tile, music.NetEase, l.scanned || l.finished)
+		a.qrTile(c, music.NetEase, sourceName(music.NetEase), l.code, l.scanned || l.finished, l.err != "")
+		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
+			switch {
+			case l.finished || l.scanned:
+				a.scannedFace(c, l.avatar, l.scanner)
+			case l.err != "":
+				if pillButton(c.Key("refresh"), iconRefresh, "刷新二维码", p.accent, p.onAccent).Clicked() {
+					a.openLogin()
+				}
+			}
+		})
+	})
+	ui.Text(c, "登录后，每日推荐与歌单将根据你的口味生成").FontSize(11.5).TextColor(p.faint).Margin(16, 0, 0, 0)
+	if !l.finished && textLink(c.Key("to-cookie"), "没有手机 App？使用 Cookie 登录", p.muted).Clicked() {
+		a.showCookieLogin()
+	}
+}
+
+// showCookieLogin turns the login dialog to the cookie field. Nobody scans
+// the code meanwhile, and waiting for that would hold up the cookie: a plugin
+// takes one sign-in at a time.
+func (a *app) showCookieLogin() {
+	l := &a.login
+	l.cookie, l.cookieErr = true, ""
+	a.cancelLogin()
+}
+
+// showQRLogin turns the login dialog back to the QR code, a new one, as the
+// last stopped being waited for.
+func (a *app) showQRLogin() {
+	text := a.login.cookieText
+	a.login.cookie, a.login.cookieErr = false, ""
+	a.openLogin()
+	a.login.cookieText = text
 }
 
 // cookieLogin is the other face of the login dialog: a field for the
@@ -485,8 +485,8 @@ func (a *app) cookieLogin(c *ui.Context, panel ui.Element) {
 	ui.Text(c, "Cookie 等同于账号密码，不要发给任何人。Cloudy 只把它存在本机的系统凭据里").
 		FontSize(11.5).TextColor(p.faint).LineHeight(1.45).Margin(8, 0, 0, 0)
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(16, 0, 0, 0).Children(func() {
-		if textLink(c.Key("to-qr"), "返回扫码登录", p.muted).Clicked() {
-			l.cookie, l.cookieErr = false, ""
+		if textLink(c.Key("to-qr"), "返回扫码登录", p.muted).Clicked() && !l.cookieBusy {
+			a.showQRLogin()
 		}
 		ui.Box(c).Grow(1)
 		label := "登录"
@@ -520,6 +520,9 @@ func (a *app) importCookie() {
 				l.cookieErr = cmp.Or(refusal(err), "Cookie 无效或已过期，请重新复制 MUSIC_U")
 			case prof == nil:
 				l.cookieErr = "无法验证 Cookie，请检查网络"
+				if why := cmp.Or(refusal(err), netTrouble(err)); why != "" {
+					l.cookieErr += "（" + why + "）"
+				}
 			default:
 				// Signed in, even if the keychain would not keep the session:
 				// then it lasts until the app quits.
@@ -527,7 +530,9 @@ func (a *app) importCookie() {
 				l.scanner, l.avatar = prof.Name, prof.ImageURL
 				a.signedIn(prof)
 				a.pickUp(neteaseNum(prof.ID))
-				a.closeLoginSoon(gen)
+				if !a.loginWentThrough(music.NetEase, prof) {
+					a.closeLoginSoon(gen)
+				}
 			}
 		})
 	}()
@@ -642,8 +647,10 @@ func (a *app) accountRow(c *ui.Context) {
 		}
 		a.accountOpen = false
 		b.Label("登录").Children(func() {
-			ui.Box(c).Size(26, 26).Radius(13).Background(p.press).Center().Children(func() {
-				ui.Icon(c, iconUser).Size(14, 14).TextColor(p.muted)
+			a.accountSlot(c, func() {
+				ui.Box(c).Size(26, 26).Radius(13).Background(p.press).Center().Children(func() {
+					ui.Icon(c, iconUser).Size(14, 14).TextColor(p.muted)
+				})
 			})
 			ui.Text(c, "登录"+accountSourceName()).FontSize(13).FontWeight(500).TextColor(p.muted)
 		})
@@ -670,7 +677,7 @@ func (a *app) accountRow(c *ui.Context) {
 // and name, and that it opens a menu.
 func (a *app) accountRowContent(c *ui.Context, prof *music.Account) {
 	p := a.pal
-	a.avatar(c, prof.ImageURL, 26, p.press)
+	a.accountSlot(c, func() { a.avatar(c, prof.ImageURL, 26, p.press) })
 	ui.Text(c, prof.Name).FontSize(13).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
 	if len(a.vip) > 0 {
 		memberTag(c, a.vip[0], true)
@@ -702,6 +709,13 @@ func (a *app) accountItems(c *ui.Context, open bool) {
 		a.growFrom("settings", row, 14)
 		a.accountOpen = false
 		a.openSettings()
+	}
+	if len(a.loginSources()) > 1 {
+		if row := a.menuItem(c, iconPuzzle, "音源账号…", ""); row.Clicked() && open {
+			a.growFrom("login", row, 14)
+			a.accountOpen = false
+			a.openLoginFor(accountSource)
+		}
 	}
 	ui.Box(c.Key("account-line")).Height(0.5).Margin(4, 8).Background(pop.edge)
 	if row := a.menuItem(c, iconSignOut, "退出登录…", ""); row.Clicked() && open {

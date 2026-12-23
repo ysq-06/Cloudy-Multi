@@ -93,7 +93,8 @@ type menuAction struct {
 	title, note string
 	icon        *ui.SVG
 	checked     bool
-	tag         string // the membership it needs, marked as NetEase marks it: "VIP" or "SVIP"
+	tag         string // the membership it needs, marked as NetEase/source declares it
+	tagColor    string // optional #rrggbb color declared by the source plugin
 	// locked, if set, says why it cannot be chosen: it shows dimmed, and a
 	// press says so, keeping the menu open.
 	locked      string
@@ -659,13 +660,21 @@ func (a *app) menuRowIn(c *ui.Context, act menuAction, opens bool, slot float32,
 		if act.keepTitle && act.note != "" {
 			ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Shrink(0).TextColor(words)
 			if act.tag != "" {
-				vipTag(c, act.tag, act.tag == "SVIP")
+				if act.tagColor != "" {
+					planTag(c, act.tag, act.tagColor, 9.5)
+				} else {
+					vipTag(c, act.tag, act.tag == "SVIP")
+				}
 			}
 			ui.Text(c, act.note).FontSize(12).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextAlign(ui.End).TextColor(ink.faint)
 		} else {
 			ui.Text(c, title).FontSize(13.5).FontWeight(500).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextColor(words)
 			if act.tag != "" {
-				vipTag(c, act.tag, act.tag == "SVIP")
+				if act.tagColor != "" {
+					planTag(c, act.tag, act.tagColor, 9.5)
+				} else {
+					vipTag(c, act.tag, act.tag == "SVIP")
+				}
 			}
 			if act.note != "" {
 				ui.Text(c, act.note).FontSize(12).TextColor(ink.faint).Shrink(0)

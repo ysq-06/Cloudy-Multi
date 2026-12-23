@@ -6,7 +6,7 @@
 
 **原生、轻量的插件化多音源桌面音乐客户端（Windows 主线 · Android 实验端）**
 
-![版本](https://img.shields.io/badge/版本-v1.16.4%20%2F%20261222-e0606a)
+![版本](https://img.shields.io/badge/版本-v1.20.0%20%2F%20261224-e0606a)
 ![平台](https://img.shields.io/badge/平台-Windows%20x64%20·%20Android（实验）-555)
 ![上游基线](https://img.shields.io/badge/上游基线-Cloudy%20v1.5.5（插件化）-6c757d)
 ![插件契约](https://img.shields.io/badge/Plugin%20API-v1.3%20%2B%20Upstream%20v1-4c8bf5)
@@ -39,7 +39,7 @@
 
 **Cloudy Multi** 派生自上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（源头为 [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），基于 [MyGo](https://github.com/egoist/mygo) 原生 GUI 框架构建，界面全程 GPU 自绘、无 WebView。
 
-- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.16.4 / 261222`）。
+- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.20.0 / 261224`）。
 - **Android PE 端（`cloudy-android/`）**：共享同一套 Go 音频与扩展核心的阶段性/实验端。
 - **插件宿主**：同时兼容 Cloudy Multi API `v1.3`（`manifest.json`）与上游 `cloudy api: 1`（`plugin.json`）双契约。
 
@@ -47,12 +47,13 @@
 
 ## 与上游源项目的功能对比
 
-> 对比基线：上游官方 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（`v1.5.2`–`v1.5.5` 插件化主线）vs 本仓库 **Cloudy Multi `v1.16.4`**。  
+> 对比基线：上游官方 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（`v1.5.2`–`ccea66b`）vs 本仓库 **Cloudy Multi `v1.20.0`**（详细变更与上游致谢清单见 [changelogs/CHANGELOG-1.16.6-to-1.20.0.md](changelogs/CHANGELOG-1.16.6-to-1.20.0.md)）。  
 > 详细文件级差异索引见 [docs/DIFF-VS-UPSTREAM.md](docs/DIFF-VS-UPSTREAM.md)、[docs/v1.14-ui-and-backdrop-spec.md](docs/v1.14-ui-and-backdrop-spec.md) 与 [docs/v1.17-taskbar-lyrics-and-playback-spec.md](docs/v1.17-taskbar-lyrics-and-playback-spec.md)。
 
-| 维度 | 上游官方 `nya-owo/cloudy` | Cloudy Multi `v1.16.4`（本仓库） |
+| 维度 | 上游官方 `nya-owo/cloudy` | Cloudy Multi `v1.20.0`（本仓库） |
 | :--- | :--- | :--- |
-| **定位与端侧** | Windows / 桌面单端主线 | Windows PC 主线（`v1.16.4`）+ Android PE 实验端（`cloudy-android/` 复用 Go 核心） |
+| **省电模式与性能** | 手动省电开关 | 新增**跟随系统省电模式**（Windows `GetSystemPowerStatus` 同步、不覆盖手动设置）、可选**省电时暂停动态壁纸**（不限制原生分辨率）、隐藏立即暂停解码、任务栏歌词动态降频（`60/250/400ms`）与 `mem-diag` 堆快照日志 |
+| **定位与端侧** | Windows / 桌面单端主线 | Windows PC 主线（`v1.20.0`）+ Android PE 实验端（`cloudy-android/` 复用 Go 核心） |
 | **数据源与扩展架构** | 以单一主音源为主（`v1.5.5` 起插件化） | 保留上游插件化设计，新增多源统一桥接、聚合搜索去重、有界并发竞速（上限 `3` / `8s` 预算）、路由缓存与预热、**LX 死源冷却熔断（2 次失败冷却 5 分钟）**及**按音源独立音质菜单与配置** |
 | **本地聚合歌单** | 无 | 支持本地混合歌单（跨源曲目收藏、批量导入、歌单链接解析预览、自定义/首曲自动封面） |
 | **侧栏与无主插件可用性** | 依赖主账号插件存在 | 支持侧栏左下角主账号平台自动切换；未安装网易云插件时，音源管理、首页台历与侧栏编辑器仍可正常访问与预先配置 |

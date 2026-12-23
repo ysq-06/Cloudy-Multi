@@ -97,11 +97,24 @@ type taskbarUIABounds struct {
 	Obstacles   []taskbarRect
 }
 
+// taskbarPartIgnored reports whether a UIA element belongs to our own
+// embedded lyrics flyout (either by MyGo window class or by falling inside
+// the last placed lyrics rectangle) so it never pushes itself away.
+func taskbarPartIgnored(cls string, br, own taskbarRect) bool {
+	if strings.HasPrefix(cls, "MyGo") {
+		return true
+	}
+	if !own.Empty() && br.Left >= own.Left && br.Right <= own.Right && br.Top >= own.Top && br.Bottom <= own.Bottom {
+		return true
+	}
+	return false
+}
+
 // probeTaskbarUIABounds uses Windows UI Automation COM directly to read the exact
 // bounding rectangles of Windows 11 XAML taskbar icons and system tray buttons.
 // Unlike Win32 MSTaskSwWClass (which lags behind dynamic/XAML icons on Win11 24H2+),
 // UIA returns true physical pixel edges matching GetWindowRect in DPI-aware apps.
-func probeTaskbarUIABounds(barHWND uintptr, bar taskbarRect) taskbarUIABounds {
+func probeTaskbarUIABounds(barHWND uintptr, bar, own taskbarRect) taskbarUIABounds {
 	var out taskbarUIABounds
 	if barHWND == 0 || bar.Empty() {
 		return out
@@ -177,7 +190,7 @@ func probeTaskbarUIABounds(barHWND uintptr, bar taskbarRect) taskbarUIABounds {
 			continue
 		}
 		br := rectFromTray(r)
-		if br.Empty() || br.Right <= bar.Left || br.Left >= bar.Right {
+		if br.Empty() || br.Right <= bar.Left || br.Left >= bar.Right || taskbarPartIgnored(cls, br, own) {
 			continue
 		}
 

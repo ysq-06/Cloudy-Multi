@@ -89,24 +89,25 @@ func TestSourceWriteIdentity(t *testing.T) {
 	other.ID = "other"
 	sources.Set(first)
 	sources.Set(other)
-	song := testmusic.TrackFrom("other", "42").Ref()
+	song := testmusic.TrackFrom("other", "42")
 	list := music.Ref{Source: "other", ID: "9"}
-	if err := sourceLike(song, false, true); err != nil {
+	neSong := music.Track{Source: accountSource, ID: "42"}
+	if err := sourceLike(song, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := sourceEditTracks(list, []music.Ref{song}, true); err != nil {
+	if err := sourceEditTracks(list, []music.Track{song}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := sourceEditTracks(list, []music.Ref{song, neteaseRef(42)}, true); err != music.ErrWrongSource {
+	if err := sourceEditTracks(list, []music.Track{song, neSong}, true); err != music.ErrWrongSource {
 		t.Fatalf("mixed selection: %v", err)
 	}
 	if first.liked != "" || first.playlist != "" || other.liked != "42" || other.playlist != "9" || !slices.Equal(other.added, []string{"42"}) {
 		t.Fatal("writes crossed sources or a mixed selection was partially added")
 	}
-	if err := likeSong(neteaseRef(42), true); err != nil {
+	if err := likeSong(neSong, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := addToPlaylist(neteaseRef(9), []music.Ref{neteaseRef(42)}); err != nil {
+	if err := addToPlaylist(neteaseRef(9), []music.Track{neSong}); err != nil {
 		t.Fatal(err)
 	}
 	if first.liked != "42" || first.playlist != "9" || !slices.Equal(first.added, []string{"42"}) {

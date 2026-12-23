@@ -666,7 +666,18 @@ func mergeAggregatedShows(existing []music.Show, existingSrcs []string, batches 
 }
 
 func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string) (music.SearchResult, searchItemSources, error) {
-	srcs := searchableSourcesOrdered(sourceOrder)
+	return aggregateSearchWithFilter(r, limit, offset, sourceOrder, nil, nil)
+}
+
+func aggregateSearchWithFilter(r route, limit, offset int, sourceOrder []string, skip map[string]bool, onSetupErr func(sourceID string)) (music.SearchResult, searchItemSources, error) {
+	allSrcs := searchableSourcesOrdered(sourceOrder)
+	srcs := make([]music.Source, 0, len(allSrcs))
+	for _, s := range allSrcs {
+		if skip != nil && skip[s.Info().ID] {
+			continue
+		}
+		srcs = append(srcs, s)
+	}
 	if len(srcs) == 0 {
 		return music.SearchResult{}, searchItemSources{}, music.ErrNoSource
 	}
@@ -738,6 +749,9 @@ func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string
 
 	for _, p := range parts {
 		if p.err != nil || p.res == nil {
+			if p.err != nil && onSetupErr != nil && isSetupErrorText(p.err.Error()) {
+				onSetupErr(p.sourceID)
+			}
 			if firstErr == nil && p.err != nil {
 				firstErr = p.err
 			}

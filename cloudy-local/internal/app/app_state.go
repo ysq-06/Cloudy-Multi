@@ -102,7 +102,11 @@ type settingsView struct {
 	materialOpen bool                   // the parts of the material show, to set each
 	latentOpen   bool                   // the rows that set 隐现 out show
 	thumbs       map[string]*sceneThumb // the backdrops' pictures on their cards
-	preview      npPreview              // Now Playing in small, at the head of its page
-	viewTop      float32                // the top of the page's view, as last laid out
-	glassPv      npPreview              // the glass in small, over the two sliders that set it
+	preview       npPreview              // Now Playing in small, at the head of its page
+	viewTop       float32                // the top of the page's view, as last laid out
+	glassPv       npPreview              // the glass in small, over the two sliders that set it
+	soundNode     int                    // active node in the Playback signal-path preview
+	lyricPlace    int                    // active zone in the Lyrics placement preview
+	homePart      int                    // active zone in the Home & Sidebar preview
+	shortcutLayer int                    // active modifier layer on the interactive keyboard
 }

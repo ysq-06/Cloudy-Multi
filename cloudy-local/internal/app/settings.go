@@ -55,6 +55,9 @@ type settings struct {
 	// SourceQuality is the level of each other source's songs, by the
 	// source's own name for it: Quality is the account source's.
 	SourceQuality map[string]string `json:"sourceQuality,omitempty"`
+	// SignInMethods is the way last picked to sign in to each plugin that
+	// names more than one.
+	SignInMethods map[string]string `json:"signInMethods,omitempty"`
 	// Appearance is light, dark, or system to follow the system.
 	Appearance string `json:"appearance"`
 	// Font is the font of the app's text (uiFonts): empty for the default.
@@ -525,8 +528,10 @@ type settings struct {
 	NetEaseOffered bool `json:"netEaseOffered,omitempty"`
 	// PowerSaver has the effects that cost power turned off, SaverBefore
 	// keeping how they were, to put back as it is turned off again.
-	PowerSaver  bool          `json:"powerSaver,omitempty"`
-	SaverBefore *savedEffects `json:"saverBefore,omitempty"`
+	PowerSaver              bool          `json:"powerSaver,omitempty"`
+	SaverBefore             *savedEffects `json:"saverBefore,omitempty"`
+	FollowSystemPowerSaver  *bool         `json:"followSystemPowerSaver,omitempty"`
+	PowerSaverPauseBackdrop *bool         `json:"powerSaverPauseBackdrop,omitempty"`
 
 	// Cloudy Multi custom extensions
 	CrossSourceFallback     bool                      `json:"crossSourceFallback"`
@@ -570,7 +575,14 @@ type settings struct {
 	// transparency effects off): the glass the app draws itself, the player
 	// bar's, the panes' and the lenses', is solid then. It is not saved:
 	// view sets it from the desktop's preferences.
-	opaque bool
+	opaque        bool
+	sysPowerSaver bool
+}
+
+func (s settings) followSystemPowerSaver() bool  { return boolDefault(s.FollowSystemPowerSaver, true) }
+func (s settings) powerSaverPauseBackdrop() bool { return boolDefault(s.PowerSaverPauseBackdrop, true) }
+func (s settings) saving() bool {
+	return s.PowerSaver || (s.followSystemPowerSaver() && s.sysPowerSaver)
 }
 
 func defaultSettings() settings {
@@ -578,12 +590,12 @@ func defaultSettings() settings {
 }
 
 func (s settings) playerGlass() bool {
-	return !s.PowerSaver && !s.opaque && (s.GlobalGlass || s.LiquidGlass)
+	return !s.saving() && !s.opaque && (s.GlobalGlass || s.LiquidGlass)
 }
 
 // panelGlass reports whether any place of the panes is glass.
 func (s settings) panelGlass() bool {
-	return !s.PowerSaver && !s.opaque && (s.GlobalGlass || s.GlassPanels)
+	return !s.saving() && !s.opaque && (s.GlobalGlass || s.GlassPanels)
 }
 
 // glassIn reports whether a place of the panes (menus, dialogs, the
@@ -627,8 +639,8 @@ func (s *settings) tidyPanes() {
 		s.MenuPlain, s.DialogPlain, s.AnalysisPlain = false, false, false
 	}
 }
-func (s settings) sidebarGlass() bool { return !s.PowerSaver && (s.GlobalGlass || s.SidebarGlass) }
-func (s settings) mainGlass() bool    { return !s.PowerSaver && (s.GlobalGlass || s.MainGlass) }
+func (s settings) sidebarGlass() bool { return !s.saving() && (s.GlobalGlass || s.SidebarGlass) }
+func (s settings) mainGlass() bool    { return !s.saving() && (s.GlobalGlass || s.MainGlass) }
 
 // glassScene is a place glazed one way or the other: liquid or frosted.
 type glassScene uint8
@@ -678,7 +690,7 @@ func (s settings) glassClear(dark bool) float32 {
 // desktop through, costs more, and darkens the light appearance over a
 // dark desktop. Only global glass, which asks first, takes the clear one.
 func (s settings) mainWindowMaterial() mygo.Vibrancy {
-	if s.PowerSaver {
+	if s.saving() {
 		return mygo.VibrancyNone
 	}
 	if s.GlobalGlass {

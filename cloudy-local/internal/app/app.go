@@ -141,6 +141,7 @@ type app struct {
 	myAlbumsErr    string
 	myAlbumsBusy   bool
 	login          loginState
+	lm             loginMotion
 	accountOpen    bool      // the dropdown of the account row shows
 	accountMenuH   float32   // the account menu's full height, as last laid out
 	accountShut    time.Time // when a press outside put the account menu away

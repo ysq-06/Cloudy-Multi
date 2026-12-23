@@ -13,8 +13,31 @@ const UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
 const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const B64_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function emitAccountChanged() {
+  if (host.emit && typeof host.emit === "function") {
+    try { host.emit("accountChanged", null); } catch (_) {}
+  }
+}
+
+function sleep(ms, signal) {
+  if (signal && signal.aborted) {
+    return Promise.reject(new Error("登录已取消"));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === "function") {
+        try { signal.removeEventListener("abort", onAbort); } catch (_) {}
+      }
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new Error("登录已取消"));
+    }
+    if (signal && typeof signal.addEventListener === "function") {
+      try { signal.addEventListener("abort", onAbort, { once: true }); } catch (_) {}
+    }
+  });
 }
 
 function md5Hex(text) {
@@ -173,6 +196,7 @@ async function saveKugouSession(sess) {
       if (sess.userid) await host.secrets.set("userid", String(sess.userid));
     } catch (_) {}
   }
+  emitAccountChanged();
 }
 
 async function requestGateway(path, extraParams, auth, signal, extraHeaders, clientVer) {
@@ -274,7 +298,11 @@ function buildWebLoginParams(auth, extra) {
   return params;
 }
 
-export async function signIn() {
+export async function signIn(arg) {
+  const signal = arg && arg.signal;
+  if (signal && signal.aborted) {
+    throw new Error("登录已取消");
+  }
   const auth = await getAuthConfig();
   const startParams = buildWebLoginParams(auth, {
     type: "1",
@@ -284,7 +312,8 @@ export async function signIn() {
   });
   const startRes = await fetch(LOGIN_ORIGIN + "/v2/qrcode?" + toQuery(startParams), {
     method: "GET",
-    headers: { "User-Agent": WEB_UA }
+    headers: { "User-Agent": WEB_UA },
+    signal
   });
   if (!startRes.ok) {
     throw new Error("获取酷狗登录二维码失败 (" + startRes.status + ")");
@@ -295,10 +324,13 @@ export async function signIn() {
     throw new Error("酷狗接口未返回登录二维码");
   }
   const qrUrl = "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=" + encodeURIComponent(String(key));
-  host.signInPrompt({ qr: qrUrl });
+  host.signInPrompt({ qr: qrUrl, text: "请使用酷狗音乐 App 扫码登录" });
 
   for (let i = 0; i < 90; i++) {
-    await sleep(1500);
+    await sleep(1500, signal);
+    if (signal && signal.aborted) {
+      throw new Error("登录已取消");
+    }
     const pollParams = buildWebLoginParams(auth, {
       plat: "4",
       srcappid: SRC_APP_ID,
@@ -308,9 +340,13 @@ export async function signIn() {
     try {
       res = await fetch(LOGIN_ORIGIN + "/v2/get_userinfo_qrcode?" + toQuery(pollParams), {
         method: "GET",
-        headers: { "User-Agent": WEB_UA }
+        headers: { "User-Agent": WEB_UA },
+        signal
       });
-    } catch (_) {
+    } catch (e) {
+      if ((signal && signal.aborted) || (e && e.name === "AbortError")) {
+        throw new Error("登录已取消");
+      }
       continue;
     }
     if (!res.ok) continue;
@@ -322,8 +358,9 @@ export async function signIn() {
     }
     if (st === 2) {
       host.signInPrompt({
+        scanned: true,
         name: String(data.nickname || "已扫码"),
-        avatar: String(data.pic || "")
+        avatar: normalizeImageUrl(data.pic || "")
       });
       continue;
     }
@@ -332,7 +369,7 @@ export async function signIn() {
         userid: String(data.userid),
         token: String(data.token),
         nickname: String(data.nickname || ("酷狗用户 " + data.userid)),
-        avatar: String(data.pic || "").replace(/^http:\/\//, "https://")
+        avatar: normalizeImageUrl(data.pic || "")
       };
       await saveKugouSession(sess);
       await setLoginStatus("二维码登录成功（" + sess.nickname + "）");
@@ -394,22 +431,36 @@ export async function signOut() {
     try { await host.storage.remove("kugou_session"); } catch (_) {}
   }
   await setLoginStatus("已退出登录");
+  emitAccountChanged();
 }
 
-export async function setSetting({ key, value }) {
+export async function action({ key }) {
   if (key === "checkStatus") {
     const acct = await account();
     const auth = await getAuthConfig();
     const status = await getLoginStatus();
-    let summary = "";
     if (acct) {
-      summary = "已登录：" + acct.name + "（UID: " + auth.userid + "）" + (status ? " | " + status : "");
-    } else if (auth.userid && auth.userid !== "0") {
-      summary = "当前未登录（已填写 UserID: " + auth.userid + "，但缺少 Token）" + (status ? " | " + status : "");
-    } else {
-      summary = "当前未登录" + (status ? " | 最近状态：" + status : " | 请开启下方扫码登录开关或填写 Token");
+      return "已登录：" + acct.name + "（UID: " + auth.userid + "）" + (status ? " · " + status : "");
     }
-    throw new Error(summary);
+    if (auth.userid && auth.userid !== "0") {
+      return "未登录：已填写 UserID " + auth.userid + "，但缺少 Token" + (status ? " · " + status : "");
+    }
+    return "当前未登录" + (status ? " · " + status : "，可点击上方「登录」或填写 Token");
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    return "已退出登录并清除酷狗音乐凭据";
+  }
+  return "";
+}
+
+export async function setSetting({ key, value }) {
+  if (key === "checkStatus") {
+    return;
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    return;
   }
   if (key === "webLogin") {
     if (String(value) === "true") {
@@ -419,8 +470,29 @@ export async function setSetting({ key, value }) {
     }
     return;
   }
-  if (key === "token" && !String(value || "").trim()) {
-    await signOut();
+  if (key === "token") {
+    const val = String(value || "").trim();
+    if (!val) {
+      await signOut();
+      return;
+    }
+    // Clear stale QR profile so a newly pasted token never shows old account info.
+    if (host.storage && typeof host.storage.remove === "function") {
+      try { await host.storage.remove("kugou_session"); } catch (_) {}
+    }
+    if (host.secrets && typeof host.secrets.set === "function") {
+      try { await host.secrets.set("token", val); } catch (_) {}
+    }
+    await setLoginStatus("已更新手动 Token");
+    emitAccountChanged();
+    return;
+  }
+  if (key === "userid") {
+    const val = String(value || "").trim();
+    if (host.secrets && typeof host.secrets.set === "function" && val) {
+      try { await host.secrets.set("userid", val); } catch (_) {}
+    }
+    emitAccountChanged();
   }
 }
 

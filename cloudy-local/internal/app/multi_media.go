@@ -31,8 +31,9 @@ var (
 )
 
 type sourceHealth struct {
-	fails     int
-	openUntil time.Time
+	fails      int
+	openUntil  time.Time
+	needsSetup bool
 }
 
 type cachedRoute struct {
@@ -600,7 +601,9 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 			}
 			if out.errText != "" {
 				routeErrs = append(routeErrs, out.errText)
-				if !strings.Contains(strings.ToLower(out.errText), "context canceled") {
+				if isSetupErrorText(out.errText) {
+					m.markSourceNeedsSetup(out.sourceID)
+				} else if !strings.Contains(strings.ToLower(out.errText), "context canceled") {
 					m.recordSourceFailure(out.sourceID)
 				}
 			}
@@ -757,12 +760,119 @@ func (m *fallbackMedia) activeSourceFor(ref music.Ref) string {
 	return ref.Source
 }
 
+func isSetupErrorText(msg string) bool {
+	if msg == "" {
+		return false
+	}
+	return strings.Contains(msg, "请先在插件设置") ||
+		strings.Contains(msg, music.ErrSetup.Error())
+}
+
+func settingPlaceholderKey(host string) (string, bool) {
+	h := strings.TrimSpace(host)
+	if strings.HasPrefix(h, "{setting:") && strings.HasSuffix(h, "}") {
+		key := strings.TrimSpace(h[len("{setting:") : len(h)-1])
+		return key, key != ""
+	}
+	return "", false
+}
+
+func allDynamicHostsUnset(hosts []string, get func(key string) string) bool {
+	if len(hosts) == 0 {
+		return false
+	}
+	for _, h := range hosts {
+		key, ok := settingPlaceholderKey(h)
+		if !ok {
+			return false
+		}
+		if get != nil && strings.TrimSpace(get(key)) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *fallbackMedia) markSourceNeedsSetup(sourceID string) {
+	if sourceID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.health == nil {
+		m.health = make(map[string]sourceHealth)
+	}
+	h := m.health[sourceID]
+	h.needsSetup = true
+	m.health[sourceID] = h
+}
+
+func (m *fallbackMedia) clearSourceNeedsSetup(sourceID string) {
+	if sourceID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.health == nil {
+		return
+	}
+	if h, ok := m.health[sourceID]; ok && h.needsSetup {
+		h.needsSetup = false
+		h.fails = 0
+		h.openUntil = time.Time{}
+		m.health[sourceID] = h
+	}
+}
+
+func (m *fallbackMedia) isSourceUnconfigured(sourceID string) bool {
+	if sourceID == "" {
+		return false
+	}
+	m.mu.RLock()
+	h, ok := m.health[sourceID]
+	m.mu.RUnlock()
+	if ok && h.needsSetup {
+		return true
+	}
+	if m.app == nil {
+		return false
+	}
+	if p := m.app.plugins.installed[sourceID]; p != nil {
+		if allDynamicHostsUnset(p.Manifest().Permissions.Network, p.Setting) {
+			return true
+		}
+	}
+	if info, ok := m.app.v12MyGoInfo(sourceID); ok {
+		cfg := m.app.settings.V12PluginConfigs[sourceID]
+		if allDynamicHostsUnset(info.Manifest.AllowedHosts, func(key string) string {
+			if cfg == nil {
+				return ""
+			}
+			if v, exists := cfg[key]; exists && v != nil {
+				return fmt.Sprint(v)
+			}
+			return ""
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *fallbackMedia) candidateSources(excludeID string) []music.Source {
 	order := []string(nil)
 	if m.app != nil {
 		order = m.app.settings.SourceOrder
 	}
-	return fallbackCandidateSourcesOrdered(excludeID, order)
+	all := fallbackCandidateSourcesOrdered(excludeID, order)
+	out := make([]music.Source, 0, len(all))
+	for _, s := range all {
+		if m.isSourceUnconfigured(s.Info().ID) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func fallbackCandidateSources(excludeID string) []music.Source {

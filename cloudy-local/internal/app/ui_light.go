@@ -67,13 +67,17 @@ func wordHeld(wd lyrics.Word, last bool, pos time.Duration) float32 {
 // has been sung where it has words, lit as the line is (paintLineSung) and
 // none of it past the singing, for nothing to glow ahead of the singer; a
 // word held swells in it (wordHeld).
+// lineGlowWide is the widest blur of a line's glow, in sizes of its type:
+// that of a line with no word times, wider than either light of one with.
+const lineGlowWide = 0.22
+
 func (a *app) lineGlow(c *ui.Context, l lyrics.Line, st linesStyle) {
 	gain := a.glowGain()
 	aura := lineAura * gain
 	if len(l.Words) == 0 {
 		line := ui.Text(c.Key("glow"), l.Text).TextColor(a.glowColor.Alpha(max(min(aura, 1), 0.02)))
 		line.Absolute().Top(0).Left(0).Right(0).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(npLyricSpacing).
-			Blur(st.size * 0.22).PassThrough()
+			Blur(st.size * lineGlowWide).PassThrough()
 		if st.center {
 			// Over the line, wrapped and centered as it is.
 			line.TextAlign(ui.Center)

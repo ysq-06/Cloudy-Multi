@@ -286,7 +286,12 @@ func (a *app) settingsPanel(c *ui.Context) {
 				ui.Box(c).Absolute().Top(16).Right(16).Children(func() {
 					// Over Now Playing in small, pinned under it, it is as
 					// Now Playing's own buttons are: light on a shade.
+					// Over a page scrolled under it, it is solid, for the cards
+					// not to show through.
 					fg, bg := ink.muted, ink.hover
+					if a.settingsScrolled() {
+						bg = a.settingsPlate()
+					}
 					if a.previewPinned() {
 						fg, bg = a.inkOn(true).text, ui.RGBA(0, 0, 0, 0.28)
 					}
@@ -300,6 +305,26 @@ func (a *app) settingsPanel(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// settingsScrolled reports whether the page shown is scrolled off its top.
+func (a *app) settingsScrolled() bool {
+	v := &a.settingsView
+	switch {
+	case v.searching():
+		return v.searchScroll.Y > 8
+	case v.tab == settingsPlugins && a.pluginUI.detail != "":
+		return a.pluginUI.scroll.Y > 8
+	}
+	return v.scroll[v.tab].Y > 8
+}
+
+// settingsPlate is a small control's fill over what scrolls under it.
+func (a *app) settingsPlate() ui.Color {
+	if a.pal.dark {
+		return ui.Hex("#3a3940")
+	}
+	return white
 }
 
 func (a *app) globalGlassDialog(c *ui.Context) {
@@ -633,6 +658,9 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 		})
 }
 
+// subIndent is how far in a sub-row stands from the row it belongs to.
+const subIndent = 18
+
 // plainRow is a row as the settings have them: its name, and its
 // control at the end of the line; under its name what it has to say
 // only if that is a caution or how things stand, or while searching,
@@ -640,26 +668,28 @@ func (k *settingsKit) rowOf(r settingRow, control func()) {
 func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	c, ink := k.c, k.ink
 	line := ink.line.Alpha(0.75)
+	// A row of the one above it stands in from it, its hairline with it.
+	left := float32(16)
+	if r.sub {
+		left += subIndent
+	}
 	// Under its name only a caution, or anything while searching, where it
 	// may be what was found. How things stand is its value, at its end
 	// (keep); what it is, said as the pointer rests on its name.
 	said := r.desc != "" && (r.detail || r.warn || k.searching)
 	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
-	row.Padding(4, 12, 4, 16).Gap(16).AlignItems(ui.Center).MinHeight(48).
+	row.Padding(4, 12, 4, left).Gap(16).AlignItems(ui.Center).MinHeight(48).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			rowLit(p, b, r.opens)
 			if !first {
-				p.Fill(ui.Rect{X: b.X + 16, Y: b.Y, W: b.W - 16, H: 1}, line, 0)
+				p.Fill(ui.Rect{X: b.X + left, Y: b.Y, W: b.W - left, H: 1}, line, 0)
 			}
 		}).
 		Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					label := ui.Text(c, r.label).FontSize(14).SingleLine().Shrink(1).MinWidth(0)
-					if r.sub {
-						label.TextColor(ink.muted)
-					}
 					// Said as the pointer rests on its name, not anywhere on
 					// the row; its ⓘ's words too, which has no ⓘ any more.
 					tip := r.tip
@@ -713,23 +743,25 @@ func (k *settingsKit) block(words string, fn func()) {
 }
 
 // button is an action of the settings: its words, with no capsule round
-// them, in the accent; grey, red under the pointer, for one that takes
+// them, in the text's color, the accent kept for what is on or chosen;
+// grey, red under the pointer, for one that takes
 // something away (danger). A row has one control: a switch, a value with
 // its ⌄ (choose, menu) or this.
 func (k *settingsKit) button(key any, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
-	b := settingAction(k.c.Key(key), k.ink, k.a.pal.accent, label, icon, disabled, danger)
+	b := settingAction(k.c.Key(key), k.ink, k.ink.text, label, icon, disabled, danger)
 	if b.Clicked() {
 		k.a.pressedFrom(b, 14) // what it opens flies out of it
 	}
 	return b
 }
 
-// settingAction is an action of the settings' rows (settingsKit.button).
-func settingAction(c *ui.Context, ink paneInk, accent ui.Color, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
+// settingAction is an action of the settings' rows (settingsKit.button):
+// in color, with a + before the words that add, and the arrow out after them.
+func settingAction(c *ui.Context, ink paneInk, color ui.Color, label string, icon *ui.SVG, disabled, danger bool) ui.Element {
 	b := ui.ButtonBase(c).Height(32).PaddingX(8).Gap(5).Radius(8).AlignItems(ui.Center).Shrink(0).
 		FocusRing(false).Label(label).Disabled(disabled)
 	hot := b.Hovered() && !disabled
-	bg, fg := ui.Transparent, accent
+	bg, fg := ui.Transparent, color
 	if danger {
 		fg = ink.muted
 		if hot {
@@ -748,8 +780,29 @@ func settingAction(c *ui.Context, ink paneInk, accent ui.Color, label string, ic
 			ui.Icon(c, icon).Size(13, 13)
 		}
 		ui.Text(c, label).FontSize(14).FontWeight(500).SingleLine()
+		if icon == iconExternal {
+			ui.Icon(c, icon).Size(12, 12).Shrink(0)
+		}
 	})
 	return b
+}
+
+// back is the way back from a page within a category, over its title.
+func (k *settingsKit) back(key, to string, run func()) {
+	c, ink := k.c, k.ink
+	b := ui.ButtonBase(c.Key(key)).Height(28).Padding(0, 10, 0, 6).Gap(4).Radius(999).AlignItems(ui.Center).
+		AlignSelf(ui.Start).FocusRing(false).Label("返回"+to).Margin(0, 0, 6, -4)
+	bg := ui.Transparent
+	if b.Hovered() {
+		bg = ink.hover
+	}
+	b.Background(b.AnimateColor("bg", bg, motionHover)).TextColor(ink.muted).Children(func() {
+		ui.Icon(c, iconBack).Size(14, 14)
+		ui.Text(c, to).FontSize(13)
+	})
+	if b.Clicked() {
+		run()
+	}
 }
 
 // pick is a segmented control, for a choice of two or three short words
@@ -796,7 +849,7 @@ func (k *settingsKit) confirm(key, label string, disabled bool, run func()) {
 		words = "确认" + label
 		ink.muted = dangerColor
 	}
-	b := settingAction(k.c.Key(key), ink, k.a.pal.accent, words, nil, disabled, true)
+	b := settingAction(k.c.Key(key), ink, ink.text, words, nil, disabled, true)
 	if !b.Clicked() {
 		return
 	}
@@ -811,7 +864,7 @@ func (k *settingsKit) confirm(key, label string, disabled bool, run func()) {
 }
 
 // addRow is a row that adds to the list over it, all of it a button: a +
-// and its words in the accent, at the start of the line.
+// and its words, at the start of the line.
 func (k *settingsKit) addRow(key, label string, run func()) {
 	if !k.match(label) {
 		return
@@ -820,7 +873,7 @@ func (k *settingsKit) addRow(key, label string, run func()) {
 		k.hits++
 		return
 	}
-	c, ink, accent := k.c, k.ink, k.a.pal.accent
+	c, ink := k.c, k.ink
 	first := k.rows == 0
 	k.rows++
 	line := ink.line.Alpha(0.75)
@@ -833,7 +886,7 @@ func (k *settingsKit) addRow(key, label string, run func()) {
 		if !first {
 			p.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 16, H: 1}, line, 0)
 		}
-	}).TextColor(accent).Children(func() {
+	}).TextColor(ink.text).Children(func() {
 		ui.Icon(c, iconPlus).Size(14, 14).Shrink(0)
 		ui.Text(c, label).FontSize(14).FontWeight(500)
 	})
@@ -906,14 +959,20 @@ func (a *app) settingsBody(c *ui.Context) {
 	if k.query != "" {
 		key, scroll, label = "search", &a.settingsView.searchScroll, "搜索"
 	}
-	// Clear of the pane's round corners, above and below, where its
-	// scroll bar would stand out past them.
-	viewport := ui.Box(c.Key("settings-viewport")).Grow(1).Shrink(1).MinWidth(0).Margin(22, 0, 22, 0)
+	// It passes under the pane's own edges, not cut off short of them; its
+	// scroll bar alone keeps clear of the round corners. 播放页's keeps
+	// clear above, where its preview is pinned.
+	const clear = 22
+	top := float32(0)
+	if a.settingsView.tab == settingsNowPlaying && !k.searching {
+		top = clear
+	}
+	viewport := ui.Box(c.Key("settings-viewport")).Grow(1).Shrink(1).MinWidth(0).Margin(top, 0, 0, 0)
 	viewport.Draw(func(p *ui.Painter, r ui.Rect) { a.settingsView.viewTop = r.Y })
 	// Keep settings text on the final target. An edge Effect resamples the
 	// entire viewport, softening even the text well outside its fade band.
 	viewport.Children(func() {
-		page := ui.Scroll(c.Key(key)).Label(label+"设置项").TrackScroll(scroll).Fill().Padding(4, 30, 12, 26)
+		page := ui.Scroll(c.Key(key)).Label(label+"设置项").TrackScroll(scroll).Fill().Padding(4+clear-top, 30, 12+clear, 26).ScrollbarInsets(clear-top, 0, clear, 0)
 		if a.motion != motionOff {
 			// The category before goes at once, nearly: the next comes in
 			// over where it was.
@@ -1098,6 +1157,7 @@ func (a *app) scrobbleRow(k *settingsKit) {
 
 func (a *app) settingsPlaybackPage(k *settingsKit) {
 	c, s := k.c, &a.settings
+	a.soundChain(k)
 	k.group("音质与声音", func() {
 		if installedSource(accountSource) {
 			k.rowOf(settingRow{label: "播放音质", desc: "无损与 Hi-Res 需要黑胶 VIP，超清母带需要黑胶 SVIP，切换后立即生效",
@@ -1446,7 +1506,9 @@ func (a *app) iconSwatch(c *ui.Context, ink paneInk, label, tip string, on bool,
 
 func (a *app) settingsStoragePage(k *settingsKit) {
 	s := &a.settings
+	a.storagePreviewGroup(k)
 	k.group("下载", func() {
+		a.pathChips(k)
 		if accountExtensions().Download != nil || (nativeQQRef != nil && nativeQQRef() != nil) {
 			k.row("下载音质", "可以和播放音质不同；无损、Hi-Res 与超清母带占用的空间大得多", func() {
 				labels := make([]string, len(downloadLevels))
@@ -1464,7 +1526,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			})
 		}
 		folder := a.downloadFolder()
-		k.row("存放位置", "下载文件夹："+folder+"\n歌曲会写入歌名、歌手、封面和歌词", func() {
+		k.row("存放位置", "下载文件夹："+folder+"\n歌名、歌手、封面和歌词会写进 MP3 和 FLAC；歌词另存一份同名的 .lrc", func() {
 			k.menu("download-folder", "下载文件夹", shortPath(folder), []string{"在资源管理器中打开", "更改位置…"}, func(i int) {
 				if i == 0 {
 					a.openDownloadFolder()

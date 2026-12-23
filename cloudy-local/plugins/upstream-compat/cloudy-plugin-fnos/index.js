@@ -204,6 +204,12 @@ async function getToken() {
   return "";
 }
 
+function emitAccountChanged() {
+  if (host.emit && typeof host.emit === "function") {
+    try { host.emit("accountChanged", null); } catch (_) {}
+  }
+}
+
 async function saveToken(tok) {
   const val = String(tok || "").trim();
   if (val) {
@@ -218,6 +224,7 @@ async function saveToken(tok) {
   if (host.storage && typeof host.storage.set === "function") {
     try { await host.storage.set("token", val); } catch (_) {}
   }
+  emitAccountChanged();
 }
 
 async function getDeviceId() {
@@ -514,21 +521,55 @@ export async function signOut() {
     }
   }
   await setLoginStatus("已退出登录并清除凭据");
+  emitAccountChanged();
 }
 
-export async function setSetting({ key, value }) {
+export async function action({ key }) {
   if (key === "checkStatus") {
     const server = await getServer();
     const acct = await account();
     const status = await getLoginStatus();
     if (acct) {
-      throw new Error("已登录：" + acct.name + "（地址：" + (server || "未设置") + "）" + (status ? " | " + status : ""));
+      return "已登录：" + acct.name + "（地址：" + (server || "未设置") + "）" + (status ? " · " + status : "");
     }
-    throw new Error("当前未登录（地址：" + (server || "未设置") + "）" + (status ? " | " + status : " | 请填账密或 Token 后登录"));
+    return "当前未登录（地址：" + (server || "未设置") + "）" + (status ? " · " + status : "，请填写账密或 Token 后登录");
+  }
+  if (key === "testConnection") {
+    const base = await getServer();
+    if (!base) {
+      throw new Error("请先填写飞牛 NAS 服务地址");
+    }
+    const start = Date.now();
+    const tok = await getToken();
+    const { status, json } = await rawCall(base, "/api/v1/user/info", { method: "GET", token: tok });
+    const ms = Date.now() - start;
+    if (!json) {
+      throw new Error("无法解析响应（HTTP " + status + "，" + ms + "ms）");
+    }
+    if (Number(json.code) === 0) {
+      const u = json.data || {};
+      const name = String(u.nickname || u.username || u.name || "已连接").trim();
+      return "连接成功：" + name + "（" + ms + "ms）";
+    }
+    if (Number(json.code) === 99999) {
+      return "服务可达（" + ms + "ms），但当前未登录或 Token 已过期";
+    }
+    return "服务可达（" + ms + "ms），返回：" + String(json.msg || ("code " + json.code));
   }
   if (key === "clearLogin") {
     await signOut();
-    throw new Error("已退出登录并清除飞牛音乐凭据");
+    return "已退出登录并清除飞牛音乐凭据";
+  }
+  return "";
+}
+
+export async function setSetting({ key, value }) {
+  if (key === "checkStatus") {
+    return;
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    return;
   }
   if (key === "webLogin") {
     if (String(value) === "true") {
@@ -563,8 +604,16 @@ export async function setSetting({ key, value }) {
     return;
   }
   if (key === "server") {
-    const norm = normalizeBase(value);
-    if (norm) await setLoginStatus("服务地址已更新：" + norm);
+    const raw = String(value || "").trim();
+    if (!raw) {
+      await setLoginStatus("已清空服务地址");
+      return;
+    }
+    const norm = normalizeBase(raw);
+    if (!/^https?:\/\/[^/\s:?#]+(:\d+)?(\/|$)/i.test(norm)) {
+      throw new Error("请输入有效的 HTTP/HTTPS 服务地址，例如 http://192.168.1.10:5666");
+    }
+    await setLoginStatus("服务地址已更新：" + norm);
   }
 }
 

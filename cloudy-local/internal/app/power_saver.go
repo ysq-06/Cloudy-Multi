@@ -14,6 +14,34 @@ type savedEffects struct {
 	Smoke        bool `json:"smoke"`
 }
 
+// powerSaving reports whether power-saving behavior is currently active,
+// combining the manual toggle with the OS power saver state when enabled.
+func (a *app) powerSaving() bool {
+	return a.settings.saving()
+}
+
+// backdropPausedByPowerSaver reports whether dynamic backdrops should pause
+// while power saver is active.
+func (a *app) backdropPausedByPowerSaver() bool {
+	return a.powerSaving() && a.settings.powerSaverPauseBackdrop()
+}
+
+// syncSystemPowerSaver refreshes the runtime OS power saver flag and keeps
+// the dynamic backdrop pause state aligned.
+func (a *app) syncSystemPowerSaver() {
+	active := systemPowerSaverActive()
+	changed := active != a.settings.sysPowerSaver
+	if changed {
+		a.settings.sysPowerSaver = active
+	}
+	if a.pluginBackdrops != nil {
+		a.pluginBackdrops.setPowerPaused(a.backdropPausedByPowerSaver())
+	}
+	if changed && a.settings.followSystemPowerSaver() {
+		a.redraw()
+	}
+}
+
 // setPowerSaver turns the effects that cost power off, keeping how they
 // were, or puts them back as they were.
 func (a *app) setPowerSaver(on bool) {
@@ -37,6 +65,9 @@ func (a *app) setPowerSaver(on bool) {
 	if !on {
 		s.SaverBefore = nil
 	}
+	if a.pluginBackdrops != nil {
+		a.pluginBackdrops.setPowerPaused(a.backdropPausedByPowerSaver())
+	}
 	a.changed()
 }
 
@@ -49,5 +80,8 @@ func (a *app) leavePowerSaver() {
 	}
 	if s.GlassPanels || s.GlobalGlass || s.SidebarGlass || s.MainGlass || s.LiquidGlass || s.BarSpin || s.NpLight || s.Fog || s.Smoke {
 		s.PowerSaver, s.SaverBefore = false, nil
+		if a.pluginBackdrops != nil {
+			a.pluginBackdrops.setPowerPaused(a.backdropPausedByPowerSaver())
+		}
 	}
 }

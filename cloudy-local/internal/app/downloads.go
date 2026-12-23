@@ -20,6 +20,7 @@ import (
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/local"
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store"
 	"netease-music-mygo/internal/store/legacy"
 )
 
@@ -67,16 +68,14 @@ func (a *app) canDownloadTrack(tr *music.Track) bool {
 }
 
 func (a *app) downloadLevelFor(tr music.Track) string {
+	if tr.Source != "" && tr.Source != accountSource && tr.Source != music.Local {
+		return a.qualityFor(tr.Source)
+	}
 	if level := strings.TrimSpace(a.settings.DownloadQuality); level != "" {
 		if level == downloadQualityBest {
 			return "jymaster"
 		}
 		return level
-	}
-	if tr.Source != "" && tr.Source != accountSource && tr.Source != music.Local {
-		if q := strings.TrimSpace(a.qualityFor(tr.Source)); q != "" {
-			return q
-		}
 	}
 	return a.downloadLevel()
 }
@@ -678,6 +677,13 @@ func (a *app) startDownload(tr music.Track) {
 	}
 	if tr.Unavailable {
 		a.toast = "这首歌暂时没有下载权限"
+		a.redraw()
+		return
+	}
+	if index := a.downloadStore().Path; !legacy.Storable(tr) && store.Path(index) == index {
+		// The index is still in the old format, which can't hold the song:
+		// with it in, none of the downloads would be saved.
+		a.toast = "下载记录还是旧格式，暂时只能下载网易云的歌"
 		a.redraw()
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -390,5 +391,66 @@ func TestLatestFallsBackToGiteeOnGitHubFailure(t *testing.T) {
 	}
 	if rel.sig != "https://gitee.com/shuoqi628/cloudy-netease/releases/download/v0.1.2/cloudy.sig" {
 		t.Fatalf("unexpected release sig URL: %q", rel.sig)
+	}
+}
+
+// Once the API takes no more requests, a signed release is found from GitHub's
+// pages and installs through a mirror too; an unsigned one is never taken (#640).
+func TestLimitedAPI(t *testing.T) {
+	key, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := publicKey
+	defer func() { publicKey = old }()
+	publicKey = base64.StdEncoding.EncodeToString(key)
+
+	const files = "https://github.com/a/b/releases/download/v1.0/"
+	zipBytes := archive(t, "netease", "export function home() {}")
+	sig := []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, zipBytes)))
+	hasSig, limited := true, http.StatusForbidden
+	was := installClient
+	defer func() { installClient = was; SetMirrors() }()
+	SetMirrors("https://mirror.test/")
+	installClient = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		res := &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Request: r}
+		var body []byte
+		switch address := r.URL.String(); {
+		case strings.HasPrefix(address, githubAPI):
+			res.StatusCode = limited
+		case address == "https://github.com/a/b/releases/latest":
+			res.StatusCode = http.StatusFound
+			res.Header.Set("Location", "https://github.com/a/b/releases/tag/v1.0")
+		case r.Method == http.MethodHead && (address == files+"b-v1.0.zip" || address == files+"cloudy.sig" && hasSig):
+			res.StatusCode = http.StatusFound
+			res.Header.Set("Location", "https://objects.githubusercontent.com/file")
+		case address == "https://mirror.test/"+files+"b-v1.0.zip":
+			res.StatusCode, body = http.StatusOK, zipBytes
+		case address == "https://mirror.test/"+files+"cloudy.sig":
+			res.StatusCode, body = http.StatusOK, sig
+		}
+		res.Status = http.StatusText(res.StatusCode)
+		res.Body = io.NopCloser(bytes.NewReader(body))
+		return res, nil
+	})}
+
+	for _, limited = range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		p, err := Fetch("a/b", t.TempDir())
+		if err != nil {
+			t.Fatal(limited, err)
+		}
+		if !p.Official || p.Version != "v1.0" {
+			t.Fatal(p.Official, p.Version)
+		}
+		p.Discard()
+	}
+	good := zipBytes
+	zipBytes = archive(t, "netease", "export function home() {return 1}")
+	if _, err := Fetch("a/b", t.TempDir()); err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatal("changed archive:", err)
+	}
+	zipBytes, hasSig = good, false
+	if _, err := Fetch("a/b", t.TempDir()); !errors.Is(err, ErrLimited) {
+		t.Fatal("unsigned release:", err)
 	}
 }

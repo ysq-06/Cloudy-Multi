@@ -16,6 +16,12 @@ function sleep(ms) {
 }
 
 const QUALITY_PROFILES = {
+  hires: [
+    { prefix: "AI00", ext: "flac", q: "hires", type: "flac" },
+    { prefix: "F000", ext: "flac", q: "lossless", type: "flac" },
+    { prefix: "M800", ext: "mp3", q: "high", type: "mp3" },
+    { prefix: "M500", ext: "mp3", q: "standard", type: "mp3" }
+  ],
   lossless: [
     { prefix: "F000", ext: "flac", q: "lossless", type: "flac" },
     { prefix: "M800", ext: "mp3", q: "high", type: "mp3" },
@@ -112,6 +118,12 @@ async function getCookie() {
   return "";
 }
 
+function emitAccountChanged() {
+  if (host.emit && typeof host.emit === "function") {
+    try { host.emit("accountChanged", null); } catch (_) {}
+  }
+}
+
 async function saveCookie(cookie) {
   const val = String(cookie || "").trim();
   if (val) {
@@ -121,7 +133,14 @@ async function saveCookie(cookie) {
     }
   }
   if (host.secrets && typeof host.secrets.set === "function") {
-    try { await host.secrets.set("cookie", val); } catch (_) {}
+    try {
+      await host.secrets.set("cookie", val);
+      // Do not leave a plaintext copy in plugin storage when secrets works.
+      if (host.storage && typeof host.storage.remove === "function") {
+        try { await host.storage.remove("cookie"); } catch (_) {}
+      }
+      return;
+    } catch (_) {}
   }
   if (host.storage && typeof host.storage.set === "function") {
     try { await host.storage.set("cookie", val); } catch (_) {}
@@ -629,6 +648,7 @@ async function pollWeChatQR(uuid, signal, gen) {
       }
       const displayName = nick || d.nick || ("QQ " + id);
       await setLoginStatus("已登录：" + displayName + " [微信扫码]");
+      emitAccountChanged();
       return { id, name: displayName, imageUrl: avatar || undefined };
     }
   }
@@ -637,7 +657,10 @@ async function pollWeChatQR(uuid, signal, gen) {
   throw new Error(timeoutMsg);
 }
 
-async function signInByWeb() {
+async function signInByWeb(signal) {
+  if (signal && signal.aborted) {
+    throw new Error("登录已取消");
+  }
   const startedAt = Date.now();
   await setLoginStatus("正在打开 QQ 音乐网页登录窗口...");
   host.signInPrompt({
@@ -661,7 +684,8 @@ async function signInByWeb() {
     }
     const acct = (await account()) || { id: "qq", name: "QQ 音乐已登录" };
     const elapsed = Date.now() - startedAt;
-    await setLoginStatus("已登录：" + acct.name + (elapsed < 2000 ? " [网页窗口复用已有会话，窗口自动关闭]" : " [网页窗口登录]"));
+    await setLoginStatus("已登录：" + acct.name + (elapsed < 2000 ? " [网页窗口复用已有会话]" : " [网页窗口登录]"));
+    emitAccountChanged();
     return acct;
   } catch (e) {
     const msg = (e && e.message) ? String(e.message) : String(e || "未知错误");
@@ -673,14 +697,16 @@ async function signInByWeb() {
 export async function signIn(arg) {
   const signal = arg && arg.signal;
   const gen = ++bgLoginGen;
-  let mode = "";
-  try {
-    mode = String((await host.setting("loginMode")) || "wechat").trim().toLowerCase();
-  } catch (_) {
-    mode = "wechat";
+  let mode = String((arg && arg.method) || "").trim().toLowerCase();
+  if (!mode) {
+    try {
+      mode = String((await host.setting("loginMode")) || "wechat").trim().toLowerCase();
+    } catch (_) {
+      mode = "wechat";
+    }
   }
   if (mode === "web") {
-    return await signInByWeb();
+    return await signInByWeb(signal);
   }
   let uuid = "";
   try {
@@ -721,26 +747,36 @@ export async function signOut() {
     }
   } catch (_) {}
   await setLoginStatus("已退出登录并清除 Cookie");
+  emitAccountChanged();
 }
 
-export async function setSetting({ key, value }) {
+export async function action({ key }) {
   if (key === "checkStatus") {
     const acct = await account();
     const cookie = await getCookie();
     const status = await getLoginStatus();
-    let summary = "";
     if (acct) {
-      summary = "已登录：" + acct.name + "（ID: " + acct.id + "）" + (status ? " | " + status : "");
-    } else if (cookie) {
-      summary = "当前未登录（已配置 Cookie，但缺少 uin 或 qqmusic_key）" + (status ? " | " + status : "");
-    } else {
-      summary = "当前未登录" + (status ? " | 最近状态：" + status : " | 请开启下方扫码登录开关或填写 Cookie");
+      return "已登录：" + acct.name + "（ID: " + acct.id + "）" + (status ? " · " + status : "");
     }
-    throw new Error(summary);
+    if (cookie) {
+      return "Cookie 不完整：缺少 uin 或 qqmusic_key" + (status ? " · " + status : "");
+    }
+    return "当前未登录" + (status ? " · " + status : "，可点击上方「登录」或填写 Cookie");
   }
   if (key === "clearLogin") {
     await signOut();
-    throw new Error("已退出登录并清除 QQ 音乐 Cookie");
+    return "已退出登录并清除 QQ 音乐 Cookie";
+  }
+  return "";
+}
+
+export async function setSetting({ key, value }) {
+  if (key === "checkStatus") {
+    return;
+  }
+  if (key === "clearLogin") {
+    await signOut();
+    return;
   }
   if (key === "webLogin") {
     if (String(value) === "true") {
@@ -796,6 +832,7 @@ export async function setSetting({ key, value }) {
       } else {
         await setLoginStatus("已保存 Cookie，但缺少 uin 或 qqmusic_key");
       }
+      emitAccountChanged();
     } else {
       await signOut();
     }

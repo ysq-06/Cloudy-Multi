@@ -30,8 +30,16 @@ var downloadLevels = []struct {
 	{"jymaster", "超清母带"},
 }
 
-// downloadLevel is the level songs download at.
-func (a *app) downloadLevel() string {
+// downloadLevel is the level source's songs download at: 下载音质 names
+// NetEase's levels, so another source's come at the level they play at.
+func (a *app) downloadLevel(sources ...string) string {
+	source := ""
+	if len(sources) > 0 {
+		source = sources[0]
+	}
+	if source != "" && source != music.NetEase && source != music.Local {
+		return a.qualityFor(source)
+	}
 	level := a.settings.DownloadQuality
 	if level == "" {
 		level = a.settings.Quality
@@ -59,18 +67,19 @@ var tagDownload = func(item download.Item) bool {
 		// And NETEASE_ID, which Cloudy before sources reads.
 		tags.Also = map[string]string{"NETEASE_ID": tags.Ref.ID}
 	}
-	if pic := tr.Album.ImageURL; pic != "" && strings.HasPrefix(pic, "http") {
+	taggable := download.Taggable(item.Path)
+	if pic := tr.Album.ImageURL; taggable && pic != "" && strings.HasPrefix(pic, "http") {
 		if b, err := fetchPicture(sizedImage(pic, 800)); err == nil {
 			tags.Cover = b
 		}
 	}
 	if tr.Source != music.Local {
-		if l, err := sourceLyrics(tr.Ref()); err == nil && l.LRC != "" {
+		if l, err := sourceLyrics(tr); err == nil && l.LRC != "" {
 			tags.Lyrics = l.LRC
 			os.WriteFile(download.LyricsPath(item.Path), []byte(l.LRC), 0o644)
 		}
 	}
-	return download.WriteTags(item.Path, tags) == nil
+	return taggable && download.WriteTags(item.Path, tags) == nil
 }
 
 // searchSongs finds songs at the account's source; tests replace it.
@@ -169,7 +178,8 @@ func (a *app) fixDownloads() {
 	a.dl.fixed = true
 	var todo []download.Item
 	for _, it := range a.dl.items {
-		if !it.Tagged && !it.Matched {
+		ours := it.Track.Source != music.Local
+		if !it.Tagged && !it.Matched && (!ours || download.Taggable(it.Path)) {
 			todo = append(todo, it)
 		}
 	}

@@ -4,6 +4,7 @@ package download
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -200,33 +201,15 @@ func fetch(ctx context.Context, src music.Download, tr music.Track, level, dir s
 	if src == nil {
 		return File{}, fmt.Errorf("这个音源不允许下载")
 	}
-	st, err := src.Stream(ctx, tr.ID, level)
+	st, err := src.Stream(music.WithTracks(ctx, tr), tr.ID, level)
 	if err != nil {
 		return File{}, err
-	}
-	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(st.Type)), ".")
-	if ext == "" {
-		ext = extensionOf(st.URL)
-	}
-	if ext != "mp3" && ext != "flac" {
-		return File{}, fmt.Errorf("不支持的下载格式：%s", ext)
 	}
 	u, err := url.Parse(st.URL)
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" {
 		return File{}, fmt.Errorf("下载地址不可用")
 	}
-	// Laid out as the listener chose, in folders of its artist or album
-	// perhaps (#83); as always, without a choice.
-	rel := FileName(tr, ext)
-	if l != (Layout{}) {
-		rel = l.RelPathWithQuality(tr, ext, QualityLabel(st.Quality, level))
-	}
-	dir = filepath.Join(dir, filepath.Dir(rel))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return File{}, err
-	}
-	path, err := uniquePath(dir, filepath.Base(rel), ext)
-	if err != nil {
 		return File{}, err
 	}
 	tmp, err := os.CreateTemp(dir, ".Cloudy-*.part")
@@ -267,7 +250,21 @@ func fetch(ctx context.Context, src music.Download, tr music.Track, level, dir s
 	last := time.Now()
 	buf := make([]byte, 64<<10)
 	for {
-		n, readErr := resp.Body.Read(buf)
+		var n int
+		var readErr error
+		if done == 0 {
+			// Enough to tell that it is no song Cloudy keeps, before all
+			// of it is fetched. A tag may say too little yet.
+			n, readErr = io.ReadAtLeast(resp.Body, buf, 512)
+			if readErr == io.ErrUnexpectedEOF {
+				readErr = io.EOF
+			}
+			if _, err := formatOf(bytes.NewReader(buf[:n])); err != nil && (readErr == nil || readErr == io.EOF) {
+				return File{}, err
+			}
+		} else {
+			n, readErr = resp.Body.Read(buf)
+		}
 		if n > 0 {
 			if _, err := tmp.Write(buf[:n]); err != nil {
 				return File{}, err
@@ -291,22 +288,26 @@ func fetch(ctx context.Context, src music.Download, tr music.Track, level, dir s
 	if total > 0 && done != total {
 		return File{}, fmt.Errorf("下载不完整")
 	}
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+	// Named for what it is, which a source may have told wrong.
+	ext, err := formatOf(tmp)
+	if err != nil {
 		return File{}, err
-	}
-	head := make([]byte, 12)
-	n, _ := io.ReadFull(tmp, head)
-	if !audioHead(head[:n], ext) {
-		return File{}, fmt.Errorf("下载的内容不是有效的音频")
 	}
 	if err := tmp.Close(); err != nil {
 		return File{}, err
 	}
-	if err := moveFile(tmpName, path); err != nil {
+	// Laid out as the listener chose, in folders of its artist or album
+	// perhaps (#83); as always, without a choice.
+	rel := FileName(tr, ext)
+	if l != (Layout{}) {
+		rel = l.RelPathWithQuality(tr, ext, QualityLabel(st.Quality, level))
+	}
+	path, err := place(tmpName, dir, rel, ext)
+	if err != nil {
 		return File{}, err
 	}
 	kept = true
-	return File{Path: path, Level: st.Quality, Size: done}, nil
+	return File{Path: path, Level: cmp.Or(st.Quality, level), Size: done}, nil
 }
 
 // FileName is what a song is called on disk: its artist, then its title, with

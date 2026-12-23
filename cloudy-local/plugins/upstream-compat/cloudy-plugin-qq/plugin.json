@@ -1,9 +1,9 @@
 {
   "id": "qq",
   "name": "QQ 音乐",
-  "version": "1.0.0",
-  "description": "Cloudy 1.5.5 上游兼容 QQ 音乐音源插件（搜索 / 播放 / 歌词 / 歌单 / 搜索建议）",
-  "author": "Cloudy Multi",
+  "version": "1.1.1",
+  "description": "Cloudy QQ 音乐音源插件（搜索 / 播放 / 歌词 / 歌单 / 搜索建议）",
+  "author": "ysq-06",
   "playback": "stream",
   "permissions": {
     "network": [
@@ -35,65 +35,51 @@
   ],
   "cloudy": {
     "api": 1,
+    "color": "#1db954",
+    "signInMethods": [
+      { "id": "wechat", "label": "微信扫码" },
+      { "id": "web", "label": "网页登录" }
+    ],
     "qualities": [
       { "id": "standard", "label": "标准 128k" },
       { "id": "high", "label": "极高 320k" },
-      { "id": "lossless", "label": "无损 FLAC" }
+      { "id": "lossless", "label": "无损 FLAC" },
+      { "id": "hires", "label": "Hi-Res" }
     ],
-    "services": ["secrets"],
+    "services": ["secrets", "emit"],
     "extensions": {}
   },
   "settings": [
     {
-      "key": "checkStatus",
-      "label": "查看当前登录状态（单击右侧开关获取登录状态）",
-      "help": "单击右侧开关获取登录状态：立即弹窗提示当前 QQ 音乐登录账号、Cookie 状态及最近一次登录结果（开关会自动回弹）",
-      "type": "boolean",
-      "page": "sources"
-    },
-    {
-      "key": "loginMode",
-      "label": "扫码登录方式",
-      "help": "默认微信扫码（将在浏览器直接打开全新微信二维码，扫码后自动保存登录）；注意上游「网页窗口」模式会复用系统 WebView 已有 QQ 登录态并自动登录（如需换号请用微信扫码或手动填 Cookie）",
-      "type": "select",
-      "page": "sources",
-      "options": [
-        { "value": "wechat", "label": "微信扫码（推荐，自动在浏览器打开二维码）" },
-        { "value": "web", "label": "网页窗口登录（复用 WebView 会话 / 自动登录）" }
-      ]
-    },
-    {
-      "key": "webLogin",
-      "label": "触发扫码登录（兼容原版 Cloudy）",
-      "help": "开启将在浏览器打开微信登录二维码并自动保存登录状态（如需刷新二维码可关闭后再开启）；关闭则退出登录",
-      "type": "boolean",
-      "page": "sources"
-    },
-    {
-      "key": "clearLogin",
-      "label": "退出登录 / 清除 Cookie",
-      "help": "点击开关将立即退出当前 QQ 音乐账号并清除已保存的 Cookie 与登录状态（开关会自动回弹）",
-      "type": "boolean",
-      "page": "sources"
-    },
-    {
-      "key": "cookie",
-      "label": "QQ 音乐 Cookie",
-      "help": "可选：填入含 uin 与 qqmusic_key 的 Cookie，可用于解锁更高音质及个人状态",
-      "type": "password",
-      "page": "sources"
-    },
-    {
       "key": "defaultQuality",
-      "label": "QQ 音乐默认请求音质",
-      "help": "当宿主未指定或需降级时使用的目标音质",
+      "label": "默认音质",
+      "help": "当宿主未指定或需要降级时使用的目标音质",
       "type": "select",
-      "page": "sources",
       "options": [
         { "value": "standard", "label": "标准 128k" },
         { "value": "high", "label": "极高 320k" },
         { "value": "lossless", "label": "无损 FLAC" }
       ]
+    },
+    {
+      "key": "cookie",
+      "label": "QQ 音乐 Cookie",
+      "help": "可选：填入含 uin 与 qqmusic_key 的 Cookie，仅保存在系统凭据中",
+      "type": "password"
+    },
+    {
+      "key": "checkStatus",
+      "label": "登录状态诊断",
+      "help": "查看当前账号、Cookie 完整性与最近一次登录结果",
+      "type": "action",
+      "button": "检查状态"
+    },
+    {
+      "key": "clearLogin",
+      "label": "清除登录凭据",
+      "help": "退出当前 QQ 音乐账号并移除已保存的 Cookie 与缓存资料",
+      "type": "action",
+      "button": "清除凭据"
     }
   ]
 }

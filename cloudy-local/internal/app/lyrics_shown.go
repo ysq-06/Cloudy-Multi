@@ -35,6 +35,15 @@ func (a *app) shownLyrics() ([]lyrics.Line, bool) {
 	return sc.lines, loaded
 }
 
+// noLyricsText is what shows where the lyrics would: 纯音乐 when the song
+// has none, or that they could not be fetched (#545).
+func (a *app) noLyricsText() string {
+	if a.pl.LyricsFailed() {
+		return "歌词加载失败，请检查网络"
+	}
+	return "纯音乐，请欣赏"
+}
+
 // pureMusic reports whether lines say only that the song has no words:
 // besides who made it, nothing but a line of 纯音乐.
 func pureMusic(lines []lyrics.Line) bool {

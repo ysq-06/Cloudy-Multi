@@ -56,7 +56,8 @@ const (
 // Permissions are what a plugin asks for beyond its own sandbox.
 type Permissions struct {
 	// Network lists the hosts fetch can reach, *.example.com for those below
-	// it, and * for any.
+	// it, {setting:key} for those the listener names in a setting, and * for
+	// any.
 	Network []string `json:"network,omitempty"`
 	// Process lists the programs it may start, once the listener granted it.
 	Process Programs `json:"process,omitempty"`
@@ -128,12 +129,18 @@ type Setting struct {
 	Help  string `json:"help,omitempty"`
 	// Link is where to get the value.
 	Link string `json:"link,omitempty"`
-	// Type is text (also the default), password, boolean or select. Unknown
-	// types remain editable as text, so older and newer manifests can coexist.
-	// Values are still strings: boolean writes "true"/"false"; select writes
-	// an option's Value. No defaults or migrations are applied to storage.
+	// Type is text (also the default), password, boolean, select, file or
+	// action. Unknown types remain editable as text, so older and newer
+	// manifests can coexist. Values are still strings: boolean writes
+	// "true"/"false"; select writes an option's Value; file writes the file's
+	// name (SetFile); action has none (Act). No defaults or migrations are
+	// applied to storage.
 	Type    string          `json:"type,omitempty"`
 	Options []SettingOption `json:"options,omitempty"`
+	// Accept are the files a file setting is for, such as .js.
+	Accept []string `json:"accept,omitempty"`
+	// Button is what an action's button says.
+	Button string `json:"button,omitempty"`
 	// Page is the page of Cloudy's settings it shows on, under the
 	// plugin's name: playback, nowPlaying, lyrics, appearance, home,
 	// storage or shortcuts. Without one, or one Cloudy doesn't have, it
@@ -161,6 +168,17 @@ type Cloudy struct {
 	Qualities  []music.Quality `json:"qualities"`
 	Services   []string        `json:"services"`
 	Claims     string          `json:"claims"`
+	// SignInMethods are the ways to sign in the listener chooses from in the
+	// login window, such as with QQ or with WeChat.
+	SignInMethods []SignInMethod `json:"signInMethods"`
+	// Color is the source's hex color for the login window, e.g. "#31c27c".
+	Color string `json:"color,omitempty"`
+}
+
+// SignInMethod is one way to sign in: signIn is told its ID, as method.
+type SignInMethod struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 // Manifest is a plugin's plugin.json.
@@ -222,6 +240,7 @@ type Plugin struct {
 	transfers      chan struct{} // uploads, so a long one holds up no other write
 	roomWrites     chan struct{} // listen together, so heartbeats wait for no other write
 	fingerprints   chan struct{} // one recognition clip at a time
+	actions        chan struct{} // a speed test holds up no like
 	playback       chan struct{}
 	secretMu       sync.Mutex
 	mu             sync.Mutex // guards what follows
@@ -292,6 +311,9 @@ func load(dir, dataDir string, official bool, h Host) (*Plugin, error) {
 			return nil, &NeedsNewerApp{Plugin: m.Name, Version: minVersion}
 		}
 	}
+	if err := checkNetwork(&m); err != nil {
+		return nil, fmt.Errorf("%s: %w", dir, err)
+	}
 	if err := checkRequestHeaders(&m); err != nil {
 		return nil, fmt.Errorf("%s: %w", dir, err)
 	}
@@ -329,6 +351,7 @@ func load(dir, dataDir string, official bool, h Host) (*Plugin, error) {
 		transfers:    make(chan struct{}, 1),
 		roomWrites:   make(chan struct{}, 1),
 		fingerprints: make(chan struct{}, 1),
+		actions:      make(chan struct{}, 1),
 		playback:     make(chan struct{}, 1),
 		flights:      map[string]*flight{},
 		dir:          dir,
@@ -612,20 +635,17 @@ func (p *Plugin) start(ctx context.Context) (*vm, error) {
 // nothing, and a plugin with programs reaches those on this machine, as that's
 // how it talks to them. The caller holds p.mu.
 func (p *Plugin) webOptions() webapi.Options {
-	hosts := append([]string(nil), p.manifest.Permissions.Network...)
+	var local []string
 	if len(p.manifest.Permissions.Process) > 0 && p.granted {
-		hosts = append(hosts, "127.0.0.1", "localhost")
+		local = []string{"127.0.0.1", "localhost"}
 	}
-	if len(hosts) == 0 {
+	if len(p.manifest.Permissions.Network)+len(local) == 0 {
 		return webapi.Options{}
 	}
 	opts := webapi.Options{Client: &http.Client{}}
-	for _, h := range hosts {
-		if h == "*" {
-			return opts
-		}
+	if !slices.Contains(p.manifest.Permissions.Network, "*") {
+		opts.Allow = p.allow(local...)
 	}
-	opts.Allow = webapi.AllowHosts(hosts...)
 	return opts
 }
 
@@ -765,6 +785,7 @@ func (p *Plugin) Manifest() Manifest {
 	info.Settings = slices.Clone(info.Settings)
 	for i, st := range info.Settings {
 		info.Settings[i].Label, info.Settings[i].Help = p.t(st.Label), p.t(st.Help)
+		info.Settings[i].Button = p.t(st.Button)
 		info.Settings[i].Options = slices.Clone(st.Options)
 		for j, option := range st.Options {
 			info.Settings[i].Options[j].Label = p.t(option.Label)
@@ -794,13 +815,17 @@ type settingRejection struct{ error }
 // SetSetting lets the plugin reject the value before it becomes visible.
 func (p *Plugin) SetSetting(key, value string) error {
 	if p.exports["setSetting"] {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), settingTimeout)
 		defer cancel()
 		// A broken runtime must not prevent the listener fixing its settings.
 		if rejected, ok := p.callContext(ctx, "setSetting", args{"key": key, "value": value}, nil).(settingRejection); ok {
 			return rejected.error
 		}
 	}
+	return p.keepSetting(key, value)
+}
+
+func (p *Plugin) keepSetting(key, value string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	settings := maps.Clone(p.settings)
