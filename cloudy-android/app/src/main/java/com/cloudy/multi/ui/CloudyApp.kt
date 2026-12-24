@@ -5,6 +5,14 @@
 package com.cloudy.multi.ui
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
+import androidx.compose.runtime.DisposableEffect
+import com.cloudy.multi.ui.components.RecentTracksSheet
+import com.cloudy.multi.ui.components.PlaylistPickerSheet
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -43,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Explore
@@ -51,11 +60,12 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -134,10 +144,15 @@ fun CloudyApp(
     appViewModel: AppViewModel,
     playerViewModel: PlayerViewModel,
     uiPreferences: UiPreferences,
+    onReturnToDesktop: () -> Unit,
+    onExitApp: () -> Unit,
     openLXTabNonce: Int = 0,
 ) {
     val state by appViewModel.state.collectAsStateWithLifecycle()
     val playerState by playerViewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.settings, state.lxEntries, state.authStatus) {
+        playerViewModel.updateRouting(state.settings.crossSourceFallback)
+    }
     val appearance by uiPreferences.state.collectAsStateWithLifecycle()
     val colors = CloudyTheme.colors
     val sc = SaltTheme.colors
@@ -149,6 +164,17 @@ fun CloudyApp(
     var selectedTab by remember { mutableStateOf(CloudyTab.Home) }
     var showSearch by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    var showRecent by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf<Track?>(null) }
+    val power = remember(context) { context.getSystemService(PowerManager::class.java) }
+    var saving by remember { mutableStateOf(power.isPowerSaveMode) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) { saving = power.isPowerSaveMode }
+        }
+        context.registerReceiver(receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+        onDispose { context.unregisterReceiver(receiver) }
+    }
     var showQueueFromMini by remember { mutableStateOf(false) }
     var showNeteaseLogin by remember { mutableStateOf(false) }
     var showQQLogin by remember { mutableStateOf(false) }
@@ -160,11 +186,15 @@ fun CloudyApp(
 
     LaunchedEffect(Unit) {
         appViewModel.messages.collect { message ->
-            snackbarHostState.showSnackbar(message.text)
+            if (showNowPlaying) android.widget.Toast.makeText(context, message.text, android.widget.Toast.LENGTH_SHORT).show()
+            else snackbarHostState.showSnackbar(message.text)
         }
     }
     LaunchedEffect(playerState.toastMessage) {
-        playerState.toastMessage?.let { snackbarHostState.showSnackbar(it) }
+        playerState.toastMessage?.let {
+            if (showNowPlaying) android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            else snackbarHostState.showSnackbar(it)
+        }
     }
     LaunchedEffect(openLXTabNonce) {
         if (openLXTabNonce > 0) {
@@ -253,6 +283,8 @@ fun CloudyApp(
                             showAbout = appearance.sidebarShowAbout,
                             onSelectTab = ::selectTab,
                             onOpenPlaylist = ::openPlaylist,
+                            onReturnToDesktop = onReturnToDesktop,
+                            onExitApp = onExitApp,
                             onToggleTheme = { uiPreferences.toggleQuickLightDark(colors.isDark) },
                             onOpenNowPlayingOrSettings = {
                                 if (playerState.currentTrack != null) {
@@ -341,6 +373,7 @@ fun CloudyApp(
                                         showSearch = true
                                     },
                                     onPlayTracks = ::playTracks,
+                                    onOpenRecent = { showRecent = true },
                                     onSwitchCurrentSource = playerViewModel::switchTrackSource,
                                     onSelectTab = ::selectTab,
                                     onOpenNeteaseLogin = { showNeteaseLogin = true },
@@ -411,6 +444,11 @@ fun CloudyApp(
                                 openPlaylist(id)
                                 scope.launch { drawerState.close() }
                             },
+                            onReturnToDesktop = {
+                                scope.launch { drawerState.close() }
+                                onReturnToDesktop()
+                            },
+                            onExitApp = onExitApp,
                             onToggleTheme = { uiPreferences.toggleQuickLightDark(colors.isDark) },
                             onOpenNowPlayingOrSettings = {
                                 scope.launch { drawerState.close() }
@@ -466,7 +504,8 @@ fun CloudyApp(
             NowPlayingOverlayContent(
                 playerState = playerState,
                 positionMsFlow = playerViewModel.positionMs,
-                appearance = appearance,
+                appearance = appearance.copy(reduceFlowingLight = saving || appearance.reduceFlowingLight),
+                onAdd = { adding = playerState.currentTrack },
                 fluidBackground = appearance.fluidBackground,
                 onDismiss = { showNowPlaying = false },
                 onTogglePlay = playerViewModel::togglePlayPause,
@@ -485,7 +524,7 @@ fun CloudyApp(
                 },
                 onSelectQualityTier = playerViewModel::selectQualityTier,
                 onSelectQualityOption = playerViewModel::selectQualityOption,
-                onRefreshQualities = { playerViewModel.loadTrackQualities() },
+                onRefreshQualities = { playerViewModel.loadTrackQualities(refresh = true) },
                 onCycleRepeat = {
                     val next = when (playerState.repeatMode) {
                         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -541,6 +580,17 @@ fun CloudyApp(
         }
     }
 
+    if (showRecent) {
+        RecentTracksSheet(playerState.recent, onDismiss = { showRecent = false },
+            onClear = playerViewModel::clearRecent,
+            onPlay = { index -> playTracks(playerState.recent, index); showRecent = false })
+    }
+    adding?.let { track ->
+        PlaylistPickerSheet(track, state.localPlaylists + state.qqPlaylists,
+            onDismiss = { adding = null },
+            onAdd = { id -> adding = null; appViewModel.addToLocalPlaylist(id, track) })
+    }
+
     if (showQueueFromMini) {
         NowPlayingQueueDialog(
             queue = playerState.queue,
@@ -576,6 +626,8 @@ private fun SaltTwoCardSidebar(
     onOpenPlaylist: (Long) -> Unit,
     onToggleTheme: () -> Unit,
     onOpenNowPlayingOrSettings: () -> Unit,
+    onReturnToDesktop: () -> Unit,
+    onExitApp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val sc = SaltTheme.colors
@@ -589,22 +641,7 @@ private fun SaltTwoCardSidebar(
             modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = CircleShape,
-                color = sc.subBackground,
-                border = BorderStroke(0.5.dp, sc.stroke),
-                modifier = Modifier.size(38.dp),
-                onClick = { onSelectTab(CloudyTab.Home) },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = "Cloudy Multi",
-                        tint = sc.highlight,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
+            SidebarExitMenu(onReturnToDesktop, onExitApp)
             Spacer(Modifier.weight(1f))
             Surface(
                 shape = CircleShape,
@@ -716,13 +753,59 @@ private fun SaltTwoCardSidebar(
                             icon = tab.icon,
                             iconTint = tab.tint,
                             label = tab.label,
-                            badge = if (tab == CloudyTab.About) "v1.06" else null,
+                            badge = if (tab == CloudyTab.About) "v" + com.cloudy.multi.BuildConfig.VERSION_NAME.substringBefore("/") else null,
                             selected = !openDetail && !showSearch && selectedTab == tab,
                             onClick = { onSelectTab(tab) },
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SidebarExitMenu(onReturnToDesktop: () -> Unit, onExitApp: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val sc = SaltTheme.colors
+    Box {
+        Surface(
+            shape = CircleShape,
+            color = sc.subBackground,
+            border = BorderStroke(0.5.dp, sc.stroke),
+            modifier = Modifier.size(38.dp),
+            onClick = { expanded = true },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ExitToApp,
+                    contentDescription = "退出菜单",
+                    tint = Color(0xFFFF5951),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.width(180.dp),
+            shape = RoundedCornerShape(20.dp),
+            containerColor = sc.popup,
+        ) {
+            DropdownMenuItem(
+                text = { Text("返回桌面", color = sc.text) },
+                onClick = {
+                    expanded = false
+                    onReturnToDesktop()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("退出", color = sc.text) },
+                onClick = {
+                    expanded = false
+                    onExitApp()
+                },
+            )
         }
     }
 }
@@ -803,6 +886,7 @@ private fun MainScreenContent(
     onOpenPlaylist: (Long) -> Unit,
     onOpenArtist: (Long) -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenRecent: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onSwitchCurrentSource: () -> Unit,
     onSelectTab: (CloudyTab) -> Unit,
@@ -973,6 +1057,7 @@ private fun MainScreenContent(
                 onRetry = appViewModel::loadHome,
                 onPlayDaily = { index -> onPlayTracks(state.dailyTracks, index) },
                 onSearchClick = onOpenSearch,
+                onOpenRecent = onOpenRecent,
                 onOpenLibrary = { onSelectTab(CloudyTab.Library) },
                 onOpenSettings = { onSelectTab(CloudyTab.Settings) },
                 onOpenLX = { onSelectTab(CloudyTab.LXSources) },
@@ -983,6 +1068,7 @@ private fun MainScreenContent(
                 state = state,
                 onOpenPlaylist = onOpenPlaylist,
                 onOpenAuth = { onSelectTab(CloudyTab.Settings) },
+                onOpenNeteaseLogin = onOpenNeteaseLogin,
                 onExportPlaylists = appViewModel::exportLocalPlaylistsJson,
                 onImportPlaylists = appViewModel::importLocalPlaylistsJson,
                 onCreateLocalPlaylist = appViewModel::createLocalPlaylist,

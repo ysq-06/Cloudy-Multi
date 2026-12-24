@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"netease-music-mygo/internal/lyrics"
 	"netease-music-mygo/internal/legacymusic"
+	"netease-music-mygo/internal/lyrics"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/source/multi"
@@ -90,6 +90,8 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("GET /api/health", func(*http.Request) (any, error) {
 		return object{"ok": true, "version": version}, nil
 	})
+	handle("GET /api/session", s.readSession)
+	handle("PUT /api/session", s.saveSession)
 	handle("GET /api/search", s.search)
 	handle("GET /api/suggest", s.suggest)
 	handle("GET /api/artist", withID(s.artistDetail))
@@ -181,6 +183,7 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("DELETE /api/qq/playlists/{id}/tracks/{trackId}", s.editQQPlaylistTracks)
 	handle("GET /api/settings", func(*http.Request) (any, error) { return s.snapshot().mobileSettings, nil })
 	handle("PUT /api/settings", s.putSettings)
+	handle("GET /api/lx/qualities", s.lxQualities)
 	handle("GET /api/lx/sources", func(*http.Request) (any, error) {
 		order, entries := s.sources()
 		return object{"sourceOrder": order, "entries": entries, "mirrors": lx.DefaultMirrors}, nil
@@ -189,7 +192,7 @@ func (s *coreState) handler(token string) http.Handler {
 	handle("POST /api/lx/import-url", s.importURL)
 	download("GET /api/lx/export", `"cloudy-lx.json"`, func() ([]byte, error) {
 		c := s.snapshot()
-		return lx.MarshalBundle(c.SourceOrder, c.Entries)
+		return lx.MarshalBundleWithQuality(c.SourceOrder, c.Entries, c.SourceQuality)
 	})
 	handle("POST /api/lx/reorder", s.reorder)
 	handle("POST /api/lx/toggle", s.editSource)
@@ -1002,14 +1005,26 @@ func (s *coreState) suggest(r *http.Request) (any, error) {
 }
 
 func (s *coreState) stream(r *http.Request, id int64) (any, error) {
-	level := cmp.Or(r.URL.Query().Get("level"), s.snapshot().Quality)
-	if !validQuality(level) {
+	level := r.URL.Query().Get("level")
+	if level != "" && !validQuality(level) {
 		return nil, badRequest("无效的音质")
 	}
 	lock := &s.streamMu[uint64(id)%uint64(len(s.streamMu))]
 	lock.Lock()
 	defer lock.Unlock()
-	st, err := s.bridge.Stream(r.Context(), id, level)
+	return s.resolveStream(r.Context(), id, level)
+}
+
+func (s *coreState) resolveStream(ctx context.Context, id int64, level string) (any, error) {
+	c := s.snapshot()
+	prefs := map[string]string{lx.SourceNetease: c.Quality, lx.SourceQQ: c.QQQuality}
+	for _, e := range c.Entries {
+		prefs[e.ID] = c.SourceQuality[e.ID]
+	}
+	if prefs[lx.SourceQQ] == "best" {
+		prefs[lx.SourceQQ] = "lossless"
+	}
+	st, err := s.bridge.MobileStream(ctx, id, level, prefs)
 	if err != nil {
 		return nil, err
 	}
@@ -1035,15 +1050,20 @@ type qualityOptionView struct {
 
 func (s *coreState) streamQualities(r *http.Request, id int64) (any, error) {
 	var opts []multi.SourceQualityOption
-	if s.bridge.HasFullTrackQualityProbe(id) {
+	if r.URL.Query().Get("refresh") != "1" && s.bridge.HasFullTrackQualityProbe(id) {
 		opts, _ = s.bridge.CachedTrackQualities(id)
 	}
 	if len(opts) == 0 {
 		opts = s.bridge.ProbeAllTrackQualities(r.Context(), id)
 	}
+	policy := s.sourcePolicy()
+	enabled := map[string]bool{lx.SourceQQ: true, lx.SourceNetease: true}
+	for _, e := range policy.LXSources {
+		enabled[e.ID] = policy.LXEnabled && e.Enabled
+	}
 	out := make([]qualityOptionView, 0, len(opts))
 	for _, o := range opts {
-		if !o.Available {
+		if !o.Available || !enabled[o.SourceID] || policy.Unavailable[o.SourceID] || s.bridge.MobileCooldownSeconds(o.SourceID) > 0 {
 			continue
 		}
 		out = append(out, qualityOptionView{
@@ -1055,7 +1075,17 @@ func (s *coreState) streamQualities(r *http.Request, id int64) (any, error) {
 			Active:     o.Active,
 		})
 	}
-	return object{"options": out, "sourceOrder": s.snapshot().SourceOrder}, nil
+	priority := make(map[string]int)
+	for i, id := range policy.Order {
+		priority[id] = i
+	}
+	slices.SortStableFunc(out, func(a, b qualityOptionView) int {
+		if diff := multi.QualityRank(b.Level) - multi.QualityRank(a.Level); diff != 0 {
+			return diff
+		}
+		return priority[a.SourceID] - priority[b.SourceID]
+	})
+	return object{"options": out, "sourceOrder": policy.Order}, nil
 }
 
 func (s *coreState) stallStream(r *http.Request) (any, error) {
@@ -1077,8 +1107,15 @@ func (s *coreState) stallStream(r *http.Request) (any, error) {
 	}
 	if sid != "" {
 		s.bridge.RecordSourceStall(sid)
+		s.bridge.MobileFailure(sid, netease.ErrUnavailable)
 	}
-	name, reset := s.bridge.SkipCurrentSource(body.ID)
+	name, reset := "", false
+	if sid != "" {
+		s.bridge.SkipMobileSource(body.ID, sid)
+		name = sid
+	} else {
+		name, reset = s.bridge.SkipCurrentSource(body.ID)
+	}
 	return object{
 		"skippedName":     name,
 		"reset":           reset,
@@ -1102,27 +1139,46 @@ func (s *coreState) pinStream(r *http.Request) (any, error) {
 	if !validQuality(level) {
 		return nil, badRequest("无效的音质")
 	}
-	if sid := strings.TrimSpace(body.SourceID); sid == "" {
-		s.bridge.ClearPinnedSource(body.ID)
-	} else {
-		s.bridge.PinTrackSource(body.ID, sid, level)
-	}
 	lock := &s.streamMu[uint64(body.ID)%uint64(len(s.streamMu))]
 	lock.Lock()
 	defer lock.Unlock()
-	st, err := s.bridge.Stream(r.Context(), body.ID, level)
+	sid := strings.TrimSpace(body.SourceID)
+	if sid != "" && sid != lx.SourceQQ && sid != lx.SourceNetease && s.snapshot().index(sid) < 0 {
+		return nil, badRequest("音源不存在")
+	}
+	s.bridge.ClearSkippedSources(body.ID)
+	s.bridge.ClearPinnedSource(body.ID)
+	if sid != "" {
+		s.bridge.PinTrackSource(body.ID, sid, level)
+	}
+	result, err := s.resolveStream(r.Context(), body.ID, level)
 	if err != nil {
-		return nil, err
+		s.bridge.ClearPinnedSource(body.ID)
 	}
-	v, _ := s.routes.LoadAndDelete(body.ID)
-	route, _ := v.(multi.PlaybackRoute)
-	if st == nil || st.URL == "" {
-		return nil, netease.ErrUnavailable
+	return result, err
+}
+
+func (s *coreState) lxQualities(r *http.Request) (any, error) {
+	c := s.snapshot()
+	id := r.URL.Query().Get("id")
+	idx := c.index(id)
+	if idx < 0 {
+		return nil, apiError{404, "音源不存在"}
 	}
-	return object{
-		"url": st.URL, "format": cmp.Or(route.Format, st.Type), "level": cmp.Or(route.Level, st.Level, level),
-		"sourceId": route.SourceID, "sourceName": route.SourceName, "alternate": route.Alternate,
-	}, nil
+	entry := c.Entries[idx]
+	entry.Enabled = true
+	levels := lx.NewRefSource(entry).Levels(r.Context(), "")
+	out := []string{}
+	for _, q := range levels {
+		level := q.ID
+		if level == "high" {
+			level = "exhigh"
+		}
+		if validQuality(level) {
+			out = append(out, level)
+		}
+	}
+	return object{"levels": out, "cooldownSeconds": s.bridge.MobileCooldownSeconds(id)}, nil
 }
 
 func (s *coreState) lyrics(_ *http.Request, id int64) (any, error) {
@@ -1160,8 +1216,20 @@ func (s *coreState) putSettings(r *http.Request) (any, error) {
 		return nil, err
 	}
 	c, err := s.update(func(c *config) error {
+		var patch map[string]json.RawMessage
+		if json.Unmarshal(raw, &patch) != nil || patch == nil {
+			return badRequest("无效的设置")
+		}
+		if _, exists := patch["sourceQuality"]; exists {
+			c.SourceQuality = nil
+		}
 		if json.Unmarshal(raw, &c.mobileSettings) != nil || !c.valid() {
 			return badRequest("无效的设置")
+		}
+		for id := range c.SourceQuality {
+			if c.index(id) < 0 {
+				return badRequest("音源不存在")
+			}
 		}
 		c.LXMirrorURL = strings.TrimSpace(c.LXMirrorURL)
 		return nil
@@ -1227,6 +1295,7 @@ func (s *coreState) editSource(r *http.Request) (any, error) {
 			return apiError{404, "音源不存在"}
 		}
 		if body.Enabled == nil {
+			delete(c.SourceQuality, body.ID)
 			c.Entries = slices.Delete(c.Entries, i, i+1)
 		} else {
 			c.Entries[i].Enabled = *body.Enabled
@@ -1299,6 +1368,12 @@ func (s *coreState) importContent(name, content, usedURL string) (any, error) {
 			}
 			resolved := c.upsert(e)
 			ids[e.ID] = resolved
+			if level := bundle.SourceQuality[e.ID]; validQuality(level) {
+				if c.SourceQuality == nil {
+					c.SourceQuality = make(map[string]string)
+				}
+				c.SourceQuality[resolved] = level
+			}
 			importedIDs = append(importedIDs, resolved)
 		}
 		if len(bundle.SourceOrder) > 0 {

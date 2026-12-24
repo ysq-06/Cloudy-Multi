@@ -419,6 +419,15 @@ func (a *app) clearSearchHistory() {
 func (a *app) searchPage(c *ui.Context) {
 	r := a.route
 	d := a.searches[r]
+	if d == nil {
+		d = &searchData{}
+		d.page.loading = true
+		a.post(func() {
+			if a.route == r && a.searches[r] == nil {
+				a.load(r)
+			}
+		})
+	}
 	header := func(c *ui.Context) { a.searchHeader(c, d) }
 	more := func() { a.moreResults(r, d) }
 	if r.kind == music.SearchTracks {

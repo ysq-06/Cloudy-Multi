@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -56,17 +57,18 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	plugins       pluginManager
-	pluginUI      pluginView
-	qqClient      *qq.Client
-	qqRef         *qq.RefSource
+	lastDisplay     displayView
+	plugins         pluginManager
+	pluginUI        pluginView
+	qqClient        *qq.Client
+	qqRef           *qq.RefSource
 	v12Plugins      *v12plugin.Manager
 	v12UI           v12PluginView
 	pluginBackdrops *pluginBackdropManager
 	sourcesUI       sourcesUIState
-	multiMedia    *fallbackMedia
-	furiganaState furiganaDownloadState
-	furiganaCache map[sweepKey][]furiganaRuby
+	multiMedia      *fallbackMedia
+	furiganaState   furiganaDownloadState
+	furiganaCache   map[sweepKey][]furiganaRuby
 	// scrobbleStart is the song whose start NetEase was told, for its end
 	// to follow (scrobble.go); zero when none.
 	scrobbleStart music.ScrobblePlay
@@ -345,17 +347,17 @@ type app struct {
 	dialogsUp             int          // how many dialogs this frame built so far
 	dialogFlying          bool         // the dialog being built flies out of what opened it, dialogFlyK of the way
 	dialogFlyK            float32
-	playFlies             func(ui.Element)   // what hides the play button being built as it flies
-	pageDir               int                // the way the page last changed: 1 in, -1 back, 0 across
-	feedback              feedbackState      // the message being written, in the settings
-	roam                  *roamer            // what deals the songs of styles
-	deskWin, miniWin      *mygo.Window       // the windows that float, once opened
-	splashed              bool               // the record has come in, as the app started
-	splashAt              time.Time          // when it started to
-	appIconKey            string             // which icon the taskbar or Dock was given (syncAppIcon)
-	customIconAt          time.Time          // when the listener's own icon was last chosen, to read it again
-	miniScrub             scrubState         // the progress of the mini window
-	startupCache          startupCacheState  // local snapshot + playlist disk LRU cache
+	playFlies             func(ui.Element)  // what hides the play button being built as it flies
+	pageDir               int               // the way the page last changed: 1 in, -1 back, 0 across
+	feedback              feedbackState     // the message being written, in the settings
+	roam                  *roamer           // what deals the songs of styles
+	deskWin, miniWin      *mygo.Window      // the windows that float, once opened
+	splashed              bool              // the record has come in, as the app started
+	splashAt              time.Time         // when it started to
+	appIconKey            string            // which icon the taskbar or Dock was given (syncAppIcon)
+	customIconAt          time.Time         // when the listener's own icon was last chosen, to read it again
+	miniScrub             scrubState        // the progress of the mini window
+	startupCache          startupCacheState // local snapshot + playlist disk LRU cache
 	booting               bool
 	pendingPost           []func()
 	morph                 floatMorph         // the player on its way to or from it
@@ -405,9 +407,9 @@ type app struct {
 	sig                   playerSig
 	quitting              bool
 
-	settings     settings
-	settingsView settingsView    // the settings panel
-	shownLines    shownCache      // the lyrics shown, without credits if hidden
+	settings      settings
+	settingsView  settingsView // the settings panel
+	shownLines    shownCache   // the lyrics shown, without credits if hidden
 	dailyRecCache struct {
 		mode      string
 		ncmLen    int
@@ -418,14 +420,14 @@ type app struct {
 		qqFirst   string
 		playlists []music.Playlist
 	}
-	update       updateState     // the update pane, and the update it found
-	whatsNew     whatsNewState   // what the version updated to brought, said once
-	support      supportState    // the support page (支持 Cloudy), under 关于
-	cacheUsed    int64           // the bytes the song cache takes, -1 until measured
-	otherUsed    int64           // and the pictures' (art_disk.go)
-	updates      bool            // the update plugin is used (useUpdater)
-	fontList     []uiFont        // the fonts on offer here (fontChoices)
-	fontsLoaded  map[string]bool // the fonts of files registered, by id (loadFont)
+	update      updateState     // the update pane, and the update it found
+	whatsNew    whatsNewState   // what the version updated to brought, said once
+	support     supportState    // the support page (支持 Cloudy), under 关于
+	cacheUsed   int64           // the bytes the song cache takes, -1 until measured
+	otherUsed   int64           // and the pictures' (art_disk.go)
+	updates     bool            // the update plugin is used (useUpdater)
+	fontList    []uiFont        // the fonts on offer here (fontChoices)
+	fontsLoaded map[string]bool // the fonts of files registered, by id (loadFont)
 
 	// The songs saved to disk, the ones on their way there, and where both
 	// are kept.
@@ -591,6 +593,7 @@ func Run() error {
 		return nil
 	}
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		diag.Note("display: existing-instance kept active=%t requestedCompat=%t restartRequired=true", a.settings.displayCompatActive, hasArg(args, "--display-compat"))
 		// Started out of sight (the MCP server, in the background): the
 		// window stays where it is.
 		if !hasArg(args, "--hidden") {
@@ -607,9 +610,9 @@ func Run() error {
 		copyFormerData()
 	}
 	// After the lock, and in the data directory where it stays.
+	mygo.App.SetVersion(appMultiVersion)
 	startCrashLog()
 	mygo.App.SetLanguages(appLanguage)
-	mygo.App.SetVersion(appMultiVersion)
 	// An isolated profile too, where only its own copy would update and
 	// only when asked (UpdateChecks is off below).
 	a.useUpdater()
@@ -625,6 +628,13 @@ func Run() error {
 		postMu.Unlock()
 		a.startupCache.bootStart = time.Now()
 		a.settings = loadSettings()
+		if runtime.GOOS == "windows" {
+			reason := a.settings.startDisplay(os.Args[1:])
+			if a.settings.displayCompatActive {
+				ui.EnableD3DCompatibility()
+			}
+			a.beginDisplayLog(reason)
+		}
 		diag.Note("startup: settings loaded in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
 		if isolatedProfile {
 			a.settings.GlobalKeys = false
@@ -654,7 +664,8 @@ func Run() error {
 		a.pl.PluginCover = pluginCover
 		a.pl.PodcastSpeed = a.settings.PodcastSpeed
 		a.pl.SetEffects(a.currentEffects(), false)
-		a.pl.Quality = a.qualityFor
+		a.pl.Quality = a.rawQualityPrefFor
+		a.pl.MaxLoadRetries = 2
 		a.useMoreWords()
 		a.useOwnLyrics()
 		a.useMediaCover(false)
@@ -739,30 +750,36 @@ func Run() error {
 			a.notch = newNotch(a)
 		}
 		a.win.OnShow(func() {
+			a.noteDisplay("show")
 			a.art.setHidden(false)
 			a.syncDock()
 		})
 		a.win.OnHide(func() {
+			a.noteDisplay("hide")
 			a.syncDock()
 			a.privateWindowPaused()
 			a.releaseHidden(true)
 		})
 		// Shown or switched to the morning after, it shows the new day's.
 		a.win.OnFocus(func() {
+			a.noteDisplay("focus")
 			a.freshenPersonal()
 			a.syncListening(false)
 			a.recheckQueue(false)
 			a.privateWindowFocused(time.Now())
 		})
 		a.win.OnBlur(func() {
+			a.noteDisplay("blur")
 			a.privateWindowBlur(time.Now())
 			a.releaseAfter(blurDelay, eventWorth)
 		})
 		a.win.OnMinimize(func() {
+			a.noteDisplay("minimize")
 			a.privateWindowPaused()
 			a.releaseHidden(false)
 		})
 		a.win.OnRestore(func() {
+			a.noteDisplay("restore")
 			a.privateWindowRestored(time.Now())
 		})
 		a.listenForDrops()
@@ -773,7 +790,12 @@ func Run() error {
 		a.syncDock()
 		a.applyDeskLyrics()
 		a.applyTaskbarLyrics()
-		mygo.Screen.OnDisplaysChanged(func() { a.post(a.refitFloats) })
+		mygo.Screen.OnDisplaysChanged(func() {
+			a.post(func() {
+				a.noteDisplay("monitors-changed")
+				a.refitFloats()
+			})
+		})
 		// The thumbnail's buttons, and their glyphs as the taskbar turns
 		// light or dark.
 		a.readTaskbarDark()
@@ -821,6 +843,7 @@ func Run() error {
 		}
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		a.noteDisplay("quit")
 		a.stopAutomation()
 		a.closeSongRecognition()
 		a.closePrivateMessages()

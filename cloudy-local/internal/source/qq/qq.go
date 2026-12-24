@@ -23,7 +23,7 @@ const (
 
 var (
 	searchURL        = "https://u.y.qq.com/cgi-bin/musicu.fcg"
-	streamURL        = "https://u6.y.qq.com/cgi-bin/musics.fcg"
+	streamURL        = "https://u.y.qq.com/cgi-bin/musicu.fcg"
 	profileURL       = defaultProfileURL
 	profileMusicuURL = defaultProfileMusicuURL
 )

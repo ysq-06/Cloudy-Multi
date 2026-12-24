@@ -117,6 +117,10 @@ func (st *Stream) keepable() bool {
 // another mix, and Cloudy doesn't know their order, so only the very one
 // asked for will do: a listener going up from 128k got the 128k kept before.
 func (c *Cache) lookupTrack(t music.Track, level string) (*download, *Stream, bool) {
+	// "best" is a routing preference. Only the top tier can bypass discovery.
+	if level == "best" {
+		level = cacheLevels[len(cacheLevels)-1]
+	}
 	if t.Source == music.NetEase {
 		return c.lookup(cacheName(t), level)
 	}

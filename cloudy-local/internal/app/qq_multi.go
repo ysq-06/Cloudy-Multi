@@ -152,6 +152,7 @@ func (a *app) setQQCookie(cookie string) {
 
 func (a *app) setQQSession(sess qq.Session) {
 	a.qqGen++
+	a.resetPlaybackAccount("qq")
 	a.qqLiked, a.qqLikesLoaded, a.qqLikesLoading = nil, false, false
 	a.clearQQLikeEdits()
 	trimmed := strings.TrimSpace(sess.Cookie)
@@ -171,6 +172,7 @@ func (a *app) setQQSession(sess qq.Session) {
 			err := p.SetSetting("cookie", trimmed)
 			return func() {
 				a.invalidateUpstreamPluginAccountCache("qq")
+				a.resetPlaybackAccount("qq")
 				a.refreshUpstreamPluginAccount("qq")
 				a.redraw()
 			}, err
@@ -185,6 +187,7 @@ func (a *app) setQQSession(sess qq.Session) {
 			cancel()
 			a.post(func() {
 				a.invalidateV12MyGoAccount("qq")
+				a.resetPlaybackAccount("qq")
 				a.refreshV12MyGoAccount("qq")
 				a.redraw()
 			})
@@ -195,6 +198,9 @@ func (a *app) setQQSession(sess qq.Session) {
 	a.changed()
 	clearAggSearchCache()
 	a.searches = map[route]*searchData{}
+	if a.route.page == pageSearch {
+		a.load(a.route)
+	}
 	a.loadHome()
 	a.loadQQPlaylists()
 	a.refreshQQProfile()
@@ -203,12 +209,15 @@ func (a *app) setQQSession(sess qq.Session) {
 
 func (a *app) signOutQQ() {
 	a.qqGen++
+	a.resetPlaybackAccount("qq")
 	a.qqLiked, a.qqLikesLoaded, a.qqLikesLoading = nil, false, false
 	a.clearQQLikeEdits()
 	if a.qqRef != nil {
 		_ = a.qqRef.SignOut(context.Background())
 	}
 	a.settings.QQCookie = ""
+	delete(a.sourcesUI.authCache, "qq")
+	delete(a.sourcesUI.upstreamAuthCache, "qq")
 	a.v12UI.qqCookieDraft = ""
 	a.v12UI.qqProfileCheckedUIN = ""
 	a.v12UI.qqProfileChecking = false
@@ -296,6 +305,9 @@ func (a *app) signOutQQ() {
 	a.changed()
 	clearAggSearchCache()
 	a.searches = map[route]*searchData{}
+	if a.route.page == pageSearch {
+		a.load(a.route)
+	}
 	a.redraw()
 }
 
@@ -752,7 +764,7 @@ func (a *app) settingsQQAccountRows(k *settingsKit) {
 	case !logged || uin == "":
 		k.row("未登录", "优先支持 QQ / 微信直接扫码登录，保留浏览器 / WebView 登录备用；不登录也可匿名搜歌", func() {
 			if ui.PrimaryButton(c.Key("qq-qr-login"), "扫码登录").Clicked() {
-				a.openQQQRLogin(qq.QRChannelQQ)
+				a.openQQUnifiedLogin("qq", true)
 			}
 			if ui.Button(c.Key("qq-browser-login"), "浏览器登录（备用）").Clicked() {
 				a.startQQBrowserLogin()
@@ -773,7 +785,7 @@ func (a *app) settingsQQAccountRows(k *settingsKit) {
 					ui.Text(c, desc).FontSize(12.5).TextColor(ink.muted)
 				})
 				if ui.Button(c.Key("qq-qr-relogin"), "重新扫码").Clicked() {
-					a.openQQQRLogin(qq.QRChannelQQ)
+					a.openQQUnifiedLogin("qq", true)
 				}
 				if ui.Button(c.Key("qq-relogin"), "浏览器备用").Clicked() {
 					a.startQQBrowserLogin()

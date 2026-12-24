@@ -113,6 +113,7 @@ func (a *app) signedIn(prof *music.Account) {
 	a.cancelRadioStart()
 	wasSignedIn := a.profile != nil
 	a.profile = prof
+	a.resetPlaybackAccount(accountSource)
 	accountUID.Store(a.uid())
 	a.togetherSignedIn(prof)
 	a.mineSidebar = mineSidebar{}
@@ -594,7 +595,8 @@ func (a *app) accountRow(c *ui.Context) {
 	if ent.sourceID == "" {
 		return
 	}
-	if !ent.isNetease {
+	qqMenu := ent.sourceID == "qq" && ent.loggedIn
+	if !ent.isNetease && !qqMenu {
 		p := a.pal
 		a.accountOpen = false
 		b := ui.ButtonBase(c.Key("account")).Height(40).PaddingX(8).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
@@ -628,7 +630,7 @@ func (a *app) accountRow(c *ui.Context) {
 		}
 		return
 	}
-	if !installedSource(accountSource) && a.profile == nil {
+	if !qqMenu && !installedSource(accountSource) && a.profile == nil {
 		b := ui.ButtonBase(c.Key("manage-sources")).Height(40).PaddingX(8).Gap(10).AlignItems(ui.Center).Label("音源管理")
 		b.Children(func() {
 			ui.Icon(c, iconLibrary).Size(18, 18).TextColor(a.pal.muted)
@@ -641,7 +643,7 @@ func (a *app) accountRow(c *ui.Context) {
 	}
 	p := a.pal
 	b := ui.ButtonBase(c.Key("account")).Height(40).PaddingX(8).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
-	if a.profile == nil {
+	if !qqMenu && a.profile == nil {
 		if b.Hovered() {
 			b.Background(p.hover)
 		}
@@ -660,6 +662,9 @@ func (a *app) accountRow(c *ui.Context) {
 		return
 	}
 	prof := a.profile
+	if qqMenu {
+		prof = &music.Account{ID: "qq", Name: ent.accountName, ImageURL: ent.avatarURL}
+	}
 	k := a.accountMenuK(b)
 	// While the menu shows, it has taken the row in as its last row, drawn
 	// over it: the row itself keeps no hover under the glass.
@@ -670,7 +675,7 @@ func (a *app) accountRow(c *ui.Context) {
 	if b.Clicked() {
 		a.accountOpen = !a.accountOpen
 	}
-	a.accountMenu(c, b, k)
+	a.accountMenu(c, b, k, prof, qqMenu)
 }
 
 // accountRowContent is what the account row shows: the listener's avatar
@@ -679,7 +684,9 @@ func (a *app) accountRowContent(c *ui.Context, prof *music.Account) {
 	p := a.pal
 	a.accountSlot(c, func() { a.avatar(c, prof.ImageURL, 26, p.press) })
 	ui.Text(c, prof.Name).FontSize(13).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
-	if len(a.vip) > 0 {
+	if prof != a.profile {
+		ui.Text(c, "QQ 音乐").FontSize(11).TextColor(p.faint)
+	} else if len(a.vip) > 0 {
 		memberTag(c, a.vip[0], true)
 	}
 	ui.Box(c).Grow(1)
@@ -689,20 +696,29 @@ func (a *app) accountRowContent(c *ui.Context, prof *music.Account) {
 // accountItems are the rows of the account menu: the listener's own page,
 // their messages and the settings, then signing out. Only an open menu
 // takes clicks, not one going away.
-func (a *app) accountItems(c *ui.Context, open bool) {
+func (a *app) accountItems(c *ui.Context, open, qqMenu bool) {
 	pop := popoverColors(a.pal.dark)
 	shortcut := "Ctrl+,"
 	if runtime.GOOS == "darwin" {
 		shortcut = "⌘,"
 	}
-	if a.menuItem(c, iconUser, "我的主页", "").AutoFocus().Clicked() && open {
-		a.accountOpen = false
-		a.open(route{page: pageUser, ref: a.ownRef()})
-	}
-	if accountExtensions().Messages != nil {
-		if row := a.menuItem(c, iconComment, "私信", ""); row.Clicked() && open {
-			a.growFrom("private-messages", row, 14)
-			a.openPrivateMessages(nil)
+	id := accountSource
+	if qqMenu {
+		id = "qq"
+		if a.menuItem(c, iconUser, "QQ 每日推荐", "").AutoFocus().Clicked() && open {
+			a.accountOpen = false
+			a.open(route{page: pageQQDaily})
+		}
+	} else {
+		if a.menuItem(c, iconUser, "我的主页", "").AutoFocus().Clicked() && open {
+			a.accountOpen = false
+			a.open(route{page: pageUser, ref: a.ownRef()})
+		}
+		if accountExtensions().Messages != nil {
+			if row := a.menuItem(c, iconComment, "私信", ""); row.Clicked() && open {
+				a.growFrom("private-messages", row, 14)
+				a.openPrivateMessages(nil)
+			}
 		}
 	}
 	if row := a.menuItem(c, iconSettings, "设置…", shortcut); row.Clicked() && open {
@@ -710,18 +726,24 @@ func (a *app) accountItems(c *ui.Context, open bool) {
 		a.accountOpen = false
 		a.openSettings()
 	}
-	if len(a.loginSources()) > 1 {
+	if qqMenu || len(a.loginSources()) > 1 {
 		if row := a.menuItem(c, iconPuzzle, "音源账号…", ""); row.Clicked() && open {
 			a.growFrom("login", row, 14)
 			a.accountOpen = false
-			a.openLoginFor(accountSource)
+			a.openLoginFor(id)
 		}
 	}
 	ui.Box(c.Key("account-line")).Height(0.5).Margin(4, 8).Background(pop.edge)
 	if row := a.menuItem(c, iconSignOut, "退出登录…", ""); row.Clicked() && open {
-		a.growFrom("sign-out", row, 14)
 		a.accountOpen = false
-		a.askSignOut()
+		if qqMenu {
+			a.growFrom("login", row, 14)
+			a.openLoginFor("qq")
+			a.login.leaving = true
+		} else {
+			a.growFrom("sign-out", row, 14)
+			a.askSignOut()
+		}
 	}
 }
 

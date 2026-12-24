@@ -157,6 +157,8 @@ type mfD3D11ZeroCopyReader struct {
 	videoCtx     *mfComObj
 	dxgiMgr      *mfComObj
 	reader       *mfComObj
+	byteStream   *mfComObj
+	memStream    *mfComObj
 	vpEnum       *mfComObj
 	vp           *mfComObj
 	slots        [3]mfSharedSlot
@@ -262,23 +264,21 @@ func openMFD3D11ZeroCopyReaderFit(path string, dispW, dispH int, fit string) (*m
 	mfSetUnknown(attrs, &guidMFSourceReaderD3DManager, r.dxgiMgr)
 	mfSetUINT32(attrs, &guidMFReadWriteEnableHWTransforms, 1)
 
-	urlPtr, err := windows.UTF16PtrFromString(path)
+	reader, bs, ms, hr, err := openMFSourceReader(path, attrs)
+	mfComRelease(attrs)
 	if err != nil {
-		mfComRelease(attrs)
 		r.close()
 		return nil, err
 	}
-	hr, _, _ = procMFCreateSourceReaderFromURL.Call(
-		uintptr(unsafe.Pointer(urlPtr)),
-		uintptr(unsafe.Pointer(attrs)),
-		uintptr(unsafe.Pointer(&r.reader)),
-	)
-	mfComRelease(attrs)
-	runtime.KeepAlive(urlPtr)
-	if mfHrFailed(hr) || r.reader == nil {
+	if mfHrFailed(hr) || reader == nil {
+		mfComRelease(bs)
+		mfComRelease(ms)
 		r.close()
-		return nil, fmt.Errorf("MFCreateSourceReaderFromURL(D3D11): 0x%08x", uint32(hr))
+		return nil, fmt.Errorf("MFCreateSourceReader(D3D11): 0x%08x", uint32(hr))
 	}
+	r.reader = reader
+	r.byteStream = bs
+	r.memStream = ms
 
 	_ = mfSetStreamSelection(r.reader, mfSourceReaderAllStreams, false)
 	if hr = mfSetStreamSelection(r.reader, mfSourceReaderFirstVideoStream, true); mfHrFailed(hr) {
@@ -559,6 +559,10 @@ func (r *mfD3D11ZeroCopyReader) close() {
 	r.vpEnum = nil
 	mfComRelease(r.reader)
 	r.reader = nil
+	mfComRelease(r.byteStream)
+	r.byteStream = nil
+	mfComRelease(r.memStream)
+	r.memStream = nil
 	mfComRelease(r.dxgiMgr)
 	r.dxgiMgr = nil
 	mfComRelease(r.videoCtx)

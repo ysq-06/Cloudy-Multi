@@ -9,11 +9,16 @@ import (
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/raster"
+	"github.com/egoist/mygo/internal/renderdiag"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/transfer"
 )
+
+// SetRenderLog installs an optional diagnostic sink for renderer events.
+// The sink must be safe for concurrent use. Pass nil to stop logging.
+func SetRenderLog(f func(string, ...any)) { renderdiag.Set(f) }
 
 // Content is a user interface for a window, the value of
 // mygo.WindowOptions.Content. Create it with View.
@@ -572,9 +577,11 @@ func (h *windowHost) render(s *scene.Scene) bool {
 			return true
 		}
 		log.Printf("mygo: drawing without the GPU: %v", err)
+		renderdiag.Note("render: draw-failed attempt=%d size=%dx%d error=%.180v", try+1, s.Width, s.Height, err)
 		h.gpu.Release()
 		h.gpu = nil
 		if try > 0 {
+			renderdiag.Note("render: fallback=memory next=retry")
 			h.retryLater()
 			return false
 		}
@@ -596,17 +603,20 @@ func (h *windowHost) makeGPU() {
 	h.gpuTried, h.retryAt = true, time.Time{}
 	n := h.conn.Surface.Native()
 	if os.Getenv("MYGO_GPU") == "0" || n == (platform.SurfaceNative{}) {
+		renderdiag.Note("render: fallback=memory gpuDisabled=%t noNativeSurface=%t", os.Getenv("MYGO_GPU") == "0", n == (platform.SurfaceNative{}))
 		return
 	}
 	r, err := newGPU(n)
 	switch {
 	case err != nil:
 		log.Printf("mygo: drawing without the GPU: %v", err)
+		renderdiag.Note("render: init-failed fallback=memory retry=%t error=%.180v", retry, err)
 		if retry {
 			h.retryLater()
 		}
 		return
 	case r == nil:
+		renderdiag.Note("render: fallback=memory reason=no-renderer")
 		return
 	case !retry:
 		h.onGPU = !software(r)
@@ -622,6 +632,7 @@ func (h *windowHost) makeGPU() {
 		}
 		h.degraded = false
 	}
+	renderdiag.Note("render: ready software=%t recreated=%t degraded=%t", software(r), retry, h.degraded)
 	h.gpu, h.gpuSince = r, time.Now()
 	h.wide = false // the renderer draws sRGB until told otherwise
 	if p, ok := r.(interface{ SetPost(func(func())) }); ok && h.conn.Post != nil {

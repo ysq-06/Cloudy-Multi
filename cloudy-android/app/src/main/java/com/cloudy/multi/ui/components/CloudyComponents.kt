@@ -195,7 +195,7 @@ fun CloudyCover(
     val context = LocalContext.current
     val request = remember(context, url, imageSizePx) {
         val normalizedUrl = normalizedCoverUrl(url, imageSizePx)
-        ImageRequest.Builder(context).data(normalizedUrl).crossfade(true).build()
+        ImageRequest.Builder(context).data(normalizedUrl).size(imageSizePx).crossfade(true).build()
     }
     Box(
         modifier = modifier

@@ -23,6 +23,9 @@ data class Track(
 )
 
 @Serializable
+data class PlaybackSession(val queue: List<Track>, val recent: List<Track>)
+
+@Serializable
 data class ArtistSummary(
     val id: Long,
     val name: String = "",
@@ -114,10 +117,15 @@ data class LXEntryView(
     val enabled: Boolean = true,
     val platforms: List<String> = emptyList(),
     val health: HealthInfo = HealthInfo(),
+    val cooldownSeconds: Int = 0,
 )
 
 @Serializable
+data class SourceLevels(val levels: List<String> = emptyList(), val cooldownSeconds: Int = 0)
+
+@Serializable
 data class MobileSettings(
+    val sourceQuality: Map<String, String> = emptyMap(),
     val quality: String = "exhigh",
     val qqQuality: String = "exhigh",
     val searchSource: String = "all",

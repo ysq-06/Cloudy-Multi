@@ -109,6 +109,7 @@ func (a *app) releaseDue() {
 // quietCheck gives back the memory piled up, unused, when quietEvery
 // finds quietWorth of it quietGap after it last went back.
 func (a *app) quietCheck() {
+	a.noteDisplay("30s")
 	a.syncSystemPowerSaver()
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)

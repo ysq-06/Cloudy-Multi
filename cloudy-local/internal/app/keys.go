@@ -336,6 +336,18 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 				return ui.Text(c, text).FontSize(12).FontFeatures("tnum").TextColor(fg)
 			}
 		}
+		kana := false
+		if set >= lyricToolsPlain && s.LyricFurigana && a.pl != nil {
+			lines, _ := a.shownLyrics()
+			kana = a.canShowFurigana(lines)
+		}
+		toggleKana := func() {
+			active := !s.HideFurigana
+			b := chip("furigana", "显示假名", 44, active, func() { s.HideFurigana = active; a.lyricAt = -2 }, word("假名", 13))
+			if active {
+				b.Background(white.Alpha(0.14))
+			}
+		}
 		// The size, between a small A and a large one.
 		if set >= lyricToolsPlain {
 			group("size", func() {
@@ -344,6 +356,9 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 				a.lyricWheelOn(value, "滚动滚轮微调字号，点击恢复 100%", func(n int) { size(float64(n) / 100) })
 				chip("larger", "歌词字号增大", 30, false, func() { size(0.1) }, word("A", 16))
 			})
+		}
+		if set == lyricToolsPlain && kana {
+			group("kana", toggleKana)
 		}
 		// How early or late they run, and what shows under each line (1.4.0):
 		// of lyrics with times.
@@ -366,6 +381,9 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 					if i == at {
 						b.Background(white.Alpha(0.14))
 					}
+				}
+				if kana {
+					toggleKana()
 				}
 			})
 		}

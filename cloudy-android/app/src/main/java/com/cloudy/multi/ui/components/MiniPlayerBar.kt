@@ -92,6 +92,7 @@ fun MiniPlayerBar(
                     url = track.picUrl,
                     modifier = Modifier.size(38.dp),
                     cornerRadius = 8,
+                    imageSizePx = 160,
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {

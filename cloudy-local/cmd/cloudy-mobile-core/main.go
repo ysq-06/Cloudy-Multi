@@ -19,7 +19,7 @@ import (
 	"netease-music-mygo/internal/netproxy"
 )
 
-const version = "1.05"
+const version = "1.08"
 
 func main() {
 	if err := run(); err != nil {

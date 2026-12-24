@@ -1,6 +1,7 @@
 package com.cloudy.multi.ui
 
 import com.cloudy.multi.data.LyricLine
+import com.cloudy.multi.data.Track
 
 internal fun activeLyricIndexFor(lines: List<LyricLine>, positionMs: Long): Int {
     var low = 0
@@ -36,3 +37,12 @@ fun formatDuration(ms: Long): String {
     val seconds = totalSeconds % 60
     return "%d:%02d".format(minutes, seconds)
 }
+
+internal fun restoredIndex(ids: List<Long>, savedIndex: Int, savedId: Long): Int =
+    if (ids.getOrNull(savedIndex) == savedId) savedIndex else ids.indexOf(savedId).coerceAtLeast(0)
+
+internal fun restoredPosition(trackId: Long, savedId: Long, duration: Long, position: Long): Long =
+    if (trackId != savedId || position < 0 || (duration > 0 && position >= duration)) 0L else position
+
+internal fun recentWith(track: Track, previous: List<Track>) =
+    listOf(track) + previous.filterNot { it.id == track.id && it.source == track.source }.take(99)

@@ -478,6 +478,9 @@ func (a *app) qualityTierSubGroups(tr *music.Track, onPick func(music.Track, sou
 		probed = m.probeOptionsFor(tr.Ref())
 		probing = m.isProbingFor(tr.Ref())
 		activeSrc = m.activeSourceFor(tr.Ref())
+		if cr, hasCR := m.getCachedRoute(tr.Ref()); hasCR && cr.level != "" {
+			activeTier = normalizeQualityTier(cr.level)
+		}
 		if ov, hasOv := m.getOverride(tr.Ref()); hasOv && ov.level != "" {
 			activeTier = normalizeQualityTier(ov.level)
 		}

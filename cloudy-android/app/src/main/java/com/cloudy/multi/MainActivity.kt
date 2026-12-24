@@ -2,6 +2,7 @@ package com.cloudy.multi
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -27,6 +28,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.cloudy.multi.player.PlaybackRuntime
+import com.cloudy.multi.player.CloudyPlaybackService
 import com.cloudy.multi.core.CoreProcessManager
 import com.cloudy.multi.core.NativeCoreProcessManager
 import com.cloudy.multi.data.CoreApiClient
@@ -50,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var playerViewModel: PlayerViewModel
     private lateinit var uiPreferences: UiPreferences
     private val openLXTabNonce = MutableStateFlow(0)
+    private var exitRequested = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -62,16 +66,18 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermission()
 
         uiPreferences = UiPreferences(applicationContext)
-        coreManager = NativeCoreProcessManager(applicationContext)
-        api = CoreApiClient(coreManager)
+        val runtime = PlaybackRuntime.acquire(applicationContext)
+        coreManager = runtime.core
+        api = runtime.api
         appViewModel = ViewModelProvider(
             this,
-            viewModelFactory { AppViewModel(api) },
+            viewModelFactory { AppViewModel(api, applicationContext) },
         )[AppViewModel::class.java]
         playerViewModel = ViewModelProvider(
-            this,
+            runtime,
             viewModelFactory { PlayerViewModel(applicationContext, coreManager, api) },
         )[PlayerViewModel::class.java]
+        runtime.observePlayback(playerViewModel)
 
         lifecycleScope.launch {
             coreManager.state.first { it is CoreProcessManager.Ready }
@@ -116,11 +122,30 @@ class MainActivity : ComponentActivity() {
                         appViewModel = appViewModel,
                         playerViewModel = playerViewModel,
                         uiPreferences = uiPreferences,
+                        onReturnToDesktop = ::returnToDesktop,
+                        onExitApp = ::exitApp,
                         openLXTabNonce = openLXTabTick,
                     )
                 }
             }
         }
+    }
+
+    private fun returnToDesktop() {
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            moveTaskToBack(true)
+        }
+    }
+
+    private fun exitApp() {
+        if (exitRequested) return
+        exitRequested = true
+        playerViewModel.stopForExit()
+        stopService(Intent(this, CloudyPlaybackService::class.java))
+        finishAndRemoveTask()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -189,11 +214,20 @@ class MainActivity : ComponentActivity() {
         return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "imported.js"
     }
 
+    override fun onStart() {
+        super.onStart()
+        playerViewModel.foreground = true
+    }
+
+    override fun onStop() {
+        playerViewModel.foreground = false
+        playerViewModel.checkpoint()
+        super.onStop()
+    }
+
     override fun onDestroy() {
-        if (::coreManager.isInitialized) {
-            coreManager.shutdown()
-        }
         super.onDestroy()
+        PlaybackRuntime.release(exitRequested)
     }
 
     private fun requestNotificationPermission() {

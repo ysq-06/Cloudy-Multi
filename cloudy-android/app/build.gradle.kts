@@ -13,8 +13,8 @@ android {
         applicationId = "com.cloudy.multi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106
-        versionName = "1.06/261216"
+        versionCode = 108
+        versionName = "1.08/261224"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -24,6 +24,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("cloudySmoke").isPresent) {
+                applicationIdSuffix = ".smoke"
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

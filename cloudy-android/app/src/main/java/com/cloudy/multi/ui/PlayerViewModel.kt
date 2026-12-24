@@ -2,6 +2,10 @@ package com.cloudy.multi.ui
 
 import android.content.ComponentName
 import android.content.Context
+import androidx.core.content.ContextCompat
+import com.cloudy.multi.data.PlaybackSession
+import com.cloudy.multi.ui.components.normalizedCoverUrl
+import kotlinx.coroutines.channels.Channel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
@@ -40,6 +44,12 @@ data class PlayerUiState(
     val queue: List<Track> = emptyList(),
     val queueIndex: Int = -1,
     val playing: Boolean = false,
+    val playRequested: Boolean = false,
+    val recent: List<Track> = emptyList(),
+    val coreVersion: String = "",
+    val sampleRate: Int = 0,
+    val channels: Int = 0,
+    val bitrate: Int = 0,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val buffering: Boolean = false,
@@ -66,10 +76,10 @@ val STANDARD_QUALITY_TIERS = listOf(
 )
 
 fun normalizeQualityTier(level: String): String = when (level.trim().lowercase()) {
-    "jymaster" -> "jymaster"
-    "hires" -> "hires"
-    "lossless", "sq", "flac", "flac24bit" -> "lossless"
-    "exhigh", "320k" -> "exhigh"
+    "master", "jymaster" -> "jymaster"
+    "hires", "flac24bit" -> "hires"
+    "lossless", "sq", "flac" -> "lossless"
+    "high", "exhigh", "320k" -> "exhigh"
     "higher", "192k" -> "higher"
     "standard", "128k" -> "standard"
     else -> "exhigh"
@@ -116,13 +126,81 @@ class PlayerViewModel(
     @Volatile private var currentRetriedStaleCache = false
     @Volatile private var autoFailoverTrackId = 0L
     @Volatile private var autoFailoverCount = 0
+    private var switchingRoute = false
     private var bufferingSinceMs = 0L
     private var bufferingPosMs = -1L
 
-    private val mainExecutor: Executor = appContext.mainExecutor
+    private val mainExecutor: Executor = ContextCompat.getMainExecutor(appContext)
+    var foreground = true
+    private val prefs = appContext.getSharedPreferences("playback_checkpoint", Context.MODE_PRIVATE)
+    private val snapshots = Channel<PlaybackSession>(Channel.CONFLATED)
+    private var lastCheckpoint = 0L
+    private var restored = false
+    private var historyPending = false
+
+    private fun saveQueue() {
+        val s = state.value
+        if (s.queue.isNotEmpty()) snapshots.trySend(PlaybackSession(s.queue, s.recent))
+    }
+
+    fun clearRecent() {
+        mutableState.update { it.copy(recent = emptyList()) }
+        saveQueue()
+    }
+
+    fun checkpoint() {
+        val s = state.value
+        val track = s.currentTrack ?: return
+        lastCheckpoint = android.os.SystemClock.elapsedRealtime()
+        prefs.edit().putLong("track", track.id).putInt("index", s.queueIndex)
+            .putLong("position", mutablePositionMs.value).putInt("repeat", s.repeatMode).apply()
+    }
+
+    private suspend fun restoreQueue() {
+        try {
+            val session = api.playbackSession() // also restores provider IDs after a core restart
+            if (restored) return
+            restored = true
+            if (requestSerial != 0L || session.queue.isEmpty()) return
+            val id = prefs.getLong("track", 0)
+            val index = restoredIndex(session.queue.map { it.id }, prefs.getInt("index", 0), id)
+            val track = session.queue[index]
+            val pos = restoredPosition(track.id, id, track.durationMs, prefs.getLong("position", 0))
+            val mode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF).coerceIn(0, 2)
+            mutablePositionMs.value = pos
+            mutableState.update { it.copy(queue = session.queue, recent = session.recent,
+                queueIndex = index, currentTrack = track, positionMs = pos, durationMs = track.durationMs,
+                repeatMode = mode) }
+            syncRepeatMode()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            showToast("上次的播放队列暂时无法恢复")
+        }
+    }
+
+    // Media3 holds only one item. REPEAT_ALL here would repeat that one item forever.
+    private fun syncRepeatMode() {
+        controller?.repeatMode = if (state.value.repeatMode == Player.REPEAT_MODE_ONE)
+            Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             mutableState.update { it.copy(playing = isPlaying) }
+            if (!isPlaying) {
+                val current = controller
+                if (current != null && current.playbackState != Player.STATE_ENDED &&
+                    current.currentMediaItem?.mediaId == state.value.currentTrack?.id?.toString()) {
+                    mutablePositionMs.value = current.currentPosition.coerceAtLeast(0)
+                }
+                checkpoint()
+            }
+            if (isPlaying && historyPending && controller?.currentMediaItem?.mediaId == state.value.currentTrack?.id?.toString()) {
+                historyPending = false
+                val track = state.value.currentTrack ?: return
+                mutableState.update { it.copy(recent = recentWith(track, it.recent)) }
+                saveQueue()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -132,19 +210,32 @@ class PlayerViewModel(
                     durationMs = controller?.duration?.takeUnless { duration -> duration == C.TIME_UNSET } ?: it.durationMs,
                 )
             }
-            if (playbackState == Player.STATE_ENDED) {
+            if (playbackState == Player.STATE_ENDED && state.value.currentRoute != null) {
                 val snapshot = state.value
                 if (snapshot.queueIndex < snapshot.queue.lastIndex ||
-                    controller?.repeatMode == Player.REPEAT_MODE_ALL ||
+                    snapshot.repeatMode == Player.REPEAT_MODE_ALL ||
                     snapshot.heartModeActive
                 ) {
                     next()
+                } else {
+                    controller?.pause()
+                    mutablePositionMs.value = 0
+                    checkpoint()
                 }
             }
         }
 
-        override fun onRepeatModeChanged(repeatMode: Int) {
-            mutableState.update { it.copy(repeatMode = repeatMode) }
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            mutableState.update { it.copy(playRequested = playWhenReady) }
+        }
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+            val audio = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            val selected = audio?.let { group -> (0 until group.length).firstOrNull { group.isTrackSelected(it) } }
+            val format = selected?.let { audio.getTrackFormat(it) }
+            mutableState.update { it.copy(sampleRate = format?.sampleRate ?: 0,
+                channels = format?.channelCount ?: 0, bitrate = format?.bitrate ?: 0) }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -159,6 +250,8 @@ class PlayerViewModel(
             if (current != null && tryAutoFailover(current, "音频流解码失败，自动切换音源")) {
                 return
             }
+            controller?.pause()
+            mutableState.update { it.copy(currentRoute = null, playing = false, buffering = false) }
             showToast(error.message ?: "播放失败")
         }
     }
@@ -167,9 +260,25 @@ class PlayerViewModel(
         CloudyPlaybackBridge.onNext = { next() }
         CloudyPlaybackBridge.onPrevious = { previous() }
         CloudyPlaybackBridge.bindQueue(state)
+        viewModelScope.launch {
+            for (session in snapshots) {
+                try {
+                    api.savePlaybackSession(session)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    showToast("播放队列保存失败")
+                }
+            }
+        }
         coreStateJob = viewModelScope.launch {
             coreProcessManager.state.collect { coreState ->
                 if (coreState is CoreProcessManager.Failed) showToast(coreState.message)
+                if (coreState is CoreProcessManager.Ready) {
+                    restoreQueue()
+                    val version = runCatching { api.health().version }.getOrDefault("")
+                    mutableState.update { it.copy(coreVersion = version) }
+                }
             }
         }
         val token = SessionToken(appContext, ComponentName(appContext, CloudyPlaybackService::class.java))
@@ -178,6 +287,7 @@ class PlayerViewModel(
         future.addListener({
             try {
                 controller = future.get().also { it.addListener(playerListener) }
+                syncRepeatMode()
             } catch (exception: Exception) {
                 showToast("无法连接播放器：${exception.cause?.message ?: exception.message.orEmpty()}")
             }
@@ -185,16 +295,16 @@ class PlayerViewModel(
         positionJob = viewModelScope.launch {
             while (true) {
                 val player = controller
-                if (player != null) {
-                    val position = player.currentPosition.coerceAtLeast(0)
+                if (player != null && state.value.currentRoute != null) {
+                    val position = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0)
                     mutablePositionMs.value = position
                     val duration = player.duration.takeUnless { it == C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
                     val current = state.value
                     val activeIndex = activeLyricIndexFor(current.lyrics, position)
                     val isPlaying = player.isPlaying
                     val isBuffering = player.playbackState == Player.STATE_BUFFERING
-                    val repeat = player.repeatMode
-                    if (player.playWhenReady && isBuffering && current.currentTrack != null && current.currentRoute != null) {
+                    if (isPlaying && android.os.SystemClock.elapsedRealtime() - lastCheckpoint >= 10_000) checkpoint()
+                    if (autoSwitchEnabled && player.playWhenReady && isBuffering && current.currentTrack != null && current.currentRoute != null && !switchingRoute) {
                         val nowMs = System.currentTimeMillis()
                         if (bufferingSinceMs == 0L || kotlin.math.abs(position - bufferingPosMs) > 500L) {
                             bufferingSinceMs = nowMs
@@ -211,8 +321,7 @@ class PlayerViewModel(
                     if (current.playing != isPlaying ||
                         current.durationMs != duration ||
                         current.buffering != isBuffering ||
-                        current.activeLyricIndex != activeIndex ||
-                        current.repeatMode != repeat
+                        current.activeLyricIndex != activeIndex
                     ) {
                         mutableState.update {
                             it.copy(
@@ -220,12 +329,11 @@ class PlayerViewModel(
                                 durationMs = duration,
                                 buffering = isBuffering,
                                 activeLyricIndex = activeLyricIndexFor(it.lyrics, position),
-                                repeatMode = repeat,
                             )
                         }
                     }
                 }
-                delay(if (player?.isPlaying == true) 33 else 400)
+                delay(if (!foreground) 750 else if (player?.isPlaying == true) 33 else 400)
             }
         }
     }
@@ -247,7 +355,7 @@ class PlayerViewModel(
                 .setTitle(track.name)
                 .setArtist(track.artists)
                 .setAlbumTitle(track.album)
-                .setArtworkUri(track.picUrl.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
+                .setArtworkUri(normalizedCoverUrl(track.picUrl, 384).takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
                 .build(),
         ).build()
 
@@ -290,7 +398,7 @@ class PlayerViewModel(
     private fun prefetchNextTrack(currentIndex: Int) {
         prefetchJob?.cancel()
         val snapshot = state.value
-        val nextIndex = nextQueueIndex(currentIndex, snapshot.queue.size, controller?.repeatMode == Player.REPEAT_MODE_ALL)
+        val nextIndex = nextQueueIndex(currentIndex, snapshot.queue.size, snapshot.repeatMode == Player.REPEAT_MODE_ALL)
         val nextTrack = snapshot.queue.getOrNull(nextIndex) ?: return
         if (cachedStreamFor(nextTrack.id) != null) return
         prefetchJob = viewModelScope.launch {
@@ -311,12 +419,12 @@ class PlayerViewModel(
         prefetchJob?.cancel()
         qualitiesJob?.cancel()
         val serial = ++requestSerial
-        if (playWhenReady) {
-            controller?.pause()
-        }
+        switchingRoute = false
+        controller?.pause()
+        controller?.clearMediaItems()
         currentServedFromCache = false
         if (!bypassCache) currentRetriedStaleCache = false
-        currentRetriedStaleCache = false
+        historyPending = true
         if (autoFailoverTrackId != track.id) {
             autoFailoverTrackId = track.id
             autoFailoverCount = 0
@@ -331,6 +439,9 @@ class PlayerViewModel(
                 positionMs = seekMs,
                 durationMs = track.durationMs,
                 currentRoute = null,
+                sampleRate = 0,
+                channels = 0,
+                bitrate = 0,
                 lyrics = emptyList(),
                 activeLyricIndex = -1,
                 trackQualities = emptyList(),
@@ -338,7 +449,7 @@ class PlayerViewModel(
                 buffering = true,
             )
         }
-        qualitiesJob?.cancel()
+        checkpoint()
         activeRequest = viewModelScope.launch {
             try {
                 val cached = if (bypassCache) null else cachedStreamFor(track.id)
@@ -347,6 +458,7 @@ class PlayerViewModel(
                 if (serial != requestSerial) return@launch
                 val player = awaitController()
                 if (player == null) {
+                    mutableState.update { it.copy(buffering = false) }
                     showToast("播放器尚未连接")
                     return@launch
                 }
@@ -357,7 +469,6 @@ class PlayerViewModel(
                 if (speed != 1.0f) player.setPlaybackSpeed(speed)
                 mutableState.update { it.copy(currentRoute = stream, playing = playWhenReady) }
                 prefetchNextTrack(index)
-                loadTrackQualities(track.id)
                 launch {
                     try {
                         val lines = api.lyrics(track.id).lines.sortedBy { line -> line.timeMs }
@@ -384,6 +495,7 @@ class PlayerViewModel(
         require(index in tracks.indices) { "播放位置无效" }
         resetHeartMode()
         mutableState.update { it.copy(queue = tracks.toList(), heartModeActive = false) }
+        saveQueue()
         loadTrack(tracks[index], index)
     }
 
@@ -407,6 +519,7 @@ class PlayerViewModel(
                 heartStartId = res.startId
                 heartFetching = false
                 mutableState.update { it.copy(queue = merged, heartModeActive = true) }
+                saveQueue()
                 loadTrack(merged[0], 0)
                 showToast("已开启心动模式")
             } catch (exception: CancellationException) {
@@ -446,6 +559,7 @@ class PlayerViewModel(
                 }
                 val merged = state.value.queue + more
                 mutableState.update { it.copy(queue = merged) }
+                saveQueue()
                 heartFetching = false
                 val nextIndex = state.value.queueIndex + 1
                 if (nextIndex in merged.indices) loadTrack(merged[nextIndex], nextIndex)
@@ -459,15 +573,39 @@ class PlayerViewModel(
         }
     }
 
+    /** Only the explicit exit action stops playback. Home and ordinary back keep it alive. */
+    fun stopForExit() {
+        requestSerial++
+        activeRequest?.cancel()
+        prefetchJob?.cancel()
+        qualitiesJob?.cancel()
+        resetHeartMode()
+        controller?.pause()
+        checkpoint()
+        mutableState.update {
+            it.copy(playing = false, buffering = false, playRequested = false, currentRoute = null)
+        }
+        controller?.stop()
+        controller?.clearMediaItems()
+    }
+
     fun togglePlayPause() {
         val player = controller ?: return showToast("播放器尚未连接")
-        if (player.isPlaying) player.pause() else player.play()
+        val s = state.value
+        val track = s.currentTrack ?: return
+        when {
+            s.currentRoute == null && !s.buffering -> loadTrack(track, s.queueIndex, seekMs = mutablePositionMs.value)
+            player.playbackState == Player.STATE_ENDED -> { player.seekTo(0); player.play() }
+            player.playWhenReady -> player.pause()
+            else -> player.play()
+        }
     }
 
     fun seekTo(ms: Long) {
         val target = ms.coerceAtLeast(0)
-        controller?.seekTo(target)
+        if (state.value.currentRoute != null) controller?.seekTo(target)
         mutablePositionMs.value = target
+        checkpoint()
         mutableState.update {
             it.copy(
                 positionMs = target,
@@ -483,11 +621,8 @@ class PlayerViewModel(
             if (!heartFetching) appendHeartModeTracksAndPlay()
             return
         }
-        val nextIndex = when {
-            snapshot.queueIndex < snapshot.queue.lastIndex -> snapshot.queueIndex + 1
-            controller?.repeatMode == Player.REPEAT_MODE_ALL -> 0
-            else -> return
-        }
+        val nextIndex = nextQueueIndex(snapshot.queueIndex, snapshot.queue.size, snapshot.repeatMode == Player.REPEAT_MODE_ALL)
+        if (nextIndex < 0) return
         loadTrack(snapshot.queue[nextIndex], nextIndex)
     }
 
@@ -498,18 +633,15 @@ class PlayerViewModel(
             seekTo(0)
             return
         }
-        val previousIndex = when {
-            snapshot.queueIndex > 0 -> snapshot.queueIndex - 1
-            controller?.repeatMode == Player.REPEAT_MODE_ALL -> snapshot.queue.lastIndex
-            else -> 0
-        }
+        val previousIndex = previousQueueIndex(snapshot.queueIndex, snapshot.queue.size, snapshot.repeatMode == Player.REPEAT_MODE_ALL)
         loadTrack(snapshot.queue[previousIndex], previousIndex)
     }
 
     fun setRepeatMode(mode: Int) {
         require(mode in listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_ALL))
-        controller?.repeatMode = mode
         mutableState.update { it.copy(repeatMode = mode) }
+        syncRepeatMode()
+        checkpoint()
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -518,13 +650,23 @@ class PlayerViewModel(
         mutableState.update { it.copy(playbackSpeed = clamped) }
     }
 
-    fun loadTrackQualities(trackId: Long? = state.value.currentTrack?.id) {
+    private var autoSwitchEnabled = true
+
+    fun updateRouting(automatic: Boolean) {
+        autoSwitchEnabled = automatic
+        prefetchJob?.cancel()
+        streamCache.clear()
+        qualitiesJob?.cancel()
+        mutableState.update { it.copy(trackQualities = emptyList(), qualitiesLoading = false) }
+    }
+
+    fun loadTrackQualities(trackId: Long? = state.value.currentTrack?.id, refresh: Boolean = false) {
         val targetId = trackId ?: return
         qualitiesJob?.cancel()
         mutableState.update { it.copy(qualitiesLoading = true) }
         qualitiesJob = viewModelScope.launch {
             try {
-                val res = api.trackQualities(targetId)
+                val res = api.trackQualities(targetId, refresh)
                 if (state.value.currentTrack?.id == targetId) {
                     mutableState.update { it.copy(trackQualities = res.options, qualitiesLoading = false) }
                 }
@@ -557,7 +699,7 @@ class PlayerViewModel(
         applyPinnedStream(
             track = track,
             sourceId = option.sourceId,
-            level = option.level.ifBlank { "exhigh" },
+            level = normalizeQualityTier(option.level),
             toastText = "已切换为『${option.sourceName.ifBlank { option.sourceId }}』(${tierLabel})",
         )
     }
@@ -569,19 +711,25 @@ class PlayerViewModel(
         streamCache.remove(track.id)
         val serial = ++requestSerial
         val wasPlaying = player.playWhenReady
-        val position = player.currentPosition.coerceAtLeast(0)
+        val position = mutablePositionMs.value
         mutableState.update { it.copy(buffering = true) }
+        switchingRoute = true
         activeRequest = viewModelScope.launch {
             try {
                 val stream = api.pinStream(track.id, sourceId, level)
                 if (serial != requestSerial) return@launch
+                currentServedFromCache = false
                 cacheStream(track.id, stream)
                 player.setMediaItem(mediaItem(track, stream), position)
                 player.playWhenReady = wasPlaying
                 player.prepare()
-                mutableState.update { it.copy(currentRoute = stream, buffering = true) }
-                showToast(toastText)
-                loadTrackQualities(track.id)
+                mutableState.update {
+                    it.copy(currentRoute = stream, buffering = true, trackQualities = emptyList(), qualitiesLoading = false)
+                }
+                val matches = (sourceId.isEmpty() || sourceId == stream.sourceId) &&
+                    normalizeQualityTier(level) == normalizeQualityTier(stream.level)
+                val actual = STANDARD_QUALITY_TIERS.firstOrNull { it.level == normalizeQualityTier(stream.level) }
+                showToast(if (matches) toastText else "当前使用 ${stream.sourceName} · ${actual?.shortLabel ?: stream.level}")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -589,6 +737,8 @@ class PlayerViewModel(
                     mutableState.update { it.copy(buffering = false) }
                     showToast(exception.message ?: "切换音质失败")
                 }
+            } finally {
+                if (serial == requestSerial) switchingRoute = false
             }
         }
     }
@@ -602,19 +752,22 @@ class PlayerViewModel(
         streamCache.remove(track.id)
         val serial = ++requestSerial
         val wasPlaying = player.playWhenReady
-        val position = player.currentPosition.coerceAtLeast(0)
+        val position = mutablePositionMs.value
         mutableState.update { it.copy(buffering = true) }
+        switchingRoute = true
         activeRequest = viewModelScope.launch {
             try {
                 val skipped = api.skipStream(track.id)
                 val stream = api.stream(track.id)
                 if (serial != requestSerial) return@launch
+                currentServedFromCache = false
                 cacheStream(track.id, stream)
                 player.setMediaItem(mediaItem(track, stream), position)
                 player.playWhenReady = wasPlaying
                 player.prepare()
-                mutableState.update { it.copy(currentRoute = stream, buffering = true) }
-                loadTrackQualities(track.id)
+                mutableState.update {
+                    it.copy(currentRoute = stream, buffering = true, trackQualities = emptyList(), qualitiesLoading = false)
+                }
                 showToast("已跳过『${skipped.skippedName.ifBlank { "当前源" }}』，切换为『${stream.sourceName.ifBlank { stream.sourceId }}』")
             } catch (exception: CancellationException) {
                 throw exception
@@ -623,11 +776,14 @@ class PlayerViewModel(
                     mutableState.update { it.copy(buffering = false) }
                     showToast(exception.message ?: "切换音源失败")
                 }
+            } finally {
+                if (serial == requestSerial) switchingRoute = false
             }
         }
     }
 
     private fun tryAutoFailover(track: Track, reason: String): Boolean {
+        if (!autoSwitchEnabled || state.value.currentRoute == null) return false
         if (autoFailoverTrackId != track.id) {
             autoFailoverTrackId = track.id
             autoFailoverCount = 0
@@ -643,27 +799,38 @@ class PlayerViewModel(
         streamCache.remove(track.id)
         val serial = ++requestSerial
         val wasPlaying = player.playWhenReady
-        val position = player.currentPosition.coerceAtLeast(0)
+        val position = mutablePositionMs.value
         mutableState.update { it.copy(buffering = true) }
+        switchingRoute = true
         activeRequest = viewModelScope.launch {
             try {
+                bufferingSinceMs = 0L
+                if (sourceId.isNotBlank()) streamCache.entries.removeIf { it.value.stream.sourceId == sourceId }
                 api.reportStreamStall(track.id, sourceId)
                 val stream = api.stream(track.id)
                 if (serial != requestSerial) return@launch
+                currentServedFromCache = false
                 cacheStream(track.id, stream)
                 player.setMediaItem(mediaItem(track, stream), position)
                 player.playWhenReady = wasPlaying
                 player.prepare()
-                mutableState.update { it.copy(currentRoute = stream, buffering = true) }
-                loadTrackQualities(track.id)
+                mutableState.update {
+                    it.copy(currentRoute = stream, buffering = true, trackQualities = emptyList(), qualitiesLoading = false)
+                }
                 showToast("$reason → ${stream.sourceName.ifBlank { stream.sourceId }}")
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
                 if (serial == requestSerial) {
                     mutableState.update { it.copy(buffering = false) }
+                    if (player.playbackState == Player.STATE_IDLE) {
+                        player.pause()
+                        mutableState.update { it.copy(currentRoute = null, playing = false) }
+                    }
                     showToast(exception.message ?: "自动切换音源失败")
                 }
+            } finally {
+                if (serial == requestSerial) switchingRoute = false
             }
         }
         return true

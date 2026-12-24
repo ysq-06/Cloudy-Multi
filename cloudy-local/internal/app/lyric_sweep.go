@@ -534,7 +534,7 @@ func (a *app) paintLineSung(p *ui.Painter, r ui.Rect, l lyrics.Line, st linesSty
 	paintTextLayoutShadow(p, lay.layout, at.X, at.Y, th)
 	paintSweep(p, lay, at, row, x, sweepPaint{dim: th.sweepDim, bright: th.base, feather: sweepEdge(st.size, lay.edgeRoom(i, row, x))})
 	if st.furigana {
-		a.paintLineFurigana(p, ui.Point{X: r.X, Y: r.Y}, r.W, l, st, true, row, x)
+		a.paintLineFurigana(p, at, lay, true, row, x)
 	}
 }
 

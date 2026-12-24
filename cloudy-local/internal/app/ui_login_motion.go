@@ -33,10 +33,11 @@ const (
 	// A sign-in gone through, from when it did: the color fills the
 	// window, the account lands, the window stays a moment and leaves, or
 	// the color goes and the window stays.
-	doneFlood = 460 * time.Millisecond
-	doneLeave = 1260 * time.Millisecond
-	doneGone  = 300 * time.Millisecond // the window leaving, or the color going
-	doneStays = 1500 * time.Millisecond
+	doneFlood  = 460 * time.Millisecond
+	doneLeave  = 1260 * time.Millisecond
+	doneShrink = 460 * time.Millisecond // reverse iris back into the avatar
+	doneGone   = 300 * time.Millisecond // the window leaving after the iris lands
+	doneStays  = 1500 * time.Millisecond
 
 	accountFly  = 520 * time.Millisecond // an account on its way to the account row
 	accountRing = 700 * time.Millisecond // the ring there as it lands
@@ -369,20 +370,103 @@ func firstLetter(s string) string {
 }
 
 // loginLeaving is how far the window has left as the account flew out of
-// it, from 0 to 1: it grows a little and fades, as passed through.
+// it, from 0 to 1: it grows a little and fades, after the color shrinks back
+// into the avatar.
 func (a *app) loginLeaving(now time.Time) float32 {
 	d := &a.lm.done
 	if d.at.IsZero() || !d.out {
 		return 0
 	}
-	return part(now.Sub(d.at), doneLeave, doneLeave+doneGone, smoothstep01)
+	return part(now.Sub(d.at), doneLeave+doneShrink, doneLeave+doneShrink+doneGone, smoothstep01)
 }
 
 func smoothstep01(t float32) float32 { return smoothstep(0, 1, t) }
 
+type loginIrisFrame struct {
+	cx, cy, rad float32
+	shown       float32
+	words       float32
+	picFade     float32
+	light       float32
+	fullCover   bool
+	showAccount bool
+}
+
+// loginDoneCircle computes the expanding celebration flood and its reverse
+// contraction back into the avatar (a.lm.face when staying, or the QR tile's
+// scanned avatar when leaving for the sidebar account slot).
+func loginDoneCircle(g time.Duration, out bool, pw, ph float32, tile, pic, face ui.Rect, from float32) loginIrisFrame {
+	tx, ty := pw/2+116, ph/2
+	if tile.W > 0 {
+		tx, ty = rectCenter(tile)
+	}
+	px, py := float32(327), ph/2
+	if pic.W > 0 {
+		px, py = rectCenter(pic)
+	}
+	front := part(g, 0, doneFlood, easeInOutCubic)
+	shrinkAt := doneStays
+	if out {
+		shrinkAt = doneLeave
+	}
+	back := part(g, shrinkAt, shrinkAt+doneShrink, easeInOutCubic)
+	if back <= 0 {
+		reach := float32(math.Hypot(float64(max(tx, pw-tx)), float64(max(ty, ph-ty)))) + 8
+		start := tile.W / 2 * from
+		return loginIrisFrame{
+			cx:        tx,
+			cy:        ty,
+			rad:       lerp(start, reach, front),
+			shown:     1,
+			words:     1,
+			picFade:   1,
+			light:     0.16 * part(g, 0, 110*time.Millisecond, smoothstep01) * (1 - part(g, 320*time.Millisecond, doneFlood, smoothstep01)),
+			fullCover: front >= 1,
+		}
+	}
+	words := 1 - part(g, shrinkAt, shrinkAt+160*time.Millisecond, smoothstep01)
+	light := 0.16 * part(g, shrinkAt, shrinkAt+90*time.Millisecond, smoothstep01) * (1 - part(g, shrinkAt+doneShrink-120*time.Millisecond, shrinkAt+doneShrink, smoothstep01))
+	if out {
+		// Shrink straight back to the scanned avatar centered in the QR tile (②),
+		// never to the off-center celebration avatar (①).
+		const scanAvatarRad = float32(36)
+		cx, cy := tx, ty
+		reach := float32(math.Hypot(float64(max(cx, pw-cx)), float64(max(cy, ph-cy)))) + 8
+		shown := float32(1)
+		if g >= shrinkAt+doneShrink {
+			shown = 0
+		}
+		return loginIrisFrame{
+			cx:      cx,
+			cy:      cy,
+			rad:     lerp(reach, scanAvatarRad, back),
+			shown:   shown,
+			words:   words,
+			picFade: words,
+			light:   light,
+		}
+	}
+	ax, ay, faceRad := px, py, float32(44)
+	if face.W > 0 {
+		ax, ay = rectCenter(face)
+		faceRad = face.W / 2
+	}
+	cx, cy := lerp(px, ax, back), lerp(py, ay, back)
+	reach := float32(math.Hypot(float64(max(cx, pw-cx)), float64(max(cy, ph-cy)))) + 8
+	return loginIrisFrame{
+		cx:          cx,
+		cy:          cy,
+		rad:         lerp(reach, faceRad, back),
+		shown:       1 - part(g, shrinkAt+doneShrink-90*time.Millisecond, shrinkAt+doneShrink, smoothstep01),
+		words:       words,
+		picFade:     words,
+		light:       light,
+		showAccount: true,
+	}
+}
+
 // loginDoneView draws the flood of the sign-in gone through over the
-// window, while it plays, and moves it on: the account off to the account
-// row, the window closed or left on the account.
+// window, while it plays, contracts it back into the avatar, and moves on.
 func (a *app) loginDoneView(c *ui.Context) {
 	d := &a.lm.done
 	if d.at.IsZero() {
@@ -391,11 +475,16 @@ func (a *app) loginDoneView(c *ui.Context) {
 	now := c.Now()
 	g := now.Sub(d.at)
 	c.AnimationFrame()
-	if d.out && g >= doneLeave && a.lm.fly.at.IsZero() && d.pic.W > 0 {
-		a.lm.fly = accountFlight{at: now, from: d.pic, picture: d.picture, letter: firstLetter(d.name), color: d.color}
+	if d.out && g >= doneLeave+doneShrink && a.lm.fly.at.IsZero() && (a.lm.tile.W > 0 || d.pic.W > 0) {
+		flyFrom := d.pic
+		if a.lm.tile.W > 0 {
+			cx, cy := rectCenter(a.lm.tile)
+			flyFrom = ui.Rect{X: cx - 36, Y: cy - 36, W: 72, H: 72}
+		}
+		a.lm.fly = accountFlight{at: now, from: flyFrom, picture: d.picture, letter: firstLetter(d.name), color: d.color}
 	}
 	switch {
-	case d.out && g >= doneLeave+doneGone:
+	case d.out && g >= doneLeave+doneShrink+doneGone:
 		// Faded: the window closes as it is, not back into what opened it.
 		a.growKeep("login").use = false
 		a.lm.through = true
@@ -403,60 +492,59 @@ func (a *app) loginDoneView(c *ui.Context) {
 		a.pluginUI.login.open = false
 		a.lm.done = loginDone{}
 		return
-	case !d.out && g >= doneStays+doneGone:
-		// The color gone, the window stays, on the account.
+	case !d.out && g >= doneStays+doneShrink:
+		// The iris returned to the avatar; the window stays on the account.
 		a.pluginUI.login.open = false
 		if d.id == music.NetEase {
 			a.login.finished = false
 		}
 		a.lm.done = loginDone{}
 		return
+	case !d.out && g >= doneStays && (a.pluginUI.login.open || (d.id == music.NetEase && a.login.finished)):
+		// Switch underneath right as shrinking starts so a.lm.face is laid out
+		// and revealed inside the contracting circle.
+		a.pluginUI.login.open = false
+		if d.id == music.NetEase {
+			a.login.finished = false
+		}
 	}
 	panel := a.lm.panel
 	pw, ph := float32(720), float32(500)
 	if panel.W > 0 {
 		pw, ph = panel.W, panel.H
 	}
-	cx, cy := pw/2+116, ph/2
-	if t := a.lm.tile; t.W > 0 && panel.W > 0 {
-		cx, cy = rectCenter(t)
-		cx, cy = cx-panel.X, cy-panel.Y
+	localRect := func(r ui.Rect) ui.Rect {
+		if r.W <= 0 || panel.W <= 0 {
+			return ui.Rect{}
+		}
+		return ui.Rect{X: r.X - panel.X, Y: r.Y - panel.Y, W: r.W, H: r.H}
 	}
-	front := part(g, 0, doneFlood, easeInOutCubic)
-	reach := float32(math.Hypot(float64(max(cx, pw-cx)), float64(max(cy, ph-cy)))) + 8
-	start := a.lm.tile.W / 2 * d.from
-	rad := lerp(start, reach, front)
-	shown := float32(1)
-	if !d.out {
-		shown = 1 - part(g, doneStays, doneStays+doneGone, smoothstep01)
-	}
-	words := 1 - part(g, doneLeave, doneLeave+140*time.Millisecond, smoothstep01)
-	light := 0.16 * part(g, 0, 110*time.Millisecond, smoothstep01) * (1 - part(g, 320*time.Millisecond, doneFlood, smoothstep01))
+	iris := loginDoneCircle(g, d.out, pw, ph, localRect(a.lm.tile), localRect(d.pic), localRect(a.lm.face), d.from)
 
-	// The round grows in the window's own corners, which hold it as it
-	// reaches them: never a square corner for a frame.
-	corners := ui.Box(c.Key("login-flood-in")).Absolute().Left(0).Top(0).Size(pw, ph).Radius(26).Clip().PassThrough().Opacity(shown)
-	left, top := cx-rad, cy-rad
-	if front >= 1 {
+	// The round grows and shrinks in the window's own corners, which hold it
+	// as it reaches them: never a square corner for a frame.
+	corners := ui.Box(c.Key("login-flood-in")).Absolute().Left(0).Top(0).Size(pw, ph).Radius(26).Clip().PassThrough().Opacity(iris.shown)
+	left, top := iris.cx-iris.rad, iris.cy-iris.rad
+	if iris.fullCover {
 		left, top = 0, 0
 	}
 	corners.Children(func() {
 		flood := ui.Box(c.Key("login-flood")).Absolute().PassThrough()
-		if front >= 1 {
+		if iris.fullCover {
 			flood.Left(0).Top(0).Size(pw, ph)
 		} else {
-			flood.Left(left).Top(top).Size(2*rad, 2*rad).Radius(rad).Clip()
+			flood.Left(left).Top(top).Size(2*iris.rad, 2*iris.rad).Radius(iris.rad).Clip()
 		}
 		flood.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			if light <= 0 || front >= 1 {
+			if iris.light <= 0 || iris.fullCover {
 				return
 			}
-			in := max(rad-11, 0)
-			p.Stroke(ui.Rect{X: r.X + r.W/2 - in, Y: r.Y + r.H/2 - in, W: 2 * in, H: 2 * in}, white.Alpha(light), in, 18)
+			in := max(iris.rad-11, 0)
+			p.Stroke(ui.Rect{X: r.X + r.W/2 - in, Y: r.Y + r.H/2 - in, W: 2 * in, H: 2 * in}, white.Alpha(iris.light), in, 18)
 		})
 		flood.Children(func() {
 			ui.Box(c).Absolute().Left(-left).Top(-top).Size(pw, ph).LinearGradient(colorSurface(d.color)).TextColor(white).Children(func() {
-				a.loginDoneFace(c, g, words, cy, ph)
+				a.loginDoneFace(c, g, iris.words, iris.picFade, iris.cy, ph)
 			})
 		})
 	})
@@ -464,7 +552,7 @@ func (a *app) loginDoneView(c *ui.Context) {
 
 // loginDoneFace is what the flood shows: the source's letter as a large
 // quiet mark, the account landing, a tick, and two lines.
-func (a *app) loginDoneFace(c *ui.Context, g time.Duration, words, tileY, ph float32) {
+func (a *app) loginDoneFace(c *ui.Context, g time.Duration, words, picFade, tileY, ph float32) {
 	d := &a.lm.done
 	ms := time.Millisecond
 	mark := part(g, 220*ms, 620*ms, smoothstep01) * words
@@ -479,7 +567,7 @@ func (a *app) loginDoneFace(c *ui.Context, g time.Duration, words, tileY, ph flo
 
 	landed := part(g, 200*ms, 640*ms, easeOutQuint)
 	lift := 1 - part(g, 200*ms, 640*ms, easeInOutCubic)
-	seen := part(g, 200*ms, 340*ms, smoothstep01)
+	seen := part(g, 200*ms, 340*ms, smoothstep01) * picFade
 	if !a.lm.fly.at.IsZero() {
 		seen = 0 // it flies on its own now
 	}

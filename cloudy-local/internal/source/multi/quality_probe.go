@@ -412,11 +412,10 @@ func (b *Bridge) ProbeAllTrackQualitiesStream(ctx context.Context, id int64, onP
 		}
 	}
 
-	tiers := []string{"hires", "lossless", "exhigh", "standard"}
-	officialExtraTiers := []string{"jymaster", "higher"}
-	sem := make(chan struct{}, 12)
+	tiers := []string{"jymaster", "hires", "lossless", "exhigh", "higher", "standard"}
+	sem := make(chan struct{}, mobileConcurrency)
 	var wg sync.WaitGroup
-	launchTier := func(tier string, officialOnly bool) {
+	launchTier := func(tier string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -424,7 +423,7 @@ func (b *Bridge) ProbeAllTrackQualitiesStream(ctx context.Context, id int64, onP
 				recordLXFailures: false,
 				sem:              sem,
 				directSingleTier: true,
-				officialOnly:     officialOnly,
+				officialOnly:     false,
 				onOption:         onOpt,
 				resolveMetaFn:    sharedResolveMeta,
 				resolveAltLXFn:   sharedResolveAlt,
@@ -433,11 +432,9 @@ func (b *Bridge) ProbeAllTrackQualitiesStream(ctx context.Context, id int64, onP
 		}()
 	}
 	for _, tier := range tiers {
-		launchTier(tier, false)
+		launchTier(tier)
 	}
-	for _, tier := range officialExtraTiers {
-		launchTier(tier, true)
-	}
+
 	wg.Wait()
 
 	mergeMu.Lock()
@@ -699,7 +696,10 @@ func (b *Bridge) probeCrossSourceStreamsWithOpts(
 
 	sem := mode.sem
 	probeOfficial := func(srcID string) {
-		if skipped[srcID] || policy.Unavailable[srcID] {
+		if mode.directSingleTier && srcID == lx.SourceQQ && targetLevel != "standard" && targetLevel != "exhigh" && targetLevel != "lossless" {
+			return
+		}
+		if skipped[srcID] || policy.Unavailable[srcID] || b.isLXCircuitOpen(srcID) {
 			return
 		}
 		if srcID != string(ownSrc) && (!includeOppositeOfficial || b.providerOf(music.Source(srcID)) == nil) {
@@ -755,12 +755,12 @@ func (b *Bridge) probeCrossSourceStreamsWithOpts(
 					st, err = b.streamDirect(callCtx, targetID, targetLevel)
 				}
 			} else {
-				st, err = b.streamDirect(callCtx, targetID, targetLevel)
+				st, err = b.streamDirectLevel(callCtx, targetID, targetLevel, mode.directSingleTier)
 			}
 			if !mode.directSingleTier && err != nil && srcID == lx.SourceNetease && QualityRank(targetLevel) > QualityRank("exhigh") && isFallbackEligible(err) {
 				st, err = b.streamDirect(callCtx, targetID, "exhigh")
 			}
-			if err != nil || st == nil || strings.TrimSpace(st.URL) == "" {
+			if err != nil || st == nil || st.IsPreview || strings.TrimSpace(st.URL) == "" {
 				if srcID == string(ownSrc) && err != nil {
 					mu.Lock()
 					ownErr = err
@@ -884,6 +884,9 @@ func (b *Bridge) probeCrossSourceStreamsWithOpts(
 				lxMeta := toLXMeta(meta)
 				query := func(qCtx context.Context, s music.Source, sID string) (*lx.StreamResult, error) {
 					if mode.directSingleTier {
+						if mobileLXLevel(qCtx, entry, string(s), targetLevel) != targetLevel {
+							return nil, music.ErrNotSupported
+						}
 						return lx.New(lx.Config{
 							Enabled:    true,
 							BaseURL:    cand.BaseURL,
@@ -918,7 +921,9 @@ func (b *Bridge) probeCrossSourceStreamsWithOpts(
 				}
 				elapsed := time.Since(callStart)
 				b.RecordSourceLatency(entry.ID, elapsed)
-				b.recordLXSuccess(entry.ID)
+				if mode.recordLXFailures {
+					b.recordLXSuccess(entry.ID)
+				}
 				name := entry.Name
 				if name == "" {
 					name = entry.ID

@@ -9,6 +9,29 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Find also returns controls outside the clipped viewport. Center them
+// before clicking so changes to the appearance preview do not hide them.
+func scrollAppearanceTo(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	pane, ok := tt.Find("外观设置项")
+	if !ok {
+		t.Fatal("appearance settings pane missing")
+	}
+	for range 5 {
+		dy := pane.H / 2
+		if item, found := tt.Find(label); found {
+			if item.Y >= pane.Y+12 && item.Y+item.H <= pane.Y+pane.H-12 {
+				return
+			}
+			dy = item.Y + item.H/2 - pane.Y - pane.H/2
+		}
+		tt.Scroll(pane.X+50, pane.Y+pane.H/2, 0, dy)
+		tt.Advance(time.Second)
+		tt.Frame()
+	}
+	t.Fatalf("could not bring %q into the appearance viewport", label)
+}
+
 // Scrolling settings must keep the viewport's text as glyphs, not a resampled image.
 func TestSettingsScrollKeepsDirectText(t *testing.T) {
 	a := newTestApp()
@@ -42,6 +65,7 @@ func TestSettingsScrollKeepsDirectText(t *testing.T) {
 	if direct < 30 {
 		t.Fatalf("scrolled viewport text was flattened into an image: direct glyphs=%d", direct)
 	}
+	scrollAppearanceTo(t, tt, "播放栏封面旋转")
 	before := a.settings.BarSpin
 	if err := tt.Click("播放栏封面旋转"); err != nil {
 		t.Fatal(err)
@@ -50,7 +74,7 @@ func TestSettingsScrollKeepsDirectText(t *testing.T) {
 	if a.settings.BarSpin == before {
 		t.Fatal("scrolled switch did not toggle")
 	}
-	tt.Scroll(pane.X+50, pane.Y+pane.H/2, 0, -1000)
+	tt.Scroll(pane.X+50, pane.Y+pane.H/2, 0, -a.settingsView.scroll[settingsAppearance].Y-100)
 	tt.Advance(time.Second)
 	tt.Frame()
 	if a.settingsView.scroll[settingsAppearance].Y != 0 {

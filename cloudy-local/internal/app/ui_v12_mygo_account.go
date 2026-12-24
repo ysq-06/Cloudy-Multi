@@ -6,8 +6,8 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
-	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -21,14 +21,12 @@ import (
 )
 
 func buildQQSignInMethods(existing []sourceplugin.SignInMethod) []sourceplugin.SignInMethod {
+	out := []sourceplugin.SignInMethod{{ID: "qq", Label: "QQ 扫码"}, {ID: "wechat", Label: "微信扫码"}, {ID: "web", Label: "网页登录"}}
 	for _, m := range existing {
-		if m.ID == "qq" {
-			return existing
+		if m.ID != "qq" && m.ID != "wechat" && m.ID != "web" {
+			out = append(out, m)
 		}
 	}
-	out := make([]sourceplugin.SignInMethod, 0, len(existing)+1)
-	out = append(out, sourceplugin.SignInMethod{ID: "qq", Label: "QQ 扫码"})
-	out = append(out, existing...)
 	return out
 }
 
@@ -47,24 +45,98 @@ func (a *app) openQQUnifiedLogin(method string, forceScan bool) {
 		a.openLoginFor("qq")
 		return
 	}
-	if _, ok := a.v12MyGoInfo("qq"); ok && a.v12Plugins.HasMyGoExport("qq", "signIn") {
-		if forceScan {
-			a.openV12MyGoLoginByID("qq")
-			return
-		}
+	if forceScan {
+		a.openV12MyGoLoginByID("qq")
+	} else {
 		a.openLoginFor("qq")
-		return
 	}
-	if method == "wechat" {
-		a.openQQQRLogin(qq.QRChannelWeChat)
-		return
-	}
-	a.openQQQRLogin(qq.QRChannelQQ)
 }
 
-func (a *app) startNativeQQQRSignIn(ctx context.Context, l *pluginLogin, current func() bool) {
+var qqLoginBrowser = qq.LoginSessionWithBrowser
+var qqLoginQR = qq.StartQRLogin
+
+// Both plugin formats share the desktop host's QQ session. No JS webSignIn hook is required.
+func (a *app) nativeQQLogin(ctx context.Context, cancel context.CancelFunc, method string, l *pluginLogin, current func() bool) bool {
+	switch method {
+	case "web":
+		l.text = "请在浏览器窗口完成 QQ 音乐登录"
+		prev := a.settings.QQCookie
+		browser := qqLoginBrowser
+		go func() {
+			defer cancel()
+			sess, err := browser(ctx, 3*time.Minute, prev)
+			a.post(func() {
+				if !current() {
+					return
+				}
+				if err != nil || strings.TrimSpace(sess.Cookie) == "" {
+					diag.Note("qq unified web failed: error=%T", err)
+					l.err = "网页登录未完成，请重试或切换扫码登录"
+					a.redraw()
+					return
+				}
+				diag.Note("qq unified web confirmed")
+				a.finishNativeQQ(l, current, sess, "", sess.AvatarURL)
+			})
+		}()
+	case "qq", "wechat":
+		start := qqLoginQR
+		go func() {
+			defer cancel()
+			a.startNativeQQQRSignIn(ctx, l, current, qq.QRChannel(method), start)
+		}()
+	default:
+		return false
+	}
+	return true
+}
+
+func (a *app) finishNativeQQ(l *pluginLogin, current func() bool, sessCopy qq.Session, name, avatar string) {
+	a.setQQSession(sessCopy)
+	if name == "" {
+		_, name, _, _ = a.qqAccountInfo()
+	}
+	if avatar == "" {
+		_, _, avatar, _ = a.qqAccountInfo()
+	}
+	entry := pluginAuthCacheEntry{
+		loaded:      true,
+		checkedAt:   time.Now(),
+		loggedIn:    true,
+		accountName: name,
+		avatarURL:   avatar,
+	}
+	if a.sourcesUI.authCache == nil {
+		a.sourcesUI.authCache = map[string]pluginAuthCacheEntry{}
+	}
+	a.sourcesUI.authCache["qq"] = entry
+	if a.sourcesUI.upstreamAuthCache == nil {
+		a.sourcesUI.upstreamAuthCache = map[string]pluginAuthCacheEntry{}
+	}
+	a.sourcesUI.upstreamAuthCache["qq"] = entry
+	l.finished = true
+	l.scanner = name
+	l.avatar = avatar
+	prof := &music.Account{ID: "qq", Name: name, ImageURL: avatar}
+	if !a.loginWentThrough("qq", prof) {
+		time.AfterFunc(1200*time.Millisecond, func() {
+			a.post(func() {
+				if current() {
+					l.open = false
+				}
+			})
+		})
+	}
+	a.redraw()
+}
+
+func (a *app) startNativeQQQRSignIn(ctx context.Context, l *pluginLogin, current func() bool, channel qq.QRChannel, start func(context.Context, qq.QRChannel) (*qq.QRSession, error)) {
+	client := "手机 QQ"
+	if channel == qq.QRChannelWeChat {
+		client = "微信"
+	}
 	startCtx, startCancel := context.WithTimeout(ctx, 12*time.Second)
-	sess, err := qq.StartQRLogin(startCtx, qq.QRChannelQQ)
+	sess, err := start(startCtx, channel)
 	startCancel()
 
 	var bmp *ui.Bitmap
@@ -88,7 +160,7 @@ func (a *app) startNativeQQQRSignIn(ctx context.Context, l *pluginLogin, current
 			return
 		}
 		l.prompted(music.SignInPrompt{
-			Text: "请使用手机 QQ 扫码登录 QQ 音乐",
+			Text: "请使用" + client + " 扫码登录 QQ 音乐",
 		}, nil, bmp, nil)
 		a.redraw()
 	})
@@ -110,9 +182,6 @@ func (a *app) startNativeQQQRSignIn(ctx context.Context, l *pluginLogin, current
 			return
 		case <-ticker.C:
 		}
-		if !current() {
-			return
-		}
 		pCtx, pCancel := context.WithTimeout(ctx, 16*time.Second)
 		res, pollErr := qq.PollQRLogin(pCtx, sess)
 		pCancel()
@@ -121,8 +190,7 @@ func (a *app) startNativeQQQRSignIn(ctx context.Context, l *pluginLogin, current
 		}
 		if pollErr != nil {
 			errCount++
-			log.Printf("[qq] unified qr poll: %v", pollErr)
-			diag.Note("qq unified qr poll (status=%v): %v", scanned, pollErr)
+			diag.Note("qq unified qr poll: channel=%s scanned=%t error=%T", channel, scanned, pollErr)
 			if scanned || errCount >= 3 {
 				a.post(func() {
 					if current() {
@@ -145,7 +213,7 @@ func (a *app) startNativeQQQRSignIn(ctx context.Context, l *pluginLogin, current
 			a.post(func() {
 				if current() {
 					l.prompted(music.SignInPrompt{
-						Text:    "请在手机 QQ 上确认登录",
+						Text:    "请在" + client + " 上确认登录",
 						Scanned: true,
 						Name:    name,
 						Avatar:  avatar,
@@ -177,42 +245,7 @@ func (a *app) startNativeQQQRSignIn(ctx context.Context, l *pluginLogin, current
 				if !current() {
 					return
 				}
-				a.setQQSession(sessCopy)
-				if name == "" {
-					_, name, _, _ = a.qqAccountInfo()
-				}
-				if avatar == "" {
-					_, _, avatar, _ = a.qqAccountInfo()
-				}
-				entry := pluginAuthCacheEntry{
-					loaded:      true,
-					checkedAt:   time.Now(),
-					loggedIn:    true,
-					accountName: name,
-					avatarURL:   avatar,
-				}
-				if a.sourcesUI.authCache == nil {
-					a.sourcesUI.authCache = map[string]pluginAuthCacheEntry{}
-				}
-				a.sourcesUI.authCache["qq"] = entry
-				if a.sourcesUI.upstreamAuthCache == nil {
-					a.sourcesUI.upstreamAuthCache = map[string]pluginAuthCacheEntry{}
-				}
-				a.sourcesUI.upstreamAuthCache["qq"] = entry
-				l.finished = true
-				l.scanner = name
-				l.avatar = avatar
-				prof := &music.Account{ID: "qq", Name: name, ImageURL: avatar}
-				if !a.loginWentThrough("qq", prof) {
-					time.AfterFunc(1200*time.Millisecond, func() {
-						a.post(func() {
-							if current() {
-								l.open = false
-							}
-						})
-					})
-				}
-				a.redraw()
+				a.finishNativeQQ(l, current, sessCopy, name, avatar)
 			})
 			return
 		}
@@ -308,7 +341,7 @@ func (a *app) signOutV12MyGo(id string) {
 
 func (a *app) openV12MyGoLoginByID(id string) {
 	info, ok := a.v12MyGoInfo(id)
-	if !ok || a.v12Plugins == nil {
+	if id != "qq" && (!ok || a.v12Plugins == nil) {
 		return
 	}
 	l := &a.pluginUI.login
@@ -329,12 +362,15 @@ func (a *app) openV12MyGoLoginByID(id string) {
 	}
 	method := ""
 	var methods []sourceplugin.SignInMethod
-	for _, m := range a.v12Plugins.MyGoSignInMethods(id) {
-		if m.ID != "" {
-			methods = append(methods, sourceplugin.SignInMethod{ID: m.ID, Label: cmp0(m.Label, m.ID)})
+	if ok && a.v12Plugins != nil {
+		for _, m := range a.v12Plugins.MyGoSignInMethods(id) {
+			if m.ID != "" {
+				methods = append(methods, sourceplugin.SignInMethod{ID: m.ID, Label: cmp0(m.Label, m.ID)})
+			}
 		}
 	}
 	if id == "qq" {
+		l.name = "QQ 音乐"
 		methods = buildQQSignInMethods(methods)
 	}
 	if len(methods) > 0 {
@@ -344,12 +380,8 @@ func (a *app) openV12MyGoLoginByID(id string) {
 		method = l.methods[l.method].ID
 	}
 	gen := l.gen
-	current := func() bool { return gen == l.gen && l.open }
-	if id == "qq" && method == "qq" {
-		go func() {
-			defer cancel()
-			a.startNativeQQQRSignIn(ctx, l, current)
-		}()
+	current := func() bool { return gen == l.gen && l.open && a.login.open && a.login.pick == id }
+	if id == "qq" && a.nativeQQLogin(ctx, cancel, method, l, current) {
 		return
 	}
 	mgr := a.v12Plugins

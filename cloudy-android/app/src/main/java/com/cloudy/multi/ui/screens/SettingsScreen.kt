@@ -60,6 +60,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.layout.heightIn
+import com.cloudy.multi.data.SourceLevels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,6 +118,8 @@ import com.moriafly.salt.ui.popup.rememberPopupState
 import kotlinx.coroutines.launch
 
 private val NETEASE_QUALITIES = listOf(
+    "best" to "最高可用",
+    "jymaster" to "超清母带",
     "standard" to "标准",
     "higher" to "较高",
     "exhigh" to "极高",
@@ -121,6 +128,7 @@ private val NETEASE_QUALITIES = listOf(
 )
 
 private val QQ_QUALITIES = listOf(
+    "best" to "最高可用",
     "standard" to "标准",
     "exhigh" to "极高",
     "lossless" to "无损",
@@ -201,6 +209,18 @@ fun LXSourcesScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var urlInput by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf<LXEntryView?>(null) }
+    LaunchedEffect(Unit) { appViewModel.refreshSettingsAndLX() }
+    editing?.let { entry ->
+        SourceQualityDialog(
+            entry, state.settings.sourceQuality[entry.id].orEmpty(), appViewModel::sourceLevels,
+            onPick = { level ->
+                appViewModel.setSourceQuality(entry.id, level)
+                editing = null
+            },
+            onDismiss = { editing = null },
+        )
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -238,14 +258,12 @@ fun LXSourcesScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 120.dp),
         ) {
             item {
-                ItemOuterLargeTitle(
-                    text = "音源设置",
-                    sub = "官方音源 · 自定义 JS 音源 · 优先级与测速",
-                )
+                PlaybackQualitySection(state.settings) { appViewModel.updateSettings(it) }
             }
 
             item {
                 LXSourceSection(
+                    onQuality = { editing = it },
                     settings = state.settings,
                     sources = state.visibleSources,
                     lxFilter = state.lxFilter,
@@ -316,6 +334,7 @@ fun AppearanceScreen(
                     onThemeModeChange = uiPreferences::setThemeMode,
                     onAccentChange = uiPreferences::setAccentKey,
                     onFluidBgChange = uiPreferences::setFluidBackground,
+                    onCoverStyle = uiPreferences::setCoverStyle,
                 )
             }
 
@@ -435,7 +454,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             item {
                 ItemOuterTitle(text = "应用信息")
                 RoundedColumn {
-                    ItemValue(text = "应用版本", sub = "Cloudy Multi v1.06 (261216)")
+                    ItemValue(text = "应用版本", sub = "Cloudy Multi v${com.cloudy.multi.BuildConfig.VERSION_NAME}")
                     ItemDivider()
                     ItemValue(text = "界面组件", sub = "Moriafly SaltUI 2.5.2 (Compose)")
                     ItemDivider()
@@ -455,10 +474,13 @@ private fun AppearanceSection(
     onThemeModeChange: (String) -> Unit,
     onAccentChange: (String) -> Unit,
     onFluidBgChange: (Boolean) -> Unit,
+    onCoverStyle: (String) -> Unit,
 ) {
     val sc = SaltTheme.colors
     val themePopup = rememberPopupState()
     val accentPopup = rememberPopupState()
+    val covers = rememberPopupState()
+    val styles = mapOf("square" to "圆角方形", "circle" to "圆形", "vinyl" to "黑胶")
 
     ItemOuterTitle(text = "外观与主题")
     RoundedColumn {
@@ -496,6 +518,22 @@ private fun AppearanceSection(
                     },
                     selected = appearance.accentKey == option.key,
                     text = option.label,
+                )
+            }
+        }
+        ItemDivider()
+        ItemSelect(
+            state = covers,
+            text = "播放页封面",
+            value = styles[appearance.coverStyle] ?: "圆角方形",
+            iconPainter = rememberVectorPainter(Icons.Rounded.Wallpaper),
+            iconColor = sc.highlight,
+        ) {
+            styles.forEach { (id, label) ->
+                PopupMenuItem(
+                    onClick = { covers.dismiss(); onCoverStyle(id) },
+                    selected = appearance.coverStyle == id,
+                    text = label,
                 )
             }
         }
@@ -628,7 +666,7 @@ private fun PlaybackPersonalizationSection(
             state = appearance.reduceFlowingLight,
             onChange = onReduceFlowingLightChange,
             text = "减弱流光动态效果",
-            sub = "静止展示封面多色背景，降低耗电与 GPU 占用",
+            sub = "静止展示封面多色背景，系统省电时自动减弱",
         )
         ItemDivider()
         ItemContainer {
@@ -943,8 +981,8 @@ private fun PlaybackQualitySection(
         ItemSwitcher(
             state = settings.crossSourceFallback,
             onChange = { onSettingsChange(settings.copy(crossSourceFallback = it)) },
-            text = "无版权自动换源",
-            sub = "当前音源不可播时自动切换到其它可用音源",
+            text = "失败自动切源",
+            sub = "主源失败或播放卡顿时，按优先级并发尝试最多 3 个备选源",
         )
         ItemDivider()
         ItemSwitcher(
@@ -958,6 +996,7 @@ private fun PlaybackQualitySection(
 
 @Composable
 private fun LXSourceSection(
+    onQuality: (LXEntryView) -> Unit,
     settings: MobileSettings,
     sources: List<SourceListItem>,
     lxFilter: String,
@@ -1000,8 +1039,8 @@ private fun LXSourceSection(
         ItemSwitcher(
             state = settings.lxQualityBestMatch,
             onChange = { onSettingsChange(settings.copy(lxQualityBestMatch = it)) },
-            text = "多音源音质择优",
-            sub = "从可用落雪源自动匹配最高音质",
+            text = "音质不足时竞速",
+            sub = "开启自动切源后，主源未达到目标音质时再比较备选源，最多等待 8 秒",
         )
         ItemDivider()
         ItemSelect(
@@ -1078,6 +1117,8 @@ private fun LXSourceSection(
                     )
                     is SourceListItem.LX -> LXEntryRow(
                         entry = item.entry,
+                        quality = settings.sourceQuality[item.id].orEmpty(),
+                        onQuality = { onQuality(item.entry) },
                         canMoveUp = index > 0,
                         canMoveDown = index < sources.lastIndex,
                         onToggle = { onToggle(item.id, it) },
@@ -1187,6 +1228,8 @@ private fun OfficialSourceRow(
 @Composable
 private fun LXEntryRow(
     entry: LXEntryView,
+    quality: String,
+    onQuality: () -> Unit,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onToggle: (Boolean) -> Unit,
@@ -1203,7 +1246,7 @@ private fun LXEntryRow(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).clickable(onClickLabel = "选择默认音质", onClick = onQuality)) {
             Text(
                 text = entry.name.ifBlank { entry.id },
                 color = sc.text,
@@ -1211,6 +1254,11 @@ private fun LXEntryRow(
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+            val label = NETEASE_QUALITIES.firstOrNull { it.first == quality }?.second ?: "跟随歌曲"
+            Text(
+                "音质 · $label  ▾", color = sc.highlight, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(vertical = 4.dp),
             )
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1315,4 +1363,60 @@ private fun CompactTool(
             )
         }
     }
+}
+
+
+@Composable
+private fun SourceQualityDialog(
+    entry: LXEntryView,
+    selected: String,
+    load: suspend (String) -> SourceLevels,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var data by remember(entry.id) { mutableStateOf<SourceLevels?>(null) }
+    var failed by remember(entry.id) { mutableStateOf(false) }
+    LaunchedEffect(entry.id) {
+        try {
+            data = load(entry.id)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    val tiers = data?.levels.orEmpty()
+    val options = listOf("" to "跟随歌曲") + NETEASE_QUALITIES.filter { it.first == "best" || it.first in tiers }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(entry.name.ifBlank { entry.id }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                val remaining = data?.cooldownSeconds ?: entry.cooldownSeconds
+                Text(
+                    when {
+                        failed || data != null && tiers.isEmpty() -> "暂时无法读取音源档位"
+                        data == null -> "正在读取支持的音质…"
+                        remaining > 0 -> "冷却中，约 $remaining 秒后恢复。测速成功可提前恢复"
+                        else -> "默认音质 · 播放页可临时切换"
+                    },
+                    color = SaltTheme.colors.subText, style = MaterialTheme.typography.bodySmall,
+                )
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(options.size) { index ->
+                        val (level, label) = options[index]
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onPick(level) }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = level == selected, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(label)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

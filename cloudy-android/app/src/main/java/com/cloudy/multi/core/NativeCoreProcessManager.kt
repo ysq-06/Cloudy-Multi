@@ -65,6 +65,11 @@ class NativeCoreProcessManager(context: Context) : CoreProcessManager {
                     environment()["CLOUDY_DNS_SERVERS"] = dnsServers
                 }.start()
                 currentProcess = process
+                if (stopped.get()) {
+                    process.destroyForcibly()
+                    currentProcess = null
+                    break
+                }
 
                 val stderrJob = launch {
                     runCatching {

@@ -102,7 +102,7 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .border(0.5.dp, sc.stroke, boxShape),
-                placeholder = { Text("搜索歌曲、歌手、专辑") },
+                placeholder = { Text("搜索歌曲、歌手") },
                 singleLine = true,
                 shape = boxShape,
                 leadingIcon = {

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
@@ -84,6 +85,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     onSearchClick: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
+    onOpenRecent: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenLX: () -> Unit = onOpenSettings,
     onOpenAppearance: () -> Unit = onOpenSettings,
@@ -163,7 +165,7 @@ fun HomeScreen(
                         Icon(Icons.Rounded.Search, null, Modifier.size(19.dp), tint = sc.highlight)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "搜索歌曲、歌手、专辑",
+                            text = "搜索歌曲、歌手",
                             color = sc.subText,
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -174,10 +176,10 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SaltQuickTile(
-                            title = "聚合搜索",
-                            icon = Icons.Rounded.Search,
+                            title = "最近播放",
+                            icon = Icons.Rounded.History,
                             tint = sc.highlight,
-                            onClick = onSearchClick,
+                            onClick = onOpenRecent,
                             modifier = Modifier.weight(1f),
                         )
                         SaltQuickTile(

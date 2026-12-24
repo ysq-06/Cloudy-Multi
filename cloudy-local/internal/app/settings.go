@@ -130,6 +130,10 @@ type settings struct {
 	// transparency effects are off: the app draws it itself, and some turn
 	// those off for the taskbar's look, not to keep apps opaque (#69).
 	IgnoreSystemTransparency bool `json:"ignoreSystemTransparency,omitempty"`
+	// DisplayCompat is the Windows preference for the next launch.
+	// displayCompatActive also includes the one-run command line override.
+	DisplayCompat       *bool `json:"displayCompat,omitempty"`
+	displayCompatActive bool
 	// PageImage is the main window's own background picture, a copy kept
 	// in the app's data (page_image.go), "" for none; PageImageShow how
 	// much of it shows through the window's color, 0 for the default, and
@@ -271,34 +275,34 @@ type settings struct {
 
 	// Taskbar lyrics (scheme A: independent transparent topmost overlay above
 	// the taskbar, never injected into explorer.exe). Zero values preserve defaults.
-	TaskbarLyrics       bool    `json:"taskbarLyrics,omitempty"`
-	TaskbarPollRate     string  `json:"taskbarPollRate,omitempty"`     // "low" | "medium" | "high"
-	TaskbarArea         string  `json:"taskbarArea,omitempty"`         // "auto" | "left" | "center" | "right"
-	TaskbarWinAlign     string  `json:"taskbarWinAlign,omitempty"`     // "auto" | "left" | "center" | "right"
-	TaskbarContentAlign string  `json:"taskbarContentAlign,omitempty"` // "auto" | "left" | "center" | "right"
-	TaskbarArtAlign     string  `json:"taskbarArtAlign,omitempty"`     // "auto" | "left" | "right"
-	TaskbarOrigPos      string  `json:"taskbarOrigPos,omitempty"`      // "top" | "bottom"
-	TaskbarAutoSize     *bool   `json:"taskbarAutoSize,omitempty"`     // default false (fixed width + marquee scroll)
-	TaskbarTextWidth    int     `json:"taskbarTextWidth,omitempty"`    // fixed lyric text area width in DIPs (0 = default 180)
-	TaskbarColorMode    string  `json:"taskbarColorMode,omitempty"`    // "taskbar" | "light" | "dark" | "accent"
-	TaskbarTwoLine      *bool   `json:"taskbarTwoLine,omitempty"`      // default true
-	TaskbarKaraoke      *bool   `json:"taskbarKaraoke,omitempty"`      // default true
-	TaskbarHideSub      bool    `json:"taskbarHideSub,omitempty"`      // hide translation & romanization
-	TaskbarSongInfoOnly bool    `json:"taskbarSongInfoOnly,omitempty"` // show "Title - Artist" only
-	TaskbarAutoHide     bool    `json:"taskbarAutoHide,omitempty"`     // hide while paused/stopped
-	TaskbarScale        float64 `json:"taskbarScale,omitempty"`        // 0.6..1.6 font scale (default 1.0)
-	TaskbarArtScale     float64 `json:"taskbarArtScale,omitempty"`     // 0.6..1.6 icon/cover scale (default 1.0)
-	TaskbarFont         string  `json:"taskbarFont,omitempty"`         // custom font family ("" = default)
-	TaskbarTransition   string  `json:"taskbarTransition,omitempty"`   // "none" | "fade" | "slide"
-	TaskbarShowArt      *bool   `json:"taskbarShowArt,omitempty"`      // default true
+	TaskbarLyrics           bool    `json:"taskbarLyrics,omitempty"`
+	TaskbarPollRate         string  `json:"taskbarPollRate,omitempty"`         // "low" | "medium" | "high"
+	TaskbarArea             string  `json:"taskbarArea,omitempty"`             // "auto" | "left" | "center" | "right"
+	TaskbarWinAlign         string  `json:"taskbarWinAlign,omitempty"`         // "auto" | "left" | "center" | "right"
+	TaskbarContentAlign     string  `json:"taskbarContentAlign,omitempty"`     // "auto" | "left" | "center" | "right"
+	TaskbarArtAlign         string  `json:"taskbarArtAlign,omitempty"`         // "auto" | "left" | "right"
+	TaskbarOrigPos          string  `json:"taskbarOrigPos,omitempty"`          // "top" | "bottom"
+	TaskbarAutoSize         *bool   `json:"taskbarAutoSize,omitempty"`         // default false (fixed width + marquee scroll)
+	TaskbarTextWidth        int     `json:"taskbarTextWidth,omitempty"`        // fixed lyric text area width in DIPs (0 = default 180)
+	TaskbarColorMode        string  `json:"taskbarColorMode,omitempty"`        // "taskbar" | "light" | "dark" | "accent"
+	TaskbarTwoLine          *bool   `json:"taskbarTwoLine,omitempty"`          // default true
+	TaskbarKaraoke          *bool   `json:"taskbarKaraoke,omitempty"`          // default true
+	TaskbarHideSub          bool    `json:"taskbarHideSub,omitempty"`          // hide translation & romanization
+	TaskbarSongInfoOnly     bool    `json:"taskbarSongInfoOnly,omitempty"`     // show "Title - Artist" only
+	TaskbarAutoHide         bool    `json:"taskbarAutoHide,omitempty"`         // hide while paused/stopped
+	TaskbarScale            float64 `json:"taskbarScale,omitempty"`            // 0.6..1.6 font scale (default 1.0)
+	TaskbarArtScale         float64 `json:"taskbarArtScale,omitempty"`         // 0.6..1.6 icon/cover scale (default 1.0)
+	TaskbarFont             string  `json:"taskbarFont,omitempty"`             // custom font family ("" = default)
+	TaskbarTransition       string  `json:"taskbarTransition,omitempty"`       // "none" | "fade" | "slide"
+	TaskbarShowArt          *bool   `json:"taskbarShowArt,omitempty"`          // default true
 	TaskbarShowControls     *bool   `json:"taskbarShowControls,omitempty"`     // default true
 	TaskbarAutoHideControls *bool   `json:"taskbarAutoHideControls,omitempty"` // default true
 	TaskbarCtrlDir          string  `json:"taskbarCtrlDir,omitempty"`          // "auto" | "left" | "right"
-	TaskbarOffsetY      float64 `json:"taskbarOffsetY,omitempty"`      // vertical offset (DIPs)
-	TaskbarLineGap      float64 `json:"taskbarLineGap,omitempty"`      // gap between lines (DIPs)
-	TaskbarMaxWidth     int     `json:"taskbarMaxWidth,omitempty"`     // fixed width (or cap when autoSize is on), 0 = default 280 / ∞
-	TaskbarMarginLeft   int     `json:"taskbarMarginLeft,omitempty"`   // px
-	TaskbarMarginRight  int     `json:"taskbarMarginRight,omitempty"`  // px
+	TaskbarOffsetY          float64 `json:"taskbarOffsetY,omitempty"`          // vertical offset (DIPs)
+	TaskbarLineGap          float64 `json:"taskbarLineGap,omitempty"`          // gap between lines (DIPs)
+	TaskbarMaxWidth         int     `json:"taskbarMaxWidth,omitempty"`         // fixed width (or cap when autoSize is on), 0 = default 280 / ∞
+	TaskbarMarginLeft       int     `json:"taskbarMarginLeft,omitempty"`       // px
+	TaskbarMarginRight      int     `json:"taskbarMarginRight,omitempty"`      // px
 	// DeskTrans shows a line's translation under it on the desktop, and
 	// DeskRoman how it reads in Latin letters (音译), both at once if both
 	// are on.
@@ -541,6 +545,7 @@ type settings struct {
 	ProxyURL                string                    `json:"proxyURL,omitempty"`
 	LyricPriority           string                    `json:"lyricPriority,omitempty"`
 	LyricAutoTranslateFetch bool                      `json:"lyricAutoTranslateFetch"`
+	HideFurigana            bool                      `json:"hideFurigana,omitempty"`
 	LyricFurigana           bool                      `json:"lyricFurigana,omitempty"`
 	FuriganaDictSource      string                    `json:"furiganaDictSource,omitempty"`
 	FuriganaMirrorURL       string                    `json:"furiganaMirrorURL,omitempty"`
@@ -577,6 +582,31 @@ type settings struct {
 	// view sets it from the desktop's preferences.
 	opaque        bool
 	sysPowerSaver bool
+}
+
+// startDisplay fixes the presentation mode for the lifetime of the window.
+// Switching swap chain models requires recreating the native window.
+func (s *settings) startDisplay(args []string) string {
+	reason := "normal-default"
+	s.displayCompatActive = s.displayPreference()
+	switch {
+	case hasArg(args, "--display-compat"):
+		s.displayCompatActive, reason = true, "command-line"
+	case s.DisplayCompat != nil:
+		reason = "saved-preference"
+	case displayBuild != "":
+		reason = "diagnostic-default"
+	}
+	s.updateOpacity(false)
+	return reason
+}
+
+func (s settings) displayPreference() bool {
+	return boolDefault(s.DisplayCompat, displayBuild != "")
+}
+
+func (s *settings) updateOpacity(systemOpaque bool) {
+	s.opaque = s.displayCompatActive || systemOpaque && !s.IgnoreSystemTransparency
 }
 
 func (s settings) followSystemPowerSaver() bool  { return boolDefault(s.FollowSystemPowerSaver, true) }
@@ -639,8 +669,12 @@ func (s *settings) tidyPanes() {
 		s.MenuPlain, s.DialogPlain, s.AnalysisPlain = false, false, false
 	}
 }
-func (s settings) sidebarGlass() bool { return !s.saving() && (s.GlobalGlass || s.SidebarGlass) }
-func (s settings) mainGlass() bool    { return !s.saving() && (s.GlobalGlass || s.MainGlass) }
+func (s settings) sidebarGlass() bool {
+	return !s.displayCompatActive && !s.saving() && (s.GlobalGlass || s.SidebarGlass)
+}
+func (s settings) mainGlass() bool {
+	return !s.displayCompatActive && !s.saving() && (s.GlobalGlass || s.MainGlass)
+}
 
 // glassScene is a place glazed one way or the other: liquid or frosted.
 type glassScene uint8
@@ -690,7 +724,7 @@ func (s settings) glassClear(dark bool) float32 {
 // desktop through, costs more, and darkens the light appearance over a
 // dark desktop. Only global glass, which asks first, takes the clear one.
 func (s settings) mainWindowMaterial() mygo.Vibrancy {
-	if s.saving() {
+	if s.displayCompatActive || s.saving() {
 		return mygo.VibrancyNone
 	}
 	if s.GlobalGlass {

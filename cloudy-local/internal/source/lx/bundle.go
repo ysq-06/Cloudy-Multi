@@ -57,10 +57,11 @@ func SupportsPlatform(platforms []string, source string) bool {
 // ExportBundle is the portable JSON format used when batch exporting or
 // re-importing LX sources together with the unified source priority order.
 type ExportBundle struct {
-	Version     int      `json:"version"`
-	ExportedAt  string   `json:"exportedAt,omitempty"`
-	SourceOrder []string `json:"sourceOrder"`
-	LXSources   []Entry  `json:"lxSources"`
+	SourceQuality map[string]string `json:"sourceQuality,omitempty"`
+	Version       int               `json:"version"`
+	ExportedAt    string            `json:"exportedAt,omitempty"`
+	SourceOrder   []string          `json:"sourceOrder"`
+	LXSources     []Entry           `json:"lxSources"`
 }
 
 // NormalizeSourceOrder ensures order always contains "netease", "qq", and
@@ -115,6 +116,11 @@ func NormalizeSourceOrderWithExtras(order []string, entries []Entry, extraIDs []
 // MarshalBundle encodes the unified source order and imported LX entries as
 // formatted JSON.
 func MarshalBundle(order []string, entries []Entry) ([]byte, error) {
+	return MarshalBundleWithQuality(order, entries, nil)
+}
+
+// MarshalBundleWithQuality keeps custom defaults in the optional v1 extension.
+func MarshalBundleWithQuality(order []string, entries []Entry, quality map[string]string) ([]byte, error) {
 	cleaned := make([]Entry, 0, len(entries))
 	for _, e := range entries {
 		e.ID = strings.TrimSpace(e.ID)
@@ -128,10 +134,11 @@ func MarshalBundle(order []string, entries []Entry) ([]byte, error) {
 		cleaned = append(cleaned, e)
 	}
 	bundle := ExportBundle{
-		Version:     1,
-		ExportedAt:  time.Now().Format(time.RFC3339),
-		SourceOrder: NormalizeSourceOrder(order, cleaned),
-		LXSources:   cleaned,
+		SourceQuality: quality,
+		Version:       1,
+		ExportedAt:    time.Now().Format(time.RFC3339),
+		SourceOrder:   NormalizeSourceOrder(order, cleaned),
+		LXSources:     cleaned,
 	}
 	return json.MarshalIndent(bundle, "", "  ")
 }

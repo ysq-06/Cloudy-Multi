@@ -973,7 +973,7 @@ func (a *app) lyricsPane(c *ui.Context, tr *music.Track, h float32) lyricToolSet
 		scroll.Effect(scrollEdgeFade{depth: 72, top: easeRange(a.lyricScroll.Y, 0, 16), bottom: 1})
 	}
 	st := linesStyle{size: 30 * a.lyricScale() * npLyricGrow(a.more.npPaneW), weight: a.lyricWeight(), lineHeight: a.lyricLineHeight(), shift: shift,
-		furigana: a.settings.LyricFurigana && furigana.Ready() && furigana.IsJapaneseLyrics(lines),
+		furigana: !a.settings.HideFurigana && a.canShowFurigana(lines),
 		edges:    !a.settings.LyricPerspective || drum, scrolled: a.lyricScroll.Y - beforeY,
 		// Tall, the flat lyrics have the width of the view under the cover:
 		// set from the left, they left its right half empty. The perspective
@@ -1261,12 +1261,17 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 									words.Opacity(0)
 									sung.Draw(func(p *ui.Painter, r ui.Rect) { a.paintLineSung(p, r, l, st) })
 								} else if st.furigana && furigana.HasKanji(l.Text) {
-									sung.DrawOver(func(p *ui.Painter, r ui.Rect) {
-										a.paintLineFurigana(p, ui.Point{X: r.X, Y: r.Y}, r.W, l, st, false, -1, 0)
+									words.Opacity(0)
+									sung.Draw(func(p *ui.Painter, r ui.Rect) {
+										a.paintAnnotatedLine(p, r, l, st, th.base)
 									})
 								}
 							} else {
 								t := ui.Text(c, l.Text).FontSize(st.size).FontWeight(st.weight).LineHeight(st.lineHeight).LetterSpacing(npLyricSpacing).TextColor(th.base)
+								if st.furigana && furigana.HasKanji(l.Text) {
+									t.Opacity(0)
+									sung.Draw(func(p *ui.Painter, r ui.Rect) { a.paintAnnotatedLine(p, r, l, st, th.base) })
+								}
 								if st.center {
 									t.TextAlign(ui.Center)
 								}

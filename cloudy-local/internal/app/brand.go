@@ -19,12 +19,15 @@ import (
 // Where the app's source is, as the AGPL asks of a modified version, and what
 // it was made from.
 const (
-	appMultiName    = "Cloudy Multi"
-	appMultiVersion = "1.20.1"
-	appSource       = "https://github.com/ysq-06/Cloudy-Multi"
-	appUpstream     = "https://github.com/nya-owo/cloudy"
-	appOrigin       = "https://github.com/egoist/mygo-music"
+	appMultiName = "Cloudy Multi"
+	appSource    = "https://github.com/ysq-06/Cloudy-Multi"
+	appUpstream  = "https://github.com/nya-owo/cloudy"
+	appOrigin    = "https://github.com/egoist/mygo-music"
 )
+
+// Overridden together by the separate Windows display diagnostic build.
+var appMultiVersion = "1.20.2"
+var displayBuild string
 
 func embeddedBitmap(b []byte) func() *ui.Bitmap {
 	return sync.OnceValue(func() *ui.Bitmap {

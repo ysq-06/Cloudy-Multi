@@ -77,6 +77,7 @@ func TestGlobalGlassRequiresConfirmation(t *testing.T) {
 	tt := ui.NewTester(a.view, 1000, 700)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
+	scrollAppearanceTo(t, tt, "切换全局液态玻璃")
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {

@@ -804,6 +804,22 @@ func (a *app) materialGroup(k *settingsKit) {
 		k.row("封面上的顶部遮罩", "在有封面的页面顶部铺一层淡淡的底色，让右上角的最小化、关闭按钮看得更清楚", func() {
 			k.toggle("top-veil", "封面上的顶部遮罩", &s.TopVeil, false, nil)
 		})
+		if runtime.GOOS == "windows" {
+			hint := "遇到闪屏、花屏或重影时开启。整帧重绘并暂停玻璃效果，完全退出后重启生效"
+			if s.displayCompatActive {
+				hint = "正在整帧重绘，玻璃效果已暂停。关闭并重启后恢复原有外观"
+				if !s.displayPreference() {
+					hint = "本次运行使用兼容模式。下次正常启动将恢复原有外观"
+				}
+			}
+			k.row("显示兼容模式", hint, func() {
+				on := s.displayPreference()
+				k.toggle("display-compat", "切换显示兼容模式", &on, false, func() {
+					setBoolPtr(&s.DisplayCompat, on)
+					a.noteDisplay("preference-changed")
+				})
+			})
+		}
 		k.row("省电模式", "一键关闭玻璃、封面旋转、微光和动态背景；再关一次恢复原样", func() {
 			on := s.PowerSaver
 			if settingSwitch(c.Key("power-saver"), &on).Label("省电模式").Changed() {

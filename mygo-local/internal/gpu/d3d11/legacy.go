@@ -64,6 +64,7 @@ const (
 type adapterDesc struct {
 	Description [128]uint16
 	VendorID    uint32
+	DeviceID    uint32
 	rest        [300]byte // the rest of it, and more
 }
 

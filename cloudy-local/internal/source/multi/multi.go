@@ -23,8 +23,8 @@ import (
 
 	"netease-music-mygo/internal/distprofile"
 	"netease-music-mygo/internal/legacymusic"
-	ncm "netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/legacysongmatch"
+	ncm "netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/source/netease"
 	"netease-music-mygo/internal/source/qq"
 )
@@ -398,6 +398,10 @@ func (b *Bridge) Stream(ctx context.Context, id int64, level string) (*ncm.Strea
 }
 
 func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm.Stream, error) {
+	return b.streamDirectLevel(ctx, id, level, false)
+}
+
+func (b *Bridge) streamDirectLevel(ctx context.Context, id int64, level string, explicit bool) (*ncm.Stream, error) {
 	t, ok := b.lookup(id)
 	if !ok {
 		if p := b.providerOf("netease"); p != nil {
@@ -437,7 +441,11 @@ func (b *Bridge) streamDirect(ctx context.Context, id int64, level string) (*ncm
 			return nativeSongURL(ctx, id, level)
 		}
 	}
-	s, err := p.Stream(ctx, t, qualityForSource(t.Source, b.levelFor(t.Source, level)))
+	requested := level
+	if !explicit {
+		requested = b.levelFor(t.Source, level)
+	}
+	s, err := p.Stream(ctx, t, qualityForSource(t.Source, requested))
 	if err != nil {
 		return nil, mapErr(err)
 	}

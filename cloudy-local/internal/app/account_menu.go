@@ -1,6 +1,7 @@
 package app
 
 import (
+	"netease-music-mygo/internal/music"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -67,7 +68,7 @@ func accountShown(k float32, open bool) float32 {
 
 // accountMenu builds the account menu over row while it shows, k of the
 // way out of it.
-func (a *app) accountMenu(c *ui.Context, row ui.Element, k float32) {
+func (a *app) accountMenu(c *ui.Context, row ui.Element, k float32, prof *music.Account, qqMenu bool) {
 	if !a.accountOpen && k <= accountGone {
 		return
 	}
@@ -76,7 +77,7 @@ func (a *app) accountMenu(c *ui.Context, row ui.Element, k float32) {
 		return
 	}
 	p := a.pal
-	prof := a.profile
+
 	open := a.accountOpen
 	h := a.accountMenuH
 	if h <= 0 {
@@ -99,7 +100,7 @@ func (a *app) accountMenu(c *ui.Context, row ui.Element, k float32) {
 				menu.Blur(blur)
 			}
 			menu.Children(func() {
-				a.accountItems(c, open)
+				a.accountItems(c, open, qqMenu)
 				// Room for the row, which shows over it.
 				ui.Box(c.Key("account-room")).Height(r.H)
 			})

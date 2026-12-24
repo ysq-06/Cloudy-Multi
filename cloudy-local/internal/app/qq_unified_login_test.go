@@ -46,6 +46,7 @@ func TestQQUnifiedLoginShowsThreeMethods(t *testing.T) {
 	t.Cleanup(p.Close)
 	a.plugins.installed = map[string]*sourceplugin.Plugin{"qq": p}
 
+	stubQQScan(t)
 	a.openQQUnifiedLogin("qq", true)
 	t.Cleanup(func() {
 		a.login.open = false

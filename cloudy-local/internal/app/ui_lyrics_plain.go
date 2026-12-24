@@ -13,6 +13,10 @@ func (a *app) plainLyrics(c *ui.Context, key string, lines []lyrics.Line, size f
 	th := a.npLyricTheme(a.backdropCache.art)
 	wgt := a.lyricWeight()
 	lh := a.lyricLineHeight()
+	kana := !a.settings.HideFurigana && a.canShowFurigana(lines)
+	if kana {
+		lh = max(lh, 1.55)
+	}
 	if a.settings.LyricAlign == "center" {
 		center = true
 	}
@@ -29,6 +33,17 @@ func (a *app) plainLyrics(c *ui.Context, key string, lines []lyrics.Line, size f
 			for i, l := range lines {
 				if l.Text == "" {
 					ui.Box(c.Key(i)).Height(size * 0.6)
+					continue
+				}
+				if kana {
+					st := linesStyle{size: size, weight: wgt, lineHeight: lh, center: center, furigana: true}
+					ui.Box(c.Key(i)).Draw(func(p *ui.Painter, r ui.Rect) { a.paintAnnotatedLine(p, r, l, st, th.base.Alpha(0.84)) }).Children(func() {
+						t := ui.Text(c, l.Text).FontSize(size).FontWeight(wgt).LineHeight(lh).LetterSpacing(npLyricSpacing).Opacity(0)
+						a.lyricFace(t)
+						if center {
+							t.TextAlign(ui.Center)
+						}
+					})
 					continue
 				}
 				t := ui.Text(c.Key(i), l.Text).FontSize(size).FontWeight(wgt).LineHeight(lh).LetterSpacing(-0.3).TextColor(th.base.Alpha(0.84))

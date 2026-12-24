@@ -102,6 +102,14 @@ func (a *app) loginSources() []loginSource {
 			list = append(list, s)
 		}
 	}
+	if !seen["qq"] && a.login.pick == "qq" {
+		s := loginSource{id: "qq", name: "QQ 音乐", v12: true, status: "未登录"}
+		if id, name, pic, ok := a.qqAccountInfo(); ok {
+			s.prof = &music.Account{ID: id, Name: name, ImageURL: pic}
+			s.status = name
+		}
+		list = append(list, s)
+	}
 	return list
 }
 
@@ -146,6 +154,13 @@ func (a *app) openLoginFor(id string) {
 					return
 				}
 			}
+			a.openV12MyGoLoginByID(id)
+		}
+	} else if id == "qq" {
+		a.cancelLogin()
+		a.closePrivateMessages()
+		a.login = loginState{open: true, gen: a.login.gen + 1, pick: id}
+		if _, _, _, signed := a.qqAccountInfo(); !signed {
 			a.openV12MyGoLoginByID(id)
 		}
 	}
@@ -337,7 +352,7 @@ func (a *app) loginAccount(c *ui.Context, ink paneInk, s loginSource) {
 	a.accountFace(c, ink, s, 88)
 	ui.Text(c, cmp.Or(s.prof.Name, "已登录")).FontSize(22).FontWeight(700).Margin(14, 0, 0, 0).SingleLine()
 	ui.Text(c, "已登录"+s.name+"账号").FontSize(13).TextColor(ink.muted)
-	canLeave := (s.p == nil && !s.v12) || (s.p != nil && s.p.Can("signOut")) || (s.v12 && a.v12Plugins != nil && a.v12Plugins.HasMyGoExport(s.id, "signOut"))
+	canLeave := s.id == "qq" || (s.p == nil && !s.v12) || (s.p != nil && s.p.Can("signOut")) || (s.v12 && a.v12Plugins != nil && a.v12Plugins.HasMyGoExport(s.id, "signOut"))
 	if !canLeave {
 		return
 	}

@@ -5,6 +5,9 @@
 package com.cloudy.multi.ui.components
 
 import android.content.Intent
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import android.graphics.Bitmap
 import android.graphics.Color as Pixel
 import android.graphics.RuntimeShader
@@ -202,6 +205,7 @@ fun NowPlayingSheet(
     onArtistClick: (Track) -> Unit = {},
     isLiked: Boolean = false,
     canLike: Boolean = false,
+    onAdd: () -> Unit = {},
     onToggleLike: () -> Unit = {},
     onOpenComments: () -> Unit = {},
     onStartHeartMode: () -> Unit = {},
@@ -232,6 +236,7 @@ fun NowPlayingSheet(
             onSetPlaybackSpeed = onSetPlaybackSpeed,
             isLiked = isLiked,
             canLike = canLike,
+            onAdd = onAdd,
             onToggleLike = onToggleLike,
             onOpenComments = onOpenComments,
             onStartHeartMode = onStartHeartMode,
@@ -263,6 +268,7 @@ fun NowPlayingOverlayContent(
     onArtistClick: (Track) -> Unit = {},
     isLiked: Boolean = false,
     canLike: Boolean = false,
+    onAdd: () -> Unit = {},
     onToggleLike: () -> Unit = {},
     onOpenComments: () -> Unit = {},
     onStartHeartMode: () -> Unit = {},
@@ -302,11 +308,11 @@ fun NowPlayingOverlayContent(
         onOpenOutputDetail = { outputDetailOpen = true },
         onOpenMore = { moreOpen = true },
         onToggleKeepScreenOn = onToggleKeepScreenOn,
-        onToggleHideControls = onToggleHideControls,
         onToggleLyricAlign = onToggleLyricAlign,
         onArtistClick = onArtistClick,
         isLiked = isLiked,
         canLike = canLike,
+        onAdd = onAdd,
         onToggleLike = onToggleLike,
         onOpenComments = onOpenComments,
         onStartHeartMode = onStartHeartMode,
@@ -403,11 +409,11 @@ private fun NowPlayingContent(
     onOpenOutputDetail: () -> Unit,
     onOpenMore: () -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
-    onToggleHideControls: (Boolean) -> Unit,
     onToggleLyricAlign: (() -> Unit)? = null,
     onArtistClick: (Track) -> Unit,
     isLiked: Boolean = false,
     canLike: Boolean = false,
+    onAdd: () -> Unit = {},
     onToggleLike: () -> Unit = {},
     onOpenComments: () -> Unit = {},
     onStartHeartMode: () -> Unit = {},
@@ -417,6 +423,16 @@ private fun NowPlayingContent(
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     val widePagerState = rememberPagerState(pageCount = { 2 })
     var lyricMode by rememberSaveable { mutableStateOf("trans") }
+    var immersive by rememberSaveable { mutableStateOf(false) }
+    val playerView = LocalView.current
+    DisposableEffect(playerView, immersive) {
+        val window = (playerView.context as? android.app.Activity)?.window
+        val bars = window?.let { WindowCompat.getInsetsController(it, playerView) }
+        val status = WindowInsetsCompat.Type.statusBars()
+        val wasVisible = androidx.core.view.ViewCompat.getRootWindowInsets(playerView)?.isVisible(status) != false
+        if (immersive) bars?.hide(status)
+        onDispose { if (immersive && wasVisible) bars?.show(status) }
+    }
     var controlsTemporarilyShown by remember { mutableStateOf(true) }
     LaunchedEffect(pagerState.currentPage, appearance.hideLyricControls) {
         controlsTemporarilyShown = !(pagerState.currentPage == 0 && appearance.hideLyricControls)
@@ -515,12 +531,14 @@ private fun NowPlayingContent(
                                         onArtistClick = onArtistClick,
                                         isLiked = isLiked,
                                         canLike = canLike,
+                                        onAdd = onAdd,
                                         onToggleLike = onToggleLike,
                                     )
                                     Spacer(Modifier.height(if (short) 8.dp else 14.dp))
                                     CoverArtworkBox(
                                         playerState = playerState,
                                         palette = palette,
+                                        coverStyle = appearance.coverStyle,
                                         coverSize = coverWidth,
                                         onTapCover = onOpenOutputDetail,
                                     )
@@ -534,13 +552,14 @@ private fun NowPlayingContent(
                                     )
                                     Spacer(Modifier.height(if (short) 6.dp else 10.dp))
                                     PrimaryTransportRow(
+                                        onToggleImmersion = { immersive = !immersive },
                                         playerState = playerState,
                                         onTogglePlay = onTogglePlay,
                                         onNext = onNext,
                                         onPrevious = onPrevious,
                                     )
                                     Spacer(Modifier.height(if (short) 4.dp else 8.dp))
-                                    SecondaryActionRow(
+                                    if (!immersive) SecondaryActionRow(
                                         playerState = playerState,
                                         onCycleRepeat = onCycleRepeat,
                                         onOpenQuality = onOpenQuality,
@@ -580,7 +599,8 @@ private fun NowPlayingContent(
                                 playerState = playerState,
                                 appearance = appearance,
                                 onToggleKeepScreenOn = { onToggleKeepScreenOn(!appearance.keepScreenOn) },
-                                onToggleHideControls = { onToggleHideControls(!appearance.hideLyricControls) },
+                                immersive = immersive,
+                                onToggleImmersion = { immersive = !immersive },
                                 onOpenEffects = onOpenEffects,
                                 onSwitchSource = onSwitchSource,
                                 onOpenOutputDetail = onOpenOutputDetail,
@@ -614,7 +634,7 @@ private fun NowPlayingContent(
                 }
             }
         } else {
-            val coverLimit = minOf(maxWidth - 48.dp, maxHeight * 0.44f, 380.dp)
+            val coverLimit = minOf(maxWidth - 48.dp, maxHeight * 0.46f, 480.dp)
             val hideControls = pagerState.currentPage == 0 && appearance.hideLyricControls && !controlsTemporarilyShown
             Column(
                 modifier = Modifier
@@ -631,6 +651,7 @@ private fun NowPlayingContent(
                         onArtistClick = onArtistClick,
                         isLiked = isLiked,
                         canLike = canLike,
+                        onAdd = onAdd,
                         onToggleLike = onToggleLike,
                     )
                 }
@@ -697,6 +718,7 @@ private fun NowPlayingContent(
                                 CoverArtworkBox(
                                     playerState = playerState,
                                     palette = palette,
+                                    coverStyle = appearance.coverStyle,
                                     coverSize = coverLimit,
                                     onTapCover = { scope.launch { pagerState.animateScrollToPage(0) } },
                                 )
@@ -747,7 +769,8 @@ private fun NowPlayingContent(
                             playerState = playerState,
                             appearance = appearance,
                             onToggleKeepScreenOn = { onToggleKeepScreenOn(!appearance.keepScreenOn) },
-                            onToggleHideControls = { onToggleHideControls(!appearance.hideLyricControls) },
+                            immersive = immersive,
+                            onToggleImmersion = { immersive = !immersive },
                             onOpenEffects = onOpenEffects,
                             onSwitchSource = onSwitchSource,
                             onOpenOutputDetail = onOpenOutputDetail,
@@ -775,13 +798,14 @@ private fun NowPlayingContent(
                         ) {
                             Spacer(Modifier.height(8.dp))
                             PrimaryTransportRow(
+                                onToggleImmersion = { immersive = !immersive },
                                 playerState = playerState,
                                 onTogglePlay = onTogglePlay,
                                 onNext = onNext,
                                 onPrevious = onPrevious,
                             )
                             Spacer(Modifier.height(6.dp))
-                            SecondaryActionRow(
+                            if (!immersive) SecondaryActionRow(
                                 playerState = playerState,
                                 onCycleRepeat = onCycleRepeat,
                                 onOpenQuality = onOpenQuality,
@@ -805,6 +829,7 @@ private fun TrackHeaderRow(
     onArtistClick: (Track) -> Unit,
     isLiked: Boolean = false,
     canLike: Boolean = false,
+    onAdd: () -> Unit = {},
     onToggleLike: () -> Unit = {},
 ) {
     val track = playerState.currentTrack
@@ -842,6 +867,9 @@ private fun TrackHeaderRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        IconButton(onClick = onAdd, modifier = Modifier.size(40.dp)) {
+            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "加入歌单", tint = Color.White.copy(alpha = 0.85f))
+        }
         if (canLike) {
             IconButton(
                 onClick = onToggleLike,
@@ -1305,6 +1333,7 @@ private fun FluidBackdropCanvas(
 private fun CoverArtworkBox(
     playerState: PlayerUiState,
     palette: FluidPalette,
+    coverStyle: String,
     coverSize: Dp,
     onTapCover: (() -> Unit)?,
 ) {
@@ -1323,6 +1352,8 @@ private fun CoverArtworkBox(
     )
     val coverUrl = playerState.currentTrack?.picUrl.orEmpty()
 
+    val vinyl = coverStyle == "vinyl"
+    val frame = if (vinyl || coverStyle == "circle") CircleShape else RoundedCornerShape(10.dp)
     Surface(
         modifier = Modifier
             .size(coverSize)
@@ -1332,7 +1363,7 @@ private fun CoverArtworkBox(
             }
             .shadow(
                 elevation = coverShadow,
-                shape = RoundedCornerShape(10.dp),
+                shape = frame,
                 clip = false,
                 ambientColor = palette.topLeft,
                 spotColor = palette.bottomRight,
@@ -1344,7 +1375,7 @@ private fun CoverArtworkBox(
                     Modifier
                 },
             ),
-        shape = RoundedCornerShape(10.dp),
+        shape = frame,
         color = Color.Transparent,
     ) {
         Crossfade(
@@ -1352,12 +1383,36 @@ private fun CoverArtworkBox(
             animationSpec = tween(320),
             label = "coverCrossfade",
         ) { targetUrl ->
-            CloudyCover(
-                url = targetUrl,
-                modifier = Modifier.fillMaxSize(),
-                cornerRadius = 10,
-                imageSizePx = 1200,
-            )
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (vinyl) androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                    drawCircle(Brush.sweepGradient(listOf(Color(0xff13151b), Color(0xff464753),
+                        Color(0xff111218), Color(0xff373943), Color(0xff13151b))))
+                    for (ring in 30..48) drawCircle(
+                        Color.White.copy(alpha = 0.09f), radius = size.minDimension * ring / 100f,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
+                    )
+                }
+                if (vinyl && targetUrl.isBlank()) {
+                    Column(
+                        Modifier.fillMaxSize(0.56f).clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Color(0xffdec19a), Color(0xffad7352)))),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        Text("CLOUDY", color = Color(0xff372a28), fontWeight = FontWeight.Black,
+                            letterSpacing = 2.sp, fontSize = 14.sp)
+                        Text("33 ⅓ RPM", color = Color(0xff422f27), fontSize = 10.sp)
+                    }
+                } else {
+                    CloudyCover(
+                        url = targetUrl,
+                        modifier = Modifier.fillMaxSize(if (vinyl) 0.56f else 1f).clip(frame),
+                        cornerRadius = if (coverStyle == "square") 10 else 0,
+                        imageSizePx = if (vinyl) 720 else 1200,
+                    )
+                }
+                if (vinyl) Box(Modifier.size(12.dp).background(Color(0xff191a20), CircleShape))
+            }
         }
     }
 }
@@ -1880,6 +1935,7 @@ private fun SaltProgressBar(
 
 @Composable
 private fun PrimaryTransportRow(
+    onToggleImmersion: () -> Unit,
     playerState: PlayerUiState,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -1898,9 +1954,12 @@ private fun PrimaryTransportRow(
                 modifier = Modifier.size(30.dp),
             )
         }
-        IconButton(
-            onClick = onTogglePlay,
-            modifier = Modifier.size(56.dp),
+        Box(
+            modifier = Modifier.size(56.dp).clip(CircleShape).combinedClickable(
+                onClick = onTogglePlay, onLongClick = onToggleImmersion,
+                onLongClickLabel = "切换沉浸模式", role = androidx.compose.ui.semantics.Role.Button,
+            ),
+            contentAlignment = Alignment.Center,
         ) {
             if (playerState.buffering) {
                 CircularProgressIndicator(
@@ -2010,7 +2069,8 @@ private fun TrackDetailsPage(
     playerState: PlayerUiState,
     appearance: UiAppearanceState,
     onToggleKeepScreenOn: () -> Unit,
-    onToggleHideControls: () -> Unit,
+    immersive: Boolean,
+    onToggleImmersion: () -> Unit,
     onOpenEffects: () -> Unit,
     onSwitchSource: () -> Unit,
     onOpenOutputDetail: () -> Unit,
@@ -2039,9 +2099,9 @@ private fun TrackDetailsPage(
             DetailToggleTile(
                 icon = Icons.Rounded.VisibilityOff,
                 label = "沉浸模式",
-                active = appearance.hideLyricControls,
+                active = immersive,
                 highlight = sc.highlight,
-                onClick = onToggleHideControls,
+                onClick = onToggleImmersion,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -2051,7 +2111,7 @@ private fun TrackDetailsPage(
         ) {
             DetailToggleTile(
                 icon = Icons.Rounded.Equalizer,
-                label = "音频效果 (${String.format("%.2fx", playerState.playbackSpeed)})",
+                label = "音频效果 (${String.format(java.util.Locale.ROOT, "%.2fx", playerState.playbackSpeed)})",
                 active = abs(playerState.playbackSpeed - 1.0f) > 0.01f,
                 highlight = sc.highlight,
                 onClick = onOpenEffects,
@@ -2076,7 +2136,7 @@ private fun TrackDetailsPage(
             )
             Spacer(Modifier.height(6.dp))
             val fmt = route?.format?.ifBlank { "STREAM" }?.uppercase() ?: "STREAM"
-            val level = route?.level?.ifBlank { "exhigh" } ?: "标准/极高"
+            val level = route?.level?.ifBlank { "未知" } ?: "未加载"
             val srcName = route?.sourceName?.ifBlank { track?.source?.uppercase() } ?: "在线流媒体"
             Text(
                 text = "$fmt audio stream · $level",
@@ -2084,7 +2144,7 @@ private fun TrackDetailsPage(
                 fontSize = 12.sp,
             )
             Text(
-                text = "2 Channels   来源：$srcName   点击查看输出链路",
+                text = "来源：$srcName   点击查看输出链路",
                 color = Color.White.copy(alpha = 0.52f),
                 fontSize = 12.sp,
             )
@@ -2289,7 +2349,7 @@ private fun AudioEffectsDialog(
                                     onClick = { onSelectSpeed(spd) },
                                 ) {
                                     Text(
-                                        text = String.format("x%.2f", spd),
+                                        text = String.format(java.util.Locale.ROOT, "x%.2f", spd),
                                         color = if (selected) Color.White else Color.White.copy(alpha = 0.80f),
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -2330,7 +2390,7 @@ private fun AudioEffectsDialog(
                             icon = Icons.Rounded.Refresh,
                             iconTint = Color.White,
                             title = "恢复原速播放 (x1.00)",
-                            sub = "当前倍速：${String.format("x%.2f", playerState.playbackSpeed)}",
+                            sub = "当前倍速：${String.format(java.util.Locale.ROOT, "x%.2f", playerState.playbackSpeed)}",
                             onClick = { onSelectSpeed(1.0f) },
                         )
 
@@ -2387,13 +2447,9 @@ private fun AudioOutputDetailDialog(
     val track = playerState.currentTrack
     val route = playerState.currentRoute
     val fmt = route?.format?.ifBlank { "STREAM" }?.uppercase() ?: "STREAM"
-    val level = route?.level?.ifBlank { "exhigh" } ?: "exhigh"
+    val level = route?.level?.ifBlank { "未知" } ?: "未加载"
     val srcName = route?.sourceName?.ifBlank { track?.source?.uppercase() } ?: "聚合引擎"
-    val bitRateHint = when (level.lowercase()) {
-        "lossless", "hires" -> "900+ kbps (无损/母带)"
-        "exhigh", "higher" -> "320 kbps"
-        else -> "128 kbps"
-    }
+    fun measurement(value: Int, unit: String) = if (value > 0) "$value $unit" else "未知"
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -2441,16 +2497,15 @@ private fun AudioOutputDetailDialog(
                         "曲目 ${track?.name.orEmpty().ifBlank { "未知曲目" }}",
                         "音源 $srcName",
                         "编码 $fmt · $level",
-                        "源声道 2 Channels",
                     ),
                 )
                 OutputTimelineRow(
                     title = "CLOUDY CORE",
                     icon = Icons.Rounded.GraphicEq,
                     lines = listOf(
-                        "核心版本 v1.06 (261216)",
+                        "核心版本 "+playerState.coreVersion.ifBlank { "未知" },
                         "解码引擎 Media3 ExoPlayer 1.5.1",
-                        "变速设置 ${String.format("x%.2f", playerState.playbackSpeed)}",
+                        "变速设置 ${String.format(java.util.Locale.ROOT, "x%.2f", playerState.playbackSpeed)}",
                         "状态 ${if (playerState.playing) "正在输出音频流" else "已暂停"}",
                     ),
                 )
@@ -2458,9 +2513,9 @@ private fun AudioOutputDetailDialog(
                     title = "流通道信息",
                     icon = Icons.Rounded.Equalizer,
                     lines = listOf(
-                        "采样率 44100 / 48000 Hz",
-                        "参考比特率 $bitRateHint",
-                        "通道数 2 Channels",
+                        "采样率 " + measurement(playerState.sampleRate, "Hz"),
+                        "音轨码率 " + measurement(playerState.bitrate / 1000, "kbps"),
+                        "声道 " + measurement(playerState.channels, "ch"),
                     ),
                 )
                 OutputTimelineRow(
@@ -2600,7 +2655,7 @@ private fun NowPlayingMoreDialog(
                     icon = Icons.Rounded.Equalizer,
                     iconTint = SaltTheme.colors.highlight,
                     title = "音频效果与倍速",
-                    sub = "当前 ${String.format("x%.2f", playerState.playbackSpeed)} · 系统均衡器",
+                    sub = "当前 ${String.format(java.util.Locale.ROOT, "x%.2f", playerState.playbackSpeed)} · 系统均衡器",
                     onClick = onOpenEffects,
                 )
                 EffectsActionItem(
@@ -2695,7 +2750,11 @@ private fun QualityPickerDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "单击切换该音质最高优先级源 · 长按可选指定音源",
+                            text = when {
+                                playerState.qualitiesLoading -> "正在探测可用音源…"
+                                grouped.isEmpty() -> "暂未探测到音源，可点右侧刷新"
+                                else -> "点击按优先级切换，长按指定音源"
+                            },
                             color = Color.White.copy(alpha = 0.56f),
                             fontSize = 11.5.sp,
                         )
@@ -2725,6 +2784,7 @@ private fun QualityPickerDialog(
                 ) {
                     STANDARD_QUALITY_TIERS.forEach { tier ->
                         val tierOpts = grouped[tier.level].orEmpty()
+                        if (tierOpts.isEmpty() && activeTier != tier.level) return@forEach
                         val best = tierOpts.firstOrNull()
                         val isActiveTier = activeTier == tier.level
                         val activeOpt = tierOpts.firstOrNull { opt ->
@@ -2747,6 +2807,7 @@ private fun QualityPickerDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .combinedClickable(
+                                            enabled = tierOpts.isNotEmpty(),
                                             onClick = { onSelectTier(tier.level) },
                                             onLongClick = {
                                                 if (tierOpts.isNotEmpty()) {
@@ -2770,7 +2831,7 @@ private fun QualityPickerDialog(
                                             tierOpts.size > 1 -> "默认 ${best?.sourceName.orEmpty()} · 长按选 ${tierOpts.size} 个源"
                                             tierOpts.size == 1 -> "${best?.sourceName.orEmpty()} · 长按查看源"
                                             playerState.qualitiesLoading -> "探测可用音源中…"
-                                            else -> "单击按全局策略切换"
+                                            else -> activeRoute?.sourceName?.ifBlank { "当前音源" } ?: "当前音源"
                                         }
                                         Text(
                                             text = sub,

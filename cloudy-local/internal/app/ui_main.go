@@ -28,7 +28,10 @@ func (a *app) view(c *ui.Context) {
 		c.After(30 * time.Second)
 	}
 	// The desktop asking for opaque surfaces makes the app's own glass solid.
-	a.settings.opaque = a.sysOpaque && !a.settings.IgnoreSystemTransparency
+	a.settings.updateOpacity(a.sysOpaque)
+	if displayBuild != "" {
+		a.trackDisplay(c)
+	}
 	t := *c.Theme()
 	a.pal = paletteFor(&t)
 	if accent := a.chosenAccent(); accent != "" {

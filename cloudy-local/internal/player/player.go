@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 
+	"netease-music-mygo/internal/diag"
 	"netease-music-mygo/internal/local"
 	"netease-music-mygo/internal/lyrics"
 	"netease-music-mygo/internal/music"
@@ -35,6 +36,8 @@ type Player struct {
 	// Quality returns the stream level to load from source, as the
 	// settings say: each source names its own levels.
 	Quality func(source string) string
+	// MaxLoadRetries limits reconnects per selection. Zero retains unlimited transient retries.
+	MaxLoadRetries int
 	// Normalize reports whether to even out the loudness of tracks, as
 	// the settings say.
 	Normalize func() bool
@@ -1259,6 +1262,9 @@ func (p *Player) opened(gen int, t music.Track, info *Stream, s stream, err erro
 		p.cancelLoad = nil
 	}
 	p.loading = false
+	if p.MaxLoadRetries > 0 {
+		diag.Note("play-open: source=%s retries=%d error=%T", t.Source, p.retries, err)
+	}
 	if err != nil {
 		if p.retryLoad(skipped, direction, err) {
 			return
@@ -1266,6 +1272,8 @@ func (p *Player) opened(gen int, t music.Track, info *Stream, s stream, err erro
 		p.err = err.Error()
 		var format *UnsupportedError
 		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			p.err = "加载超时，请检查网络或切换音源后重试"
 		case errors.Is(err, music.ErrSignIn):
 			p.err = "请先登录歌曲所属的音源"
 			if t.Source == "qq" {

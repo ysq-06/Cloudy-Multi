@@ -55,6 +55,7 @@ private class QueuePlayer(exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
     override fun seekToPreviousMediaItem() = seekToPrevious()
 }
 
+@OptIn(UnstableApi::class)
 class CloudyPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null

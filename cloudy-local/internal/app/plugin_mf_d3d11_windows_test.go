@@ -9,6 +9,8 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
 	v12plugin "netease-music-mygo/internal/plugin"
 )
 
@@ -141,4 +143,58 @@ func TestD3D11ZeroCopyMFOn3400422354Video(t *testing.T) {
 	}
 	t.Logf("3400422354 ZERO-COPY D3D11 OK: disp=%dx%d | src=%dx%d -> out=%dx%d | %d frames in %v (%.1f fps max) | handle=0x%x",
 		dispW, dispH, reader.srcW, reader.srcH, reader.outW, reader.outH, decoded, elapsed, float64(decoded)/elapsed.Seconds(), reader.sharedHandle)
+}
+
+func TestD3D11ZeroCopyMFMemoryLoopZeroDiskIO(t *testing.T) {
+	videoPath := `D:\Steam\steamapps\workshop\content\431960\3708869407\stormlight-over-fields.3840x2160.mp4`
+	if _, err := os.Stat(videoPath); err != nil {
+		t.Skip("local workshop 3708869407 video not present")
+	}
+	dispW, dispH := displaySizeForHWND(0)
+	reader, err := openMFD3D11ZeroCopyReaderFit(videoPath, dispW, dispH, "cover")
+	if err != nil {
+		t.Fatalf("openMFD3D11ZeroCopyReaderFit: %v", err)
+	}
+	defer reader.close()
+	if reader.memStream == nil {
+		t.Fatalf("expected SHCreateMemStream-backed reader for <= 64 MiB video")
+	}
+
+	procGetIO := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessIoCounters")
+	readIO := func() windows.IO_COUNTERS {
+		var c windows.IO_COUNTERS
+		r, _, err := procGetIO.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&c)))
+		if r == 0 {
+			t.Fatalf("GetProcessIoCounters: %v", err)
+		}
+		return c
+	}
+	ioBefore := readIO()
+	var eofs, decoded int
+	for i := 0; i < 600 && eofs < 2; i++ {
+		drew, eof, err := reader.renderNextFrame()
+		if err != nil {
+			t.Fatalf("renderNextFrame(%d): %v", i, err)
+		}
+		if eof {
+			eofs++
+			_ = mfFlushReader(reader.reader)
+			if hr := mfSetCurrentPositionZero(reader.reader); mfHrFailed(hr) {
+				t.Fatalf("loop rewind: 0x%08x", uint32(hr))
+			}
+			continue
+		}
+		if drew {
+			decoded++
+		}
+	}
+	ioAfter := readIO()
+	dRead := ioAfter.ReadTransferCount - ioBefore.ReadTransferCount
+	t.Logf("MEM-LOOP OK: decoded=%d eofs=%d dReadOps=%d dReadBytes=%d", decoded, eofs, ioAfter.ReadOperationCount-ioBefore.ReadOperationCount, dRead)
+	if eofs < 2 || decoded == 0 {
+		t.Fatalf("expected >=2 EOF loops, got eofs=%d decoded=%d", eofs, decoded)
+	}
+	if dRead != 0 {
+		t.Fatalf("expected 0 disk bytes read during memory loop, got %d bytes", dRead)
+	}
 }

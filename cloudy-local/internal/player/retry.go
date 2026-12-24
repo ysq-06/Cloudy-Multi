@@ -13,7 +13,7 @@ import (
 // retryLoad keeps the listener's selection loading until a temporary outage
 // clears. A new selection or Pause invalidates even an already posted timer.
 func (p *Player) retryLoad(skipped, direction int, err error) bool {
-	if !p.playing {
+	if !p.playing || (p.MaxLoadRetries > 0 && p.retries >= p.MaxLoadRetries) {
 		return false
 	}
 	wait, ok := retryWait(err, p.retries)

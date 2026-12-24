@@ -34,6 +34,7 @@ data class UiAppearanceState(
     val themeMode: String = "system",
     val accentKey: String = "salt_blue",
     val fluidBackground: Boolean = true,
+    val coverStyle: String = "square",
     val reduceFlowingLight: Boolean = false,
     val showSidebar: Boolean = true,
     val sidebarWidth: Int = 248,
@@ -72,6 +73,7 @@ class UiPreferences(context: Context) {
         UiAppearanceState(
             themeMode = prefs.getString(KEY_THEME_MODE, "system") ?: "system",
             accentKey = prefs.getString(KEY_ACCENT_KEY, "salt_blue") ?: "salt_blue",
+            coverStyle = prefs.getString("cover_style", "square") ?: "square",
             fluidBackground = prefs.getBoolean(KEY_FLUID_BG, true),
             reduceFlowingLight = prefs.getBoolean(KEY_REDUCE_FLOWING_LIGHT, false),
             showSidebar = prefs.getBoolean(KEY_SHOW_SIDEBAR, true),
@@ -110,6 +112,11 @@ class UiPreferences(context: Context) {
         val resolved = if (valid) key else "salt_blue"
         prefs.edit().putString(KEY_ACCENT_KEY, resolved).apply()
         _state.update { it.copy(accentKey = resolved) }
+    }
+
+    fun setCoverStyle(style: String) {
+        prefs.edit().putString("cover_style", style).apply()
+        _state.update { it.copy(coverStyle = style) }
     }
 
     fun setFluidBackground(enabled: Boolean) {

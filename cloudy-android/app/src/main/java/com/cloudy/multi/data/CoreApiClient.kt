@@ -14,6 +14,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Snapshot the address and token together on every request, including after a core restart. */
@@ -67,7 +71,28 @@ class CoreApiClient(
         val request = Request.Builder().url(url)
             .header("X-Auth-Token", ready.token)
             .method(method, requestBody).build()
-        httpClient.newCall(request).execute().use { response ->
+        val call = httpClient.newCall(request)
+        if (path.firstOrNull() == "stream") {
+            // Switching tracks must cancel the core's work, including losing candidates.
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        continuation.resumeWith(Result.failure(e))
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        continuation.resumeWith(runCatching { readResponse(response) })
+                    }
+                })
+            }
+        } else {
+            readResponse(call.execute())
+        }
+    }
+
+    private fun readResponse(result: Response): String =
+        result.use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val error = try {
@@ -83,7 +108,6 @@ class CoreApiClient(
             }
             text
         }
-    }
 
     private suspend inline fun <reified T> request(
         method: String,
@@ -97,6 +121,10 @@ class CoreApiClient(
             throw IOException("核心服务响应格式错误 · ${path.joinToString("/")}", exception)
         }
     }
+
+    suspend fun playbackSession(): PlaybackSession = request("GET", "session")
+    suspend fun savePlaybackSession(session: PlaybackSession): OkResponse =
+        request("PUT", "session", body = json.encodeToString(session))
 
     suspend fun health(): HealthResponse = request("GET", "health")
     suspend fun search(
@@ -125,8 +153,10 @@ class CoreApiClient(
         val q = if (level.isBlank()) mapOf("id" to "$id") else mapOf("id" to "$id", "level" to level)
         return request("GET", "stream", query = q)
     }
-    suspend fun trackQualities(id: Long): TrackQualitiesResponse =
-        request("GET", "stream", "qualities", query = mapOf("id" to "$id"))
+    suspend fun sourceLevels(id: String): SourceLevels =
+        request("GET", "lx", "qualities", query = mapOf("id" to id))
+    suspend fun trackQualities(id: Long, refresh: Boolean): TrackQualitiesResponse =
+        request("GET", "stream", "qualities", query = mapOf("id" to "$id", "refresh" to if (refresh) "1" else "0"))
     suspend fun pinStream(id: Long, sourceId: String, level: String): StreamInfo =
         request("POST", "stream", "pin", body = json.encodeToString(PinStreamRequest(id, sourceId, level)))
     suspend fun skipStream(id: Long): StreamSkipResponse =

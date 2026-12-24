@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"image"
 	"log"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -19,17 +22,23 @@ import (
 
 var (
 	modOle32       = windows.NewLazySystemDLL("ole32.dll")
+	modShlwapi     = windows.NewLazySystemDLL("shlwapi.dll")
 	modMFPlat      = windows.NewLazySystemDLL("mfplat.dll")
 	modMFReadWrite = windows.NewLazySystemDLL("mfreadwrite.dll")
 
-	procCoInitializeEx              = modOle32.NewProc("CoInitializeEx")
-	procCoUninitialize              = modOle32.NewProc("CoUninitialize")
-	procMFStartup                   = modMFPlat.NewProc("MFStartup")
-	procMFShutdown                  = modMFPlat.NewProc("MFShutdown")
-	procMFCreateAttributes          = modMFPlat.NewProc("MFCreateAttributes")
-	procMFCreateMediaType           = modMFPlat.NewProc("MFCreateMediaType")
-	procMFCreateSourceReaderFromURL = modMFReadWrite.NewProc("MFCreateSourceReaderFromURL")
+	procCoInitializeEx                     = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize                     = modOle32.NewProc("CoUninitialize")
+	procSHCreateMemStream                  = modShlwapi.NewProc("SHCreateMemStream")
+	procMFStartup                          = modMFPlat.NewProc("MFStartup")
+	procMFShutdown                         = modMFPlat.NewProc("MFShutdown")
+	procMFCreateAttributes                 = modMFPlat.NewProc("MFCreateAttributes")
+	procMFCreateMediaType                  = modMFPlat.NewProc("MFCreateMediaType")
+	procMFCreateMFByteStreamOnStream       = modMFPlat.NewProc("MFCreateMFByteStreamOnStream")
+	procMFCreateSourceReaderFromURL        = modMFReadWrite.NewProc("MFCreateSourceReaderFromURL")
+	procMFCreateSourceReaderFromByteStream = modMFReadWrite.NewProc("MFCreateSourceReaderFromByteStream")
 )
+
+const mfMemCacheMaxBytes = 64 << 20
 
 const (
 	mfVersionLite   = 0x00020070
@@ -80,6 +89,14 @@ var (
 		Data1: 0x00000016, Data2: 0x0000, Data3: 0x0010,
 		Data4: [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71},
 	}
+	iidIMFAttributes = windows.GUID{
+		Data1: 0x2CD2D921, Data2: 0xC447, Data3: 0x44A7,
+		Data4: [8]byte{0xA1, 0x3C, 0x4A, 0xDA, 0xBF, 0xC2, 0x47, 0xE3},
+	}
+	guidMFByteStreamContentType = windows.GUID{
+		Data1: 0xFC358289, Data2: 0x3CB6, Data3: 0x460C,
+		Data4: [8]byte{0xA4, 0x24, 0xB6, 0x68, 0x12, 0x60, 0x37, 0x5A},
+	}
 )
 
 type mfComObj struct {
@@ -110,6 +127,85 @@ func mfGetUINT64(p *mfComObj, key *windows.GUID, out *uint64) uintptr {
 func mfSetGUID(p *mfComObj, key *windows.GUID, val *windows.GUID) uintptr {
 	r, _, _ := syscall.SyscallN(p.vtbl[24], uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(val)))
 	return r
+}
+
+func mfSetString(p *mfComObj, key *windows.GUID, val string) uintptr {
+	ptr, err := windows.UTF16PtrFromString(val)
+	if err != nil {
+		return 0x80070057 // E_INVALIDARG
+	}
+	r, _, _ := syscall.SyscallN(p.vtbl[25], uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(ptr)))
+	runtime.KeepAlive(ptr)
+	return r
+}
+
+func mfContentTypeForPath(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4", ".m4v", ".mov":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mkv":
+		return "video/x-matroska"
+	case ".avi":
+		return "video/x-msvideo"
+	case ".wmv", ".asf":
+		return "video/x-ms-wmv"
+	default:
+		return ""
+	}
+}
+
+// openMFSourceReader caches looping local wallpaper files <= mfMemCacheMaxBytes
+// in an SHCreateMemStream-backed IMFByteStream so Media Foundation never re-reads
+// the file from disk on every loop. Larger files fall back to URL streaming.
+func openMFSourceReader(path string, attrs *mfComObj) (reader, byteStream, memStream *mfComObj, hr uintptr, err error) {
+	if fi, statErr := os.Stat(path); statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() <= mfMemCacheMaxBytes {
+		if data, readErr := os.ReadFile(path); readErr == nil && len(data) > 0 && len(data) <= mfMemCacheMaxBytes {
+			if modShlwapi.Load() == nil && procSHCreateMemStream.Find() == nil &&
+				procMFCreateMFByteStreamOnStream.Find() == nil &&
+				procMFCreateSourceReaderFromByteStream.Find() == nil {
+				rawStream, _, _ := procSHCreateMemStream.Call(uintptr(unsafe.Pointer(&data[0])), uintptr(uint32(len(data))))
+				runtime.KeepAlive(data)
+				if rawStream != 0 {
+					ms := (*mfComObj)(unsafe.Pointer(rawStream))
+					var bs *mfComObj
+					if bhr, _, _ := procMFCreateMFByteStreamOnStream.Call(uintptr(unsafe.Pointer(ms)), uintptr(unsafe.Pointer(&bs))); !mfHrFailed(bhr) && bs != nil {
+						if ct := mfContentTypeForPath(path); ct != "" {
+							var bsAttrs *mfComObj
+							if ahr, _, _ := syscall.SyscallN(bs.vtbl[0], uintptr(unsafe.Pointer(bs)), uintptr(unsafe.Pointer(&iidIMFAttributes)), uintptr(unsafe.Pointer(&bsAttrs))); !mfHrFailed(ahr) && bsAttrs != nil {
+								_ = mfSetString(bsAttrs, &guidMFByteStreamContentType, ct)
+								mfComRelease(bsAttrs)
+							}
+						}
+						var r *mfComObj
+						rhr, _, _ := procMFCreateSourceReaderFromByteStream.Call(
+							uintptr(unsafe.Pointer(bs)),
+							uintptr(unsafe.Pointer(attrs)),
+							uintptr(unsafe.Pointer(&r)),
+						)
+						if !mfHrFailed(rhr) && r != nil {
+							return r, bs, ms, rhr, nil
+						}
+						mfComRelease(bs)
+					}
+					mfComRelease(ms)
+				}
+			}
+		}
+	}
+	urlPtr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, nil, nil, 0, err
+	}
+	var r *mfComObj
+	hr, _, _ = procMFCreateSourceReaderFromURL.Call(
+		uintptr(unsafe.Pointer(urlPtr)),
+		uintptr(unsafe.Pointer(attrs)),
+		uintptr(unsafe.Pointer(&r)),
+	)
+	runtime.KeepAlive(urlPtr)
+	return r, nil, nil, hr, nil
 }
 
 func mfSetStreamSelection(reader *mfComObj, idx uint32, selected bool) uintptr {
@@ -177,16 +273,18 @@ func mfHrFailed(hr uintptr) bool {
 }
 
 type mfVideoReader struct {
-	reader    *mfComObj
-	srcW      int
-	srcH      int
-	stride    int
-	outW      int
-	outH      int
-	fit       string
-	fps       float64
-	mfStarted bool
-	coInited  bool
+	reader     *mfComObj
+	byteStream *mfComObj
+	memStream  *mfComObj
+	srcW       int
+	srcH       int
+	stride     int
+	outW       int
+	outH       int
+	fit        string
+	fps        float64
+	mfStarted  bool
+	coInited   bool
 }
 
 func computeScaledVideoSize(srcW, srcH, maxW, maxH int) (int, int) {
@@ -229,25 +327,21 @@ func openMFVideoReaderFit(path string, maxW, maxH int, fit string) (*mfVideoRead
 	}
 	mfSetUINT32(attrs, &guidMFSourceReaderEnableVideoProcessing, 1)
 
-	urlPtr, err := windows.UTF16PtrFromString(path)
+	reader, bs, ms, hr, err := openMFSourceReader(path, attrs)
+	mfComRelease(attrs)
 	if err != nil {
-		mfComRelease(attrs)
 		m.close()
 		return nil, err
 	}
-	var reader *mfComObj
-	hr, _, _ = procMFCreateSourceReaderFromURL.Call(
-		uintptr(unsafe.Pointer(urlPtr)),
-		uintptr(unsafe.Pointer(attrs)),
-		uintptr(unsafe.Pointer(&reader)),
-	)
-	mfComRelease(attrs)
-	runtime.KeepAlive(urlPtr)
 	if mfHrFailed(hr) || reader == nil {
+		mfComRelease(bs)
+		mfComRelease(ms)
 		m.close()
-		return nil, fmt.Errorf("MFCreateSourceReaderFromURL failed: 0x%08x", uint32(hr))
+		return nil, fmt.Errorf("MFCreateSourceReader failed: 0x%08x", uint32(hr))
 	}
 	m.reader = reader
+	m.byteStream = bs
+	m.memStream = ms
 
 	// Select video only (no audio stream decoding overhead).
 	_ = mfSetStreamSelection(reader, mfSourceReaderAllStreams, false)
@@ -412,6 +506,14 @@ func (m *mfVideoReader) close() {
 	if m.reader != nil {
 		mfComRelease(m.reader)
 		m.reader = nil
+	}
+	if m.byteStream != nil {
+		mfComRelease(m.byteStream)
+		m.byteStream = nil
+	}
+	if m.memStream != nil {
+		mfComRelease(m.memStream)
+		m.memStream = nil
 	}
 	if m.mfStarted {
 		_, _, _ = procMFShutdown.Call()

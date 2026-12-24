@@ -2,6 +2,7 @@
 
 每个版本的详细变更已拆分为独立 Markdown 文档：
 
+- **[1.20.1 → 1.20.2 更新日志（v1.20.2/261224）](changelogs/CHANGELOG-1.20.1-to-1.20.2.md)**：修复 QQ 音乐 `u6.y.qq.com` `code=2000` 失效（切回 `u.y.qq.com`，绿钻 FLAC 与非绿钻免费曲均恢复）、修复搜索页退出 QQ 空指针崩溃、安装器改用原生 Win32 Toolhelp32（无 WMI 卡死/无火绒警告）、扫码登录圆环回缩优化、动态壁纸内存流零读盘循环、跨源音质探测与艺人空格归一化、Windows 显示兼容模式开关与诊断日志、统一 QQ 登录中心、日语假名注音改进及 Android 端同步。
 - **[1.20.0 → 1.20.1 更新日志（v1.20.1/261224）](changelogs/CHANGELOG-1.20.0-to-1.20.1.md)**：`pluginCover` 封面缩放（Go 活跃堆 `84.3 → 43.2 MB`，`-48.8%`）、LX `goja` Worker `90s` 空闲与大脚本编译缓存回收、`GOGC=75` 与空闲堆页主动归还、`dailyRecommendedPlaylists` 帧缓存、`probes` 缓存收敛，以及修复 `qrTile` 空指针闪退（上游 PR `#739`）。
 - **[1.16.6 → 1.20.0 更新日志（v1.20.0/261224）](changelogs/CHANGELOG-1.16.6-to-1.20.0.md)**：系统省电模式同步（`GetSystemPowerStatus`）、可选「省电时暂停动态壁纸」（保持原生输出分辨率）、隐藏立即暂停壁纸解码、任务栏歌词动态降频与 WE 表面休眠、D3D11 视频循环节拍修复、QQ 统一登录新增原生 `QQ 扫码`、未配置音源隔离、LX 超时修复与重合度提示、5 款音源插件设置页重写、歌词预览封面尺寸修复，以及单独列明的上游 `nya-owo/cloudy` `ccea66b` 同步内容（`A1`–`A5`/`A7`/`A9`–`A16` 精选/`A18`/`B1`–`B8`）。
 - **[1.07 → 1.10 更新日志（v1.10/261216）](file:///D:/Cloudy-Multi/cloudy-multi-repo/changelogs/CHANGELOG-1.07-to-1.10.md)**：v1.10 开放轻量插件系统架构并升级至 **API v1.1**（声明式 `manifest.json` Schema v1、结构化业务错误码防误熔断、受控 HTTP 多 `Set-Cookie`/禁止跳转/`base64` 响应/DNS SSRF 防护与在途取消、独立 `goja` 隔离沙盒、通用 AES/HMAC/Zlib/Gzip 原语、`cloudy.cache` TTL 缓存、DPAPI/AES-GCM `cloudy.secrets` 加密凭据、歌词/链接导入/`cloudy.player`/`cloudy.auth` 扩展点、`RegistryIndex` SHA-256 安装与完整 TS SDK）、零后门官方多音源扩展 **v1.1.0**（**酷狗 / 波点 / 哔哩哔哩**：Hi-Res 音质、波点 `isPreview` 试听标记、B 站 WBI 缓存与 BV 链接导入、Cookie 登录管理）与「设置 → 插件与扩展」动态 `configSchema` 表单、远程插件源订阅安装及动态搜歌来源集成。

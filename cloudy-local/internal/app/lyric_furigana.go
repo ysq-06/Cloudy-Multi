@@ -4,8 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
-	"unicode/utf16"
+	"sort"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -193,122 +192,95 @@ func furiganaTopPad(baseSize float32) float32 {
 	return min(max(baseSize*0.44, 12), 18)
 }
 
-func (a *app) furiganaRubies(words []lyrics.Word, font ui.Font, width, spacing float32, center bool) []furiganaRuby {
-	var textBuf strings.Builder
-	for _, wd := range words {
-		textBuf.WriteString(wd.Text)
-	}
-	text := textBuf.String()
-	spans := furigana.AnnotateLine(text)
-	if len(spans) == 0 {
-		return nil
-	}
-	key := sweepKey{
-		text:       text,
-		n:          len(words),
-		width:      width,
-		size:       font.Size,
-		lineHeight: font.LineHeight,
-		weight:     font.Weight,
-		family:     font.Family,
-		center:     center,
-		spacing:    spacing,
-	}
-	if a.furiganaCache != nil {
-		if got, ok := a.furiganaCache[key]; ok {
-			return got
-		}
-	}
+func (a *app) canShowFurigana(lines []lyrics.Line) bool {
+	return a.settings.LyricFurigana && furigana.Ready() && furigana.IsJapaneseLyrics(lines)
+}
 
-	shapeSpans := make([]ui.Span, len(words))
-	for i, wd := range words {
-		shapeSpans[i] = ui.Span{Text: wd.Text, LetterSpacing: spacing}
-	}
-	shape := ui.TextShape{Width: width}
-	if center {
-		shape.Align = ui.Center
-	}
-	lay := ui.ShapeRichTextWith(shapeSpans, font, shape)
-
-	rubySize := furiganaRubySize(font.Size)
-	rubyFont := ui.Font{Family: a.lyricFamily(), Size: rubySize, Weight: 600, LineHeight: 1.0}
-	allRects := lay.SelectionRects(ui.TextInputRange{Start: 0, End: len(utf16.Encode([]rune(text)))})
-	var rows []sweepRow
-	for _, rect := range allRects {
-		if rect.H <= 0 {
-			continue
-		}
-		midY := rect.Y + rect.H/2
-		found := -1
-		for k, r := range rows {
-			if abs32(r.y0+(r.y1-r.y0)/2-midY) < rect.H/4 {
-				found = k
-				break
-			}
-		}
-		if found >= 0 {
-			rows[found].y0 = min(rows[found].y0, rect.Y)
-			rows[found].y1 = max(rows[found].y1, rect.Y+rect.H)
-		} else {
-			rows = append(rows, sweepRow{rect.Y, rect.Y + rect.H})
-		}
-	}
-	rowAt := func(y float32) int {
-		for k, r := range rows {
-			if y >= r.y0-1 && y <= r.y1+1 {
-				return k
-			}
-		}
-		return 0
-	}
-
-	out := make([]furiganaRuby, 0, len(spans))
+// A single reading can span several rich text runs, or even wrap. Anchor
+// each fragment to the union of its base glyphs on the same visual row.
+func layoutRubies(lay *sweepLayout, spans []furigana.Span) []furiganaRuby {
+	var out []furiganaRuby
+	size := furiganaRubySize(lay.key.size)
 	for _, sp := range spans {
-		rects := lay.SelectionRects(ui.TextInputRange{Start: sp.UTF16Start, End: sp.UTF16End})
-		if len(rects) == 0 {
-			continue
+		var boxes []ui.Rect
+		for _, r := range lay.layout.SelectionRects(ui.TextInputRange{Start: sp.UTF16Start, End: sp.UTF16End}) {
+			if r.W <= 0 || r.H <= 0 {
+				continue
+			}
+			boxes = append(boxes, r)
 		}
-		box := rects[0]
-		for _, r := range rects[1:] {
-			if r.W > box.W {
-				box = r
+		sort.SliceStable(boxes, func(i, j int) bool { return boxes[i].Y < boxes[j].Y })
+		rows := boxes[:0]
+		for _, r := range boxes {
+			if n := len(rows); n > 0 && lay.rowOf(rows[n-1].Y+rows[n-1].H/2) == lay.rowOf(r.Y+r.H/2) {
+				b := &rows[n-1]
+				end := max(b.X+b.W, r.X+r.W)
+				b.X = min(b.X, r.X)
+				b.W = end - b.X
+			} else {
+				rows = append(rows, r)
 			}
 		}
-		if box.W <= 0 || box.H <= 0 {
-			continue
+		reading := []rune(sp.Reading)
+		var total, used float32
+		for _, b := range rows {
+			total += b.W
 		}
-		rl := ui.ShapeText(sp.Reading, rubyFont, 0)
-		rw, _ := rl.Size()
-		out = append(out, furiganaRuby{
-			x:      box.X + (box.W-rw)/2,
-			y:      box.Y - rubySize*1.08,
-			midX:   box.X + box.W/2,
-			row:    rowAt(box.Y + box.H/2),
-			layout: rl,
-		})
+		start := 0
+		for i, b := range rows {
+			used += b.W
+			end := int(used/total*float32(len(reading)) + 0.5)
+			if len(reading) >= len(rows) {
+				end = max(start+1, min(end, len(reading)-(len(rows)-i-1)))
+			}
+			if end <= start {
+				continue
+			}
+			part := string(reading[start:end])
+			start = end
+			font := ui.Font{Family: lay.key.family, Size: size, Weight: 600, LineHeight: 1}
+			rl := ui.ShapeText(part, font, 0)
+			rw, _ := rl.Size()
+			if rw > b.W && rw > 0 {
+				font.Size *= b.W / rw
+				rl = ui.ShapeText(part, font, 0)
+				rw, _ = rl.Size()
+			}
+			mid := b.X + b.W/2
+			leading := max(float32(0), (b.H-lay.key.size)/2)
+			out = append(out, furiganaRuby{x: mid - rw/2, y: b.Y + leading - font.Size - 1, midX: mid, row: lay.rowOf(b.Y + b.H/2), layout: rl})
+		}
 	}
-
-	if a.furiganaCache == nil {
-		a.furiganaCache = make(map[sweepKey][]furiganaRuby)
-	}
-	if len(a.furiganaCache) >= 128 {
-		clear(a.furiganaCache)
-	}
-	a.furiganaCache[key] = out
 	return out
 }
 
-func (a *app) paintLineFurigana(p *ui.Painter, at ui.Point, rW float32, l lyrics.Line, st linesStyle, on bool, sungRow int, sungX float32) {
-	if !st.furigana || len(l.Words) == 0 {
-		return
+// Use the same retained layout for the base text and the annotation, also
+// when a line is not being sung or has only a line-level timestamp.
+func (a *app) paintAnnotatedLine(p *ui.Painter, r ui.Rect, l lyrics.Line, st linesStyle, color ui.Color) {
+	words := l.Words
+	if len(words) == 0 {
+		words = []lyrics.Word{{Text: l.Text}}
 	}
-	rubies := a.furiganaRubies(l.Words, a.sweepFont(st), rW+0.5, npLyricSpacing, st.center)
-	if len(rubies) == 0 {
-		return
-	}
-	ox := at.X
+	lay := a.sweepFor(words, a.sweepFont(st), r.W+0.5, npLyricSpacing, st.center)
+	at := ui.Point{X: r.X, Y: r.Y}
 	if st.center {
-		ox -= 0.25
+		at.X -= 0.25
+	}
+	p.TextLayout(lay.layout, at.X, at.Y, color)
+	a.paintLineFurigana(p, at, lay, false, -1, 0)
+}
+
+func (a *app) paintLineFurigana(p *ui.Painter, at ui.Point, lay *sweepLayout, on bool, sungRow int, sungX float32) {
+	rubies, ok := a.furiganaCache[lay.key]
+	if !ok {
+		rubies = layoutRubies(lay, furigana.AnnotateLine(lay.key.text))
+		if a.furiganaCache == nil {
+			a.furiganaCache = make(map[sweepKey][]furiganaRuby)
+		}
+		if len(a.furiganaCache) >= 128 {
+			clear(a.furiganaCache)
+		}
+		a.furiganaCache[lay.key] = rubies
 	}
 	for _, rb := range rubies {
 		color := white.Alpha(0.78)
@@ -319,6 +291,6 @@ func (a *app) paintLineFurigana(p *ui.Painter, at ui.Point, rW float32, l lyrics
 				color = white.Alpha(0.45)
 			}
 		}
-		p.TextLayout(rb.layout, ox+rb.x, at.Y+rb.y, color)
+		p.TextLayout(rb.layout, at.X+rb.x, at.Y+rb.y, color)
 	}
 }

@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+	"bytes"
 	"runtime"
 	"slices"
 	"syscall"
@@ -40,6 +41,41 @@ func TestSwapChainPresentation(t *testing.T) {
 				t.Errorf("swap chain descriptor = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// A HUD may paint onto the buffer outside the app's dirty rectangles.
+// Simulate that write after a present, then request the very same scene.
+// Compatibility mode must restore the original pixels without a resize.
+func TestCompatRepaintsExternalDamage(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	t.Setenv("MYGO_D3D_COMPAT", "1")
+	s := gputest.Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	if err := r.draw(s); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := r.readBack(t)
+	want = bytes.Clone(want)
+	if err := r.present(1); err != nil {
+		t.Fatal(err)
+	}
+	damage := [4]float32{1, 0, 1, 1}
+	call(r.ctx, ctxClearRenderTargetView, r.rtv, uintptr(unsafe.Pointer(&damage[0])))
+	if got, _ := r.readBack(t); bytes.Equal(got, want) {
+		t.Fatal("external write did not change the buffer")
+	}
+	drawn, err := r.drawFrame(s)
+	if err != nil || !drawn || r.redrew != redrewWhole {
+		t.Fatalf("expected full repair, drawn=%t redraw=%d err=%v", drawn, r.redrew, err)
+	}
+	if got, _ := r.readBack(t); !bytes.Equal(got, want) {
+		t.Fatal("external pixels survived the repaint")
 	}
 }
 

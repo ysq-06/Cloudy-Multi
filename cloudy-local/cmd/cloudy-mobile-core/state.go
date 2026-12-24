@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,18 +21,19 @@ import (
 )
 
 type mobileSettings struct {
-	Quality             string   `json:"quality"`
-	QQQuality           string   `json:"qqQuality"`
-	SearchSource        string   `json:"searchSource"`
-	CrossSourceFallback bool     `json:"crossSourceFallback"`
-	DimVIPTracks         bool     `json:"dimVipTracks"`
-	NeteaseSourceEnabled bool     `json:"neteaseSourceEnabled"`
-	QQSourceEnabled      bool     `json:"qqSourceEnabled"`
-	LXSourceEnabled      bool     `json:"lxSourceEnabled"`
-	LXManualHealthCheck bool     `json:"lxManualHealthCheck"`
-	LXQualityBestMatch  bool     `json:"lxQualityBestMatch"`
-	LXMirrorURL         string   `json:"lxMirrorUrl"`
-	SourceOrder         []string `json:"sourceOrder"`
+	SourceQuality        map[string]string `json:"sourceQuality,omitempty"`
+	Quality              string            `json:"quality"`
+	QQQuality            string            `json:"qqQuality"`
+	SearchSource         string            `json:"searchSource"`
+	CrossSourceFallback  bool              `json:"crossSourceFallback"`
+	DimVIPTracks         bool              `json:"dimVipTracks"`
+	NeteaseSourceEnabled bool              `json:"neteaseSourceEnabled"`
+	QQSourceEnabled      bool              `json:"qqSourceEnabled"`
+	LXSourceEnabled      bool              `json:"lxSourceEnabled"`
+	LXManualHealthCheck  bool              `json:"lxManualHealthCheck"`
+	LXQualityBestMatch   bool              `json:"lxQualityBestMatch"`
+	LXMirrorURL          string            `json:"lxMirrorUrl"`
+	SourceOrder          []string          `json:"sourceOrder"`
 }
 
 type config struct {
@@ -45,15 +47,20 @@ func validMode(mode string) bool {
 
 func validQuality(level string) bool {
 	switch level {
-	case "standard", "higher", "exhigh", "lossless", "hires":
+	case "standard", "higher", "exhigh", "lossless", "hires", "best", "jymaster":
 		return true
 	}
 	return false
 }
 
 func (m mobileSettings) valid() bool {
+	for id, level := range m.SourceQuality {
+		if strings.TrimSpace(id) == "" || !validQuality(level) {
+			return false
+		}
+	}
 	return validMode(m.SearchSource) && validQuality(m.Quality) &&
-		(m.QQQuality == "standard" || m.QQQuality == "exhigh" || m.QQQuality == "lossless")
+		(m.QQQuality == "best" || m.QQQuality == "standard" || m.QQQuality == "exhigh" || m.QQQuality == "lossless")
 }
 
 type authStatus struct {
@@ -73,13 +80,14 @@ type lxHealth struct {
 }
 
 type lxEntryView struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	BaseURL    string   `json:"baseUrl"`
-	IsJSBridge bool     `json:"isJsBridge"`
-	Enabled    bool     `json:"enabled"`
-	Platforms  []string `json:"platforms"`
-	Health     lxHealth `json:"health"`
+	CooldownSeconds int      `json:"cooldownSeconds,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	BaseURL         string   `json:"baseUrl"`
+	IsJSBridge      bool     `json:"isJsBridge"`
+	Enabled         bool     `json:"enabled"`
+	Platforms       []string `json:"platforms"`
+	Health          lxHealth `json:"health"`
 }
 
 type coreState struct {
@@ -210,7 +218,7 @@ func (s *coreState) snapshot() config {
 func (s *coreState) load() error {
 	defaults := config{mobileSettings: mobileSettings{
 		Quality: "exhigh", QQQuality: "exhigh", SearchSource: multi.ModeAll,
-		CrossSourceFallback: true, DimVIPTracks: true,
+		CrossSourceFallback: true, DimVIPTracks: true, LXQualityBestMatch: true,
 		NeteaseSourceEnabled: true, QQSourceEnabled: true,
 	}, Entries: []lx.Entry{}}
 	for _, path := range []string{s.path, s.path + ".bak"} {
@@ -289,6 +297,7 @@ func (s *coreState) update(edit func(*config) error) (config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.cfg
+	c.SourceQuality = maps.Clone(c.SourceQuality)
 	c.Entries = slices.Clone(c.Entries)
 	c.SourceOrder = slices.Clone(c.SourceOrder)
 	if err := edit(&c); err != nil {
@@ -298,6 +307,7 @@ func (s *coreState) update(edit func(*config) error) (config, error) {
 	if err := s.saveLocked(c); err != nil {
 		return config{}, err
 	}
+	s.bridge.InvalidateMobileRoutes()
 	changed := c.LXMirrorURL != old.LXMirrorURL
 	for _, e := range old.Entries {
 		i := c.index(e.ID)
@@ -386,7 +396,7 @@ func (s *coreState) sources() ([]string, []lxEntryView) {
 	for _, e := range s.cfg.Entries {
 		views = append(views, lxEntryView{
 			ID: e.ID, Name: e.Name, BaseURL: e.BaseURL, IsJSBridge: e.Script != "", Enabled: e.Enabled,
-			Platforms: append([]string{}, e.Platforms...), Health: s.health[e.ID],
+			Platforms: append([]string{}, e.Platforms...), Health: s.health[e.ID], CooldownSeconds: s.bridge.MobileCooldownSeconds(e.ID),
 		})
 	}
 	return s.cfg.SourceOrder, views
@@ -462,7 +472,9 @@ func (s *coreState) checkHealth(ctx context.Context, id string, auto bool) error
 				label = formatHealthFailureLabel(r.Err)
 			}
 			h = lxHealth{Checked: true, OK: r.OK, Label: label, ResolvedURL: r.ResolvedURL}
-			s.bridge.ResetLXCircuit(e.ID)
+			if !auto && r.OK {
+				s.bridge.ResetLXCircuit(e.ID)
+			}
 			ps := lx.NormalizePlatforms(r.Platforms)
 			okVal := r.OK
 			healthChanged := next.Entries[j].LastHealthOK == nil || *next.Entries[j].LastHealthOK != okVal || next.Entries[j].LastHealthLabel != label

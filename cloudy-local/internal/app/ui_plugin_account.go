@@ -255,12 +255,8 @@ func (a *app) openPluginLogin(p *plugin.Plugin) {
 		method = l.methods[l.method].ID
 	}
 	gen := l.gen
-	current := func() bool { return gen == l.gen && l.open }
-	if p.Info().ID == "qq" && method == "qq" {
-		go func() {
-			defer cancel()
-			a.startNativeQQQRSignIn(ctx, l, current)
-		}()
+	current := func() bool { return gen == l.gen && l.open && a.login.open && a.login.pick == p.Info().ID }
+	if p.Info().ID == "qq" && a.nativeQQLogin(ctx, cancel, method, l, current) {
 		return
 	}
 	go func() {
@@ -460,6 +456,10 @@ func (a *app) pluginLoginSide(c *ui.Context) {
 			}
 		}
 	}
+	if l.code == nil && l.picture == nil && l.err == "" && !l.finished && len(l.methods) > 0 && l.methods[l.method].ID == "web" {
+		a.lm.tiled = false
+		return
+	}
 	if l.code == nil && l.picture == nil && l.err != "" {
 		a.lm.tiled = false
 		retry := ui.Box(c).Margin(14, 0, 0, 0)
@@ -492,7 +492,26 @@ func (a *app) pluginLoginSide(c *ui.Context) {
 			if a.lm.filled {
 				opacity = 0
 			}
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Opacity(opacity).Center().Children(func() {
+			picture := ui.Box(c.Key(l.picture)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Opacity(opacity).Center()
+			if a.motion == motionFull && opacity == 1 {
+				a.enterAfterPaint(picture, ui.Pose{Fade: 1, Y: 8}, motionSwap)
+				if id == "qq" {
+					// Only animate the margins; leave the full QR and quiet zone unobscured.
+					accent := a.sourceColor(id)
+					picture.DrawOver(func(p *ui.Painter, r ui.Rect) {
+						phase := float32(p.Now().UnixMilli()%3000) / 1500
+						if phase > 1 {
+							phase = 2 - phase
+						}
+						y := r.Y + 14 + (r.H-48)*easeInOutCubic(phase)
+						for _, x := range []float32{r.X + 4, r.X + r.W - 7} {
+							p.Fill(ui.Rect{X: x, Y: y, W: 3, H: 20}, accent, 1.5)
+						}
+						p.AnimationFrameRate(30)
+					})
+				}
+			}
+			picture.Children(func() {
 				ui.Image(c, l.picture).Size(184, 184).Label("登录二维码")
 			})
 		}

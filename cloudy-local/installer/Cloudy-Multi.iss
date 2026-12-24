@@ -4,10 +4,14 @@
 ;   2. 支持「覆盖安装 / 全新安装」可选：
 ;      - 检测到旧版时默认「覆盖安装」（保留 %LOCALAPPDATA%\Cloudy-Installed 全部配置、登录态与聚合歌单）；
 ;      - 首次安装时默认「全新安装」；若选择「全新安装」且存在旧版，会先静默卸载旧版并清理旧配置再安装。
-;   3. 本脚本保持版本号为 1.20.1/261224。
+;   3. 本脚本保持版本号为 1.20.2/261224。
 
 #define MyAppName "Cloudy Multi"
-#define MyAppVersion "1.20.1/261224"
+#ifdef DisplayDiagnostic
+#define MyAppVersion "1.20.2-rc.2 (Display Diagnostic)"
+#else
+#define MyAppVersion "1.20.2/261224"
+#endif
 #define MyAppPublisher "ysq-06"
 #define MyAppExeName "Cloudy-Multi.exe"
 
@@ -18,21 +22,45 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=1.20.1.2612
+#ifdef DisplayDiagnostic
+VersionInfoVersion=1.20.2.2
+#else
+VersionInfoVersion=1.20.2.2612
+#endif
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} Setup
+#ifdef DisplayDiagnostic
+; Same AppId and previous install directory. This build only upgrades in place.
+DefaultDirName={localappdata}\Cloudy-Multi
+#else
 DefaultDirName={code:GetDefaultInstallDir}
+#endif
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#ifdef DisplayDiagnostic
+CloseApplications=yes
+CloseApplicationsFilter=Cloudy-Multi.exe
+#else
 CloseApplications=no
+#endif
 RestartApplications=no
+#ifdef DisplayDiagnostic
+OutputDir=build\display
+OutputBaseFilename=Cloudy-Multi-Setup-1.20.2-rc.2-Display
+#else
 OutputDir=build
-OutputBaseFilename=Cloudy-Multi-Setup-1.20.1-261224
+OutputBaseFilename=Cloudy-Multi-Setup-1.20.2-261224
+#endif
+#ifdef DisplayDiagnostic
+Compression=zip/6
+CompressionThreads=1
+#else
 Compression=lzma2/ultra64
+#endif
 SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=Cloudy-Multi.ico
@@ -45,7 +73,11 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
+#ifdef DisplayDiagnostic
+Source: "build\display\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+#else
 Source: "build\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Cloudy-Multi.ico"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -56,6 +88,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
+#ifndef DisplayDiagnostic
 [Code]
 var
   InstallModePage: TInputOptionWizardPage;
@@ -240,13 +273,94 @@ begin
     InstallModePage.SelectedValueIndex := 1;
 end;
 
+type
+  TProcessEntry32W = record
+    dwSize: Cardinal;
+    cntUsage: Cardinal;
+    th32ProcessID: Cardinal;
+    th32DefaultHeapID: Cardinal;
+    th32ModuleID: Cardinal;
+    cntThreads: Cardinal;
+    th32ParentProcessID: Cardinal;
+    pcPriClassBase: Integer;
+    dwFlags: Cardinal;
+    szExeFile: array[0..259] of WideChar;
+  end;
+
+const
+  TH32CS_SNAPPROCESS = $00000002;
+  PROCESS_TERMINATE = $0001;
+  SYNCHRONIZE = $00100000;
+  INVALID_HANDLE_VALUE = -1;
+
+function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: Cardinal): THandle;
+  external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
+function Process32FirstW(hSnapshot: THandle; var lppe: TProcessEntry32W): BOOL;
+  external 'Process32FirstW@kernel32.dll stdcall';
+function Process32NextW(hSnapshot: THandle; var lppe: TProcessEntry32W): BOOL;
+  external 'Process32NextW@kernel32.dll stdcall';
+function OpenProcess(dwDesiredAccess: Cardinal; bInheritHandle: BOOL; dwProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function TerminateProcess(hProcess: THandle; uExitCode: Cardinal): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: THandle; dwMilliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function ExeNameFromEntry(const Entry: TProcessEntry32W): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to 259 do
+  begin
+    if Entry.szExeFile[I] = #0 then
+      Break;
+    Result := Result + Entry.szExeFile[I];
+  end;
+end;
+
 procedure StopRunningCloudyMulti();
 var
-  ResultCode: Integer;
+  Snap, Proc: THandle;
+  Entry: TProcessEntry32W;
+  TargetLower: String;
+  Stopped: Boolean;
 begin
-  Exec('taskkill.exe', '/F /T /IM Cloudy-Multi.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM Cloudy-multi.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(500);
+  // Enumerate and terminate directly via Win32 Toolhelp32 API:
+  // no WMI deadlock (unlike taskkill /IM) and no hidden PowerShell alert in Huorong.
+  TargetLower := 'cloudy-multi.exe';
+  Stopped := False;
+  Snap := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if Snap = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    Entry.dwSize := SizeOf(Entry);
+    if Process32FirstW(Snap, Entry) then
+    begin
+      repeat
+        if Lowercase(ExeNameFromEntry(Entry)) = TargetLower then
+        begin
+          Proc := OpenProcess(PROCESS_TERMINATE or SYNCHRONIZE, False, Entry.th32ProcessID);
+          if Proc <> 0 then
+          begin
+            try
+              TerminateProcess(Proc, 0);
+              WaitForSingleObject(Proc, 3000);
+              Stopped := True;
+            finally
+              CloseHandle(Proc);
+            end;
+          end;
+        end;
+      until not Process32NextW(Snap, Entry);
+    end;
+  finally
+    CloseHandle(Snap);
+  end;
+  if Stopped then
+    Sleep(200);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -284,3 +398,4 @@ begin
     end;
   end;
 end;
+#endif

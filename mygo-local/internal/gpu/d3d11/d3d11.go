@@ -25,6 +25,7 @@ import (
 
 	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
+	"github.com/egoist/mygo/internal/renderdiag"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -285,6 +286,7 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+	stats     *displayStats
 	hwnd      uintptr
 	device    uintptr
 	ctx       uintptr
@@ -372,7 +374,8 @@ type Renderer struct {
 
 	// Frames draw only what changed since the last one. With flip model,
 	// DXGI fills the rest of the buffer from earlier frames (Present1).
-	// The sequential bitblt chain keeps its one back buffer. ctx1 is the
+	// Compatibility presentation cannot trust retained pixels when an
+	// overlay writes to the buffer. It redraws the whole surface. ctx1 is the
 	// context's ID3D11DeviceContext1, whose ClearView clears the rectangle; diff
 	// finds what changed, and pipelines what the ops draw with; held tells
 	// that the swap chain shows the last frame drawn. part is the part of
@@ -441,7 +444,7 @@ func (r *Renderer) init() error {
 		call(dxgiDev1, dxgiDevSetMaxLatency, 1)
 		free(&dxgiDev1)
 	}
-	if noPartial || failed(call(r.ctx, 0, uintptr(unsafe.Pointer(&iidID3D11DeviceContext1)), uintptr(unsafe.Pointer(&r.ctx1)))) {
+	if r.bitblt || noPartial || failed(call(r.ctx, 0, uintptr(unsafe.Pointer(&iidID3D11DeviceContext1)), uintptr(unsafe.Pointer(&r.ctx1)))) {
 		r.ctx1 = 0
 	}
 	// Quads reach a pixel out of their shapes, glyphs half a pixel more, as
@@ -451,6 +454,7 @@ func (r *Renderer) init() error {
 		return errors.New("d3d11: no adapter")
 	}
 	defer free(&adapter)
+	r.startStats(adapter)
 	if failed(call(adapter, dxgiGetParent, uintptr(unsafe.Pointer(&iidIDXGIFactory2)), uintptr(unsafe.Pointer(&r.factory)))) {
 		return errors.New("d3d11: DXGI 1.2 is required")
 	}
@@ -709,6 +713,10 @@ func (r *Renderer) armSettle() {
 
 // Release frees the renderer's GPU objects.
 func (r *Renderer) Release() {
+	if r.stats != nil {
+		r.stats.flush(r, "release")
+		r.stats = nil
+	}
 	r.pending, r.refreshing, r.wake = false, false, nil
 	r.lat.release()
 	r.b.Release()
@@ -927,6 +935,10 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	}
 	r.trimScratch()
 	if !drawn {
+		if r.stats != nil {
+			r.stats.unchanged++
+			r.stats.flush(r, "interval")
+		}
 		r.waitRefresh()
 		return nil
 	}
@@ -937,10 +949,16 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	// that size, rather than show older frames stretched to it.
 	sync := uintptr(1)
 	if resized {
+		if r.stats != nil {
+			r.stats.resized++
+		}
 		sync = 0
 	} else if r.presentLater != nil && !r.lat.ready() {
 		// The screen has no room for the frame yet: it presents once it
 		// has, while the main thread does something else.
+		if r.stats != nil {
+			r.stats.deferred++
+		}
 		r.pending = true
 		r.lat.waitThen(r.presentLater)
 		return nil
@@ -1281,6 +1299,7 @@ func (r *Renderer) effectShader(e *scene.Effect) uintptr {
 	}
 	if p.err != nil {
 		// Shown once, as frames go on without the effect.
+		renderdiag.Note("d3d11: effect-failed name=%.64q skipped=true", e.Name)
 		fmt.Fprintln(os.Stderr, p.err)
 	}
 	return p.ps
@@ -1595,12 +1614,19 @@ func (r *Renderer) refreshed() {
 // DXGI the rest of the last frame.
 func (r *Renderer) present(sync uintptr) error {
 	r.lat.take()
+	var start time.Time
+	if r.stats != nil {
+		start = time.Now()
+	}
 	var hr uintptr
 	if r.redrew == redrewPart {
 		params := presentParameters{DirtyRectsCount: uint32(len(r.part.Rects)), DirtyRects: unsafe.SliceData(r.part.Rects)}
 		hr = call(r.swapChain, scPresent1, sync, 0, uintptr(unsafe.Pointer(&params)))
 	} else {
 		hr = call(r.swapChain, scPresent, sync, 0)
+	}
+	if r.stats != nil {
+		r.stats.record(r, hr, time.Since(start))
 	}
 	if failed(hr) {
 		return fmt.Errorf("d3d11: present failed: %#x", uint32(hr))

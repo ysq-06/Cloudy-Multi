@@ -1,21 +1,20 @@
-@file:OptIn(
-    androidx.compose.material3.ExperimentalMaterial3Api::class,
-    com.moriafly.salt.ui.UnstableSaltUiApi::class,
-)
 package com.cloudy.multi.ui.screens
 
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,29 +22,58 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.ImportExport
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cloudy.multi.data.Playlist
 import com.cloudy.multi.data.ResolvedPlaylistImport
 import com.cloudy.multi.data.Track
@@ -53,26 +81,18 @@ import com.cloudy.multi.ui.AppUiState
 import com.cloudy.multi.ui.components.CloudyCover
 import com.cloudy.multi.ui.components.PlaylistLinkImportDialog
 import com.cloudy.multi.ui.components.PlaylistNameInputDialog
+import com.cloudy.multi.ui.components.normalizedCoverUrl
 import com.cloudy.multi.ui.theme.CloudyTheme
-import com.moriafly.salt.ui.Item
-import com.moriafly.salt.ui.ItemArrowType
-import com.moriafly.salt.ui.ItemContainer
-import com.moriafly.salt.ui.ItemDivider
-import com.moriafly.salt.ui.ItemOuterLargeTitle
-import com.moriafly.salt.ui.ItemOuterSpacer
-import com.moriafly.salt.ui.ItemOuterTip
-import com.moriafly.salt.ui.ItemOuterTitle
-import com.moriafly.salt.ui.ItemTip
-import com.moriafly.salt.ui.RoundedColumn
-import com.moriafly.salt.ui.SaltTheme
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     state: AppUiState,
     onOpenPlaylist: (Long) -> Unit,
     onOpenAuth: () -> Unit,
+    onOpenNeteaseLogin: () -> Unit,
+    onOpenQQLogin: () -> Unit,
+    modifier: Modifier = Modifier,
     onExportPlaylists: suspend () -> String = { "" },
     onImportPlaylists: (String) -> Unit = {},
     onCreateLocalPlaylist: (String) -> Unit = {},
@@ -83,17 +103,14 @@ fun LibraryScreen(
     onCreateQQPlaylist: (String) -> Unit = {},
     onRenameQQPlaylist: (Long, String) -> Unit = { _, _ -> },
     onDeleteQQPlaylist: (Long) -> Unit = {},
-    onOpenQQLogin: () -> Unit = onOpenAuth,
     onRefreshNeteasePlaylists: () -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
-    val sc = SaltTheme.colors
     val colors = CloudyTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var showCreateLocalDialog by remember { mutableStateOf(false) }
-    var showCreateQQDialog by remember { mutableStateOf(false) }
+    var showCreateLocalDialog by rememberSaveable { mutableStateOf(false) }
+    var showCreateQQDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Pair<Boolean, Playlist>?>(null) } // first=isQQ
     var showLinkImportDialog by remember { mutableStateOf(false) }
 
@@ -182,262 +199,379 @@ fun LibraryScreen(
         )
     }
 
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 920.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 120.dp),
+    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val wide = maxWidth >= 720.dp
+        val gutter = if (wide) 28.dp else 16.dp
+        val width = (minOf(maxWidth, 1160.dp) - gutter * 2).coerceAtLeast(0.dp)
+        val labelWidth = width / LocalDensity.current.fontScale
+        val local = state.localPlaylists
+        val netease = state.authStatus.neteaseSignedIn
+        val qq = state.authStatus.qqSignedIn
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = if (width < 340.dp) 132.dp else 150.dp),
+            modifier = Modifier.widthIn(max = 1160.dp).fillMaxSize(),
+            contentPadding = PaddingValues(start = gutter, end = gutter, top = if (wide) 16.dp else 4.dp, bottom = 116.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                ItemOuterLargeTitle(
-                    text = "我的歌单",
-                    sub = "本地聚合收藏与网易云 / QQ 音乐歌单管理",
-                )
-            }
-
-            item {
-                ItemOuterTitle(text = "聚合收藏歌单")
-                RoundedColumn {
-                    ItemContainer {
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            com.moriafly.salt.ui.Button(
-                                onClick = { showCreateLocalDialog = true },
-                                text = "新建歌单",
-                            )
-                            com.moriafly.salt.ui.Button(
-                                onClick = { showLinkImportDialog = true },
-                                text = "链接导入",
-                            )
-                            com.moriafly.salt.ui.Button(
-                                onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                                text = "导入 JSON",
-                            )
-                            com.moriafly.salt.ui.Button(
-                                onClick = { exportLauncher.launch("cloudy-playlists.json") },
-                                text = "导出 JSON",
-                            )
-                        }
-                    }
-                    ItemDivider()
-                    if (state.localPlaylists.isEmpty()) {
-                        ItemTip(text = "还没有聚合歌单，点击「新建歌单」或「链接导入」即可创建。")
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                var backupMenu by remember { mutableStateOf(false) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle(
+                        "本地歌单", Modifier.weight(1f),
+                        count = local.size.takeIf { it > 1 && labelWidth >= 340.dp },
+                        large = wide,
+                    )
+                    if (labelWidth >= 440.dp) {
+                        ActionText("链接导入", Icons.Rounded.Link) { showLinkImportDialog = true }
+                        Spacer(Modifier.width(8.dp))
                     } else {
-                        state.localPlaylists.forEachIndexed { index, playlist ->
-                            if (index > 0) ItemDivider()
-                            LibraryPlaylistRow(
-                                playlist = playlist,
-                                subText = "${playlist.trackCount} 首 · 本地聚合",
-                                canRename = true,
-                                canDelete = index > 0 || state.localPlaylists.size > 1,
-                                onOpen = { onOpenPlaylist(playlist.id) },
-                                onRename = { renameTarget = false to playlist },
-                                onDelete = { onDeleteLocalPlaylist(playlist.id) },
+                        IconButton(onClick = { showLinkImportDialog = true }) {
+                            Icon(Icons.Rounded.Link, "链接导入", tint = colors.textPrimary)
+                        }
+                    }
+                    Button(
+                        onClick = { showCreateLocalDialog = true },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (labelWidth >= 440.dp) "新建歌单" else "新建")
+                    }
+                    Box {
+                        IconButton(onClick = { backupMenu = true }) {
+                            Icon(Icons.Rounded.ImportExport, "歌单导入与导出", tint = colors.textSecondary)
+                        }
+                        DropdownMenu(expanded = backupMenu, onDismissRequest = { backupMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("导入 JSON") },
+                                leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
+                                onClick = {
+                                    backupMenu = false
+                                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出 JSON") },
+                                leadingIcon = { Icon(Icons.Rounded.FileUpload, null) },
+                                onClick = {
+                                    backupMenu = false
+                                    exportLauncher.launch("cloudy-playlists.json")
+                                },
                             )
                         }
                     }
                 }
             }
 
-            item { ItemOuterSpacer() }
-
-            if (state.authStatus.neteaseSignedIn) {
-                item {
-                    ItemOuterTitle(text = "网易云音乐歌单")
-                    RoundedColumn {
-                        ItemContainer {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = if (state.neteasePlaylists.isEmpty()) "暂无网易云歌单" else "共 ${state.neteasePlaylists.size} 个歌单",
-                                    color = sc.subText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                com.moriafly.salt.ui.Button(
-                                    onClick = onRefreshNeteasePlaylists,
-                                    text = "刷新",
-                                )
-                            }
-                        }
-                        ItemDivider()
-                        if (state.neteasePlaylists.isEmpty()) {
-                            ItemTip(text = "暂无网易云歌单，点击「刷新」重试；仍为空请确认账号下是否有自建或收藏歌单。")
-                        } else {
-                            state.neteasePlaylists.forEachIndexed { index, playlist ->
-                                if (index > 0) ItemDivider()
-                                LibraryPlaylistRow(
-                                    playlist = playlist,
-                                    subText = if (playlist.specialType == 5) "${playlist.trackCount} 首 · 我喜欢的音乐" else "${playlist.trackCount} 首 · 网易云",
-                                    canRename = false,
-                                    canDelete = false,
-                                    onOpen = { onOpenPlaylist(playlist.id) },
-                                    onRename = {},
-                                    onDelete = {},
-                                )
-                            }
-                        }
-                    }
+            if (local.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("还没有本地歌单，可以新建或从链接导入。", color = colors.textSecondary)
                 }
-                item { ItemOuterSpacer() }
-            }
-
-            item {
-                ItemOuterTitle(text = "QQ 音乐歌单")
-                RoundedColumn {
-                    if (!state.authStatus.qqSignedIn) {
-                        ItemContainer {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("未登录 QQ 音乐", color = sc.text, style = MaterialTheme.typography.titleSmall)
-                                    Text("登录后可查看并管理「我喜欢」和全部自建 QQ 歌单", color = sc.subText, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                com.moriafly.salt.ui.Button(onClick = onOpenQQLogin, text = "去登录")
-                            }
-                        }
-                    } else {
-                        ItemContainer {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                com.moriafly.salt.ui.Button(
-                                    onClick = { showCreateQQDialog = true },
-                                    text = "新建 QQ 歌单",
-                                )
-                            }
-                        }
-                        ItemDivider()
-                        if (state.qqPlaylists.isEmpty()) {
-                            ItemTip(text = "暂无 QQ 音乐歌单，可点击上方新建或等待刷新。")
-                        } else {
-                            state.qqPlaylists.forEachIndexed { index, playlist ->
-                                if (index > 0) ItemDivider()
-                                val editable = playlist.specialType != 5
-                                LibraryPlaylistRow(
-                                    playlist = playlist,
-                                    subText = if (playlist.specialType == 5) "${playlist.trackCount} 首 · QQ 我喜欢" else "${playlist.trackCount} 首 · QQ 音乐",
-                                    canRename = editable,
-                                    canDelete = editable,
-                                    onOpen = { onOpenPlaylist(playlist.id) },
-                                    onRename = { renameTarget = true to playlist },
-                                    onDelete = { onDeleteQQPlaylist(playlist.id) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            item { ItemOuterSpacer() }
-
-            item {
-                ItemOuterTitle(text = "平台收藏扩展")
-                RoundedColumn {
-                    Item(
-                        onClick = onOpenAuth,
-                        text = "同步私人歌单与红心收藏",
-                        sub = "登录网易云或 QQ 音乐后，可在发现页或歌单页管理个人收藏",
-                        iconPainter = rememberVectorPainter(Icons.Rounded.Favorite),
-                        iconColor = colors.coral,
-                        arrowType = ItemArrowType.Arrow,
+            } else if (local.size == 1) {
+                val playlist = local.single()
+                item(key = "featured-${playlist.id}", span = { GridItemSpan(maxLineSpan) }) {
+                    FeaturedPlaylist(
+                        playlist, width,
+                        onOpen = { onOpenPlaylist(playlist.id) },
+                        onRename = { renameTarget = false to playlist },
                     )
                 }
-                ItemOuterTip(text = "本地聚合收藏会自动双备份保存（aggregated-playlists.json + .bak）。")
+            } else {
+                items(local, key = { "local-${it.id}" }) { playlist ->
+                    PlaylistTile(
+                        playlist,
+                        onOpen = { onOpenPlaylist(playlist.id) },
+                        onRename = { renameTarget = false to playlist },
+                        onDelete = { onDeleteLocalPlaylist(playlist.id) },
+                    )
+                }
+            }
+
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = if (wide) 16.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionTitle("平台歌单", modifier = Modifier.weight(1f))
+                    TextButton(onClick = onOpenAuth) {
+                        Text("账号管理", color = colors.textSecondary)
+                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint = colors.textSecondary)
+                    }
+                }
+            }
+            if (!netease || !qq) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    @Composable
+                    fun NeteaseLogin(modifier: Modifier) = LoginTile(
+                        "网易云音乐", Icons.Rounded.Album, Color(0xFFE94D5D), modifier, onOpenNeteaseLogin,
+                    )
+                    @Composable
+                    fun QQLogin(modifier: Modifier) = LoginTile(
+                        "QQ 音乐", Icons.Rounded.MusicNote, Color(0xFF19B685), modifier, onOpenQQLogin,
+                    )
+                    if (!netease && !qq && labelWidth >= 480.dp) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            NeteaseLogin(Modifier.weight(1f))
+                            QQLogin(Modifier.weight(1f))
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (!netease) NeteaseLogin(Modifier.fillMaxWidth())
+                            if (!qq) QQLogin(Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+            if (netease) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    PlatformHeader("网易云音乐", state.neteasePlaylists.size, "刷新", Icons.Rounded.Refresh, onRefreshNeteasePlaylists)
+                }
+                items(state.neteasePlaylists, key = { "netease-${it.id}" }) { playlist ->
+                    PlaylistTile(playlist, onOpen = { onOpenPlaylist(playlist.id) })
+                }
+            }
+            if (qq) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    PlatformHeader("QQ 音乐", state.qqPlaylists.size, "新建 QQ 歌单", Icons.Rounded.Add) {
+                        showCreateQQDialog = true
+                    }
+                }
+                items(state.qqPlaylists, key = { "qq-${it.id}" }) { playlist ->
+                    val editable = playlist.specialType != 5
+                    PlaylistTile(
+                        playlist,
+                        onOpen = { onOpenPlaylist(playlist.id) },
+                        onRename = if (editable) ({ renameTarget = true to playlist }) else null,
+                        onDelete = if (editable) ({ onDeleteQQPlaylist(playlist.id) }) else null,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LibraryPlaylistRow(
-    playlist: Playlist,
-    subText: String,
-    canRename: Boolean,
-    canDelete: Boolean,
-    onOpen: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val sc = SaltTheme.colors
-    var menuOpen by remember { mutableStateOf(false) }
+private fun SectionTitle(text: String, modifier: Modifier = Modifier, count: Int? = null, large: Boolean = false) {
+    val colors = CloudyTheme.colors
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text, color = colors.textPrimary, fontWeight = FontWeight.Bold,
+            style = if (large) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
+        )
+        if (count != null) {
+            Text("$count", Modifier.padding(start = 8.dp), color = colors.textSecondary, style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}
 
-    ItemContainer {
+@Composable
+private fun ActionText(label: String, icon: ImageVector, onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Icon(icon, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label)
+    }
+}
+
+@Composable
+private fun PlatformHeader(name: String, count: Int, action: String, icon: ImageVector, onClick: () -> Unit) {
+    val colors = CloudyTheme.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(name, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+        Text(
+            if (count == 0) "暂无歌单" else "$count 个歌单",
+            Modifier.weight(1f).padding(start = 8.dp), color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
+        )
+        ActionText(action, icon, onClick)
+    }
+}
+
+@Composable
+private fun LoginTile(name: String, icon: ImageVector, tint: Color, modifier: Modifier, onLogin: () -> Unit) {
+    val colors = CloudyTheme.colors
+    Row(
+        modifier.clip(RoundedCornerShape(18.dp)).background(colors.card).clickable(onClick = onLogin)
+            .padding(horizontal = 18.dp, vertical = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(44.dp).background(tint, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(27.dp), tint = Color.White)
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(name, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(3.dp))
+            Text("登录后同步歌单", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = colors.textSecondary)
+    }
+}
+
+@Composable
+private fun FeaturedPlaylist(playlist: Playlist, width: Dp, onOpen: () -> Unit, onRename: () -> Unit) {
+    val colors = CloudyTheme.colors
+    val compact = width < 480.dp || width / LocalDensity.current.fontScale < 400.dp
+    val inset = if (compact) 16.dp else 28.dp
+    val coverSize = (width * 0.29f).coerceIn(64.dp, 184.dp)
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(if (compact) 20.dp else 26.dp))
+            .background(colors.card).clickable(onClickLabel = "查看歌单", onClick = onOpen),
+    ) {
+        // A tiny, interpolated copy gives the sleeve its colour without a full-size blur pass.
+        if (playlist.hasArtwork) {
+            val context = LocalContext.current
+            val tint = remember(context, playlist.coverUrl) {
+                ImageRequest.Builder(context).data(normalizedCoverUrl(playlist.coverUrl))
+                    .size(8, 8).crossfade(true).build()
+            }
+            AsyncImage(
+                model = tint, contentDescription = null, contentScale = ContentScale.FillBounds,
+                modifier = Modifier.matchParentSize(), alpha = if (colors.isDark) 0.46f else 0.38f,
+            )
+        }
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.horizontalGradient(listOf(colors.coral.copy(alpha = 0.13f), colors.card.copy(alpha = 0.78f))),
+            ),
+        )
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(start = inset, top = inset, bottom = inset, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CloudyCover(
-                url = playlist.coverUrl,
-                modifier = Modifier.size(48.dp),
-                cornerRadius = 10,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            RecordSleeve(playlist, coverSize)
+            Column(Modifier.weight(1f).padding(start = if (compact) 16.dp else 36.dp)) {
                 Text(
-                    text = playlist.name.ifBlank { "未命名歌单" },
-                    color = sc.text,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    playlist.name.ifBlank { "未命名歌单" }, color = colors.textPrimary, fontWeight = FontWeight.Bold,
+                    style = when {
+                        width < 320.dp -> MaterialTheme.typography.titleMedium
+                        compact -> MaterialTheme.typography.titleLarge
+                        else -> MaterialTheme.typography.headlineLarge
+                    },
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = subText,
-                    color = sc.subText,
-                    style = MaterialTheme.typography.bodySmall,
+                    "${playlist.trackCount} 首歌曲", color = colors.textPrimary.copy(alpha = 0.86f),
+                    style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
                 )
-            }
-            com.moriafly.salt.ui.Button(
-                onClick = onOpen,
-                text = "打开",
-            )
-            if (canRename || canDelete) {
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "歌单操作",
-                            tint = sc.subText,
-                        )
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        if (canRename) {
-                            DropdownMenuItem(
-                                text = { Text("重命名…") },
-                                onClick = {
-                                    menuOpen = false
-                                    onRename()
-                                },
-                            )
-                        }
-                        if (canDelete) {
-                            DropdownMenuItem(
-                                text = { Text("删除歌单") },
-                                onClick = {
-                                    menuOpen = false
-                                    onDelete()
-                                },
-                            )
-                        }
+                if (!compact) {
+                    Spacer(Modifier.height(26.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("查看歌单", color = colors.textPrimary, style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(17.dp), tint = colors.textPrimary)
                     }
                 }
+            }
+            PlaylistMenu(onRename, null)
+        }
+    }
+}
+
+@Composable
+private fun RecordSleeve(playlist: Playlist, size: Dp) {
+    Box(Modifier.width(size * 1.34f).height(size), contentAlignment = Alignment.CenterStart) {
+        Canvas(Modifier.size(size * 0.96f).align(Alignment.CenterEnd)) {
+            val radius = this.size.minDimension / 2
+            val black = Color(0xFF101015)
+            val sheen = Color(0xFF42414B)
+            drawCircle(Brush.sweepGradient(0f to black, 0.14f to sheen, 0.23f to black, 0.62f to black, 0.82f to sheen, 1f to black))
+            repeat(14) { ring ->
+                drawCircle(Color.White.copy(alpha = 0.08f), radius * (0.42f + ring * 0.043f), style = Stroke(0.5.dp.toPx()))
+            }
+            drawCircle(Color.White.copy(alpha = 0.18f), radius, style = Stroke(0.6.dp.toPx()))
+        }
+        LibraryCover(playlist, Modifier.size(size).shadow(10.dp, RoundedCornerShape(12.dp)), large = true)
+    }
+}
+
+// The mobile core returns a sentinel URI until an aggregate playlist gets artwork.
+private val Playlist.hasArtwork: Boolean
+    get() = coverUrl.isNotBlank() && coverUrl != "cloudy://default-aggregated-cover"
+
+private val sleeveColors = listOf(
+    Color(0xFF4456AD), Color(0xFF25766F), Color(0xFF965074),
+    Color(0xFF8057A1), Color(0xFFB25B3C), Color(0xFF346C9A), Color(0xFF7061A4),
+)
+
+@Composable
+private fun LibraryCover(playlist: Playlist, modifier: Modifier, large: Boolean = false) {
+    val radius = if (large) 12 else 14
+    if (playlist.hasArtwork) {
+        CloudyCover(playlist.coverUrl, modifier, cornerRadius = radius, imageSizePx = if (large) 600 else 400)
+        return
+    }
+
+    // Give playlists without artwork a stable sleeve even if their order changes.
+    val ink = sleeveColors[playlist.name.hashCode().mod(sleeveColors.size)]
+    Box(
+        modifier.clip(RoundedCornerShape(radius.dp))
+            .background(Brush.linearGradient(listOf(lerp(ink, Color.White, 0.32f), ink, lerp(ink, Color.Black, 0.32f)))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val origin = Offset(size.width * 0.15f, size.height * 0.98f)
+            repeat(12) { index ->
+                drawCircle(
+                    Color.White.copy(alpha = 0.12f), size.width * (0.26f + 0.075f * index),
+                    center = origin, style = Stroke(0.8.dp.toPx()),
+                )
+            }
+        }
+        Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize(0.36f), tint = Color.White)
+    }
+}
+
+@Composable
+private fun PlaylistTile(
+    playlist: Playlist,
+    onOpen: () -> Unit,
+    onRename: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+) {
+    val colors = CloudyTheme.colors
+    Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClickLabel = "查看歌单", onClick = onOpen)) {
+        LibraryCover(playlist, Modifier.fillMaxWidth().aspectRatio(1f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(start = 2.dp, top = 8.dp, bottom = 6.dp)) {
+                Text(
+                    playlist.name.ifBlank { "未命名歌单" }, color = colors.textPrimary,
+                    style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (playlist.specialType == 5) "${playlist.trackCount} 首 · 我喜欢" else "${playlist.trackCount} 首",
+                    color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (onRename != null) PlaylistMenu(onRename, onDelete)
+        }
+    }
+}
+
+@Composable
+private fun PlaylistMenu(onRename: () -> Unit, onDelete: (() -> Unit)?) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Rounded.MoreHoriz, "歌单操作", tint = CloudyTheme.colors.textPrimary)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("重命名…") },
+                onClick = {
+                    expanded = false
+                    onRename()
+                },
+            )
+            if (onDelete != null) {
+                DropdownMenuItem(
+                    text = { Text("删除歌单", color = CloudyTheme.colors.danger) },
+                    onClick = {
+                        expanded = false
+                        onDelete()
+                    },
+                )
             }
         }
     }
