@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/music"
 )
 
 func TestTaskbarLyricsDefaultsAndHelpers(t *testing.T) {
@@ -411,5 +412,122 @@ func TestTaskbarHoverExit(t *testing.T) {
 				t.Fatal("unstable idle", side, dir)
 			}
 		}
+	}
+}
+
+func TestTaskbarLyricsP95WidthAndAsyncSubRemeasure(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	if defaultTaskbarTextWidth != 220 {
+		t.Fatalf("expected defaultTaskbarTextWidth=220, got %d", defaultTaskbarTextWidth)
+	}
+	// Construct 20 lines: 15 short lines and 5 long lines (~2.5x longer).
+	// P75 would pick a short line and clip 25%; P95 must cover the long lines too.
+	lines := make([]lyrics.Line, 20)
+	for i := range 15 {
+		lines[i] = lyrics.Line{At: time.Duration(i) * time.Second, Text: "短句"}
+	}
+	for i := 15; i < 20; i++ {
+		lines[i] = lyrics.Line{At: time.Duration(i) * time.Second, Text: "这是一句明显更长的歌词用来验证不会截断"}
+	}
+	a.pl.Cue([]music.Track{{Source: "qq", ID: "tb-p95", Name: "Test", Artists: []music.Artist{{Name: "Artist"}}}})
+	a.pl.SetLyrics(lines)
+
+	var p95W int
+	tb := ui.NewTester(func(c *ui.Context) {
+		p95W, _ = a.computeTaskbarSongTextWidth(c, "", 12, 10, true, 600)
+	}, 400, 48)
+	tb.Frame()
+
+	shortLines := lines[:15]
+	a.pl.SetLyrics(shortLines)
+	var shortW int
+	tb2 := ui.NewTester(func(c *ui.Context) {
+		shortW, _ = a.computeTaskbarSongTextWidth(c, "", 12, 10, true, 600)
+	}, 400, 48)
+	tb2.Frame()
+	if p95W <= shortW*2 {
+		t.Fatalf("expected P95 width (%d) to cover long lines well above short width (%d)", p95W, shortW)
+	}
+
+	// Verify songWKey updates when async translation arrives on the same track.
+	a.pl.SetLyrics(shortLines)
+	a.taskbar.songWKey = ""
+	a.taskbar.songWLocked = false
+	v := ui.NewTester(a.taskbarLyricsView, 400, 48)
+	v.Frame()
+	sigBefore := a.taskbar.songWKey
+
+	withTrans := make([]lyrics.Line, len(shortLines))
+	copy(withTrans, shortLines)
+	withTrans[0].Translation = "Async translation arrived for this lyric line"
+	a.pl.SetLyrics(withTrans)
+	v.Frame()
+	if a.taskbar.songWKey == sigBefore {
+		t.Fatalf("expected songWKey to change when async translation arrives (still %q)", sigBefore)
+	}
+}
+
+func TestTaskbarLyricsSecondLineNeverVerticallyClipped(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		winH  float32
+		scale float64
+	}{
+		{"40dip-scale1.0", 40, 1.0},
+		{"40dip-scale1.4", 40, 1.4},
+		{"48dip-scale1.0", 48, 1.0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp()
+			a.settings = defaultSettings()
+			a.settings.TaskbarScale = tc.scale
+			a.pl.Cue([]music.Track{{Source: "qq", ID: "tb-vclip", Name: "Test", Artists: []music.Artist{{Name: "Artist"}}}})
+			a.pl.SetLyrics([]lyrics.Line{{
+				At:          0,
+				Text:        "才能には副作用",
+				Translation: "才能导致的副作用",
+			}})
+			a.motion = motionOff
+			a.taskbar.layout = taskbarLayout{
+				OK:         true,
+				DPI:        96,
+				Bar:        taskbarRect{Left: 0, Top: 1000, Right: 1920, Bottom: 1000 + int(tc.winH)},
+				ChosenArea: taskbarRect{Left: 0, Top: 1000, Right: 500, Bottom: 1000 + int(tc.winH)},
+			}
+			var mainSz, subSz float32
+			v := ui.NewTester(func(c *ui.Context) {
+				a.floatTheme(c)
+				sc := a.settings.taskbarScale()
+				mainSz = 12 * sc
+				subSz = 10 * sc
+				a.taskbarLyricsView(c)
+			}, 360, int(tc.winH))
+			v.Frame()
+
+			mainB, okMain := v.Find("才能には副作用")
+			subB, okSub := v.Find("才能导致的副作用")
+			if !okMain || !okSub {
+				t.Fatalf("missing lyric boxes: main=%v sub=%v", okMain, okSub)
+			}
+			if mainB.Y < -0.5 {
+				t.Fatalf("tb-main clipped at top: Y=%.2f", mainB.Y)
+			}
+			if subB.Y+subB.H > tc.winH+0.5 {
+				t.Fatalf("tb-sub overflows bottom: Y=%.2f H=%.2f winH=%.2f", subB.Y, subB.H, tc.winH)
+			}
+			// Check there is no overlap slicing the second line off.
+			if subB.Y+0.5 < mainB.Y+mainB.H {
+				t.Fatalf("main overlaps sub: main=[%.2f,%.2f] sub=[%.2f,%.2f]", mainB.Y, mainB.Y+mainB.H, subB.Y, subB.Y+subB.H)
+			}
+			if mainB.H < mainSz*0.65 || subB.H < subSz*0.65 {
+				t.Fatalf("lyric height shrunk below floor: main=%.2f (min %.2f) sub=%.2f (min %.2f)", mainB.H, mainSz*0.65, subB.H, subSz*0.65)
+			}
+			if tc.winH >= 48 && tc.scale <= 1.0 {
+				if mainB.H < mainSz || subB.H < subSz {
+					t.Fatalf("lyric height unexpectedly shrunk at 48dip: main=%.2f (font %.2f) sub=%.2f (font %.2f)", mainB.H, mainSz, subB.H, subSz)
+				}
+			}
+		})
 	}
 }

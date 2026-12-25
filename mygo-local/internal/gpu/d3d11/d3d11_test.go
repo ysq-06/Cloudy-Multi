@@ -414,3 +414,38 @@ func TestComposed(t *testing.T) {
 		r.Release()
 	}
 }
+
+func TestTrimImagesPreservesSharedTexturesUntilIdle(t *testing.T) {
+	r := Renderer{
+		frame: 10,
+		images: map[uint64]*texture{
+			// Three 4K external shared ring slots (~33.2 MB each, > 32 MB imageCacheLimit).
+			1: {sharedHandle: 0x101, w: 3840, h: 2160, lastFrame: 8},
+			2: {sharedHandle: 0x102, w: 3840, h: 2160, lastFrame: 9},
+			3: {sharedHandle: 0x103, w: 3840, h: 2160, lastFrame: 10},
+			// Two regular RGBA cover textures totaling 40 MB (> 32 MB limit).
+			10: {w: 2560, h: 2048, lastFrame: 5},
+			11: {w: 2560, h: 2048, lastFrame: 10},
+		},
+	}
+
+	r.trimImages(imageCacheLimit)
+	for _, id := range []uint64{1, 2, 3} {
+		if _, ok := r.images[id]; !ok {
+			t.Fatalf("trimImages(limit) evicted shared texture slot %d", id)
+		}
+	}
+	if _, ok := r.images[10]; ok {
+		t.Fatal("trimImages(limit) should evict oldest non-shared texture to fit budget")
+	}
+	if _, ok := r.images[11]; !ok {
+		t.Fatal("trimImages(limit) should retain current-frame non-shared texture")
+	}
+
+	// Idle (limit == 0) after advancing past the frame must release everything including shared textures.
+	r.frame++
+	r.trimImages(0)
+	if len(r.images) != 0 {
+		t.Fatalf("trimImages(0) left %d textures, want 0", len(r.images))
+	}
+}

@@ -75,9 +75,9 @@ type taskbarLyricsState struct {
 }
 
 const (
-	// defaultTaskbarTextWidth keeps the taskbar lyric text area compact and
-	// steady so the cover never jumps left/right as lyric line lengths change.
-	defaultTaskbarTextWidth = 180
+	// defaultTaskbarTextWidth gives most lyric lines comfortable breathing room
+	// while keeping the cover steady as line lengths change.
+	defaultTaskbarTextWidth = 220
 
 	taskbarMarqueeLeadPause = 800 * time.Millisecond
 	taskbarMarqueeTailPause = 1000 * time.Millisecond
@@ -968,10 +968,10 @@ func (a *app) computeTaskbarSongTextWidth(c *ui.Context, fontFam string, mainSz,
 		return 0, false
 	}
 	slices.Sort(widths)
-	// P75 covers ~75% of lines cleanly against the anchored edge while letting
-	// rare extra-long lines scroll smoothly instead of leaving huge empty space.
-	pIdx := (len(widths) - 1) * 3 / 4
-	chosen := int(math.Ceil(float64(widths[pIdx]))) + 8
+	// P95 avoids clipping the majority of lines (and italic overhangs) while
+	// letting rare ultra-long lines scroll smoothly via marquee.
+	pIdx := (len(widths) - 1) * 19 / 20
+	chosen := int(math.Ceil(float64(widths[pIdx]))) + 16
 	return max(80, min(capTextW, chosen)), true
 }
 
@@ -1020,17 +1020,35 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 
 	mainSz := float32(12.0) * scale
 	subSz := float32(10.0) * scale
-	lineMult := float32(1.16)
+	lineMult := float32(1.28)
 	if !twoLine {
 		mainSz = float32(13.5) * scale
-		lineMult = 1.24
+		lineMult = 1.34
 	}
 
-	// Measure actual rendered text width for compact autoSize (excluding hover controls).
-	mainW, _ := c.MeasureText(0, ui.Span{Text: mainText, Font: fontFam, Size: mainSz, Weight: 650})
-	subW := float32(0)
+	gap := float32(max(0, min(16, s.TaskbarLineGap)))
+	// Measure actual rendered text width and height (DirectWrite metrics can
+	// exceed sz * lineMult for CJK / italic fonts and would clip the bottom line).
+	mainW, mainMeasH := c.MeasureText(0, ui.Span{Text: mainText, Font: fontFam, Size: mainSz, Weight: 650})
+	subW, subMeasH := float32(0), float32(0)
 	if twoLine {
-		subW, _ = c.MeasureText(0, ui.Span{Text: subText, Font: fontFam, Size: subSz, Weight: 450})
+		subW, subMeasH = c.MeasureText(0, ui.Span{Text: subText, Font: fontFam, Size: subSz, Weight: 450})
+	}
+	mainLineH := max(mainSz*lineMult, mainMeasH+1.5)
+	subLineH := float32(0)
+	if twoLine {
+		subLineH = max(subSz*lineMult, subMeasH+1.5)
+		// Fit gently inside short taskbars (e.g. 40 DIP at high font scale).
+		if winH > 0 && mainLineH+gap+subLineH > winH-2 {
+			availH := max(16, winH-2-gap)
+			fit := max(float32(0.65), availH/(mainLineH+subLineH))
+			mainSz *= fit
+			subSz *= fit
+			mainW, mainMeasH = c.MeasureText(0, ui.Span{Text: mainText, Font: fontFam, Size: mainSz, Weight: 650})
+			subW, subMeasH = c.MeasureText(0, ui.Span{Text: subText, Font: fontFam, Size: subSz, Weight: 450})
+			mainLineH = max(mainSz*lineMult, mainMeasH+1.5)
+			subLineH = max(subSz*lineMult, subMeasH+1.5)
+		}
 	}
 	artMax := float32(34)
 	if winH > 12 {
@@ -1049,12 +1067,23 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 	if !s.taskbarAutoSize() {
 		capTextW := s.taskbarTextWidth()
 		trackSig := ""
+		lyricCount := 0
+		hasSub := false
 		if a.pl != nil {
 			if cur := a.pl.Current(); cur != nil {
 				trackSig = cur.Source + ":" + cur.ID + "|" + cur.LocalPath
 			}
+			if ls, _ := a.pl.Lyrics(); len(ls) > 0 {
+				lyricCount = len(ls)
+				for _, l := range ls {
+					if strings.TrimSpace(l.Translation) != "" || strings.TrimSpace(l.Roman) != "" {
+						hasSub = true
+						break
+					}
+				}
+			}
 		}
-		sig := fmt.Sprintf("%s|%s|%.2f|%t|%d|%t", trackSig, fontFam, scale, twoLine, capTextW, s.TaskbarSongInfoOnly)
+		sig := fmt.Sprintf("%s|%s|%.2f|%t|%d|%t|%d|%t", trackSig, fontFam, scale, twoLine, capTextW, s.TaskbarSongInfoOnly, lyricCount, hasSub)
 		if sig != st.songWKey {
 			st.songWKey = sig
 			st.songTextW = 0
@@ -1316,11 +1345,11 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 		})
 	}
 
-	drawShadowedText := func(key any, txt string, sz float32, weight int, colr ui.Color) ui.Element {
-		box := ui.Box(c.Key(key)).Height(sz * lineMult).Shrink(1).MinWidth(0)
+	drawShadowedText := func(key any, txt string, sz, lineH float32, weight int, colr ui.Color) ui.Element {
+		box := ui.Box(c.Key(key)).Height(lineH).Shrink(1).MinWidth(0)
 		box.Children(func() {
 			sh := ui.Text(c.Key("sh"), txt).FontSize(sz).FontWeight(weight).TextColor(shadowFg).SingleLine().Translate(0.6, 0.8)
-			tx := ui.Text(c.Key("tx"), txt).FontSize(sz).FontWeight(weight).TextColor(colr).SingleLine().Absolute().Left(0).Top(0).Right(0)
+			tx := ui.Text(c.Key("tx"), txt).FontSize(sz).FontWeight(weight).TextColor(colr).SingleLine().Absolute().Left(0).Top(0)
 			if fontFam != "" {
 				sh.Font(fontFam)
 				tx.Font(fontFam)
@@ -1334,7 +1363,8 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 	hasKaraoke := s.taskbarKaraoke() && !s.TaskbarSongInfoOnly && len(curLine.Words) > 0 && curLine.Text == mainText
 	isPlaying := a.pl == nil || a.pl.Playing()
 
-	drawMarqueeShadowed := func(key any, txt string, textW, sz float32, weight int, colr ui.Color, alpha, shiftY float32, allowScroll bool) {
+	drawMarqueeShadowed := func(key any, txt string, textW, sz, lineH float32, weight int, colr ui.Color, alpha, shiftY float32, allowScroll bool) {
+		padX := max(float32(8), sz*0.35)
 		scrollX := float32(0)
 		if allowScroll {
 			var scrolling bool
@@ -1345,13 +1375,13 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 		}
 		lineW := max(availTextW, textW)
 		if scrollX == 0 && textW <= availTextW+1 {
-			el := drawShadowedText(key, txt, sz, weight, colr).Width(min(max(textW+2, 1), availTextW)).Opacity(alpha).Translate(0, shiftY)
+			el := drawShadowedText(key, txt, sz, lineH, weight, colr).Width(min(max(textW+padX, 1), availTextW)).Opacity(alpha).Translate(0, shiftY)
 			el.MaxWidth(availTextW)
 			return
 		}
-		clip := ui.Box(c.Key(key)).Width(availTextW).Height(sz*lineMult).Shrink(0).ClipX().Opacity(alpha).Translate(0, shiftY)
+		clip := ui.Box(c.Key(key)).Width(availTextW).Height(lineH).Shrink(0).ClipX().Opacity(alpha).Translate(0, shiftY)
 		clip.Children(func() {
-			inner := ui.Box(c.Key("mq")).Absolute().Left(0).Top(0).Width(lineW+2).Height(sz*lineMult).Translate(-scrollX, 0)
+			inner := ui.Box(c.Key("mq")).Absolute().Left(0).Top(0).Width(lineW+padX).Height(lineH).Translate(-scrollX, 0)
 			inner.Children(func() {
 				sh := ui.Text(c.Key("sh"), txt).FontSize(sz).FontWeight(weight).TextColor(shadowFg).SingleLine().Absolute().Left(0.6).Top(0.8)
 				tx := ui.Text(c.Key("tx"), txt).FontSize(sz).FontWeight(weight).TextColor(colr).SingleLine().Absolute().Left(0).Top(0)
@@ -1365,6 +1395,7 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 
 	drawMainLine := func(key any, txt string, textW float32, alpha, shiftY float32, allowKaraoke, allowScroll bool) {
 		if allowKaraoke && hasKaraoke {
+			padX := max(float32(8), mainSz*0.35)
 			scrollX := float32(0)
 			if allowScroll {
 				var scrolling bool
@@ -1377,10 +1408,10 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 			if isPlaying {
 				c.AnimationFrame()
 			}
-			outerW := min(max(textW+2, 1), availTextW)
-			lineBox := ui.Box(c.Key(key)).Width(outerW).Height(mainSz*lineMult).Shrink(0).ClipX().Opacity(alpha).Translate(0, shiftY)
+			outerW := min(max(textW+padX, 1), availTextW)
+			lineBox := ui.Box(c.Key(key)).Width(outerW).Height(mainLineH).Shrink(0).ClipX().Opacity(alpha).Translate(0, shiftY)
 			lineBox.Children(func() {
-				inner := ui.Box(c.Key("kw-in")).Absolute().Left(0).Top(0).Width(max(textW+2, outerW)).Height(mainSz*lineMult).Translate(-scrollX, 0)
+				inner := ui.Box(c.Key("kw-in")).Absolute().Left(0).Top(0).Width(max(textW+padX, outerW)).Height(mainLineH).Translate(-scrollX, 0)
 				inner.Children(func() {
 					// Subtle base shadow for contrast on translucent taskbars.
 					sh := ui.Text(c.Key("ksh"), txt).FontSize(mainSz).FontWeight(650).TextColor(shadowFg).SingleLine().Absolute().Left(0.6).Top(0.8)
@@ -1399,20 +1430,20 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 			})
 			return
 		}
-		drawMarqueeShadowed(key, txt, textW, mainSz, 650, fg, alpha, shiftY, allowScroll)
+		drawMarqueeShadowed(key, txt, textW, mainSz, mainLineH, 650, fg, alpha, shiftY, allowScroll)
 	}
 
 	renderText := func() {
-		gap := float32(max(0, min(16, s.TaskbarLineGap)))
-		col := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(gap).AlignItems(contentAlign).Justify(ui.Center).ClipY()
+		col := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).AlignSelf(ui.Stretch).Gap(gap).AlignItems(contentAlign).Justify(ui.Center).ClipY()
 		col.Children(func() {
 			// Continuous upward roll when the previous next-line promotes to main.
 			if transitioning && st.swapIsRoll && twoLine && origTop && (s.TaskbarTransition == "" || s.TaskbarTransition == "slide") {
-				mainH := mainSz * lineMult
-				subH := subSz * lineMult
+				mainH := mainLineH
+				subH := subLineH
 				subY := mainH + gap
 				totalH := subY + subH
 				promSz := subSz + (mainSz-subSz)*easeP
+				promH := max(promSz*lineMult, subLineH+(mainLineH-subLineH)*easeP)
 				promColr := subFg.Mix(fg, easeP)
 				promW := max(st.oldSubW, mainW)
 				stage := ui.Box(c.Key("tb-roll")).Width(availTextW).Height(totalH).Shrink(0).Clip()
@@ -1421,21 +1452,21 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 						oldBox := ui.Box(c.Key("roll-out")).Absolute().Top(0).Left(0).Width(availTextW).Height(mainH).Translate(0, -subY*easeP).Opacity(1 - easeP)
 						oldBox.Children(func() {
 							ui.Row(c).Fill().AlignItems(ui.Center).Justify(contentAlign).Children(func() {
-								drawMarqueeShadowed("tx", st.oldMain, st.oldMainW, mainSz, 650, fg, 1, 0, false)
+								drawMarqueeShadowed("tx", st.oldMain, st.oldMainW, mainSz, mainH, 650, fg, 1, 0, false)
 							})
 						})
 					}
 					promBox := ui.Box(c.Key("roll-prom")).Absolute().Top(0).Left(0).Width(availTextW).Height(mainH).Translate(0, subY*(1-easeP))
 					promBox.Children(func() {
 						ui.Row(c).Fill().AlignItems(ui.Center).Justify(contentAlign).Children(func() {
-							drawMarqueeShadowed("tx", mainText, promW, promSz, 650, promColr, 1, 0, false)
+							drawMarqueeShadowed("tx", mainText, promW, promSz, promH, 650, promColr, 1, 0, false)
 						})
 					})
 					if subText != "" {
 						inBox := ui.Box(c.Key("roll-in")).Absolute().Top(subY).Left(0).Width(availTextW).Height(subH).Translate(0, subY*(1-easeP)).Opacity(easeP)
 						inBox.Children(func() {
 							ui.Row(c).Fill().AlignItems(ui.Center).Justify(contentAlign).Children(func() {
-								drawMarqueeShadowed("tx", subText, subW, subSz, 450, subFg, 1, 0, false)
+								drawMarqueeShadowed("tx", subText, subW, subSz, subH, 450, subFg, 1, 0, false)
 							})
 						})
 					}
@@ -1446,7 +1477,7 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 				if isMain {
 					if transitioning && st.oldMain != "" && st.oldMain != txt {
 						stackW := min(max(max(st.oldMainW, textW), 80), availTextW)
-						ui.Box(c.Key(stackKey)).Width(stackW).Height(mainSz * lineMult).Shrink(0).ClipY().Children(func() {
+						ui.Box(c.Key(stackKey)).Width(stackW).Height(mainLineH).Shrink(0).ClipY().Children(func() {
 							drawMainLine("out", st.oldMain, st.oldMainW, outAlpha, outShiftY, false, false)
 							drawMainLine("in", txt, textW, inAlpha, inShiftY, true, false)
 						})
@@ -1457,13 +1488,13 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 				}
 				if subTransitioning && st.oldSub != "" && st.oldSub != txt {
 					stackW := min(max(max(st.oldSubW, textW), 80), availTextW)
-					ui.Box(c.Key(stackKey)).Width(stackW).Height(subSz * lineMult).Shrink(0).ClipY().Children(func() {
-						drawMarqueeShadowed("out", st.oldSub, st.oldSubW, subSz, 450, subFg, subOutAlpha, subOutShiftY, false)
-						drawMarqueeShadowed("in", txt, textW, subSz, 450, subFg, subInAlpha, subInShiftY, false)
+					ui.Box(c.Key(stackKey)).Width(stackW).Height(subLineH).Shrink(0).ClipY().Children(func() {
+						drawMarqueeShadowed("out", st.oldSub, st.oldSubW, subSz, subLineH, 450, subFg, subOutAlpha, subOutShiftY, false)
+						drawMarqueeShadowed("in", txt, textW, subSz, subLineH, 450, subFg, subInAlpha, subInShiftY, false)
 					})
 					return
 				}
-				drawMarqueeShadowed(stackKey, txt, textW, subSz, 450, subFg, subInAlpha, subInShiftY, !subTransitioning)
+				drawMarqueeShadowed(stackKey, txt, textW, subSz, subLineH, 450, subFg, subInAlpha, subInShiftY, !subTransitioning)
 			}
 			if twoLine && !origTop {
 				drawStack("tb-sub", subText, subW, false)

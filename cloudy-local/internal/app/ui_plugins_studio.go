@@ -172,7 +172,10 @@ func (a *app) collectStudioPlugins() []pluginStudioItem {
 				name = id
 			}
 			cat, sub := classifyV12Plugin(info)
-			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
+			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled" && info.Status != "error"
+			if a.isV12PluginBusy(id) {
+				on = !a.isV12PluginDisabled(id)
+			}
 			_, hasUpdate := a.marketUpdate(id, info.Manifest.Version)
 			items = append(items, pluginStudioItem{hasUpdate: hasUpdate,
 				key:      "v12:" + id,
@@ -657,8 +660,15 @@ func (a *app) studioDetailPane(k *settingsKit, it pluginStudioItem) {
 			})
 			ui.Text(c, fmt.Sprintf("%s · %s", it.subtitle, it.version)).FontSize(12.5).TextColor(ink.muted).SingleLine()
 		})
+		busy := a.isV12PluginBusy(it.id)
 		stateText := "已停用"
-		if it.enabled {
+		if busy {
+			if it.enabled {
+				stateText = "启用中…"
+			} else {
+				stateText = "停用中…"
+			}
+		} else if it.enabled {
 			stateText = "已启用"
 		}
 		ui.Text(c, stateText).FontSize(12.5).TextColor(ink.muted).Shrink(0)
@@ -666,7 +676,7 @@ func (a *app) studioDetailPane(k *settingsKit, it pluginStudioItem) {
 			on := it.enabled
 			if settingSwitch(c.Key("studio-enable-"+it.id), &on).
 				Label("启用 " + it.name).
-				Disabled(it.v12.Status == "incompatible").
+				Disabled(it.v12.Status == "incompatible" || busy).
 				Changed() {
 				a.toggleV12Plugin(it.id, on)
 			}
@@ -1589,7 +1599,7 @@ func (a *app) studioDetailManage(k *settingsKit, it pluginStudioItem) {
 			}
 		})
 		k.row("运行时操作", "重载插件或清空该插件本地存储与加密凭据", func() {
-			if k.button("v12-reload-"+id, "重载", nil, busy, false).Clicked() {
+			if k.button("v12-reload-"+id, "重载", nil, busy || a.isV12PluginBusy(id), false).Clicked() {
 				a.reloadV12Plugin(id)
 			}
 			if k.button("v12-clear-"+id, "清除数据", nil, busy, true).Clicked() {

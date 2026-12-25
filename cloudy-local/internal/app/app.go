@@ -69,6 +69,7 @@ type app struct {
 	v12Plugins      *v12plugin.Manager
 	v12UI           v12PluginView
 	pluginBackdrops *pluginBackdropManager
+	hostHWND        uintptr
 	sourcesUI       sourcesUIState
 	multiMedia      *fallbackMedia
 	furiganaState   furiganaDownloadState
@@ -754,6 +755,8 @@ func Run() error {
 			Hidden: startHidden,
 		})
 		a.flushPendingPosts(win)
+		atomic.StoreUintptr(&a.hostHWND, win.NativeHandle())
+		a.ensurePluginBackdrops()
 		diag.Note("startup: window created in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
 		a.setMenu()
 		if isolatedProfile {

@@ -99,3 +99,37 @@ func TestPluginFileSettingRoundTrip(t *testing.T) {
 		t.Fatal("blank file setting should return ok=false")
 	}
 }
+
+func TestMountedPluginSourceIDsExcludesBuiltInQQAndNetease(t *testing.T) {
+	withSources(t)
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+
+	root := filepath.Join("..", "..", "plugins", "upstream-compat")
+	m := a.ensureV12Manager()
+	if err := m.LoadDir(filepath.Join(root, "cloudy-plugin-qq")); err != nil {
+		t.Fatalf("LoadDir(qq): %v", err)
+	}
+	if err := m.LoadDir(filepath.Join(root, "cloudy-plugin-kugou")); err != nil {
+		t.Fatalf("LoadDir(kugou): %v", err)
+	}
+	m.ActivateByEvent("onStartup")
+	defer a.stopV12Plugins()
+
+	var rawIDs []string
+	for _, sc := range a.v12Plugins.MountedSources() {
+		rawIDs = append(rawIDs, sc.Source.ID)
+	}
+	if !slices.Contains(rawIDs, "qq") || !slices.Contains(rawIDs, "kugou") {
+		t.Fatalf("expected raw MountedSources() to include qq and kugou, got %v (plugins=%+v)", rawIDs, a.v12Plugins.List())
+	}
+
+	mounted := a.mountedPluginSourceIDs()
+	if slices.Contains(mounted, "qq") || slices.Contains(mounted, "netease") || slices.Contains(mounted, "local") {
+		t.Fatalf("mountedPluginSourceIDs() must exclude built-in qq/netease/local, got %v", mounted)
+	}
+	if !slices.Contains(mounted, "kugou") {
+		t.Fatalf("mountedPluginSourceIDs() = %v, expected kugou", mounted)
+	}
+}

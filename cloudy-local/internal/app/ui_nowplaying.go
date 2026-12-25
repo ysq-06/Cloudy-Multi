@@ -113,6 +113,20 @@ func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 		// On its way out, the window under it takes the clicks.
 		layer.PassThrough()
 	}
+	pluginFade := a.hasPluginBackdrop("home") || a.hasPluginBackdrop("nowplaying")
+	if pluginFade {
+		// Avoid allocating/blitting a 4K offscreen nowPlayingReveal render target
+		// every frame while a plugin video backdrop is active.
+		layer.Top(0).Left(0).Right(0).Bottom(0)
+		layer.Children(func() {
+			full := ui.Box(c.Key("now-playing-full")).Absolute().Left(0).Top(0).Size(w, h)
+			full.Children(func() {
+				a.nowPlayingView(c)
+				a.flights(c, a.pl.Current(), k)
+			})
+		})
+		return
+	}
 	from := a.barBox
 	if from.W <= 0 {
 		from = ui.Rect{Y: h - playerBarHeight, W: w, H: playerBarHeight}
@@ -168,10 +182,14 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	a.glowColor = tint.Mix(white, 0.75)
 	a.npScrub.lamp = a.settings.NpLight
 
+	lines, _ := a.shownLyrics()
+	sceneOn := a.sceneOn(lines)
 	root := ui.Box(c.Key("now-playing")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 		Background(ui.Hex("#0b0b0d")).TextColor(white)
 	artOpacity := float32(1)
-	if a.settings.GlobalGlass && c.Vibrancy() && !a.npFull {
+	if a.sharedPluginBackdrop() != nil && !sceneOn {
+		root.Background(ui.Transparent)
+	} else if a.settings.GlobalGlass && c.Vibrancy() && !a.npFull {
 		root.Background(ui.Transparent)
 		artOpacity = 0.53
 	}
@@ -189,7 +207,11 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	if k < 1 {
 		// The view comes in through the bar's glass, and what is on it later,
 		// once there is room for it.
-		root.Opacity(easeRange(k, 0, 0.3))
+		fadeEnd := float32(0.3)
+		if a.hasPluginBackdrop("home") || a.hasPluginBackdrop("nowplaying") {
+			fadeEnd = 0.45
+		}
+		root.Opacity(easeRange(k, 0, fadeEnd))
 	}
 	if !commentable(tr) {
 		a.npComments = false
@@ -197,7 +219,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	a.npDrawer = root.AnimateTo("comments", b2f(a.npCommentsOut()), npDrawerMove)
 	root.Children(func() {
 		// 换景 draws a set of its own over the whole view.
-		if lines, _ := a.shownLyrics(); a.sceneOn(lines) {
+		if sceneOn {
 			a.sceneStage(c, tr, art, shown, accent)
 		} else {
 			a.backdrop(c, shown, tint, artOpacity)

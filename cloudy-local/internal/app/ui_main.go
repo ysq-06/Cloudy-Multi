@@ -76,12 +76,19 @@ func (a *app) view(c *ui.Context) {
 	root := ui.Box(c).Fill()
 	npOpen, npSettled := a.npState(c)
 	a.npK = a.npProgress(root, npOpen)
+	sharedBackdrop := a.sharedPluginBackdrop()
+	if sharedBackdrop != nil {
+		a.paintSharedRootBackdrop(root, sharedBackdrop)
+	}
 	foreground := float32(1)
 	background := float32(1)
 	if a.settings.GlobalGlass {
 		// Give the two layers of text separate halves of the transition.
 		foreground = 1 - easeRange(a.npK, 0, npTextStart)
 		background = npPageBackground(a.npK)
+	} else if sharedBackdrop != nil && a.npK > 0 {
+		foreground = min(foreground, 1-easeRange(a.npK, 0, npTextStart))
+		background = min(background, 1-easeRange(a.npK, 0, 0.55))
 	}
 	root.Children(func() {
 		page := ui.Row(c).Fill().AlignItems(ui.Stretch).Opacity(background)
@@ -100,8 +107,9 @@ func (a *app) view(c *ui.Context) {
 			image := a.pageImageOn()
 			homeBackdrop := a.hasPluginBackdrop("home")
 			switch {
-			case homeBackdrop:
+			case homeBackdrop && sharedBackdrop == nil:
 				a.pluginHomeBackdrop(page)
+			case homeBackdrop:
 			case image:
 				a.imagePageBackdrop(page)
 			case mainGlass || sideGlass:

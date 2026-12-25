@@ -6,7 +6,7 @@
 
 **原生、轻量的插件化多音源桌面音乐客户端（Windows 主线 · Android 实验端）**
 
-![版本](https://img.shields.io/badge/版本-v1.20.3%20%2F%20261225-e0606a)
+![版本](https://img.shields.io/badge/版本-v1.20.4%20%2F%20261226-e0606a)
 ![平台](https://img.shields.io/badge/平台-Windows%20x64%20·%20Android（实验）-555)
 ![上游基线](https://img.shields.io/badge/上游基线-Cloudy%20v1.5.5（插件化）-6c757d)
 ![插件契约](https://img.shields.io/badge/Plugin%20API-v1.3%20%2B%20Upstream%20v1-4c8bf5)
@@ -39,7 +39,7 @@
 
 **Cloudy Multi** 派生自上游 [`nya-owo/cloudy`](https://github.com/nya-owo/cloudy)（源头为 [`egoist/mygo-music`](https://github.com/egoist/mygo-music)），基于 [MyGo](https://github.com/egoist/mygo) 原生 GUI 框架构建，界面全程 GPU 自绘、无 WebView。
 
-- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.20.3 / 261225`）。
+- **PC 端（`cloudy-local/`）**：Windows x64 当前活跃主线（`v1.20.4 / 261226`）。
 - **Android PE 端（`cloudy-android/`）**：共享同一套 Go 音频与扩展核心的阶段性/实验端。
 - **插件宿主**：同时兼容 Cloudy Multi API `v1.3`（`manifest.json`）与上游 `cloudy api: 1`（`plugin.json`）双契约。
 

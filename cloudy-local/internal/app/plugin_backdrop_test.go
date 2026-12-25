@@ -1,12 +1,14 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -252,4 +254,182 @@ func TestPluginBackdropVideoFallbackAndStopClearFrame(t *testing.T) {
 	if got != poster || w != 16 || h != 9 {
 		t.Fatalf("post-stop frame = (%p,%d,%d), want poster frame", got, w, h)
 	}
+}
+
+func TestSharedPluginBackdropSinglePaintDuringNowPlayingTransition(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.nowPlaying = true
+	m := newPluginBackdropManager(nil)
+	defer m.StopAll()
+	a.pluginBackdrops = m
+
+	poster := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 9)))
+	ent := &pluginBackdropEntry{
+		mgr:           m,
+		pluginID:      "community.wallpaper-engine",
+		spec:          v12plugin.HostBackdropSpec{ID: "main", Kind: "image", Targets: []string{"home", "nowplaying"}, Opacity: 1},
+		effectiveKind: "image",
+		frames:        []*ui.Bitmap{poster},
+		frameDelays:   []time.Duration{0},
+		frameW:        16,
+		frameH:        9,
+	}
+	m.entries = []*pluginBackdropEntry{ent}
+
+	shared := a.sharedPluginBackdrop()
+	if shared != ent {
+		t.Fatalf("sharedPluginBackdrop() = %p, want %p", shared, ent)
+	}
+
+	// Render mid-transition (0 < npK < 1): shared root backdrop paints once,
+	// Now Playing backdrop skips its duplicate pass.
+	a.npK = 0.5
+	tt := ui.NewTester(func(c *ui.Context) {
+		root := ui.Box(c).Fill()
+		a.paintSharedRootBackdrop(root, shared)
+		a.backdrop(c, nil, ui.RGB(80, 90, 120), 1)
+		if !a.pluginNowPlayingBackdrop(c, nil, ui.RGB(80, 90, 120), 1) {
+			t.Error("pluginNowPlayingBackdrop should report handled when shared backdrop is active")
+		}
+	}, 640, 360)
+	tt.Frame()
+	if ent.lastPaintedNano.Load() == 0 {
+		t.Fatal("shared root backdrop did not paint")
+	}
+
+	// When a separate entry overrides nowplaying, sharedPluginBackdrop must return nil.
+	npOnly := &pluginBackdropEntry{
+		mgr:           m,
+		pluginID:      "other",
+		spec:          v12plugin.HostBackdropSpec{ID: "np", Kind: "image", Targets: []string{"nowplaying"}, Opacity: 1},
+		effectiveKind: "image",
+		frames:        []*ui.Bitmap{poster},
+		frameDelays:   []time.Duration{0},
+		frameW:        16,
+		frameH:        9,
+	}
+	m.entries = append(m.entries, npOnly)
+	if a.sharedPluginBackdrop() != nil {
+		t.Fatal("sharedPluginBackdrop() must return nil when home and nowplaying use different entries")
+	}
+}
+
+func TestToggleEnableWallpaperPluginDoesNotDeadlockOrCallNativeHandle(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	tmp := t.TempDir()
+	a.settings.path = filepath.Join(tmp, "settings.json")
+
+	// 1. ensurePluginBackdrops picks up cached hostHWND without touching a.win / NativeHandle().
+	atomic.StoreUintptr(&a.hostHWND, 0x1234)
+	bdMgr := a.ensurePluginBackdrops()
+	defer bdMgr.StopAll()
+	bdMgr.mu.RLock()
+	gotHWND := bdMgr.hostHWND
+	bdMgr.mu.RUnlock()
+	if gotHWND != 0x1234 {
+		t.Fatalf("ensurePluginBackdrops hostHWND = 0x%x, want 0x1234", gotHWND)
+	}
+
+	// 2. Create a minimal wallpaper plugin that sets/clears a backdrop in onEnable/onDisable.
+	const pluginID = "test.wallpaper.toggle"
+	plugDir := filepath.Join(a.v12PluginsDir(), pluginID)
+	if err := os.MkdirAll(plugDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	imgPath := filepath.Join(plugDir, "wp.png")
+	writeTestPNG(t, imgPath)
+
+	manifestBytes, err := json.Marshal(map[string]any{
+		"schemaVersion":    1,
+		"apiVersion":       "1.3",
+		"id":               pluginID,
+		"name":             "Test Wallpaper",
+		"version":          "1.0.0",
+		"main":             "index.js",
+		"activationEvents": []string{"onStartup"},
+		"permissions":      []string{v12plugin.PermUIBackdrop, v12plugin.PermFSMediaRead},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plugDir, "manifest.json"), manifestBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imgPathJS, err := json.Marshal(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexJS := `exports.onEnable = function () {
+  cloudy.ui.setBackdrop({
+    id: "wp",
+    targets: ["home", "nowplaying"],
+    kind: "image",
+    path: ` + string(imgPathJS) + `
+  });
+};
+exports.onDisable = function () {
+  cloudy.ui.clearBackdrop("wp");
+};
+`
+	if err := os.WriteFile(filepath.Join(plugDir, "index.js"), []byte(indexJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Load disabled, then enable via toggleV12Plugin.
+	a.settings.DisabledV12Plugins = []string{pluginID}
+	mgr := a.ensureV12Manager()
+	defer mgr.UnloadAll()
+	if err := mgr.LoadDir(plugDir); err != nil {
+		t.Fatalf("LoadDir failed: %v", err)
+	}
+	a.toggleV12Plugin(pluginID, true)
+	infos := mgr.List()
+	if len(infos) != 1 || infos[0].Status != v12plugin.StatusEnabled {
+		t.Fatalf("expected plugin enabled, got %+v", infos)
+	}
+	if !a.hasPluginBackdrop("home") || !a.hasPluginBackdrop("nowplaying") {
+		t.Fatal("expected home and nowplaying backdrops active after enabling")
+	}
+	if a.sharedPluginBackdrop() == nil {
+		t.Fatal("expected sharedPluginBackdrop to be non-nil")
+	}
+
+	// 4. Disable clears both backdrops.
+	a.toggleV12Plugin(pluginID, false)
+	if a.hasPluginBackdrop("home") || a.hasPluginBackdrop("nowplaying") {
+		t.Fatal("expected backdrops cleared after disabling")
+	}
+
+	// 5. Re-enable restores backdrops cleanly.
+	a.toggleV12Plugin(pluginID, true)
+	if !a.hasPluginBackdrop("home") || !a.hasPluginBackdrop("nowplaying") {
+		t.Fatal("expected backdrops restored after re-enabling")
+	}
+
+	// 6. Reload keeps backdrops active cleanly.
+	a.reloadV12Plugin(pluginID)
+	if !a.hasPluginBackdrop("home") || !a.hasPluginBackdrop("nowplaying") {
+		t.Fatal("expected backdrops active after reload")
+	}
+
+	// 7. While toggling, isV12PluginBusy is true and collectStudioPlugins keeps enabled == !disabled.
+	a.v12UI.toggling = map[string]bool{pluginID: true}
+	if !a.isV12PluginBusy(pluginID) {
+		t.Fatal("expected isV12PluginBusy to be true")
+	}
+	foundBusy := false
+	for _, it := range a.collectStudioPlugins() {
+		if it.id == pluginID {
+			foundBusy = true
+			if it.enabled != !a.isV12PluginDisabled(pluginID) {
+				t.Fatalf("studio item enabled=%v, want %v while busy", it.enabled, !a.isV12PluginDisabled(pluginID))
+			}
+		}
+	}
+	if !foundBusy {
+		t.Fatal("plugin missing from collectStudioPlugins()")
+	}
+	delete(a.v12UI.toggling, pluginID)
 }

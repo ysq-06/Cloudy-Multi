@@ -96,7 +96,12 @@ func (a *app) mountedPluginSourceIDs() []string {
 	var out []string
 	if a.v12Plugins != nil {
 		for _, sc := range a.v12Plugins.MountedSources() {
-			if id := strings.TrimSpace(sc.Source.ID); id != "" && !slices.Contains(out, id) {
+			id := strings.TrimSpace(sc.Source.ID)
+			low := strings.ToLower(id)
+			if id == "" || low == music.NetEase || low == music.Local || low == "qq" || strings.HasPrefix(low, "lx.") {
+				continue
+			}
+			if !slices.Contains(out, id) {
 				out = append(out, id)
 			}
 		}
@@ -1325,6 +1330,9 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 
 		for _, pid := range a.mountedPluginSourceIDs() {
 			pid := pid
+			if low := strings.ToLower(strings.TrimSpace(pid)); low == "" || low == music.NetEase || low == music.Local || low == "qq" {
+				continue
+			}
 			title, desc := a.sourceDisplayName(pid)
 			upstreamPl := a.plugins.installed[pid]
 			isUpstream := upstreamPl != nil && pluginActive(upstreamPl)

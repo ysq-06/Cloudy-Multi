@@ -422,14 +422,26 @@ func mfFlushReader(reader *mfComObj) uintptr {
 }
 
 func (r *mfD3D11ZeroCopyReader) blitView(inView *mfComObj) (int, bool, error) {
-	// Triple-buffer ring: never overwrite the front slot currently sampled by UI
-	// or the immediately preceding slot whose GPU ReleaseSync may still be in flight.
-	next := (r.front + 1) % len(r.slots)
-	slot := &r.slots[next]
-	kmHR, _, _ := syscall.SyscallN(slot.mutex.vtbl[8], uintptr(unsafe.Pointer(slot.mutex)), 0, 25)
-	if mfHrFailed(kmHR) || uint32(kmHR) == dxgiWaitTimeout {
+	// Triple-buffer ring: try every non-front slot before giving up so a single
+	// contended slot never stalls the decoder for 25ms and drops the next frame.
+	n := len(r.slots)
+	slotIdx := -1
+	for step := 1; step < n; step++ {
+		cand := (r.front + step) % n
+		waitMs := uintptr(4)
+		if step > 1 {
+			waitMs = 8
+		}
+		kmHR, _, _ := syscall.SyscallN(r.slots[cand].mutex.vtbl[8], uintptr(unsafe.Pointer(r.slots[cand].mutex)), 0, waitMs)
+		if !mfHrFailed(kmHR) && uint32(kmHR) != dxgiWaitTimeout {
+			slotIdx = cand
+			break
+		}
+	}
+	if slotIdx < 0 {
 		return -1, false, nil
 	}
+	slot := &r.slots[slotIdx]
 	stream := d3d11VPStream{
 		Enable:        1,
 		pInputSurface: uintptr(unsafe.Pointer(inView)),
@@ -449,10 +461,10 @@ func (r *mfD3D11ZeroCopyReader) blitView(inView *mfComObj) (int, bool, error) {
 	if mfHrFailed(bltHR) {
 		return -1, false, fmt.Errorf("VideoProcessorBlt: 0x%08x", uint32(bltHR))
 	}
-	r.front = next
+	r.front = slotIdx
 	r.sharedHandle = slot.handle
 	r.frameIdx++
-	return next, true, nil
+	return slotIdx, true, nil
 }
 
 func (r *mfD3D11ZeroCopyReader) renderNextFrame() (bool, bool, error) {
@@ -461,6 +473,10 @@ func (r *mfD3D11ZeroCopyReader) renderNextFrame() (bool, bool, error) {
 }
 
 func (r *mfD3D11ZeroCopyReader) renderNextFrameTS() (int, int64, bool, bool, error) {
+	return r.renderNextFrameMinTS(-1, 0)
+}
+
+func (r *mfD3D11ZeroCopyReader) renderNextFrameMinTS(lastPresentedTS, minPTSDelta int64) (int, int64, bool, bool, error) {
 	if r.pendingView != nil {
 		slot, drew, err := r.blitView(r.pendingView)
 		ts := r.pendingTS
@@ -476,7 +492,11 @@ func (r *mfD3D11ZeroCopyReader) renderNextFrameTS() (int, int64, bool, bool, err
 		r.pendingView = nil
 		return slot, ts, true, false, nil
 	}
-	for tries := 0; tries < 8; tries++ {
+	maxTries := 8
+	if minPTSDelta > 0 {
+		maxTries = 16
+	}
+	for tries := 0; tries < maxTries; tries++ {
 		var actualIdx, flags uint32
 		var ts int64
 		var sample *mfComObj
@@ -494,6 +514,10 @@ func (r *mfD3D11ZeroCopyReader) renderNextFrameTS() (int, int64, bool, bool, err
 			return -1, 0, false, true, nil
 		}
 		if sample == nil {
+			continue
+		}
+		if minPTSDelta > 0 && lastPresentedTS >= 0 && ts >= lastPresentedTS && (ts-lastPresentedTS) < minPTSDelta {
+			mfComRelease(sample)
 			continue
 		}
 		var buf *mfComObj
@@ -662,8 +686,15 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			fps = reader.fps
 		}
 		minInterval := time.Duration(float64(time.Second) / fps)
+		var minPTSDelta int64
+		if targetFPS > 0 && reader.fps > float64(targetFPS)+0.5 {
+			if d := minInterval.Nanoseconds()/100 - 20_000; d > 0 {
+				minPTSDelta = d
+			}
+		}
 		baseTS := firstTS
 		lastTS := firstTS
+		lastPresentedTS := firstTS
 		baseTime := time.Now()
 		afterEOF := false
 
@@ -705,6 +736,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				// Re-sync clock cleanly upon waking from idle so we never burst frames.
 				baseTS = -1
 				lastTS = -1
+				lastPresentedTS = -1
 				statStart = now
 				idleTimer := time.NewTimer(100 * time.Millisecond)
 				select {
@@ -716,7 +748,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				continue
 			}
 			decStart := time.Now()
-			slot, ts, drew, eof, err := reader.renderNextFrameTS()
+			slot, ts, drew, eof, err := reader.renderNextFrameMinTS(lastPresentedTS, minPTSDelta)
 			decElapsed := time.Since(decStart)
 			if decElapsed > statMaxDec {
 				statMaxDec = decElapsed
@@ -749,6 +781,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				}
 				baseTS = -1
 				lastTS = -1
+				lastPresentedTS = -1
 				afterEOF = true
 				flushStats(time.Now())
 				continue
@@ -775,6 +808,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				}
 			}
 			lastTS = ts
+			lastPresentedTS = ts
 			// Pace strictly against source PTS so a single late timer tick never
 			// accumulates permanent drift against baseTime.
 			targetAt := baseTime.Add(time.Duration(ts-baseTS) * 100 * time.Nanosecond)

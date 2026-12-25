@@ -1726,6 +1726,13 @@ const imageCacheLimit = 32 << 20
 func (r *Renderer) trimImages(limit int) {
 	var total int
 	for _, t := range r.images {
+		// External shared textures (e.g. D3D11 zero-copy video wallpaper ring slots)
+		// are owned by the producer's VRAM budget. Only drop them on Idle (limit==0),
+		// sweep (unused for 240 frames), or Release so 4K video slots are never evicted
+		// and reopened every frame.
+		if limit > 0 && t.sharedHandle != 0 {
+			continue
+		}
 		total += t.w * t.h * 4
 	}
 	if total <= limit {
@@ -1737,6 +1744,9 @@ func (r *Renderer) trimImages(limit int) {
 	}
 	var old []entry
 	for id, t := range r.images {
+		if limit > 0 && t.sharedHandle != 0 {
+			continue
+		}
 		if t.lastFrame != r.frame {
 			old = append(old, entry{id, t})
 		}

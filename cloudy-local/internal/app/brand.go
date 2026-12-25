@@ -26,7 +26,7 @@ const (
 )
 
 // Overridden together by the separate Windows display diagnostic build.
-var appMultiVersion = "1.20.3"
+var appMultiVersion = "1.20.4"
 var displayBuild string
 
 func embeddedBitmap(b []byte) func() *ui.Bitmap {

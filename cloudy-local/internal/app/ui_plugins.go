@@ -118,7 +118,10 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 			info := info
 			id := info.Manifest.ID
 			desc, warn := v12StatusSummary(info)
-			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled"
+			on := !a.isV12PluginDisabled(id) && info.Status != "incompatible" && info.Status != "quarantined" && info.Status != "disabled" && info.Status != "error"
+			if a.isV12PluginBusy(id) {
+				on = !a.isV12PluginDisabled(id)
+			}
 			name := info.Manifest.Name
 			if name == "" {
 				name = id
@@ -133,12 +136,12 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 				if k.button("v12-clear-"+id, "清除数据", nil, false, false).Clicked() {
 					a.clearV12PluginData(id)
 				}
-				if k.button("v12-reload-"+id, "重载", nil, false, false).Clicked() {
+				if k.button("v12-reload-"+id, "重载", nil, a.isV12PluginBusy(id), false).Clicked() {
 					a.reloadV12Plugin(id)
 				}
 				if settingSwitch(c.Key("v12-switch-"+id), &on).
 					Label("启用 " + name).
-					Disabled(info.Status == "incompatible").
+					Disabled(info.Status == "incompatible" || a.isV12PluginBusy(id)).
 					Changed() {
 					a.toggleV12Plugin(id, on)
 				}

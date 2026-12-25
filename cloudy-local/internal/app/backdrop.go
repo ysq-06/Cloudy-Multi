@@ -141,6 +141,9 @@ type backdropCache struct {
 
 // backdrop paints the backdrop behind Now Playing, still or fog.
 func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float32) {
+	if a.sharedPluginBackdrop() != nil {
+		return
+	}
 	if a.hasPluginBackdrop("nowplaying") && a.pluginNowPlayingBackdrop(c, art, tint, opacity) {
 		return
 	}

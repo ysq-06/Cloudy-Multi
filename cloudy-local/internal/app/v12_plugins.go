@@ -47,6 +47,7 @@ type v12PluginView struct {
 	regInstalling       string
 	regErr              string
 	regEntries          []v12RegistryItem
+	toggling            map[string]bool
 	studio              pluginStudioState
 }
 
@@ -242,33 +243,83 @@ func (a *app) setV12PluginDisabledSetting(id string, disabled bool) {
 	}
 }
 
+func (a *app) isV12PluginBusy(id string) bool {
+	return a.v12UI.toggling != nil && a.v12UI.toggling[id]
+}
+
 func (a *app) toggleV12Plugin(id string, enable bool) {
+	if a.isV12PluginBusy(id) {
+		return
+	}
 	a.setV12PluginDisabledSetting(id, !enable)
 	a.changed()
 	if a.v12Plugins == nil {
 		a.redraw()
 		return
 	}
-	var err error
-	if enable {
-		err = a.v12Plugins.Enable(id)
-	} else {
-		err = a.v12Plugins.Disable(id)
+	if a.win == nil {
+		var err error
+		if enable {
+			err = a.v12Plugins.Enable(id)
+		} else {
+			err = a.v12Plugins.Disable(id)
+		}
+		if err != nil {
+			a.say("v12-plugin", err.Error())
+		}
+		a.redraw()
+		return
 	}
-	if err != nil {
-		a.say("v12-plugin", err.Error())
+	if a.v12UI.toggling == nil {
+		a.v12UI.toggling = make(map[string]bool)
 	}
+	a.v12UI.toggling[id] = true
 	a.redraw()
+	mgr := a.v12Plugins
+	go func() {
+		var err error
+		if enable {
+			err = mgr.Enable(id)
+		} else {
+			err = mgr.Disable(id)
+		}
+		a.post(func() {
+			delete(a.v12UI.toggling, id)
+			if err != nil {
+				a.say("v12-plugin", err.Error())
+			}
+			a.redraw()
+		})
+	}()
 }
 
 func (a *app) reloadV12Plugin(id string) {
-	if a.v12Plugins == nil {
+	if a.v12Plugins == nil || a.isV12PluginBusy(id) {
 		return
 	}
-	if err := a.v12Plugins.Reload(id); err != nil {
-		a.say("v12-plugin", "重载扩展插件失败："+err.Error())
+	if a.win == nil {
+		if err := a.v12Plugins.Reload(id); err != nil {
+			a.say("v12-plugin", "重载扩展插件失败："+err.Error())
+		}
+		a.redraw()
+		return
 	}
+	if a.v12UI.toggling == nil {
+		a.v12UI.toggling = make(map[string]bool)
+	}
+	a.v12UI.toggling[id] = true
 	a.redraw()
+	mgr := a.v12Plugins
+	go func() {
+		err := mgr.Reload(id)
+		a.post(func() {
+			delete(a.v12UI.toggling, id)
+			if err != nil {
+				a.say("v12-plugin", "重载扩展插件失败："+err.Error())
+			}
+			a.redraw()
+		})
+	}()
 }
 
 func (a *app) clearV12PluginData(id string) {

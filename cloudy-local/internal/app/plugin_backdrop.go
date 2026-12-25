@@ -503,15 +503,21 @@ func newPluginBackdropManager(onFrame func()) *pluginBackdropManager {
 }
 
 func (m *pluginBackdropManager) resolveCacheDir() string {
-	if strings.TrimSpace(m.cacheDir) != "" {
-		return m.cacheDir
+	m.mu.RLock()
+	dir := m.cacheDir
+	m.mu.RUnlock()
+	if strings.TrimSpace(dir) != "" {
+		return dir
 	}
 	return filepath.Join(os.TempDir(), "cloudy-wallpaper-pkg")
 }
 
 func (m *pluginBackdropManager) resolveFFmpeg() string {
-	if m.ffmpegResolver != nil {
-		if p := strings.TrimSpace(m.ffmpegResolver()); p != "" {
+	m.mu.RLock()
+	resolver := m.ffmpegResolver
+	m.mu.RUnlock()
+	if resolver != nil {
+		if p := strings.TrimSpace(resolver()); p != "" {
 			return p
 		}
 		return ""
@@ -608,7 +614,10 @@ func (m *pluginBackdropManager) Set(pluginID string, spec v12plugin.HostBackdrop
 		}
 		// Immediately show preview/fallback media while optionally launching native wallpaper64.exe
 		// in the background (Mineradio-paused route: 0ms UI freeze, full particles/shaders/audio-reactive!).
-		if m.hostHWND != 0 && hasWallpaperEngineCandidate(spec.Path) {
+		m.mu.RLock()
+		hostHWND := m.hostHWND
+		m.mu.RUnlock()
+		if hostHWND != 0 && hasWallpaperEngineCandidate(spec.Path) {
 			loadPreview()
 			ent.effectiveKind = "image"
 			weCtx, weCancel := context.WithCancel(context.Background())
@@ -616,7 +625,6 @@ func (m *pluginBackdropManager) Set(pluginID string, spec v12plugin.HostBackdrop
 			ent.weStarting = true
 			pkgPath := spec.Path
 			cacheDir := m.resolveCacheDir()
-			hostHWND := m.hostHWND
 			go func() {
 				if weCtx.Err() != nil {
 					return
@@ -920,7 +928,11 @@ func (a *app) resolveFFmpegPath() string {
 	return ""
 }
 
+var pluginBackdropsMu sync.Mutex
+
 func (a *app) ensurePluginBackdrops() *pluginBackdropManager {
+	pluginBackdropsMu.Lock()
+	defer pluginBackdropsMu.Unlock()
 	if a.pluginBackdrops == nil {
 		a.pluginBackdrops = newPluginBackdropManager(func() {
 			// Thread-safe & coalesced: only invalidate the main window instead of
@@ -930,11 +942,15 @@ func (a *app) ensurePluginBackdrops() *pluginBackdropManager {
 			}
 		})
 	}
-	a.pluginBackdrops.cacheDir = a.wallpaperCacheDir()
+	cacheDir := a.wallpaperCacheDir()
+	hwnd := atomic.LoadUintptr(&a.hostHWND)
+	a.pluginBackdrops.mu.Lock()
+	a.pluginBackdrops.cacheDir = cacheDir
 	a.pluginBackdrops.ffmpegResolver = a.resolveFFmpegPath
-	if a.win != nil {
-		a.pluginBackdrops.hostHWND = a.win.NativeHandle()
+	if hwnd != 0 {
+		a.pluginBackdrops.hostHWND = hwnd
 	}
+	a.pluginBackdrops.mu.Unlock()
 	return a.pluginBackdrops
 }
 
@@ -946,6 +962,39 @@ func (a *app) stopPluginBackdrops() {
 
 func (a *app) hasPluginBackdrop(target string) bool {
 	return a.pluginBackdrops != nil && a.pluginBackdrops.HasTarget(target)
+}
+
+// sharedPluginBackdrop returns the active entry when both home and nowplaying
+// resolve to the exact same plugin backdrop, allowing the root layer to paint
+// it once instead of twice during Now Playing transitions.
+func (a *app) sharedPluginBackdrop() *pluginBackdropEntry {
+	if a.pluginBackdrops == nil {
+		return nil
+	}
+	home := a.pluginBackdrops.activeFor("home")
+	if home == nil {
+		return nil
+	}
+	if a.pluginBackdrops.activeFor("nowplaying") == home {
+		return home
+	}
+	return nil
+}
+
+func (a *app) paintSharedRootBackdrop(root ui.Element, ent *pluginBackdropEntry) {
+	if ent == nil {
+		return
+	}
+	deep := a.pal.bg
+	fog := a.pal.accent
+	light := !a.pal.dark
+	k := clamp01(a.npK)
+	root.Draw(func(p *ui.Painter, r ui.Rect) {
+		a.paintPluginBackdropEntry(p, r, ent, deep, fog, 1, false)
+		if light && k < 1 {
+			p.Fill(r, white.Alpha(0.18*(1-k)), 0)
+		}
+	})
 }
 
 func containMediaRect(dst ui.Rect, srcW, srcH int) ui.Rect {
@@ -1097,6 +1146,9 @@ func (a *app) pluginHomeBackdrop(page ui.Element) {
 }
 
 func (a *app) pluginNowPlayingBackdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float32) bool {
+	if a.sharedPluginBackdrop() != nil {
+		return true
+	}
 	ent := a.pluginBackdrops.activeFor("nowplaying")
 	if ent == nil {
 		return false
