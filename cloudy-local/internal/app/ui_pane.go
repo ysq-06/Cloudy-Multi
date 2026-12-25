@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -749,7 +750,7 @@ func (a *app) paneSelect(c *ui.Context, label string, selected *string, options 
 	// The list grows out of the button, and goes back into it: the select
 	// builds it no more once it closes, so it goes as rows built where it
 	// was (growGhost).
-	key := "select:" + label
+	key := fmt.Sprintf("select:%x:%s", sel.Trigger.ID(), label)
 	open := sel.Open()
 	grown := a.growK(c, key, open, growOpen)
 	from := sel.Trigger.Bounds()

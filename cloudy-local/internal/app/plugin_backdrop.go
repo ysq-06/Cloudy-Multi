@@ -38,7 +38,7 @@ const (
 	pluginVideoMaxW    = 1920
 	pluginVideoMaxH    = 1080
 	pluginVideoHardMax = 4096
-	pluginVideoFPS     = 30
+	pluginVideoFPS     = 120
 	pluginImageMaxW    = 1920
 	pluginImageMaxH    = 1080
 )
@@ -177,6 +177,9 @@ func (e *pluginBackdropEntry) stopVideo() {
 	e.weCancel = nil
 	e.weSess = nil
 	e.videoCmd = nil
+	e.videoFrame = nil
+	e.videoW, e.videoH = 0, 0
+	e.videoStarted = false
 	e.mu.Unlock()
 	if weCancel != nil {
 		weCancel()
@@ -195,9 +198,9 @@ func (e *pluginBackdropEntry) stopVideo() {
 func (e *pluginBackdropEntry) currentBitmap(now time.Time, paused bool) (*ui.Bitmap, int, int, bool) {
 	if e.effectiveKind == "video" || e.spec.Kind == "video" {
 		e.mu.RLock()
-		vf, vw, vh := e.videoFrame, e.videoW, e.videoH
+		vf, vw, vh, fallback := e.videoFrame, e.videoW, e.videoH, e.videoFallback
 		e.mu.RUnlock()
-		if vf != nil && vw > 0 && vh > 0 {
+		if !fallback && vf != nil && vw > 0 && vh > 0 {
 			if e.sharedDirty.Swap(false) {
 				vf.SharedUpdated()
 			}

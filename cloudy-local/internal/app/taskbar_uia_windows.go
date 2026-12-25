@@ -56,6 +56,7 @@ func uiaReadPtr(addr uintptr) uintptr {
 	return v
 }
 
+//go:uintptrescapes
 func uiaCall(obj uintptr, slot int, args ...uintptr) uintptr {
 	vtbl := uiaReadPtr(obj)
 	fn := uiaReadPtr(vtbl + uintptr(slot)*unsafe.Sizeof(uintptr(0)))

@@ -8,6 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	v12plugin "netease-music-mygo/internal/plugin"
 )
@@ -203,5 +206,50 @@ exports.onDisable = function() {};
 	}
 	if len(a.v12Plugins.Commands()) == 0 {
 		t.Fatal("expected registered command from auto-installed backdrop plugin")
+	}
+}
+
+func TestPluginBackdropVideoFallbackAndStopClearFrame(t *testing.T) {
+	poster := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 9)))
+	video := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 32, 18)))
+
+	ent := &pluginBackdropEntry{
+		spec:          v12plugin.HostBackdropSpec{Kind: "video"},
+		effectiveKind: "video",
+		frames:        []*ui.Bitmap{poster},
+		frameDelays:   []time.Duration{0},
+		frameW:        16,
+		frameH:        9,
+		videoFrame:    video,
+		videoW:        32,
+		videoH:        18,
+		videoStarted:  true,
+	}
+
+	got, w, h, anim := ent.currentBitmap(time.Now(), false)
+	if got != video || w != 32 || h != 18 || !anim {
+		t.Fatalf("active video frame = (%p,%d,%d,%v), want video frame", got, w, h, anim)
+	}
+
+	// On decoder fallback, currentBitmap must serve the static poster rather than a stale video handle.
+	ent.mu.Lock()
+	ent.videoFallback = true
+	ent.mu.Unlock()
+	got, w, h, anim = ent.currentBitmap(time.Now(), false)
+	if got != poster || w != 16 || h != 9 || anim {
+		t.Fatalf("fallback frame = (%p,%d,%d,%v), want poster frame", got, w, h, anim)
+	}
+
+	// stopVideo must clear videoFrame/videoW/videoH/videoStarted even when fallback is cleared.
+	ent.mu.Lock()
+	ent.videoFallback = false
+	ent.mu.Unlock()
+	ent.stopVideo()
+	if ent.videoFrame != nil || ent.videoW != 0 || ent.videoH != 0 || ent.videoStarted {
+		t.Fatalf("stopVideo did not clear video state: frame=%v size=%dx%d started=%v", ent.videoFrame, ent.videoW, ent.videoH, ent.videoStarted)
+	}
+	got, w, h, _ = ent.currentBitmap(time.Now(), false)
+	if got != poster || w != 16 || h != 9 {
+		t.Fatalf("post-stop frame = (%p,%d,%d), want poster frame", got, w, h)
 	}
 }

@@ -1,7 +1,9 @@
 package player
 
 import (
+	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ func lyricsFixture(t *testing.T) (*Player, func()) {
 	}
 	posts := make(chan func(), 8)
 	p := &Player{Media: testMedia{}, track: &music.Track{Source: "netease", ID: "7"}, post: func(f func()) { posts <- f }}
+	t.Cleanup(func() { p.lyricsWait.abandon() })
 	return p, func() {
 		t.Helper()
 		select {
@@ -213,5 +216,84 @@ func TestLyricsRetryOnlyWhatMayCome(t *testing.T) {
 	}
 	if tries != 1 {
 		t.Fatalf("%d tries", tries)
+	}
+}
+
+func TestCachedLyricsShortCircuitsFetchAndEnhance(t *testing.T) {
+	p, _ := lyricsFixture(t)
+	oldCached, oldEnh := CachedLyrics, EnhanceLyricsContext
+	t.Cleanup(func() { CachedLyrics, EnhanceLyricsContext = oldCached, oldEnh })
+	var fetched, enhanced atomic.Int32
+	lyricsOf = func(int64) (music.Lyrics, error) {
+		fetched.Add(1)
+		return music.Lyrics{LRC: "[00:01]base"}, nil
+	}
+	CachedLyrics = func(music.Track) []lyrics.Line {
+		return []lyrics.Line{{At: time.Second, Text: "cached word", Timed: true}}
+	}
+	EnhanceLyricsContext = func(context.Context, music.Track, []lyrics.Line) []lyrics.Line {
+		enhanced.Add(1)
+		return nil
+	}
+	load := p.startLyrics(*p.track)
+	p.showLyrics(*p.track, load)
+	if !p.lyricsLoaded || len(p.lyrics) != 1 || p.lyrics[0].Text != "cached word" {
+		t.Fatalf("expected cached lyrics immediately, got loaded=%v lines=%+v", p.lyricsLoaded, p.lyrics)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if fetched.Load() != 0 || enhanced.Load() != 0 {
+		t.Fatalf("expected zero network fetch/enhance calls on cache hit, got fetched=%d enhanced=%d", fetched.Load(), enhanced.Load())
+	}
+}
+
+func TestAbandonCancelsEnhanceContext(t *testing.T) {
+	p, _ := lyricsFixture(t)
+	oldCached, oldEnh := CachedLyrics, EnhanceLyricsContext
+	t.Cleanup(func() { CachedLyrics, EnhanceLyricsContext = oldCached, oldEnh })
+	CachedLyrics = nil
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	EnhanceLyricsContext = func(ctx context.Context, _ music.Track, _ []lyrics.Line) []lyrics.Line {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		return nil
+	}
+	load := p.startLyrics(*p.track)
+	p.showLyrics(*p.track, load)
+	<-started
+	load.abandon()
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("abandon() did not cancel EnhanceLyricsContext ctx")
+	}
+}
+
+func TestPreloadPreEnhancesAndReusesWithoutDuplicateCall(t *testing.T) {
+	p, _ := lyricsFixture(t)
+	oldCached, oldEnh := CachedLyrics, EnhanceLyricsContext
+	t.Cleanup(func() { CachedLyrics, EnhanceLyricsContext = oldCached, oldEnh })
+	CachedLyrics = nil
+	var calls atomic.Int32
+	EnhanceLyricsContext = func(_ context.Context, _ music.Track, _ []lyrics.Line) []lyrics.Line {
+		calls.Add(1)
+		return []lyrics.Line{
+			{At: time.Second, Text: "line one", Translation: "第一句", Timed: true},
+			{At: 5 * time.Second, Text: "line two", Translation: "第二句", Timed: true},
+		}
+	}
+	load := p.startLyricsMode(*p.track, true)
+	<-load.done
+	// Wait for preload background enhancement to complete.
+	enhDone := load.startEnhance(*p.track, load.lines)
+	<-enhDone
+	p.showLyrics(*p.track, load)
+	if !p.lyricsLoaded || len(p.lyrics) != 2 || !p.lyrics[0].Timed || p.lyrics[0].Translation != "第一句" {
+		t.Fatalf("expected pre-enhanced lyrics immediately, got %+v", p.lyrics)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatalf("expected EnhanceLyricsContext called once, got %d", calls.Load())
 	}
 }

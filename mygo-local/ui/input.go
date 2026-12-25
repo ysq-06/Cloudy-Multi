@@ -46,6 +46,10 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 	case platform.SurfaceResize:
 		rt.requestFrame()
 	case platform.SurfaceShown:
+		// Settle transitions on the first frame back from minimized/hidden so
+		// changes made out of sight (e.g. taskbar track skips) never replay
+		// stale enter/exit ghosts after restore.
+		rt.instantFrame = rt.frame + 1
 		if rt.held {
 			// What moves goes on from where the time puts it.
 			rt.held = false

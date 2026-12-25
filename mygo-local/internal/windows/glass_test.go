@@ -41,3 +41,14 @@ func TestGlassFromBottom(t *testing.T) {
 		t.Error("a full-screen window with a hidden title bar extends its frame from the bottom")
 	}
 }
+
+func TestBackdropTypeInFullScreen(t *testing.T) {
+	w := &window{vibrancy: "glass-clear", fullScreen: false}
+	if got := w.backdropType(); got != backdropAcrylic {
+		t.Fatalf("normal glass-clear backdropType = %d, want %d", got, backdropAcrylic)
+	}
+	w.fullScreen = true
+	if got := w.backdropType(); got != backdropNone {
+		t.Fatalf("full-screen glass-clear backdropType = %d, want %d", got, backdropNone)
+	}
+}

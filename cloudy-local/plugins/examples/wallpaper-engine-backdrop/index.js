@@ -33,7 +33,7 @@ function getRenderOptions() {
   const fit = rawFit === "contain" ? "contain" : "cover";
 
   const rawFps = Number(cloudy.config.get("fps"));
-  const fps = Number.isFinite(rawFps) ? Math.min(30, Math.max(1, Math.round(rawFps))) : 24;
+  const fps = Number.isFinite(rawFps) ? Math.min(120, Math.max(1, Math.round(rawFps))) : 24;
 
   const rawOpacity = Number(cloudy.config.get("opacity"));
   const opacity = Number.isFinite(rawOpacity) ? Math.min(1, Math.max(0.05, rawOpacity)) : 0.88;

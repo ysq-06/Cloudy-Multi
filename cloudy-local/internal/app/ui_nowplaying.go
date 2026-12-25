@@ -171,7 +171,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	root := ui.Box(c.Key("now-playing")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 		Background(ui.Hex("#0b0b0d")).TextColor(white)
 	artOpacity := float32(1)
-	if a.settings.GlobalGlass && c.Vibrancy() {
+	if a.settings.GlobalGlass && c.Vibrancy() && !a.npFull {
 		root.Background(ui.Transparent)
 		artOpacity = 0.53
 	}
@@ -276,12 +276,16 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 			// The analysis takes the whole view too.
 			tabs := npTabsRow(c, w)
 			npFade(reveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs) })
-			a.analysisPane(c, tr, art, accent, w, h, pointerIn, calm)
+			if a.npK > npTextStart {
+				a.analysisPane(c, tr, art, accent, w, h, pointerIn, calm)
+			}
 			return
 		}
 		if a.npPane == paneWall {
 			// The wall takes the whole view too, under the song playing.
-			a.wallPane(c, tr, art, accent, w, h, pointerIn)
+			if a.npK > npTextStart {
+				a.wallPane(c, tr, art, accent, w, h, pointerIn)
+			}
 			return
 		}
 		if a.npPortraitView(w, h) {
@@ -354,7 +358,11 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 		// Calming, the controls first fade (npCalmFade), then the column
 		// closes up and the cover grows, on one curve (npCalmLay).
 		// Calm, the room under the column for the lyrics' tools is gone.
-		foot := lerp(npRowFoot, npCalmFoot, lay)
+		footAwake := float32(npRowFoot)
+		if cardA && lyricToolsWrapped(inner, lyricToolsAll, a.settings.LyricFurigana) {
+			footAwake = max(footAwake, lyricToolTwoRowH+12)
+		}
+		foot := lerp(footAwake, npCalmFoot, lay)
 		padX := npSideX(w)
 		// The comments, out, come over the pane rather than take its room:
 		// the lyrics keep the width, and the lines, they had without them
@@ -492,7 +500,13 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 					c.AnimationFrame() // not laid out yet: the next frame places them
 					return
 				}
-				a.lyricTools(c, tr.Ref(), ui.Rect{X: s.X - r.X, Y: v.Y + v.H - r.Y + 12, W: s.W}, tools)
+				vY := v.Y + v.H - r.Y
+				gap := float32(12)
+				kana := a.lyricToolsShowKana(tools)
+				if lyricToolsWrapped(s.W, tools, kana) {
+					gap = max(8, min(12, r.H-vY-lyricToolTwoRowH-8))
+				}
+				a.lyricToolsWithKana(c, tr.Ref(), ui.Rect{X: s.X - r.X, Y: vY + gap, W: s.W}, tools, kana)
 			}
 		})
 	}
@@ -998,7 +1012,7 @@ func (a *app) lyricsPane(c *ui.Context, tr *music.Track, h float32) lyricToolSet
 		// head: across the width, the lines slid off down to the right.
 		// By the room the pane shows, under the head and over its foot: the
 		// scroll's own box runs past it.
-		st.focusY = max(1, min(box.H, h-npPortraitFoot-box.Y)*npDrumFocus)
+		st.focusY = max(1, min(box.H, h-npPortraitFootFor(a.more.npPaneW)-box.Y)*npDrumFocus)
 		st.arcY = box.Y + st.focusY + lag + a.lyricScroll.Y - beforeY
 		st.drumR = npDrumRadius(st.size, st.tilt, st.focusY)
 		st.center = true

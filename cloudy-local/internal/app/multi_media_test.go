@@ -2,12 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	legacymusic "netease-music-mygo/internal/legacymusic"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
+	v12plugin "netease-music-mygo/internal/plugin"
 	"netease-music-mygo/internal/testmusic"
 	"netease-music-mygo/internal/wordlyrics"
 )
@@ -253,5 +257,85 @@ func TestIsLikelyPreviewStreamCatchesTrialURLsAndLowBPS(t *testing.T) {
 		if got := isLikelyPreviewStream(tc.st, meta); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+type legacyQQLyricStub struct {
+	lines []legacymusic.LyricLine
+}
+
+func (s *legacyQQLyricStub) Name() legacymusic.Source { return "qq" }
+func (s *legacyQQLyricStub) Search(context.Context, string, legacymusic.Kind, int) ([]legacymusic.Track, error) {
+	return nil, legacymusic.ErrNotSupported
+}
+func (s *legacyQQLyricStub) Stream(context.Context, legacymusic.Track, legacymusic.Quality) (*legacymusic.Stream, error) {
+	return nil, legacymusic.ErrNotSupported
+}
+func (s *legacyQQLyricStub) Lyrics(context.Context, legacymusic.Track) (*legacymusic.Lyrics, error) {
+	return &legacymusic.Lyrics{Lines: s.lines}, nil
+}
+func (s *legacyQQLyricStub) Playlists(context.Context) ([]legacymusic.Playlist, error) {
+	return nil, legacymusic.ErrNotSupported
+}
+func (s *legacyQQLyricStub) PlaylistTracks(context.Context, legacymusic.Playlist) ([]legacymusic.Track, error) {
+	return nil, legacymusic.ErrNotSupported
+}
+
+type nativeQQLyricStub struct {
+	testmusic.Source
+	ly  *music.Lyrics
+	err error
+}
+
+func (s *nativeQQLyricStub) Can(what string) bool { return what == "lyrics" }
+func (s *nativeQQLyricStub) Lyrics(context.Context, string) (*music.Lyrics, error) {
+	return s.ly, s.err
+}
+
+func TestFallbackMediaLyricsPrefersNativeQQOverV12Plugin(t *testing.T) {
+	withSources(t)
+	prevNative := nativeQQRef
+	t.Cleanup(func() { nativeQQRef = prevNative })
+
+	pluginAdapter := v12plugin.NewRefSourceAdapter(&legacyQQLyricStub{
+		lines: []legacymusic.LyricLine{{At: time.Second, Text: "plugin line-only"}},
+	}, v12plugin.SourceContribution{ID: "qq", Name: "QQ JS"})
+	sources.Set(pluginAdapter)
+
+	native := &nativeQQLyricStub{
+		Source: testmusic.Source{ID: "qq"},
+		ly: &music.Lyrics{
+			Lines: []music.LyricLine{{
+				Start:       1000,
+				End:         3000,
+				Text:        "native word",
+				Translation: "原生逐字",
+				Words: []music.LyricWord{
+					{Start: 1000, End: 1500, Text: "native "},
+					{Start: 1500, End: 3000, Text: "word"},
+				},
+			}},
+		},
+	}
+	nativeQQRef = func() music.Source { return native }
+
+	fm := &fallbackMedia{}
+	got, err := fm.Lyrics(context.Background(), music.Ref{Source: "qq", ID: "004PjZLu3CjaYS"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.Lines) != 1 || len(got.Lines[0].Words) != 2 || got.Lines[0].Translation != "原生逐字" {
+		t.Fatalf("expected native QQ word-timed lyrics over v12 plugin, got %+v", got)
+	}
+
+	// When native QQ fails, fall back to the mounted plugin adapter.
+	native.ly = nil
+	native.err = errors.New("boom")
+	got, err = fm.Lyrics(context.Background(), music.Ref{Source: "qq", ID: "004PjZLu3CjaYS"})
+	if err != nil {
+		t.Fatalf("expected plugin fallback without error, got %v", err)
+	}
+	if len(got.Lines) != 1 || got.Lines[0].Text != "plugin line-only" {
+		t.Fatalf("expected plugin fallback lyrics, got %+v", got)
 	}
 }

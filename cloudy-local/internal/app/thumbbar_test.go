@@ -65,6 +65,21 @@ func TestThumbHearts(t *testing.T) {
 	}
 }
 
+// Repeated thumbnail refreshes reuse cached PNG bytes per glyph and color.
+func TestThumbGlyphCacheReusesEncodedPNG(t *testing.T) {
+	white := color.NRGBA{255, 255, 255, 255}
+	dark := color.NRGBA{0x1b, 0x1b, 0x1f, 0xff}
+	a := thumbGlyph(glyphPlay, white)
+	b := thumbGlyph(glyphPlay, white)
+	if len(a) == 0 || &a[0] != &b[0] {
+		t.Fatalf("expected identical cached slice for repeated thumbGlyph calls")
+	}
+	c := thumbGlyph(glyphPlay, dark)
+	if bytes.Equal(a, c) {
+		t.Fatalf("expected different PNG bytes for distinct ink colors")
+	}
+}
+
 // The window is titled with the song and its artists, as NetEase's is, and
 // ends with the app's name, which apps listing windows take for its name.
 func TestSongTitle(t *testing.T) {

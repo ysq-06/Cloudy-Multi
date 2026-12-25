@@ -32,8 +32,11 @@ func TestDisplayCompatPreference(t *testing.T) {
 	s = loadSettingsFrom(s.path)
 	s.startDisplay(nil)
 	s.updateOpacity(false)
-	if !s.displayPreference() || !s.displayCompatActive || s.playerGlass() || s.glassIn(sceneDialog) || s.mainGlass() || s.sidebarGlass() || s.mainWindowMaterial() != mygo.VibrancyNone {
-		t.Fatal("compatibility mode did not suppress glass and window material")
+	if !s.displayPreference() || !s.displayCompatActive || s.mainWindowMaterial() != mygo.VibrancyNone {
+		t.Fatal("compatibility mode did not suppress window translucency material")
+	}
+	if !s.playerGlass() || !s.glassIn(sceneDialog) || !s.mainGlass() || !s.sidebarGlass() {
+		t.Fatal("compatibility mode should preserve in-app liquid glass and panel glass")
 	}
 	if !s.GlobalGlass || !s.IgnoreSystemTransparency || s.saving() {
 		t.Fatal("compatibility mode changed unrelated preferences")
@@ -44,7 +47,8 @@ func TestDisplayCompatPreference(t *testing.T) {
 	}
 	s = loadSettingsFrom(s.path)
 	s.startDisplay([]string{"--display-compat"})
-	if s.displayPreference() || !s.displayCompatActive || s.playerGlass() {
+	s.updateOpacity(false)
+	if s.displayPreference() || !s.displayCompatActive || s.mainWindowMaterial() != mygo.VibrancyNone || !s.playerGlass() {
 		t.Fatal("one-run override failed")
 	}
 	if err := s.save(); err != nil {

@@ -287,6 +287,61 @@ func (s *pacedSurface) FrameNow() {
 	s.h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 }
 
+type hiddenPacedSurface struct {
+	pacedSurface
+	hidden bool
+}
+
+func (s *hiddenPacedSurface) FrameNow() {
+	if !s.hidden {
+		s.pacedSurface.FrameNow()
+	}
+}
+
+// TestFrameNotDrawnLeavesNoTime checks that a frame waiting for the display
+// when the window hides (so FrameNow draws nothing, as on Windows) leaves no
+// stale frameAt timestamp for the first frame after the window shows again.
+func TestFrameNotDrawnLeavesNoTime(t *testing.T) {
+	var gpus []*waitingGPU
+	h, _, frame := gpuHost(t, func() (gpuRenderer, error) {
+		g := &waitingGPU{ready: true}
+		gpus = append(gpus, g)
+		return g, nil
+	})
+	var gotNow time.Time
+	h.rt.view = func(c *context) { gotNow = c.Now() }
+	s := &hiddenPacedSurface{pacedSurface: pacedSurface{h: h}}
+	var posted []func()
+	h.conn.Surface = s
+	h.conn.Post = func(fn func()) { posted = append(posted, fn) }
+
+	frame()
+	g := gpus[0]
+	g.ready = false
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: true})
+	if !h.waiting || g.wake == nil {
+		t.Fatalf("expected frame to wait for display: waiting=%t wake=%v", h.waiting, g.wake != nil)
+	}
+	s.hidden = true
+	g.wake()
+	fns := posted
+	posted = nil
+	for _, fn := range fns {
+		fn()
+	}
+	if !h.rt.frameAt.IsZero() {
+		t.Fatalf("expected frameAt cleared after hidden FrameNow, got %v", h.rt.frameAt)
+	}
+	time.Sleep(20 * time.Millisecond)
+	shown := time.Now()
+	s.hidden = false
+	g.ready = true
+	frame()
+	if gotNow.Before(shown) {
+		t.Fatalf("post-show frame used stale time %v before %v", gotNow, shown)
+	}
+}
+
 // waitingGPU is a GPU renderer that has a frame wait until wake is called,
 // while ready is false.
 type waitingGPU struct {

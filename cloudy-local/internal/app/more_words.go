@@ -149,7 +149,7 @@ func crossFetchPeerLyrics(ctx context.Context, played music.Track, s *wordlyrics
 			if pCtx.Err() != nil {
 				break
 			}
-			ly, lyricErr := src.Lyrics(pCtx, candidate.track.ID)
+			ly, lyricErr := fetchLyricsForRef(pCtx, music.Ref{Source: peer.id, ID: candidate.track.ID})
 			if lyricErr != nil || ly == nil {
 				continue
 			}
@@ -189,6 +189,7 @@ func crossFetchPeerLyrics(ctx context.Context, played music.Track, s *wordlyrics
 func (a *app) useMoreWords() {
 	wordlyrics.DiagLog = diag.Note
 	a.syncLyricEnhancementSettings()
+	a.ensureLyricCache()
 	buildSong := func(played music.Track) wordlyrics.Song {
 		var artists []string
 		for _, ar := range played.Artists {
@@ -204,19 +205,29 @@ func (a *app) useMoreWords() {
 		if played.Source == music.NetEase {
 			song.ID = neteaseNum(played.ID)
 		} else if played.Source == "qq" {
-			song.QQMid = strings.TrimSpace(played.ID)
+			song.QQMid = wordlyrics.CleanQQMid(played.ID)
 		}
 		return song
 	}
 
-	player.MoreWords = func(played music.Track) []lyrics.Line {
+	player.CachedLyrics = func(played music.Track) []lyrics.Line {
+		return a.cachedLyrics(played)
+	}
+
+	player.MoreWordsContext = func(ctx context.Context, played music.Track) []lyrics.Line {
 		if !moreWordsOn.Load() {
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		mCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		lines, _ := findMoreWords(ctx, buildSong(played))
+		lines, _ := findMoreWords(mCtx, buildSong(played))
 		return lines
+	}
+	player.MoreWords = func(played music.Track) []lyrics.Line {
+		return player.MoreWordsContext(context.Background(), played)
 	}
 
 	player.NeedsBilingualLyrics = func(lines []lyrics.Line) bool {
@@ -226,17 +237,23 @@ func (a *app) useMoreWords() {
 		return wordlyrics.NeedsBilingual(lines)
 	}
 
-	player.EnhanceLyrics = func(played music.Track, base []lyrics.Line) []lyrics.Line {
+	player.EnhanceLyricsContext = func(ctx context.Context, played music.Track, base []lyrics.Line) []lyrics.Line {
 		more := moreWordsOn.Load()
 		autoBi := lyricAutoBilingualOn.Load()
 		prio := currentLyricPriority()
 		if (!more && !autoBi) || prio == wordlyrics.PrioritySourceOnly {
 			return nil
 		}
+		if cached := a.cachedLyrics(played); len(cached) > 0 {
+			return cached
+		}
 		if !more && len(base) > 0 && !wordlyrics.NeedsBilingual(base) {
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		eCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		song := buildSong(played)
 		opts := wordlyrics.Options{
@@ -247,7 +264,15 @@ func (a *app) useMoreWords() {
 				return crossFetchPeerLyrics(cctx, played, s)
 			},
 		}
-		lines, _ := wordlyrics.Enhance(ctx, song, opts)
+		lines, src := wordlyrics.Enhance(eCtx, song, opts)
+		if len(lines) > 0 && eCtx.Err() == nil {
+			merged := lyrics.KeepTranslations(lines, base)
+			a.saveCachedLyrics(played, merged, src)
+			return merged
+		}
 		return lines
+	}
+	player.EnhanceLyrics = func(played music.Track, base []lyrics.Line) []lyrics.Line {
+		return player.EnhanceLyricsContext(context.Background(), played, base)
 	}
 }

@@ -166,6 +166,58 @@ func call(obj uintptr, i int, args ...uintptr) uintptr {
 	return r
 }
 
+// call1..call6 avoid allocating the variadic staging array for hot COM calls
+// while keeping //go:uintptrescapes semantics for pointer arguments (use with
+// r.scratch fields in hot loops so no local escapes to the heap).
+//
+//go:uintptrescapes
+func call1(obj uintptr, i int, a0 uintptr) uintptr {
+	vtbl := *(*uintptr)(ptr(obj))
+	fn := *(*uintptr)(unsafe.Add(ptr(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
+	r, _, _ := syscall.SyscallN(fn, obj, a0)
+	return r
+}
+
+//go:uintptrescapes
+func call2(obj uintptr, i int, a0, a1 uintptr) uintptr {
+	vtbl := *(*uintptr)(ptr(obj))
+	fn := *(*uintptr)(unsafe.Add(ptr(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
+	r, _, _ := syscall.SyscallN(fn, obj, a0, a1)
+	return r
+}
+
+//go:uintptrescapes
+func call3(obj uintptr, i int, a0, a1, a2 uintptr) uintptr {
+	vtbl := *(*uintptr)(ptr(obj))
+	fn := *(*uintptr)(unsafe.Add(ptr(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
+	r, _, _ := syscall.SyscallN(fn, obj, a0, a1, a2)
+	return r
+}
+
+//go:uintptrescapes
+func call4(obj uintptr, i int, a0, a1, a2, a3 uintptr) uintptr {
+	vtbl := *(*uintptr)(ptr(obj))
+	fn := *(*uintptr)(unsafe.Add(ptr(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
+	r, _, _ := syscall.SyscallN(fn, obj, a0, a1, a2, a3)
+	return r
+}
+
+//go:uintptrescapes
+func call5(obj uintptr, i int, a0, a1, a2, a3, a4 uintptr) uintptr {
+	vtbl := *(*uintptr)(ptr(obj))
+	fn := *(*uintptr)(unsafe.Add(ptr(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
+	r, _, _ := syscall.SyscallN(fn, obj, a0, a1, a2, a3, a4)
+	return r
+}
+
+//go:uintptrescapes
+func call6(obj uintptr, i int, a0, a1, a2, a3, a4, a5 uintptr) uintptr {
+	vtbl := *(*uintptr)(ptr(obj))
+	fn := *(*uintptr)(unsafe.Add(ptr(vtbl), i*int(unsafe.Sizeof(uintptr(0)))))
+	r, _, _ := syscall.SyscallN(fn, obj, a0, a1, a2, a3, a4, a5)
+	return r
+}
+
 func failed(hr uintptr) bool { return int32(uint32(hr)) < 0 }
 
 func free(obj *uintptr) {
@@ -386,6 +438,24 @@ type Renderer struct {
 	held      bool
 	part      gpu.Part
 	redrew    redrawn
+
+	// Reusable value storage for COM pointer parameters in drawBuilt/bindState
+	// so //go:uintptrescapes does not heap-allocate per batch or per frame.
+	scratch struct {
+		bound   uintptr
+		mask    uintptr
+		rtv     uintptr
+		scissor gpu.Scissor
+		area    [1]gpu.Scissor
+		globals [4]float32
+		clear   [4]float32
+		none    [4]uintptr
+		views   [4]uintptr
+		vp      viewport
+		stride  uint32
+		offset  uint32
+		mapped  mapped
+	}
 }
 
 // redrawn is how much of a frame was drawn.
@@ -1149,31 +1219,34 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 			}
 			r.instCap = capacity
 		}
-		var m mapped
-		if hr := call(r.ctx, ctxMap, r.instBuf, 0, mapWriteDiscard, 0, uintptr(unsafe.Pointer(&m))); failed(hr) {
+		if hr := call5(r.ctx, ctxMap, r.instBuf, 0, mapWriteDiscard, 0, uintptr(unsafe.Pointer(&r.scratch.mapped))); failed(hr) {
 			return fmt.Errorf("d3d11: cannot map the instance buffer: %#x", uint32(hr))
 		}
-		dst := unsafe.Slice((*gpu.Instance)(ptr(m.Data)), n)
+		dst := unsafe.Slice((*gpu.Instance)(ptr(r.scratch.mapped.Data)), n)
 		copy(dst, b.Instances)
-		call(r.ctx, ctxUnmap, r.instBuf, 0)
+		call2(r.ctx, ctxUnmap, r.instBuf, 0)
 	}
-	globals := [4]float32{float32(s.Width), float32(s.Height), 0, 0}
-	call(r.ctx, ctxUpdateSubresource, r.cbuf, 0, 0, uintptr(unsafe.Pointer(&globals[0])), 0, 0)
+	r.scratch.globals = [4]float32{float32(s.Width), float32(s.Height), 0, 0}
+	call6(r.ctx, ctxUpdateSubresource, r.cbuf, 0, 0, uintptr(unsafe.Pointer(&r.scratch.globals[0])), 0, 0)
 
 	ctx := r.ctx
-	call(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&rtv)), 0)
-	clear := s.Clear.Premul(1)
-	areas := []gpu.Scissor{{Right: int32(s.Width), Bottom: int32(s.Height)}}
+	r.scratch.rtv = rtv
+	call3(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&r.scratch.rtv)), 0)
+	r.scratch.clear = s.Clear.Premul(1)
+	r.scratch.area[0] = gpu.Scissor{Right: int32(s.Width), Bottom: int32(s.Height)}
+	areas := r.scratch.area[:]
 	if part != nil {
 		areas = part.Rects
-		call(r.ctx1, ctx1ClearView, rtv, uintptr(unsafe.Pointer(&clear[0])), uintptr(unsafe.Pointer(&areas[0])), uintptr(len(areas)))
+		call4(r.ctx1, ctx1ClearView, rtv, uintptr(unsafe.Pointer(&r.scratch.clear[0])), uintptr(unsafe.Pointer(&areas[0])), uintptr(len(areas)))
 	} else {
-		call(ctx, ctxClearRenderTargetView, rtv, uintptr(unsafe.Pointer(&clear[0])))
+		call2(ctx, ctxClearRenderTargetView, rtv, uintptr(unsafe.Pointer(&r.scratch.clear[0])))
 	}
-	call(ctx, ctxRSSetState, r.raster)
-	call(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
+	call1(ctx, ctxRSSetState, r.raster)
+	call1(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
 	r.bindState(s, 0)
-	bound, ps, blend, shaders := uintptr(0), r.ps, r.blend, false
+	r.scratch.bound = 0
+	boundMask := ^uintptr(0)
+	ps, blend, shaders := r.ps, r.blend, false
 	for _, bt := range b.Batches {
 		if bt.Count == 0 || !meets(bt.Scissor, areas) {
 			continue
@@ -1188,11 +1261,13 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 			// The effect shows what is drawn so far.
 			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
 			r.bindState(s, r.backdrop[0].srv)
-			bound, ps, blend = 0, r.ps, r.blend
+			r.scratch.bound = 0
+			boundMask = ^uintptr(0)
+			ps, blend = r.ps, r.blend
 		}
 		if want != ps {
 			ps = want
-			call(ctx, ctxPSSetShader, ps, 0, 0)
+			call3(ctx, ctxPSSetShader, ps, 0, 0)
 		}
 		wantBlend := r.blend
 		if bt.Hole {
@@ -1200,14 +1275,17 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 		}
 		if wantBlend != blend {
 			blend = wantBlend
-			call(ctx, ctxOMSetBlendState, blend, 0, 0xffffffff)
+			call3(ctx, ctxOMSetBlendState, blend, 0, 0xffffffff)
 		}
-		if bt.Image != 0 && bt.Image != bound {
-			bound = bt.Image
-			call(ctx, ctxPSSetShaderResources, 2, 1, uintptr(unsafe.Pointer(&bound)))
+		if bt.Image != 0 && bt.Image != r.scratch.bound {
+			r.scratch.bound = bt.Image
+			call3(ctx, ctxPSSetShaderResources, 2, 1, uintptr(unsafe.Pointer(&r.scratch.bound)))
 		}
-		mask := bt.ClipMask
-		call(ctx, ctxPSSetShaderResources, 5, 1, uintptr(unsafe.Pointer(&mask)))
+		if bt.ClipMask != boundMask {
+			boundMask = bt.ClipMask
+			r.scratch.mask = bt.ClipMask
+			call3(ctx, ctxPSSetShaderResources, 5, 1, uintptr(unsafe.Pointer(&r.scratch.mask)))
+		}
 		if bt.Shader != nil {
 			if err := r.bindShader(bt); err != nil {
 				return err
@@ -1217,18 +1295,18 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 		// Drawn once in each rectangle of the part it meets, which are
 		// apart from each other.
 		for _, a := range areas {
-			sc := bt.Scissor.Intersect(a) // a D3D11_RECT
-			if sc.Empty() {
+			r.scratch.scissor = bt.Scissor.Intersect(a) // a D3D11_RECT
+			if r.scratch.scissor.Empty() {
 				continue
 			}
-			call(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
-			call(ctx, ctxDrawInstanced, 4, uintptr(bt.Count), 0, uintptr(bt.Start))
+			call2(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&r.scratch.scissor)))
+			call4(ctx, ctxDrawInstanced, 4, uintptr(bt.Count), 0, uintptr(bt.Start))
 		}
 	}
 	if shaders {
 		// Images may be drawn into next, as canvases.
-		var none [4]uintptr
-		call(ctx, ctxPSSetShaderResources, 6, 4, uintptr(unsafe.Pointer(&none[0])))
+		r.scratch.none = [4]uintptr{}
+		call3(ctx, ctxPSSetShaderResources, 6, 4, uintptr(unsafe.Pointer(&r.scratch.none[0])))
 	}
 	return nil
 }
@@ -1309,20 +1387,20 @@ func (r *Renderer) effectShader(e *scene.Effect) uintptr {
 // buffer, with the backdrop of an effect.
 func (r *Renderer) bindState(s *scene.Scene, backdrop uintptr) {
 	ctx := r.ctx
-	call(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&r.drawing)), 0)
-	vp := viewport{W: float32(s.Width), H: float32(s.Height), MaxDepth: 1}
-	call(ctx, ctxRSSetViewports, 1, uintptr(unsafe.Pointer(&vp)))
-	call(ctx, ctxOMSetBlendState, r.blend, 0, 0xffffffff)
-	call(ctx, ctxIASetInputLayout, r.layout)
-	stride, offset := uint32(gpu.InstanceSize), uint32(0)
-	call(ctx, ctxIASetVertexBuffers, 0, 1, uintptr(unsafe.Pointer(&r.instBuf)), uintptr(unsafe.Pointer(&stride)), uintptr(unsafe.Pointer(&offset)))
-	call(ctx, ctxVSSetShader, r.vs, 0, 0)
-	call(ctx, ctxVSSetConstantBuffers, 0, 1, uintptr(unsafe.Pointer(&r.cbuf)))
-	call(ctx, ctxPSSetShader, r.ps, 0, 0)
-	call(ctx, ctxPSSetSamplers, 0, 1, uintptr(unsafe.Pointer(&r.samp)))
-	views := [4]uintptr{r.mask.srv, r.color.srv, 0, backdrop}
-	call(ctx, ctxPSSetShaderResources, 0, 4, uintptr(unsafe.Pointer(&views[0])))
-	call(ctx, ctxPSSetShaderResources, 10, 1, uintptr(unsafe.Pointer(&r.stopsSRV)))
+	call3(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&r.drawing)), 0)
+	r.scratch.vp = viewport{W: float32(s.Width), H: float32(s.Height), MaxDepth: 1}
+	call2(ctx, ctxRSSetViewports, 1, uintptr(unsafe.Pointer(&r.scratch.vp)))
+	call3(ctx, ctxOMSetBlendState, r.blend, 0, 0xffffffff)
+	call1(ctx, ctxIASetInputLayout, r.layout)
+	r.scratch.stride, r.scratch.offset = uint32(gpu.InstanceSize), 0
+	call5(ctx, ctxIASetVertexBuffers, 0, 1, uintptr(unsafe.Pointer(&r.instBuf)), uintptr(unsafe.Pointer(&r.scratch.stride)), uintptr(unsafe.Pointer(&r.scratch.offset)))
+	call3(ctx, ctxVSSetShader, r.vs, 0, 0)
+	call3(ctx, ctxVSSetConstantBuffers, 0, 1, uintptr(unsafe.Pointer(&r.cbuf)))
+	call3(ctx, ctxPSSetShader, r.ps, 0, 0)
+	call3(ctx, ctxPSSetSamplers, 0, 1, uintptr(unsafe.Pointer(&r.samp)))
+	r.scratch.views = [4]uintptr{r.mask.srv, r.color.srv, 0, backdrop}
+	call3(ctx, ctxPSSetShaderResources, 0, 4, uintptr(unsafe.Pointer(&r.scratch.views[0])))
+	call3(ctx, ctxPSSetShaderResources, 10, 1, uintptr(unsafe.Pointer(&r.stopsSRV)))
 }
 
 // syncStops uploads the stops of the gradients b built into r.stops,

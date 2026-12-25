@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"log"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"golang.org/x/image/vector"
@@ -174,8 +175,27 @@ const (
 // thumbnail button's icon 16 across at 100%, 32 at 200%, from this.
 const thumbSize = 48
 
-// thumbGlyph draws g in ink, as a PNG.
+type thumbGlyphKey struct {
+	g   glyph
+	ink color.NRGBA
+}
+
+var (
+	thumbGlyphMu    sync.Mutex
+	thumbGlyphCache = make(map[thumbGlyphKey][]byte, 12)
+)
+
+// thumbGlyph draws g in ink, as a PNG, caching encoded bytes per glyph/color
+// so thumbnail refreshes never re-allocate flate/png encoders.
 func thumbGlyph(g glyph, ink color.Color) []byte {
+	key := thumbGlyphKey{g: g, ink: color.NRGBAModel.Convert(ink).(color.NRGBA)}
+	thumbGlyphMu.Lock()
+	if cached, ok := thumbGlyphCache[key]; ok {
+		thumbGlyphMu.Unlock()
+		return cached
+	}
+	thumbGlyphMu.Unlock()
+
 	const s = thumbSize
 	img := image.NewNRGBA(image.Rect(0, 0, s, s))
 	switch g {
@@ -217,7 +237,15 @@ func thumbGlyph(g glyph, ink color.Color) []byte {
 	}
 	var buf bytes.Buffer
 	png.Encode(&buf, img)
-	return buf.Bytes()
+	out := buf.Bytes()
+
+	thumbGlyphMu.Lock()
+	if len(thumbGlyphCache) >= 32 {
+		clear(thumbGlyphCache)
+	}
+	thumbGlyphCache[key] = out
+	thumbGlyphMu.Unlock()
+	return out
 }
 
 // heartMask is the coverage of a heart, scaled by k about the middle.

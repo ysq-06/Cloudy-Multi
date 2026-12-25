@@ -616,7 +616,7 @@ func (a *app) analysisPane(c *ui.Context, tr *music.Track, art *artwork, accent 
 				anCard(p, r, s)
 			}
 			a.anDraw(p, r, s, W, accent, now)
-			if st.moving(pl.Playing()) {
+			if st.moving(pl.Playing()) && !a.npMoving() {
 				p.AnimationFrameRate(60)
 			}
 		})
@@ -1146,7 +1146,7 @@ func (a *app) anGram(p *ui.Painter, now time.Time, accent ui.Color) {
 		v.gram[0], v.gram[1] = ui.NewCanvas(anGramW, player.AnBands), ui.NewCanvas(anGramW, player.AnBands)
 	}
 	// Paused, it stands still, as all of the card does.
-	if now.Sub(v.gramAt) < 28*time.Millisecond || !v.live && v.lvL+v.lvR < 0.01 || !a.pl.Playing() {
+	if now.Sub(v.gramAt) < 28*time.Millisecond || !v.live && v.lvL+v.lvR < 0.01 || !a.pl.Playing() || a.npMoving() {
 		return
 	}
 	v.gramAt = now

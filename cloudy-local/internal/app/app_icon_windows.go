@@ -213,6 +213,7 @@ const (
 	persistSave       = 6
 )
 
+//go:uintptrescapes
 func (o *comObject) call(method int, args ...uintptr) error {
 	hr, _, _ := syscall.SyscallN(o.vtable[method], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	if int32(hr) < 0 {

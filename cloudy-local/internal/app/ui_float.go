@@ -1091,6 +1091,34 @@ func (a *app) deskToolsBar(c *ui.Context, look deskLook, side deskSide, on bool,
 		}
 		hover := white.Alpha(0.12)
 
+		// Playback controls: previous, play/pause, next.
+		playIcon, playLabel := iconPlay, "播放"
+		if a.pl != nil && a.pl.Playing() {
+			playIcon, playLabel = iconPause, "暂停"
+		}
+		chip("prev", "上一首", 28, hover, func() {
+			if a.pl != nil {
+				a.pl.Prev()
+				a.syncThumbs()
+				a.redraw()
+			}
+		}, func() { ui.Icon(c, iconPrev).Size(13, 13) })
+		chip("play", playLabel, 28, hover, func() {
+			if a.pl != nil {
+				a.pl.TogglePlay()
+				a.syncThumbs()
+				a.redraw()
+			}
+		}, func() { ui.Icon(c, playIcon).Size(13, 13) })
+		chip("next", "下一首", 28, hover, func() {
+			if a.pl != nil {
+				a.pl.Next()
+				a.syncThumbs()
+				a.redraw()
+			}
+		}, func() { ui.Icon(c, iconNext).Size(13, 13) })
+		rule()
+
 		// The style: a dot of its colors, the words' on what they lie on
 		// or are edged with, and its name. A click goes on to the next.
 		// Standing, the window is too narrow for the style's name: its dot

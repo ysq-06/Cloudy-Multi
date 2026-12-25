@@ -94,7 +94,7 @@ type fallbackMedia struct {
 var _ player.Media = (*fallbackMedia)(nil)
 
 func (m *fallbackMedia) Lyrics(ctx context.Context, ref music.Ref) (*music.Lyrics, error) {
-	return sources.Lyrics(ctx, ref)
+	return fetchLyricsForRef(ctx, ref)
 }
 
 func (m *fallbackMedia) getCachedRoute(ref music.Ref) (cachedRoute, bool) {

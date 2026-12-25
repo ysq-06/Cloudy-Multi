@@ -265,6 +265,18 @@ func isPrivateOrLoopbackHost(host string) bool {
 	return isBlockedIP(ip)
 }
 
+func pickDialIP(ips []net.IPAddr, allowIPv6 bool) (net.IP, error) {
+	if allowIPv6 {
+		return ips[0].IP, nil
+	}
+	for _, entry := range ips {
+		if entry.IP.To4() != nil {
+			return entry.IP, nil
+		}
+	}
+	return nil, errors.New("no IPv4 address resolved (IPv6 disabled)")
+}
+
 func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -273,9 +285,14 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	if isPrivateOrLoopbackHost(strings.ToLower(strings.TrimSuffix(host, "."))) {
 		return nil, fmt.Errorf("%w: private or loopback host %q blocked", ErrHostNotAllowed, host)
 	}
+	allowIPv6 := netproxy.IPv6Enabled()
+	dialNet := netproxy.DialNetwork(network)
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	if ip := net.ParseIP(host); ip != nil {
-		return dialer.DialContext(ctx, network, addr)
+		if !allowIPv6 && ip.To4() == nil {
+			return nil, fmt.Errorf("plugin http: IPv6 host %q blocked (IPv6 disabled)", host)
+		}
+		return dialer.DialContext(ctx, dialNet, addr)
 	}
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
@@ -289,7 +306,11 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("%w: no public IP resolved for %q", ErrHostNotAllowed, host)
 	}
-	return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+	targetIP, err := pickDialIP(ips, allowIPv6)
+	if err != nil {
+		return nil, fmt.Errorf("plugin http: %q: %w", host, err)
+	}
+	return dialer.DialContext(ctx, dialNet, net.JoinHostPort(targetIP.String(), port))
 }
 
 func matchHostGlob(pattern, host string) bool {

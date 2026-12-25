@@ -15,6 +15,30 @@ import (
 // take a whole batch for one burst. Tests set it to zero.
 var batchLikePause = 100 * time.Millisecond
 
+func (a *app) isOwnQQPlaylist(ref music.Ref) bool {
+	if ref.Source != "qq" || ref.ID == "" {
+		return false
+	}
+	for i := range a.qqPlaylists {
+		if a.qqPlaylists[i].ID == ref.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) editableQQPlaylist(ref music.Ref) *music.Playlist {
+	if ref.Source != "qq" || ref.ID == "" {
+		return nil
+	}
+	for i := range a.qqPlaylists {
+		if pl := &a.qqPlaylists[i]; pl.ID == ref.ID && !pl.Fixed {
+			return pl
+		}
+	}
+	return nil
+}
+
 // playlistDetailsMenu is what a playlist's three dots opens: what to do with
 // its songs, then, for the listener's own, how it looks, the ways to share
 // it, and last what deletes it.
@@ -28,7 +52,19 @@ func (a *app) playlistDetailsMenu(ref music.Ref, pl *music.Playlist) [][]menuAct
 	if mine != nil {
 		return append([][]menuAction{songs}, a.playlistMenu(mine)...)
 	}
-	return [][]menuAction{songs, {a.shareAction(pl)}}
+	if qqOwn := a.editableQQPlaylist(ref); qqOwn != nil {
+		return append([][]menuAction{songs}, a.playlistMenuFor(ref, pl)...)
+	}
+	groups := [][]menuAction{songs}
+	if a.isOwnQQPlaylist(ref) {
+		if cover := a.ownCoverActions(ownPlaylistKey(ref), ""); len(cover) > 0 {
+			groups = append(groups, cover)
+		}
+	}
+	if !pl.Private && pl.URL != "" {
+		groups = append(groups, []menuAction{a.shareAction(pl)})
+	}
+	return groups
 }
 
 // shareAction is the ways to share pl.
@@ -373,6 +409,16 @@ func (a *app) batchStats(tracks []music.Track) (count int, foreign bool) {
 	return count, foreign
 }
 
+func (a *app) batchAllFromSource(tracks []music.Track, source string) bool {
+	for i := range tracks {
+		tr := &tracks[i]
+		if a.batch.selected[tr.Key()] && tr.Source != source {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *app) batchCount(pl *music.Playlist) int {
 	n, _ := a.batchStats(pl.Tracks)
 	return n
@@ -465,7 +511,7 @@ func (a *app) songsBar(c *ui.Context, tracks []music.Track, liked bool, foregrou
 	all := len(tracks) > 0 && chosenN == len(tracks)
 	pid := a.openPlaylist()
 	isAgg := isAggRef(pid)
-	canRemove := a.batchActive(pid) && (isAgg || (!foreign && a.profile != nil && a.editable(pid) != nil))
+	canRemove := a.batchActive(pid) && (isAgg || (!foreign && a.profile != nil && a.editable(pid) != nil) || (a.editableQQPlaylist(pid) != nil && a.batchAllFromSource(tracks, "qq")))
 	w, _ := c.Size()
 	page := w - a.sideWidth(w)
 	compact, narrow := canRemove && page < 960, canRemove && page < 740
@@ -574,7 +620,7 @@ func (a *app) songsBar(c *ui.Context, tracks []music.Track, liked bool, foregrou
 						songs = append(songs, tr)
 					}
 				}
-				a.deleting = deleteDialog{open: true, id: pid, songs: songs, gen: a.accountGen}
+				a.deleting = deleteDialog{open: true, id: pid, songs: songs, gen: a.accountGen, qqGen: a.qqGen}
 			}
 		}
 		if pillButton(c.Key("batch-cancel"), nil, "取消", pal.hover.Over(pal.bg), pal.text).Clicked() {

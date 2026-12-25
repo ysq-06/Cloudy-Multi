@@ -74,11 +74,16 @@ func TestSizedImage(t *testing.T) {
 	}{
 		{"https://p1.music.126.net/a.jpg?param={size}y{size}", 96, "https://p1.music.126.net/a.jpg?param=96y96"},
 		{"https://p1.music.126.net/a.jpg?param=%7Bsize%7Dy%7bsize%7d", 40, "https://p1.music.126.net/a.jpg?param=40y40"},
+		{"https://p1.music.126.net/a.jpg?x-oss-process=image/resize,w_200", 96, "https://p1.music.126.net/a.jpg?x-oss-process=image/resize,w_200"},
 		{"https://x/a.jpg?w={size}", 0, "https://x/a.jpg?w=600"},
 		{"https://x/a.jpg", 96, "https://x/a.jpg"},
 	} {
 		if got := SizedImage(c.in, c.px); got != c.want {
 			t.Errorf("SizedImage(%q, %d) = %q", c.in, c.px, got)
 		}
+	}
+	const resizeURL = "https://p1.music.126.net/a.jpg?x-oss-process=image/resize,w_200"
+	if allocs := testing.AllocsPerRun(50, func() { _ = SizedImage(resizeURL, 96) }); allocs != 0 {
+		t.Errorf("SizedImage with no placeholder allocated %.1f times per run, want 0", allocs)
 	}
 }

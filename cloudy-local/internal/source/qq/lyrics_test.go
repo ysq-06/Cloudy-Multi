@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"netease-music-mygo/internal/legacymusic"
+	"netease-music-mygo/internal/lyrics"
 )
 
 // lyricStub 起一个假的旧版歌词接口，并让 musicu 接口返回失败以验证回退路径不碰外网。
@@ -173,5 +174,111 @@ func TestLyricsMusicuDecodesTranslationAndStripsNotice(t *testing.T) {
 	}
 	if got.Lines[1].Text != "君に夢中" || got.Lines[1].Trans != "为你痴迷" {
 		t.Errorf("第二行不对: %+v", got.Lines[1])
+	}
+}
+
+func TestLyricsStripsCompositeMidSuffix(t *testing.T) {
+	lyricMusicuStub(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Lyric struct {
+				Param struct {
+					SongMID string `json:"songMID"`
+				} `json:"param"`
+			} `json:"lyric"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if req.Lyric.Param.SongMID != "000GFGA02Syvxk" {
+			t.Fatalf("songMID = %q, want 000GFGA02Syvxk", req.Lyric.Param.SongMID)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"lyric":{"code":0,"data":{"lyric":"` + b64("[00:01.00]テスト") + `"}}}`))
+	})
+	got, err := New("").Lyrics(context.Background(), music.Track{ID: "000GFGA02Syvxk|003wgGRZ2YyY3q"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Lines) != 1 || got.Lines[0].Text != "テスト" {
+		t.Fatalf("unexpected lines: %+v", got.Lines)
+	}
+}
+
+func TestLyricsMusicuDecodesQRCWithTransAndRoma(t *testing.T) {
+	const (
+		mainQRCHex = "57996F8F21D900E6FF94638FAC3EB6CB0315EFD05BDA18BDAC4A3B8C59F344BFE526895E55F886EADB5E8C3684191DEC0E60BD1C2AD5E58E47D0D5F221A6D0478DF74C0A1BB00D552C0AF789093C83ACA5FF3512C6F9907ABCDFC86D8B95FDA0507FB6EEED575DB698D44048CDFF99005E3A6058740727E50CF48D4F6F0CFD7299BA73CD59C7AC3CD4AF4155D49A8882EA5BAD22CF7BDFC70ADA2F9A9C98A46848CD3F524F7058BFABDF0ED838F3E151E0A389DA0A227688B30DF66F4D5BD38B0B67E20B57852D86"
+		romaQRCHex = "5A1B39A529BB832F363DD80CE259F25E4C7A4A7059C7AED588F61760027DD6803CE5ACC7BAC91F9DD5162078FC512B792080D5FAD8A6BADEC226712B43C3236D8E3A009A3FA207087ECC4B87880875B269E6E12AA02392B634A6A443093AFDCBB59265986C23C51657C4E99D82F8CD8BB7A2498B63DFB560FB1F970066897B4247344BD7A5A01F7EE7C5F142850D23C900E09CCC1E1E6AE309D493196098DC339C4A5D42A2FD1111"
+	)
+	lyricMusicuStub(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Lyric struct {
+				Param struct {
+					QRC  int `json:"qrc"`
+					Roma int `json:"roma"`
+				} `json:"param"`
+			} `json:"lyric"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if req.Lyric.Param.QRC != 1 || req.Lyric.Param.Roma != 1 {
+			t.Fatalf("expected qrc=1 roma=1, got %+v", req.Lyric.Param)
+		}
+		trans := "[00:01.00]TME享有本翻译作品的著作权\n[00:01.00]你是我的\n[00:04.00]天使"
+		_, _ = w.Write([]byte(`{"code":0,"lyric":{"code":0,"data":{"qrc":1,"crypt":0,"lyric":"` + mainQRCHex + `","trans":"` + b64(trans) + `","roma":"` + romaQRCHex + `"}}}`))
+	})
+
+	rs := New("").AsMusicSource()
+	refLy, err := rs.Lyrics(context.Background(), "004PjZLu3CjaYS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := lyrics.FromSource(refLy)
+	if len(lines) != 2 {
+		t.Fatalf("want 2 lines, got %d: %+v", len(lines), lines)
+	}
+	if !lines[0].Timed || len(lines[0].Words) != 3 || lines[0].Text != "넌 나의" {
+		t.Fatalf("unexpected line[0]: %+v", lines[0])
+	}
+	if lines[0].Translation != "你是我的" || lines[0].Roman != "neon na ui" {
+		t.Fatalf("unexpected trans/roman on line[0]: %+v", lines[0])
+	}
+	if !lines[1].Timed || lines[1].Text != "Angel" || lines[1].Translation != "天使" || lines[1].Roman != "" {
+		t.Fatalf("unexpected line[1]: %+v", lines[1])
+	}
+}
+
+func TestLyricsMusicuRetriesWithZeroSongIDOnEmpty(t *testing.T) {
+	var seenIDs []int64
+	lyricMusicuStub(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Lyric struct {
+				Param struct {
+					SongID int64 `json:"songID"`
+				} `json:"param"`
+			} `json:"lyric"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		seenIDs = append(seenIDs, req.Lyric.Param.SongID)
+		if req.Lyric.Param.SongID != 0 {
+			_, _ = w.Write([]byte(`{"code":0,"lyric":{"code":0,"data":{"qrc":0,"lyric":""}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"lyric":{"code":0,"data":{"qrc":0,"lyric":"` + b64("[00:01.00]retried ok") + `"}}}`))
+	})
+
+	got, err := New("").Lyrics(context.Background(), music.Track{
+		ID:    "004PjZLu3CjaYS",
+		Extra: map[string]string{SongNumberKey: "101644886"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seenIDs) != 2 || seenIDs[0] != 101644886 || seenIDs[1] != 0 {
+		t.Fatalf("expected retry with songID=0, got seenIDs=%v", seenIDs)
+	}
+	if len(got.Lines) != 1 || got.Lines[0].Text != "retried ok" {
+		t.Fatalf("unexpected lines: %+v", got.Lines)
 	}
 }

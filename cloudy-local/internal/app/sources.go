@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/music"
+	v12plugin "netease-music-mygo/internal/plugin"
+	upplugin "netease-music-mygo/internal/sourceplugin"
 )
 
 // sources are the plugins' sources, as startPlugins registers them.
@@ -18,11 +20,47 @@ var sources = &music.Sources{}
 // for the source to know whose library it reads.
 var accountUID atomic.Int64
 
+func isPluginBackedSource(src music.Source) bool {
+	switch src.(type) {
+	case *v12plugin.RefSourceAdapter, *upplugin.Plugin:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasNonEmptyMusicLyrics(ly *music.Lyrics) bool {
+	return ly != nil && (len(ly.Lines) > 0 || strings.TrimSpace(ly.LRC) != "")
+}
+
+// fetchLyricsForRef prefers Cloudy's native QQ Music source (which decodes QRC
+// word-by-word lyrics, translations, and romanizations) when a JS/plugin QQ
+// source has overridden sources["qq"], falling back to the plugin if native
+// fails or returns empty lyrics.
+func fetchLyricsForRef(ctx context.Context, ref music.Ref) (*music.Lyrics, error) {
+	src, err := sources.Of(ref)
+	if ref.Source == "qq" && nativeQQRef != nil {
+		if native := nativeQQRef(); native != nil && native != src && (err != nil || src == nil || isPluginBackedSource(src)) {
+			ly, nErr := native.Lyrics(ctx, ref.ID)
+			if nErr == nil && hasNonEmptyMusicLyrics(ly) {
+				return ly, nil
+			}
+			if src == nil {
+				return ly, nErr
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return src.Lyrics(ctx, ref.ID)
+}
+
 // sourceLyrics asks t's source for its lyrics, giving it a while.
 func sourceLyrics(t music.Track) (*music.Lyrics, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return sources.Lyrics(music.WithTracks(ctx, t), t.Ref())
+	return fetchLyricsForRef(music.WithTracks(ctx, t), t.Ref())
 }
 
 // neteaseRef names a resource returned by the numeric NetEase APIs.

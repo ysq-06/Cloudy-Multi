@@ -426,7 +426,7 @@ func (r *mfD3D11ZeroCopyReader) blitView(inView *mfComObj) (int, bool, error) {
 	// or the immediately preceding slot whose GPU ReleaseSync may still be in flight.
 	next := (r.front + 1) % len(r.slots)
 	slot := &r.slots[next]
-	kmHR, _, _ := syscall.SyscallN(slot.mutex.vtbl[8], uintptr(unsafe.Pointer(slot.mutex)), 0, 12)
+	kmHR, _, _ := syscall.SyscallN(slot.mutex.vtbl[8], uintptr(unsafe.Pointer(slot.mutex)), 0, 25)
 	if mfHrFailed(kmHR) || uint32(kmHR) == dxgiWaitTimeout {
 		return -1, false, nil
 	}
@@ -616,6 +616,16 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			return
 		}
 		defer reader.close()
+		defer func() {
+			ent.mu.Lock()
+			ent.videoFrame = nil
+			ent.videoW, ent.videoH = 0, 0
+			ent.videoStarted = false
+			if ent.videoEngine == "d3d11-mf" {
+				ent.videoEngine = ""
+			}
+			ent.mu.Unlock()
+		}()
 
 		firstSlot, firstTS, ok, _, err := reader.renderNextFrameTS()
 		if err != nil || !ok || firstSlot < 0 {
@@ -715,7 +725,14 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				log.Printf("backdrop d3d11-mf read %q: %v", mediaPath, err)
 				ent.mu.Lock()
 				ent.videoFallback = true
+				ent.videoFrame = nil
+				ent.videoW, ent.videoH = 0, 0
+				ent.videoStarted = false
+				ent.videoEngine = ""
 				ent.mu.Unlock()
+				if m.onFrame != nil {
+					m.onFrame()
+				}
 				return
 			}
 			if eof {
@@ -748,7 +765,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				flushStats(time.Now())
 				continue
 			}
-			if baseTS < 0 || (lastTS >= 0 && ts < lastTS) || (ts-baseTS) > 2*10_000_000 {
+			if baseTS < 0 || (lastTS >= 0 && ts < lastTS) || (lastTS >= 0 && (ts-lastTS) > 2*10_000_000) {
 				baseTS = ts
 				baseTime = time.Now()
 				if afterEOF {

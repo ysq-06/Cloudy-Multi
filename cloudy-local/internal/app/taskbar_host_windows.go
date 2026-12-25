@@ -5,6 +5,7 @@ package app
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -137,8 +138,9 @@ const (
 )
 
 var (
-	tbWinEvents uintptr
-	tbDirtyAt   time.Time
+	tbWinEventsOnce sync.Once
+	tbWinEvents     uintptr
+	tbDirtyAt       atomic.Int64
 )
 
 func startTaskbarScan(area string, got func(taskbarLayout)) *tbScanner {
@@ -184,14 +186,14 @@ func (s *tbScanner) run(got func(taskbarLayout)) {
 	tid, _, _ := procCurrentThreadTb.Call()
 	s.thread = uint32(tid)
 
-	if tbWinEvents == 0 {
+	tbWinEventsOnce.Do(func() {
 		tbWinEvents = syscall.NewCallback(func(hook, event, hwnd, object, child, thread, at uintptr) uintptr {
-			if object == 0 && child == 0 && hwnd != 0 && tbDirtyAt.IsZero() && tbButtonWindow(hwnd) {
-				tbDirtyAt = time.Now()
+			if object == 0 && child == 0 && hwnd != 0 && tbDirtyAt.Load() == 0 && tbButtonWindow(hwnd) {
+				tbDirtyAt.CompareAndSwap(0, time.Now().UnixNano())
 			}
 			return 0
 		})
-	}
+	})
 	// WINEVENT_SKIPOWNPROCESS (0x0002): ignore our own popup/child windows.
 	hook, _, _ := procSetWinEventHook.Call(
 		eventObjectShow, eventObjectHide, 0, tbWinEvents, 0, 0,
@@ -244,11 +246,11 @@ func (s *tbScanner) run(got func(taskbarLayout)) {
 			look()
 		case m.message == 0x0113 /* WM_TIMER */ && m.hwnd == 0:
 			bar, hwnd := tbBarHandle()
+			dirty := tbDirtyAt.Load()
 			switch {
 			case bar != lastBar || hwnd != lastTaskbar:
 				look()
-			case !tbDirtyAt.IsZero() && time.Since(tbDirtyAt) > 300*time.Millisecond:
-				tbDirtyAt = time.Time{}
+			case dirty != 0 && time.Since(time.Unix(0, dirty)) > 300*time.Millisecond && tbDirtyAt.CompareAndSwap(dirty, 0):
 				look()
 			case time.Since(lastLook) > 10*time.Second:
 				look()

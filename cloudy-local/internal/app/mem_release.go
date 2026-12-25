@@ -7,10 +7,12 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"runtime/pprof"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	"netease-music-mygo/internal/diag"
+	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/source/lx"
 )
 
@@ -44,18 +46,35 @@ const (
 	eventGap = 15 * time.Second
 	// quietWorth and eventWorth are the least memory that sending back
 	// takes, for a look or for a blur or page change to do it.
-	quietWorth      = 32 << 20
-	eventWorth      = 16 << 20
-	idleUnrelWorth  = 32 << 20
+	quietWorth         = 32 << 20
+	eventWorth         = 16 << 20
+	idleUnrelWorth     = 32 << 20
+	defaultMemoryLimit = 384 << 20
+	minimizeDeepDelay  = 10 * time.Second
 )
 
 // memRelease is when memory last went back, and the release on its way.
 type memRelease struct {
-	t       *time.Timer
-	pending bool
-	worth   uint64 // the least memory the release on its way needs to get back; 0, any
-	last    time.Time
-	count   int // how many times memory went back, for the mem scene
+	t            *time.Timer
+	minTimer     *time.Timer
+	pending      bool
+	trimDue      bool
+	backgrounded uint32 // atomic bool without noCopy so value copies in tests stay clean
+	worth        uint64 // the least memory the release on its way needs to get back; 0, any
+	last         time.Time
+	count        int // how many times memory went back, for the mem scene
+}
+
+func (m *memRelease) setBackgrounded(v bool) {
+	var n uint32
+	if v {
+		n = 1
+	}
+	atomic.StoreUint32(&m.backgrounded, n)
+}
+
+func (m *memRelease) isBackgrounded() bool {
+	return atomic.LoadUint32(&m.backgrounded) != 0
 }
 
 // releaseSoon gives back the memory of a view just gone, once
@@ -171,10 +190,12 @@ func maybeDumpHeapProfile() {
 // watchQuiet has quietCheck look every quietEvery for as long as the app
 // runs.
 func (a *app) watchQuiet() {
-	// Gently lower GC target (unless user explicitly set GOGC) so heap peaks
-	// stay smaller without triggering excessive GC CPU overhead.
-	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(75)
+	// Set a soft memory limit with headroom for active lossless playback, 4K
+	// video backdrops, and Analysis so GC does not thrash during transitions;
+	// idle/hidden release paths keep resting memory low (respect explicit
+	// GOMEMLIMIT/GOGC overrides).
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(defaultMemoryLimit)
 	}
 	go func() {
 		for range time.Tick(quietEvery) {
@@ -183,11 +204,39 @@ func (a *app) watchQuiet() {
 	}()
 }
 
+// scheduleMinimizeDeepRelease promotes a window that stays minimized past
+// minimizeDeepDelay to the full tray release path (views, furigana, LX cache,
+// art trim, FreeOSMemory, and working-set trim).
+func (a *app) scheduleMinimizeDeepRelease() {
+	m := &a.mem
+	if a.win == nil {
+		return
+	}
+	if m.minTimer == nil {
+		m.minTimer = time.AfterFunc(minimizeDeepDelay, func() {
+			mygo.RunOnMain(func() {
+				if m.isBackgrounded() {
+					a.releaseHidden(true)
+				}
+			})
+		})
+	} else {
+		m.minTimer.Reset(minimizeDeepDelay)
+	}
+}
+
+func (a *app) cancelMinimizeDeepRelease() {
+	if a.mem.minTimer != nil {
+		a.mem.minTimer.Stop()
+	}
+	a.mem.trimDue = false
+}
+
 // releaseHidden lets go of what a hidden window has no use for, then gives
-// the memory back: hidden to the tray, the covers asked for least recently
-// beyond hiddenArtLimit too, and what the window drew (releaseViews), as it
-// may stay hidden for hours. Minimized, it keeps them: it is often back
-// soon.
+// the memory back: hidden to the tray (or minimized past minimizeDeepDelay),
+// the covers asked for least recently beyond hiddenArtLimit too, and what the
+// window drew (releaseViews). Newly minimized windows keep them briefly in
+// case they are restored immediately.
 func (a *app) releaseHidden(tray bool) {
 	if a.pluginBackdrops != nil {
 		a.pluginBackdrops.setHidden(true)
@@ -196,6 +245,9 @@ func (a *app) releaseHidden(tray bool) {
 		a.art.setHidden(true)
 		a.releaseViews()
 		lx.EvictLargeProgramCache()
+		furigana.Unload()
+		clear(a.furiganaCache)
+		a.mem.trimDue = true
 	}
 	a.trimPageCaches()
 	a.trimAutoCache()
@@ -208,6 +260,8 @@ func (a *app) releaseHidden(tray bool) {
 // reveal, and the gallery's previews, a megabyte each.
 func (a *app) releaseViews() {
 	a.backdropCache = backdropCache{}
+	clear(a.sweepLaid[:])
+	clear(a.furiganaCache)
 	a.an.drop()
 	if r := a.reveal; r != nil && !r.applied.IsZero() {
 		// The theme changed already: the reveal of a window out of sight
@@ -219,8 +273,8 @@ func (a *app) releaseViews() {
 }
 
 // hiddenArtLimit is how many bytes of covers the cache keeps while the
-// window is hidden to the tray.
-const hiddenArtLimit = 8 << 20
+// window is hidden to the tray (artDisk keeps fetched bytes on disk).
+const hiddenArtLimit = 2 << 20
 
 // setHidden keeps the tray budget in effect even for covers that finish
 // loading after the window has gone away.
@@ -240,9 +294,17 @@ func (a *app) npMoving() bool { return a.npK > 0.001 && a.npK < 0.999 }
 func (a *app) freeOSMemory() {
 	a.mem.last = time.Now()
 	a.mem.count++
+	trim := a.mem.trimDue && a.mem.isBackgrounded()
+	a.mem.trimDue = false
 	// Off the main thread: collecting takes a few milliseconds that the
-	// window's frames need not wait for.
-	go debug.FreeOSMemory()
+	// window's frames need not wait for. Only trim the Windows working set
+	// if the window is still hidden or minimized once collection finishes.
+	go func() {
+		debug.FreeOSMemory()
+		if trim && a.mem.isBackgrounded() {
+			trimProcessWorkingSet()
+		}
+	}()
 }
 
 // reclaimable is how many bytes of the heap a collection would free and

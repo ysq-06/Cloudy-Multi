@@ -405,9 +405,11 @@ type engine struct {
 	// dropOver is the element files are dragged over; access is true once
 	// assistive technology asked for the content, and accessNodes is how
 	// many nodes the last frame's tree had.
-	dropOver    uint64
-	access      bool
-	accessNodes int
+	dropOver      uint64
+	access        bool
+	accessNodes   int
+	accessTrees   [2]platform.AccessTree
+	accessTreeIdx int
 	blinkStart  time.Time
 	inFrame     bool
 	dark        bool

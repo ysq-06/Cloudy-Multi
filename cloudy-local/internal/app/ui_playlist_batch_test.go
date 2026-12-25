@@ -441,8 +441,13 @@ func TestPlaylistBatchUnlike(t *testing.T) {
 // A batch download queues the playable songs it does not have yet.
 func TestPlaylistBatchDownloads(t *testing.T) {
 	a := testDownloadApp(t)
+	a.settings.CrossSourceFallback = false
+	started := make(chan string, 4)
+	exited := make(chan string, 4)
 	old := fetchDownload
 	fetchDownload = func(ctx context.Context, tr music.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+		started <- tr.ID
+		defer func() { exited <- tr.ID }()
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
@@ -458,7 +463,17 @@ func TestPlaylistBatchDownloads(t *testing.T) {
 	if len(a.dl.queue.waiting) != 1 || a.dl.queue.waiting[0].ID != "3" {
 		t.Fatalf("queue %+v", a.dl.queue.waiting)
 	}
-	a.cancelDownload()
+	<-started
+	a.cancelDownload() // stops track 1 and starts track 3
+	<-started
+	a.cancelDownload() // stops track 3
+	for range 2 {
+		select {
+		case <-exited:
+		case <-time.After(2 * time.Second):
+			t.Fatal("cancelled download goroutine did not exit")
+		}
+	}
 }
 
 // With NM_FRAMES set, saves a playlist while its songs are being chosen.
@@ -557,4 +572,452 @@ func TestMixedSourceBatch(t *testing.T) {
 	if q := a.pl.Queue(); len(q) != 2 || q[0].Ref() != songs[0].Ref() || q[1].Ref() != songs[1].Ref() {
 		t.Fatalf("queue %+v", q)
 	}
+}
+
+func TestQQPlaylistHeaderHasMoreMenu(t *testing.T) {
+	t.Run("own QQ playlist", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.motion = motionOff
+		ref := music.Ref{Source: "qq", ID: "201001"}
+		pl := &music.Playlist{
+			ID:         "201001",
+			Name:       "鱼",
+			Owner:      "QQ用户",
+			URL:        "https://y.qq.com/n/ryqq/playlist/201001",
+			TrackCount: 1,
+			Tracks:     []music.Track{{Source: "qq", ID: "001", Name: "QQ歌"}},
+		}
+		a.qqPlaylists = []music.Playlist{*pl}
+		a.playlists[ref] = pl
+		a.route = route{page: pagePlaylist, ref: ref}
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		if err := tt.Click("更多"); err != nil {
+			t.Fatalf("missing 更多 button on own QQ playlist: %v", err)
+		}
+		tt.Frame()
+		for _, want := range []string{"批量操作", "重命名…", "更换封面…", "分享", "删除歌单…"} {
+			if !tt.HasText(want) {
+				t.Fatalf("own QQ playlist menu missing %q: %q", want, tt.Texts())
+			}
+		}
+		settle(tt)
+		if err := chooseItem(tt, "批量操作"); err != nil {
+			t.Fatal(err)
+		}
+		if !a.batch.on || a.batch.playlist != ref {
+			t.Fatalf("batch did not start for QQ playlist: %+v", a.batch)
+		}
+	})
+
+	t.Run("own liked QQ playlist omits rename and delete", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.motion = motionOff
+		ref := music.Ref{Source: "qq", ID: "201000"}
+		pl := &music.Playlist{
+			ID:         "201000",
+			Name:       "我喜欢",
+			Owner:      "QQ用户",
+			URL:        "https://y.qq.com/n/ryqq/playlist/201000",
+			Fixed:      true,
+			TrackCount: 1,
+			Tracks:     []music.Track{{Source: "qq", ID: "001", Name: "QQ歌"}},
+		}
+		a.qqPlaylists = []music.Playlist{*pl}
+		a.playlists[ref] = pl
+		a.route = route{page: pagePlaylist, ref: ref}
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		if err := tt.Click("更多"); err != nil {
+			t.Fatalf("missing 更多 button on liked QQ playlist: %v", err)
+		}
+		tt.Frame()
+		for _, want := range []string{"批量操作", "更换封面…", "分享"} {
+			if !tt.HasText(want) {
+				t.Fatalf("liked QQ playlist menu missing %q: %q", want, tt.Texts())
+			}
+		}
+		for _, forbid := range []string{"重命名…", "删除歌单…"} {
+			if tt.HasText(forbid) {
+				t.Fatalf("liked QQ playlist should not show %q: %q", forbid, tt.Texts())
+			}
+		}
+	})
+
+	t.Run("own QQ playlist rename and delete actions", func(t *testing.T) {
+		type renameCall struct {
+			ref  music.Ref
+			name string
+		}
+		renamed := make(chan renameCall, 1)
+		deleted := make(chan music.Ref, 1)
+		oldRename, oldDelete := renamePlaylist, deletePlaylist
+		defer func() {
+			renamePlaylist = oldRename
+			deletePlaylist = oldDelete
+		}()
+		renamePlaylist = func(ref music.Ref, name string) error {
+			renamed <- renameCall{ref, name}
+			return nil
+		}
+		deletePlaylist = func(ref music.Ref) error {
+			deleted <- ref
+			return nil
+		}
+
+		a := editTestApp()
+		a.homeLoading = true
+		ref := music.Ref{Source: "qq", ID: "201001"}
+		pl := &music.Playlist{
+			ID:         "201001",
+			Name:       "鱼",
+			Owner:      "QQ用户",
+			URL:        "https://y.qq.com/n/ryqq/playlist/201001",
+			TrackCount: 1,
+			Tracks:     []music.Track{{Source: "qq", ID: "001", Name: "QQ歌"}},
+		}
+		a.qqPlaylists = []music.Playlist{*pl}
+		a.playlists[ref] = pl
+		a.route = route{page: pageCharts}
+		a.open(route{page: pagePlaylist, ref: ref})
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+
+		if err := tt.Click("更多"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if err := chooseItem(tt, "重命名…"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type("新歌单")
+		if err := tt.Click("保存"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if got := <-renamed; got != (renameCall{ref, "新歌单"}) {
+			t.Fatalf("renamed %+v, want %+v", got, renameCall{ref, "新歌单"})
+		}
+		if a.qqPlaylists[0].Name != "新歌单" {
+			t.Fatalf("qqPlaylists name=%q, want 新歌单", a.qqPlaylists[0].Name)
+		}
+		settle(tt)
+
+		if err := tt.Click("更多"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if err := chooseItem(tt, "删除歌单…"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if err := tt.Click("删除"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if got := <-deleted; got != ref {
+			t.Fatalf("deleted %+v, want %+v", got, ref)
+		}
+		if len(a.qqPlaylists) != 0 {
+			t.Fatalf("expected QQ playlist removed, got %+v", a.qqPlaylists)
+		}
+		if a.route.page != pageCharts {
+			t.Fatalf("expected return to charts after delete, got %+v", a.route)
+		}
+	})
+
+	t.Run("own QQ playlist rename and delete rollback on error", func(t *testing.T) {
+		oldRename, oldDelete := renamePlaylist, deletePlaylist
+		defer func() {
+			renamePlaylist = oldRename
+			deletePlaylist = oldDelete
+		}()
+		renamePlaylist = func(music.Ref, string) error { return errors.New("boom") }
+		deletePlaylist = func(music.Ref) error { return errors.New("boom") }
+
+		drainPosts := func(a *app) {
+			t.Helper()
+			for range 50 {
+				postMu.Lock()
+				pending := a.pendingPost
+				a.pendingPost = nil
+				postMu.Unlock()
+				if len(pending) > 0 {
+					for _, fn := range pending {
+						fn()
+					}
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatal("timed out waiting for posted callback")
+		}
+
+		a := editTestApp()
+		a.homeLoading = true
+		a.booting = true
+		ref := music.Ref{Source: "qq", ID: "201002"}
+		pl := &music.Playlist{ID: "201002", Name: "原名", URL: "https://y.qq.com/n/ryqq/playlist/201002"}
+		a.qqPlaylists = []music.Playlist{*pl}
+		a.playlists[ref] = pl
+		a.startRenameRef(ref, pl)
+		a.naming.name = "改名失败"
+		a.submitName()
+		drainPosts(a)
+		if a.qqPlaylists[0].Name != "原名" || a.playlists[ref].Name != "原名" {
+			t.Fatalf("rename rollback failed: list=%q cache=%q toast=%q", a.qqPlaylists[0].Name, a.playlists[ref].Name, a.toast)
+		}
+
+		a.toast = ""
+		a.confirmDeleteRef(ref, pl)
+		a.deleteChosen()
+		drainPosts(a)
+		if len(a.qqPlaylists) != 1 || a.qqPlaylists[0].ID != "201002" {
+			t.Fatalf("delete rollback failed: %+v toast=%q", a.qqPlaylists, a.toast)
+		}
+
+		// Logging out or switching QQ accounts while delete is in flight must not
+		// resurrect the old account's playlist on error.
+		a.toast = ""
+		a.confirmDeleteRef(ref, pl)
+		a.deleteChosen()
+		a.qqGen++
+		drainPosts(a)
+		if len(a.qqPlaylists) != 0 || a.toast != "" {
+			t.Fatalf("stale QQ delete rollback leaked across account switch: %+v toast=%q", a.qqPlaylists, a.toast)
+		}
+	})
+
+	t.Run("QQ sidebar context menu matches own vs liked", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.motion = motionOff
+		a.qqPlaylists = []music.Playlist{
+			{ID: "201000", Name: "QQ我喜欢", URL: "https://y.qq.com/n/ryqq/playlist/201000", Fixed: true},
+			{ID: "201001", Name: "QQ自建", URL: "https://y.qq.com/n/ryqq/playlist/201001"},
+		}
+		a.route = route{page: pageHome}
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		if err := tt.RightClick("QQ自建"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		for _, want := range []string{"重命名…", "更换封面…", "分享", "删除歌单…"} {
+			if !tt.HasText(want) {
+				t.Fatalf("sidebar own QQ menu missing %q: %q", want, tt.Texts())
+			}
+		}
+		a.menu.open = false
+		settle(tt)
+		if err := tt.RightClick("QQ我喜欢"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if !tt.HasText("更换封面…") {
+			t.Fatalf("sidebar liked QQ menu missing 更换封面…: %q", tt.Texts())
+		}
+		for _, forbid := range []string{"重命名…", "删除歌单…"} {
+			if tt.HasText(forbid) {
+				t.Fatalf("sidebar liked QQ menu should not show %q: %q", forbid, tt.Texts())
+			}
+		}
+	})
+
+	t.Run("other QQ playlist with URL", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.motion = motionOff
+		ref := music.Ref{Source: "qq", ID: "888888"}
+		pl := &music.Playlist{
+			ID:         "888888",
+			Name:       "QQ 推荐歌单",
+			Owner:      "QQ音乐",
+			URL:        "https://y.qq.com/n/ryqq/playlist/888888",
+			TrackCount: 1,
+			Tracks:     []music.Track{{Source: "qq", ID: "002", Name: "推荐歌"}},
+		}
+		a.playlists[ref] = pl
+		a.route = route{page: pagePlaylist, ref: ref}
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		if err := tt.Click("歌单详情"); err != nil {
+			t.Fatalf("missing 歌单详情 button on external QQ playlist: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("批量操作") || !tt.HasText("分享") {
+			t.Fatalf("external QQ playlist menu: %q", tt.Texts())
+		}
+		if tt.HasText("更换封面…") {
+			t.Fatalf("non-own QQ playlist should not offer 更换封面…: %q", tt.Texts())
+		}
+	})
+
+	t.Run("QQ playlist without URL omits share", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.motion = motionOff
+		ref := music.Ref{Source: "qq", ID: "999999"}
+		pl := &music.Playlist{
+			ID:         "999999",
+			Name:       "无链接歌单",
+			TrackCount: 1,
+			Tracks:     []music.Track{{Source: "qq", ID: "003", Name: "歌"}},
+		}
+		a.playlists[ref] = pl
+		a.route = route{page: pagePlaylist, ref: ref}
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		if err := tt.Click("歌单详情"); err != nil {
+			t.Fatalf("missing 歌单详情 button: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("批量操作") {
+			t.Fatalf("expected 批量操作 in menu: %q", tt.Texts())
+		}
+		if tt.HasText("分享") {
+			t.Fatalf("expected 分享 omitted when URL is empty: %q", tt.Texts())
+		}
+	})
+
+	t.Run("QQ song actions use QQ ref and allow remove on own playlist", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		ownRef := music.Ref{Source: "qq", ID: "201001"}
+		otherRef := music.Ref{Source: "qq", ID: "201002"}
+		likedRef := music.Ref{Source: "qq", ID: "201000"}
+		song := &music.Track{Source: "qq", ID: "001", Name: "QQ歌"}
+		a.qqPlaylists = []music.Playlist{
+			{ID: "201000", Name: "我喜欢", Fixed: true},
+			{ID: "201001", Name: "当前QQ歌单"},
+			{ID: "201002", Name: "另一个QQ歌单"},
+		}
+		acts := a.playlistActions(song, ownRef)
+		var addTo *menuAction
+		hasRemove := false
+		for i := range acts {
+			switch acts[i].label {
+			case "添加到歌单":
+				addTo = &acts[i]
+			case "从歌单中移除":
+				hasRemove = true
+			}
+		}
+		if !hasRemove {
+			t.Fatalf("expected 从歌单中移除 for track in own QQ playlist, got %+v", acts)
+		}
+		if addTo == nil {
+			t.Fatal("missing 添加到歌单 action")
+		}
+		var sawOther, sawOwn bool
+		var otherKey any
+		for _, g := range addTo.sub {
+			for _, it := range g {
+				if it.label == "当前QQ歌单" {
+					sawOwn = true
+				}
+				if it.label == "另一个QQ歌单" {
+					sawOther = true
+					otherKey = it.key
+				}
+			}
+		}
+		if sawOwn {
+			t.Fatal("current QQ playlist must be excluded from 添加到歌单")
+		}
+		if !sawOther {
+			t.Fatal("other QQ playlist missing from 添加到歌单")
+		}
+		if want := menuPlaylist(otherRef); otherKey != want {
+			t.Fatalf("QQ playlist menu key = %q, want %q", otherKey, want)
+		}
+
+		likedActs := a.playlistActions(song, likedRef)
+		for _, it := range likedActs {
+			if it.label == "从歌单中移除" {
+				t.Fatal("liked (fixed) QQ playlist must not offer 从歌单中移除")
+			}
+		}
+	})
+
+	t.Run("own QQ playlist batch remove calls source and updates list", func(t *testing.T) {
+		type removeCall struct {
+			ref   music.Ref
+			songs []music.Track
+		}
+		calls := make(chan removeCall, 1)
+		posted := make(chan func(), 2)
+		oldRemove, oldPost := removeFromPlaylist, postPlaylistRemoval
+		defer func() {
+			removeFromPlaylist, postPlaylistRemoval = oldRemove, oldPost
+		}()
+		removeFromPlaylist = func(ref music.Ref, songs []music.Track) error {
+			calls <- removeCall{ref, songs}
+			return nil
+		}
+		postPlaylistRemoval = func(_ *app, fn func()) { posted <- fn }
+
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.motion = motionOff
+		ref := music.Ref{Source: "qq", ID: "201001"}
+		tr1 := music.Track{Source: "qq", ID: "001", Name: "歌一"}
+		tr2 := music.Track{Source: "qq", ID: "002", Name: "歌二"}
+		pl := &music.Playlist{
+			ID:         "201001",
+			Name:       "鱼",
+			URL:        "https://y.qq.com/n/ryqq/playlist/201001",
+			TrackCount: 2,
+			Tracks:     []music.Track{tr1, tr2},
+		}
+		a.qqPlaylists = []music.Playlist{*pl}
+		a.playlists[ref] = pl
+		a.route = route{page: pagePlaylist, ref: ref}
+		a.batch = batchSelection{on: true, playlist: ref, selected: map[music.TrackKey]bool{tr1.Key(): true}}
+
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		if err := tt.Click("移除"); err != nil {
+			t.Fatalf("missing 移除 button in own QQ playlist batch bar: %v", err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if err := tt.Click("确认移除"); err != nil {
+			t.Fatalf("missing 确认移除 button: %v", err)
+		}
+		got := <-calls
+		if got.ref != ref || len(got.songs) != 1 || got.songs[0].ID != "001" {
+			t.Fatalf("unexpected remove call: %+v", got)
+		}
+		fn := <-posted
+		fn()
+		if len(a.playlists[ref].Tracks) != 1 || a.playlists[ref].Tracks[0].ID != "002" {
+			t.Fatalf("unexpected remaining tracks after removal: %+v", a.playlists[ref].Tracks)
+		}
+	})
+
+	t.Run("QQ sidebar context menu falls back to URL when cache lacks it", func(t *testing.T) {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.motion = motionOff
+		a.qqPlaylists = []music.Playlist{
+			{ID: "201099", Name: "旧缓存歌单"},
+		}
+		a.route = route{page: pageHome}
+		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Frame()
+		if err := tt.RightClick("旧缓存歌单"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("分享") {
+			t.Fatalf("expected fallback 分享 item for numeric QQ playlist ID with empty cached URL: %q", tt.Texts())
+		}
+	})
 }

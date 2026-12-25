@@ -44,6 +44,12 @@ func (a *app) talkGroup(k *settingsKit) {
 				mygo.Shell.OpenExternal(pluginDocsURL)
 			}
 		})
+		k.row("新手引导", "重新打开首次启动向导，快速配置音源、网络、IPv6 与显示兼容性", func() {
+			if k.button("open-onboarding", "打开", nil, false, false).Clicked() {
+				a.settingsView.open = false
+				a.openOnboarding()
+			}
+		})
 		k.row("诊断日志", "cloudy.log 记录播放、数据迁移和音源出的问题，不含登录凭据；crash.log 记录闪退时的错误。遇到问题或闪退时，把这两个文件发给作者", func() {
 			if k.button("diag-log", "在文件夹中显示", nil, false, false).Clicked() {
 				if path := diag.Path(); path != "" {

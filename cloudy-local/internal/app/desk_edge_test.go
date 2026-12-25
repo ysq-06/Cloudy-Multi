@@ -212,3 +212,53 @@ func TestDeskToolsTakeTheirClicks(t *testing.T) {
 		}
 	}
 }
+
+func TestDeskToolsPlaybackControls(t *testing.T) {
+	for _, vertical := range []bool{false, true} {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settings.DeskLyrics, a.settings.DeskVertical = true, vertical
+		a.motion = motionOff
+		a.desk.vertical = vertical
+		a.desk.place = deskPlace{side: deskSides(vertical)[1]}
+		a.pl.Cue([]music.Track{
+			fixtureTrack(1, music.Track{Name: "第一首", Duration: 200000}),
+			fixtureTrack(2, music.Track{Name: "第二首", Duration: 200000}),
+		})
+		a.pl.SetLyrics([]lyrics.Line{{At: 0, Text: "测试播放控制"}})
+		w, h := deskW, a.deskLieH()
+		if vertical {
+			w, h = deskVW, deskVH
+		}
+		tt := ui.NewTester(a.deskView, w, h)
+		tt.Frame()
+		body := a.desk.bodyAt
+		tt.Move(body.X+body.W/2, body.Y+body.H/2)
+		for range 5 {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+		}
+		if err := tt.Click("下一首"); err != nil {
+			t.Fatalf("vertical %v: click next: %v", vertical, err)
+		}
+		tt.Frame()
+		if got := a.pl.Current().Name; got != "第二首" {
+			t.Fatalf("vertical %v: after next track = %q, want 第二首", vertical, got)
+		}
+		if err := tt.Click("上一首"); err != nil {
+			t.Fatalf("vertical %v: click prev: %v", vertical, err)
+		}
+		tt.Frame()
+		if got := a.pl.Current().Name; got != "第一首" {
+			t.Fatalf("vertical %v: after prev track = %q, want 第一首", vertical, got)
+		}
+		wantPlay := "播放"
+		if a.pl.Playing() {
+			wantPlay = "暂停"
+		}
+		if err := tt.Click(wantPlay); err != nil {
+			t.Fatalf("vertical %v: click %s: %v", vertical, wantPlay, err)
+		}
+		tt.Frame()
+	}
+}

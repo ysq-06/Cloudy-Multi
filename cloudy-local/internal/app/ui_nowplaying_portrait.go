@@ -29,6 +29,13 @@ const (
 	npPortraitFoot = npRowFoot + 12
 )
 
+func npPortraitFootFor(paneW float32) float32 {
+	if paneW > 0 && paneW < lyricToolsMaxSingleRowW() {
+		return npPortraitFoot + lyricToolCapsuleH + lyricToolRowGap
+	}
+	return npPortraitFoot
+}
+
 // npPortraitView reports whether Now Playing in a view w wide and h high is
 // laid out tall.
 func (a *app) npPortraitView(w, h float32) bool {
@@ -61,7 +68,8 @@ func (a *app) npPortrait(c *ui.Context, tr *music.Track, art *artwork, accent ui
 	// As tall as the cover, or as what goes beside it awake if that is
 	// taller: calming folds it up, and the lyrics under it would move.
 	headH := max(cover, a.more.npHeadH)
-	page := ui.Column(c.Key("np-portrait")).Grow(1).Padding(npTabsHeight+npTabsGap, 0, npPortraitFoot, 0)
+	foot := npPortraitFootFor(a.more.npPaneW)
+	page := ui.Column(c.Key("np-portrait")).Grow(1).Padding(npTabsHeight+npTabsGap, 0, foot, 0)
 	page.Children(func() {
 		var col ui.Element
 		ui.Row(c.Key("np-head")).Height(headH).Padding(0, padX, 0, padX).Gap(gap).AlignItems(ui.Center).Children(func() {

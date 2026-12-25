@@ -205,3 +205,82 @@ func TestDownloadDictAutoMirrorFallback(t *testing.T) {
 		t.Fatalf("downloaded file mismatch: %q, err=%v", string(b), err)
 	}
 }
+
+// Unload drops the resident tokenizer and invalidates any in-flight preload
+// while keeping the configured dictionary file on disk ready for lazy reload.
+func TestUnloadClearsResidentTokenizerAndStopsStalePreload(t *testing.T) {
+	oldLoader := tokenizerLoader
+	t.Cleanup(func() {
+		tokenizerLoader = oldLoader
+		Init("")
+	})
+
+	dictFile := filepath.Join(t.TempDir(), "ipa.dict")
+	if err := os.WriteFile(dictFile, make([]byte, 2048), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Init(dictFile)
+	if Loaded() {
+		t.Fatal("Init should not load dictionary into memory")
+	}
+	if !Ready() {
+		t.Fatal("Ready should report true when dictionary file exists on disk")
+	}
+
+	tokenizerLoader = func(string) (*tokenizer.Tokenizer, error) {
+		return &tokenizer.Tokenizer{}, nil
+	}
+	if err := LoadFile(dictFile); err != nil {
+		t.Fatal(err)
+	}
+	if !Loaded() {
+		t.Fatal("expected Loaded() true after LoadFile")
+	}
+
+	Unload()
+	if Loaded() {
+		t.Fatal("expected Loaded() false after Unload")
+	}
+	if !Ready() {
+		t.Fatal("expected Ready() true after Unload while file remains on disk")
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	tokenizerLoader = func(string) (*tokenizer.Tokenizer, error) {
+		close(started)
+		<-release
+		return &tokenizer.Tokenizer{}, nil
+	}
+	done := make(chan error, 1)
+	Preload(dictFile, func(err error) { done <- err })
+	<-started
+	Unload()
+	close(release)
+	<-done
+	if Loaded() {
+		t.Fatal("stale preload must not restore tokenizer after Unload")
+	}
+
+	// Synchronous lazy load (via ensureTokenizerLoaded/AnnotateLine) must also
+	// discard a stale engine if Unload runs while loadEngine is in flight.
+	syncStarted := make(chan struct{})
+	syncRelease := make(chan struct{})
+	syncDone := make(chan struct{})
+	tokenizerLoader = func(string) (*tokenizer.Tokenizer, error) {
+		close(syncStarted)
+		<-syncRelease
+		return &tokenizer.Tokenizer{}, nil
+	}
+	go func() {
+		defer close(syncDone)
+		_ = ensureTokenizerLoaded()
+	}()
+	<-syncStarted
+	Unload()
+	close(syncRelease)
+	<-syncDone
+	if Loaded() {
+		t.Fatal("stale synchronous load must not restore tokenizer after Unload")
+	}
+}

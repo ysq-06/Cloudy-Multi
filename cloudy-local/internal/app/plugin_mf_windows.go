@@ -168,7 +168,7 @@ func openMFSourceReader(path string, attrs *mfComObj) (reader, byteStream, memSt
 				rawStream, _, _ := procSHCreateMemStream.Call(uintptr(unsafe.Pointer(&data[0])), uintptr(uint32(len(data))))
 				runtime.KeepAlive(data)
 				if rawStream != 0 {
-					ms := (*mfComObj)(unsafe.Pointer(rawStream))
+					ms := (*mfComObj)(*(*unsafe.Pointer)(unsafe.Pointer(&rawStream)))
 					var bs *mfComObj
 					if bhr, _, _ := procMFCreateMFByteStreamOnStream.Call(uintptr(unsafe.Pointer(ms)), uintptr(unsafe.Pointer(&bs))); !mfHrFailed(bhr) && bs != nil {
 						if ct := mfContentTypeForPath(path); ct != "" {
@@ -604,7 +604,14 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 					log.Printf("backdrop mf read %q: %v", mediaPath, err)
 					ent.mu.Lock()
 					ent.videoFallback = true
+					ent.videoFrame = nil
+					ent.videoW, ent.videoH = 0, 0
+					ent.videoStarted = false
+					ent.videoEngine = ""
 					ent.mu.Unlock()
+					if m.onFrame != nil {
+						m.onFrame()
+					}
 					return
 				}
 				if eof {

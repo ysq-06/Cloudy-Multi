@@ -656,7 +656,7 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 		if r.built == rt.frame {
 			continue
 		}
-		if r.ghost == nil && (r.t.Exit == nil || still && !r.t.Exit.fades() || instant && rt.instant() || r.laid+1 != rt.frame) {
+		if rt.instant() || (r.ghost == nil && (r.t.Exit == nil || still && !r.t.Exit.fades() || r.laid+1 != rt.frame)) {
 			delete(rt.trans, id)
 			continue
 		}

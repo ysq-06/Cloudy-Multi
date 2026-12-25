@@ -400,10 +400,11 @@ func (a *app) playlistHeader(c *ui.Context, ref music.Ref, pl *music.Playlist) {
 					// left with renaming and deleting alone.
 					mine := a.editable(ref)
 					agg := isAggRef(ref)
-					details := a.savable(ref, pl) || pl.Fixed || mine != nil || agg
+					ownQQ := a.isOwnQQPlaylist(ref)
+					details := a.savable(ref, pl) || pl.Fixed || mine != nil || agg || !ref.IsZero()
 					if details {
 						label := "歌单详情"
-						if mine != nil || agg {
+						if mine != nil || agg || ownQQ {
 							label = "更多"
 						}
 						more := iconButton(c.Key("more"), iconMore, 18, p.muted, label)

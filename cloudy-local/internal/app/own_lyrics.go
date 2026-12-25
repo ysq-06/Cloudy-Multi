@@ -167,5 +167,6 @@ func (a *app) lyricsChanged(t music.Track) {
 	if key == "" {
 		return
 	}
+	a.invalidateCachedLyrics(t)
 	a.pl.ReloadLyrics(func(o music.Track) bool { return ownLyricsKey(o) == key })
 }

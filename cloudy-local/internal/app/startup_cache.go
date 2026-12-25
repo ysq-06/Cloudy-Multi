@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -74,7 +75,7 @@ type playlistDiskEntry struct {
 }
 
 func (a *app) startupCacheDir() string {
-	if isolatedProfile {
+	if isolatedProfile || (testing.Testing() && a.settings.path == "") {
 		return ""
 	}
 	if a.settings.path != "" {
@@ -273,15 +274,15 @@ func (a *app) scheduleStartupSnapshotSave() {
 			if path == "" {
 				return
 			}
+			if len(snap.Featured) == 0 && len(snap.Charts) == 0 && len(snap.QQDaily) == 0 && len(snap.QQRec) == 0 && snap.Profile == nil && len(snap.QQPlaylists) == 0 {
+				go func() { _ = os.Remove(path) }()
+				return
+			}
+			b, err := json.Marshal(snap)
+			if err != nil {
+				return
+			}
 			go func() {
-				if len(snap.Featured) == 0 && len(snap.Charts) == 0 && len(snap.QQDaily) == 0 && len(snap.QQRec) == 0 && snap.Profile == nil && len(snap.QQPlaylists) == 0 {
-					_ = os.Remove(path)
-					return
-				}
-				b, err := json.Marshal(snap)
-				if err != nil {
-					return
-				}
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 					return
 				}

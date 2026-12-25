@@ -317,3 +317,111 @@ func TestPickAllDurationGuard(t *testing.T) {
 		t.Fatalf("expected matched candidate to still return when s.Length==0, got %+v", pickedNoLen)
 	}
 }
+
+func TestCleanQQMidAndEnhanceEarlyStopAndSkipLRCLIB(t *testing.T) {
+	if got := CleanQQMid("000GFGA02Syvxk|003wgGRZ2YyY3q"); got != "000GFGA02Syvxk" {
+		t.Fatalf("CleanQQMid = %q, want 000GFGA02Syvxk", got)
+	}
+
+	oldQQBases, oldKugou, oldLRCLIB, oldGrace := amllQQBases, kugouBase, lrclibBase, enhanceGraceWindow
+	t.Cleanup(func() {
+		amllQQBases, kugouBase, lrclibBase, enhanceGraceWindow = oldQQBases, oldKugou, oldLRCLIB, oldGrace
+	})
+	enhanceGraceWindow = 80 * time.Millisecond
+
+	var requestedQQPath string
+	amllSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedQQPath = r.URL.Path
+		_, _ = w.Write([]byte(`<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div><p begin="00:01.000" end="00:04.000"><span begin="00:01.000" end="00:02.000">だから</span><span begin="00:02.000" end="00:04.000">僕は</span><span ttm:role="x-translation">所以我</span></p></div></body></tt>`))
+	}))
+	defer amllSrv.Close()
+	amllQQBases = []string{amllSrv.URL + "/"}
+
+	var lrclibHits int
+	lrclibSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lrclibHits++
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer lrclibSrv.Close()
+	lrclibBase = lrclibSrv.URL
+
+	kugouSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer kugouSrv.Close()
+	kugouBase = kugouSrv.URL
+
+	base := []lyrics.Line{
+		{At: time.Second, End: 4 * time.Second, Text: "だから僕は"},
+	}
+	crossCancelled := make(chan struct{})
+	start := time.Now()
+	lines, src := Enhance(context.Background(), Song{
+		QQMid:   "000GFGA02Syvxk|003wgGRZ2YyY3q",
+		Name:    "だから僕は音楽を辞めた",
+		Artists: []string{"ヨルシカ"},
+		Length:  240 * time.Second,
+	}, Options{
+		Priority:      PriorityBilingualWord,
+		AutoBilingual: true,
+		Base:          base,
+		CrossFetch: func(ctx context.Context, _ *Song) ([]lyrics.Line, string) {
+			select {
+			case <-time.After(3 * time.Second):
+			case <-ctx.Done():
+				close(crossCancelled)
+			}
+			return nil, ""
+		},
+	})
+	elapsed := time.Since(start)
+	if requestedQQPath != "/000GFGA02Syvxk.ttml" {
+		t.Fatalf("amllQQ requested %q, want /000GFGA02Syvxk.ttml", requestedQQPath)
+	}
+	if len(lines) == 0 || src != "AMLL-QQ" {
+		t.Fatalf("expected AMLL-QQ winner, got src=%q lines=%+v", src, lines)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("Enhance did not early-stop: elapsed=%v", elapsed)
+	}
+	if lrclibHits != 0 {
+		t.Fatalf("LRCLIB should be skipped when base is non-empty, got %d hits", lrclibHits)
+	}
+	select {
+	case <-crossCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("slow CrossFetch context was not cancelled on early-stop")
+	}
+
+	// Empty base should still allow LRCLIB fallback.
+	amllQQBases = nil
+	kugouBase = lrclibSrv.URL
+	_, _ = Enhance(context.Background(), Song{Name: "EmptyBase", Artists: []string{"Artist"}}, Options{
+		Priority: PriorityBilingualWord,
+		Base:     nil,
+	})
+	if lrclibHits == 0 {
+		t.Fatal("expected LRCLIB to be queried when base is empty")
+	}
+
+	// Caller cancellation aborts Enhance immediately.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	startCancel := time.Now()
+	gotCancel, _ := Enhance(ctx, Song{Name: "Cancelled"}, Options{
+		Priority: PriorityBilingualWord,
+		CrossFetch: func(cctx context.Context, _ *Song) ([]lyrics.Line, string) {
+			<-cctx.Done()
+			return nil, ""
+		},
+	})
+	if len(gotCancel) != 0 || time.Since(startCancel) > time.Second {
+		t.Fatalf("caller cancel did not abort promptly: lines=%d elapsed=%v", len(gotCancel), time.Since(startCancel))
+	}
+}

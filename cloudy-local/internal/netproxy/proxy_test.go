@@ -1,7 +1,9 @@
 package netproxy
 
 import (
+	"context"
 	"crypto/x509"
+	"net"
 	"net/http"
 	"net/url"
 	"testing"
@@ -91,5 +93,45 @@ func TestSetRootCAsPropagatesToRegisteredTransports(t *testing.T) {
 	later := RegisterTransport(&http.Transport{})
 	if later.TLSClientConfig == nil || later.TLSClientConfig.RootCAs != pool {
 		t.Fatalf("late-registered transport did not inherit RootCAs")
+	}
+}
+
+func TestIPv6DefaultOffAndToggle(t *testing.T) {
+	if IPv6Enabled() {
+		t.Fatal("expected IPv6 disabled by default")
+	}
+	prev := IPv6Enabled()
+	t.Cleanup(func() { SetIPv6(prev) })
+
+	if got := DialNetwork("tcp"); got != "tcp4" {
+		t.Fatalf("DialNetwork(tcp) with IPv6 off = %q, want tcp4", got)
+	}
+	if got := DialNetwork("udp"); got != "udp4" {
+		t.Fatalf("DialNetwork(udp) with IPv6 off = %q, want udp4", got)
+	}
+	tr := RegisterTransport(&http.Transport{})
+	if tr.DialContext == nil {
+		t.Fatal("RegisterTransport should install DialContext when nil")
+	}
+
+	// Custom DialContext (e.g. SSRF-guarded dialer) must not be overwritten.
+	var called bool
+	custom := RegisterTransport(&http.Transport{
+		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			called = true
+			return nil, net.ErrClosed
+		},
+	})
+	_, _ = custom.DialContext(context.Background(), "tcp", "example.com:80")
+	if !called {
+		t.Fatal("RegisterTransport overwrote custom DialContext")
+	}
+
+	SetIPv6(true)
+	if !IPv6Enabled() {
+		t.Fatal("expected IPv6 enabled")
+	}
+	if got := DialNetwork("tcp"); got != "tcp" {
+		t.Fatalf("DialNetwork(tcp) with IPv6 on = %q, want tcp", got)
 	}
 }

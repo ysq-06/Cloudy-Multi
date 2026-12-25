@@ -327,6 +327,48 @@ func (a *app) settingsPlate() ui.Color {
 	return white
 }
 
+func (a *app) displayCompatGuideDialog(c *ui.Context) {
+	a.dialog(c, "display-compat-guide", 0.25, &a.displayGuideOpen, func(panel ui.Element) {
+		ink := a.inkOn(false)
+		panel.Width(460).TextColor(ink.text).Label("显示兼容模式提醒")
+		a.dialogPane(panel, 26, false)
+		panel.Children(func() {
+			dialogHeader(c, ink, "检测到显卡名称与硬件不一致", "", func() {
+				a.displayGuideOpen = false
+				setBoolPtr(&a.settings.DisplayCompat, false)
+				a.changed()
+			})
+			ui.Column(c).PaddingX(28).Gap(12).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
+					ui.Icon(c, iconWarn).Size(18, 18).Shrink(0).TextColor(warnColor)
+					ui.Text(c, "如出现花屏、闪屏或重影，请切换到显示兼容模式").
+						FontSize(18).FontWeight(700).LineHeight(1.35).TextColor(ink.text).Shrink(1).MinWidth(0)
+				})
+				ui.Text(c, "当前未强制开启兼容模式，仍保留完整透明与动态效果。开启兼容模式后将改为整帧重绘（BitBlt），仅禁用桌面透出材质，应用内液态玻璃与视频/图片壁纸仍可用；后续可随时在「设置 → 外观」中调整。").
+					FontSize(13).LineHeight(1.45).TextColor(ink.muted).Shrink(1).MinWidth(0)
+				ad := a.settings.displayAdapter
+				if ad.Description != "" || ad.VendorID != 0 {
+					ui.Text(c, "检测到："+formatAdapterSummary(ad)).
+						FontSize(12).FontFeatures("tnum").TextColor(ink.muted.Alpha(0.85)).LineHeight(1.35)
+				}
+			})
+			dialogFooter(c, func() {
+				if settingButton(c.Key("keep-normal"), ink, "暂不开启", nil, false, false).Clicked() {
+					a.displayGuideOpen = false
+					setBoolPtr(&a.settings.DisplayCompat, false)
+					a.changed()
+				}
+				if primaryButton(c.Key("enable-restart"), "切换并重启", nil, a.pal, false).Clicked() {
+					a.displayGuideOpen = false
+					setBoolPtr(&a.settings.DisplayCompat, true)
+					_ = a.settings.save()
+					relaunchApp()
+				}
+			})
+		})
+	})
+}
+
 func (a *app) globalGlassDialog(c *ui.Context) {
 	sv := &a.settingsView
 	if !sv.open {
@@ -1885,6 +1927,12 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 				if k.button("proxy-apply", "应用", nil, false, false).Clicked() {
 					applyProxy()
 				}
+			})
+		})
+		k.row("启用 IPv6", "默认关闭，仅使用 IPv4 连接，避免无公网 IPv6 网络下出现超时或双栈卡顿", func() {
+			k.toggle("enable-ipv6", "启用 IPv6", &s.EnableIPv6, false, func() {
+				netproxy.SetIPv6(s.EnableIPv6)
+				a.changed()
 			})
 		})
 	})

@@ -254,6 +254,10 @@ func (s *surface) Size() (float64, float64, float64) {
 	return s.toDIP(r.Right - r.Left), s.toDIP(r.Bottom - r.Top), float64(s.dpi()) / 96
 }
 
+// Occluded reports whether the window is minimized or hidden (and not kept at
+// size for automation), so the UI holds animations until SurfaceShown fires.
+func (s *surface) Occluded() bool { return !s.keepSize && (s.w.IsMinimized() || !s.w.IsVisible()) }
+
 func (s *surface) RequestFrame() { procInvalidateRectW.Call(s.hwnd, 0, 0) }
 
 // FramesAtOnce marks that RequestFrame paints at once, not at the display's

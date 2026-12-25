@@ -298,3 +298,37 @@ func TestNowPlayingTabsStayPut(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalysisPaneSkippedWhileInvisibleDuringReveal(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.NpCalm = false
+	tr := fixtureTrack(1, music.Track{Name: "测试曲", Duration: 200000})
+	a.pl.Cue([]music.Track{tr})
+	a.nowPlaying = true
+	a.npPane = paneAnalysis
+
+	a.npK = 0.2
+	ttEarly := ui.NewTester(func(c *ui.Context) {
+		a.nowPlayingBody(c, &tr, nil, ui.RGB(200, 120, 120), 1200, 800, true, 0)
+	}, 1200, 800)
+	ttEarly.Frame()
+	if _, ok := ttEarly.Find("专辑封面"); ok {
+		t.Fatal("analysisPane cover should not be built while npK <= npTextStart")
+	}
+	if _, ok := ttEarly.Find("音源信息"); ok {
+		t.Fatal("analysisPane source should not be built while npK <= npTextStart")
+	}
+
+	a.npK = 1
+	ttReady := ui.NewTester(func(c *ui.Context) {
+		a.nowPlayingBody(c, &tr, nil, ui.RGB(200, 120, 120), 1200, 800, true, 0)
+	}, 1200, 800)
+	ttReady.Frame()
+	if _, ok := ttReady.Find("专辑封面"); !ok {
+		t.Fatal("analysisPane cover should be built when npK == 1")
+	}
+	if _, ok := ttReady.Find("音源信息"); !ok {
+		t.Fatal("analysisPane source should be built when npK == 1")
+	}
+}

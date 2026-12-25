@@ -57,7 +57,11 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	lastDisplay     displayView
+	lastDisplay      displayView
+	displayGuideOpen bool
+	onboardingOpen   bool
+	onboardingStep   int
+	watchdog         *uiStallWatchdog
 	plugins         pluginManager
 	pluginUI        pluginView
 	qqClient        *qq.Client
@@ -293,7 +297,10 @@ type app struct {
 	chisuCam chisuCam
 	// scene is what 换景 keeps between frames.
 	scene     sceneState
-	sweepLaid [4]*sweepLayout
+	// sweepLaid caches laid-out lyric lines (sized past a typical viewport's
+	// visible lines so annotated furigana songs never thrash DirectWrite).
+	sweepLaid  [64]*sweepLayout
+	lyricCache *lyricCache
 	deskClock lyricClock
 	// deskLit is how many characters of the line sung standing on the
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
@@ -633,6 +640,9 @@ func Run() error {
 			if a.settings.displayCompatActive {
 				ui.EnableD3DCompatibility()
 			}
+			if reason == "spoofed-gpu-prompt" && !isolatedProfile {
+				a.displayGuideOpen = true
+			}
 			a.beginDisplayLog(reason)
 		}
 		diag.Note("startup: settings loaded in %dms", time.Since(a.startupCache.bootStart).Milliseconds())
@@ -640,6 +650,15 @@ func Run() error {
 			a.settings.GlobalKeys = false
 			a.settings.UpdateChecks = false
 			a.settings.Volume = isolatedVolume()
+		}
+		if !isolatedProfile && a.settings.isFreshInstall && !a.settings.OnboardingDone {
+			a.onboardingOpen = true
+			if a.settings.displayAutoDetail != "" {
+				a.onboardingStep = 1
+			} else {
+				a.onboardingStep = 0
+			}
+			a.displayGuideOpen = false
 		}
 		a.sideFold()
 		ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
@@ -751,11 +770,15 @@ func Run() error {
 		}
 		a.win.OnShow(func() {
 			a.noteDisplay("show")
+			a.cancelMinimizeDeepRelease()
+			a.mem.setBackgrounded(false)
 			a.art.setHidden(false)
 			a.syncDock()
 		})
 		a.win.OnHide(func() {
 			a.noteDisplay("hide")
+			a.cancelMinimizeDeepRelease()
+			a.mem.setBackgrounded(true)
 			a.syncDock()
 			a.privateWindowPaused()
 			a.releaseHidden(true)
@@ -763,6 +786,9 @@ func Run() error {
 		// Shown or switched to the morning after, it shows the new day's.
 		a.win.OnFocus(func() {
 			a.noteDisplay("focus")
+			a.cancelMinimizeDeepRelease()
+			a.mem.setBackgrounded(false)
+			a.art.setHidden(false)
 			a.freshenPersonal()
 			a.syncListening(false)
 			a.recheckQueue(false)
@@ -775,15 +801,21 @@ func Run() error {
 		})
 		a.win.OnMinimize(func() {
 			a.noteDisplay("minimize")
+			a.mem.setBackgrounded(true)
 			a.privateWindowPaused()
 			a.releaseHidden(false)
+			a.scheduleMinimizeDeepRelease()
 		})
 		a.win.OnRestore(func() {
 			a.noteDisplay("restore")
+			a.cancelMinimizeDeepRelease()
+			a.mem.setBackgrounded(false)
+			a.art.setHidden(false)
 			a.privateWindowRestored(time.Now())
 		})
 		a.listenForDrops()
 		a.watchQuiet()
+		a.startUIWatchdog()
 		a.loadLibraryLater()
 		a.scanDownloadsSoon()
 		a.applyTray()
@@ -844,6 +876,7 @@ func Run() error {
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.noteDisplay("quit")
+		a.stopUIWatchdog()
 		a.stopAutomation()
 		a.closeSongRecognition()
 		a.closePrivateMessages()
@@ -867,6 +900,7 @@ func Run() error {
 	// Windows leaves an icon in the notification area after its app until
 	// the pointer passes over it.
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		a.stopUIWatchdog()
 		a.plugins.close()
 		a.stopV12Plugins()
 		a.stopTaskbarLyrics()

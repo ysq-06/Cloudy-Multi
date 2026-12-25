@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"netease-music-mygo/internal/furigana"
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/wordlyrics"
 )
@@ -472,7 +473,13 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 			})
 		})
 		k.row("日语歌词汉字注音（假名）", "为日语歌词中的汉字标注平假名读音", func() {
-			k.toggle("lyric-furigana", "日语歌词汉字注音（假名）", &s.LyricFurigana, false, nil)
+			k.toggle("lyric-furigana", "日语歌词汉字注音（假名）", &s.LyricFurigana, false, func() {
+				if !s.LyricFurigana {
+					furigana.Unload()
+					clear(a.furiganaCache)
+					a.releaseSoon()
+				}
+			})
 		})
 		if s.LyricFurigana {
 			a.settingsFuriganaRows(k)
@@ -805,12 +812,14 @@ func (a *app) materialGroup(k *settingsKit) {
 			k.toggle("top-veil", "封面上的顶部遮罩", &s.TopVeil, false, nil)
 		})
 		if runtime.GOOS == "windows" {
-			hint := "遇到闪屏、花屏或重影时开启。整帧重绘并暂停玻璃效果，完全退出后重启生效"
+			hint := "遇到闪屏、花屏或重影时开启。整帧重绘并仅禁用桌面透出材质（应用内液态玻璃与视频/图片壁纸仍可用），重启生效"
 			if s.displayCompatActive {
-				hint = "正在整帧重绘，玻璃效果已暂停。关闭并重启后恢复原有外观"
+				hint = "正在整帧重绘（BitBlt），仅禁用桌面透出材质；应用内液态玻璃与视频/图片壁纸仍可用。关闭并重启后恢复完整透明合成"
 				if !s.displayPreference() {
 					hint = "本次运行使用兼容模式。下次正常启动将恢复原有外观"
 				}
+			} else if s.DisplayCompat == nil && s.displayAutoDetail != "" {
+				hint = "检测到显卡显示名称与硬件标识不一致；如出现花屏、闪屏或重影，请开启显示兼容模式并重启"
 			}
 			k.row("显示兼容模式", hint, func() {
 				on := s.displayPreference()
@@ -818,6 +827,12 @@ func (a *app) materialGroup(k *settingsKit) {
 					setBoolPtr(&s.DisplayCompat, on)
 					a.noteDisplay("preference-changed")
 				})
+			})
+			k.sub("需要重启生效", "显示兼容模式将在重启 Cloudy Multi 后生效", s.displayPreference() != s.displayCompatActive, func() {
+				if k.button("display-compat-restart", "立即重启", nil, false, false).Clicked() {
+					_ = s.save()
+					relaunchApp()
+				}
 			})
 		}
 		k.row("省电模式", "一键关闭玻璃、封面旋转、微光和动态背景；再关一次恢复原样", func() {

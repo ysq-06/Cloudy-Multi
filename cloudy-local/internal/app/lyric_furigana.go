@@ -33,10 +33,18 @@ func (a *app) initFurigana() {
 	if err != nil || dir == "" {
 		return
 	}
-	path := filepath.Join(dir, "furigana", "ipa.dict")
-	furigana.Init(path)
-	if furigana.DictFileSize() <= 1024 {
-		return
+	// Configure the path only; load the ~88 MB kagome IPA dictionary lazily
+	// when LyricFurigana is enabled and Japanese lyrics are actually displayed.
+	furigana.Init(filepath.Join(dir, "furigana", "ipa.dict"))
+}
+
+func (a *app) ensureFuriganaLoaded() bool {
+	if furigana.Loaded() {
+		return true
+	}
+	path := furigana.DictPath()
+	if path == "" || furigana.DictFileSize() <= 1024 {
+		return false
 	}
 	furigana.Preload(path, func(err error) {
 		a.post(func() {
@@ -46,8 +54,10 @@ func (a *app) initFurigana() {
 				a.furiganaState.errText = ""
 				clear(a.furiganaCache)
 			}
+			a.redraw()
 		})
 	})
+	return false
 }
 
 func (a *app) startFuriganaDownload() {
@@ -193,7 +203,10 @@ func furiganaTopPad(baseSize float32) float32 {
 }
 
 func (a *app) canShowFurigana(lines []lyrics.Line) bool {
-	return a.settings.LyricFurigana && furigana.Ready() && furigana.IsJapaneseLyrics(lines)
+	if !a.settings.LyricFurigana || !furigana.Ready() || !furigana.IsJapaneseLyrics(lines) {
+		return false
+	}
+	return a.ensureFuriganaLoaded()
 }
 
 // A single reading can span several rich text runs, or even wrap. Anchor

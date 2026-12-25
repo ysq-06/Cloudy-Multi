@@ -68,7 +68,7 @@
     {
       "key": "fps",
       "type": "number",
-      "label": "最大帧率（1 - 30）",
+      "label": "最大帧率（1 - 120）",
       "default": 24
     },
     {

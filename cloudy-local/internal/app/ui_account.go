@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -999,6 +1000,15 @@ func (a *app) qqPlaylistsSection(c *ui.Context, title string) {
 				}
 			})
 			a.contextMenu(b, false, func() [][]menuAction {
+				if a.editableQQPlaylist(ref) != nil {
+					menuPl := *pl
+					if menuPl.URL == "" {
+						if disstid, err := strconv.ParseInt(pl.ID, 10, 64); err == nil && disstid > 0 {
+							menuPl.URL = "https://y.qq.com/n/ryqq/playlist/" + pl.ID
+						}
+					}
+					return a.playlistMenuFor(ref, &menuPl)
+				}
 				return [][]menuAction{a.ownCoverActions(ownPlaylistKey(ref), "")}
 			}, a.playlistDetailsHead(ref, pl))
 			if b.Clicked() {

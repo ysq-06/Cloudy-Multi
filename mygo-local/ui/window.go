@@ -378,6 +378,10 @@ func (h *windowHost) waitDisplay(at time.Time) bool {
 			h.waiting, h.waitingOn = false, nil
 			h.rt.frameAt = h.waitedAt
 			p.FrameNow()
+			// A window hidden meanwhile drew none (Windows RedrawWindow skips WM_PAINT
+			// when invisible): clear frameAt so the first frame after showing again
+			// does not reuse a stale pre-hide timestamp and freeze/overlap transitions.
+			h.rt.frameAt = time.Time{}
 		}
 		h.wake = func() { h.conn.Post(h.displayReady) }
 	}

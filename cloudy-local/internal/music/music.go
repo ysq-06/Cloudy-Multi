@@ -11,7 +11,6 @@ package music
 
 import (
 	"encoding/json"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -420,21 +419,50 @@ type Needs struct {
 
 // SizedImage is the URL to fetch the picture at u with to show it px
 // pixels across: u with its size filled in, where it says it goes with
-// {size}, as mygo-music's sources do, else u itself.
+// {size} or %7Bsize%7D (case-insensitive hex digits), else u itself.
+// URLs that merely contain "size" (e.g. "resize") return u with zero allocations.
 func SizedImage(u string, px int) string {
+	if !strings.Contains(u, "{size}") && !hasEscapedSizePlaceholder(u) {
+		return u
+	}
 	if px <= 0 {
 		px = placeholderSize
 	}
-	if !strings.Contains(u, "size") {
-		return u
+	sizeStr := strconv.Itoa(px)
+	var b strings.Builder
+	b.Grow(len(u))
+	for i := 0; i < len(u); {
+		if i+6 <= len(u) && u[i:i+6] == "{size}" {
+			b.WriteString(sizeStr)
+			i += 6
+			continue
+		}
+		if i+10 <= len(u) && isEscapedSizeAt(u, i) {
+			b.WriteString(sizeStr)
+			i += 10
+			continue
+		}
+		b.WriteByte(u[i])
+		i++
 	}
-	return sizePlaceholder.ReplaceAllLiteralString(u, strconv.Itoa(px))
+	return b.String()
+}
+
+func isEscapedSizeAt(u string, i int) bool {
+	return u[i] == '%' && u[i+1] == '7' && (u[i+2] == 'b' || u[i+2] == 'B') &&
+		u[i+3] == 's' && u[i+4] == 'i' && u[i+5] == 'z' && u[i+6] == 'e' &&
+		u[i+7] == '%' && u[i+8] == '7' && (u[i+9] == 'd' || u[i+9] == 'D')
+}
+
+func hasEscapedSizePlaceholder(u string) bool {
+	for i := 0; i+10 <= len(u); i++ {
+		if u[i] == '%' && isEscapedSizeAt(u, i) {
+			return true
+		}
+	}
+	return false
 }
 
 // placeholderSize is the size a picture whose URL says where its size goes
 // is fetched at where nothing asks for one.
 const placeholderSize = 600
-
-// sizePlaceholder is where a picture's URL says its size goes, as a source
-// gives it or escaped, as a URL parsed and written again has it.
-var sizePlaceholder = regexp.MustCompile(`\{size\}|%7[Bb]size%7[Dd]`)

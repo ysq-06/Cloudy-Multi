@@ -71,7 +71,7 @@ type artCache struct {
 // is still a thousand or more: going back to a page shows its covers as
 // they were rather than loading them again. Hidden to the tray, the cache
 // keeps only hiddenArtLimit (see releaseHidden).
-const artLimit = 32 << 20
+const artLimit = 16 << 20
 
 func newArtCache(post func(func())) *artCache {
 	return &artCache{art: map[string]*artwork{}, gone: map[string]weak.Pointer[artwork]{}, busy: map[string]bool{}, sem: make(chan struct{}, 16), avatarSem: make(chan struct{}, 4), post: post, now: time.Now, limit: artLimit}

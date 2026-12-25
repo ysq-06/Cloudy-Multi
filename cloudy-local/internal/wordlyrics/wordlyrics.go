@@ -139,6 +139,20 @@ const (
 	amllHedgeDelay         = 250 * time.Millisecond
 )
 
+// enhanceGraceWindow is how long Enhance keeps waiting for a higher-confidence
+// source (such as AMLL) after a lower-confidence candidate already satisfies
+// the target priority tier. Tests may shorten it.
+var enhanceGraceWindow = 450 * time.Millisecond
+
+// CleanQQMid strips composite "|mediamid" suffixes from QQ Music track IDs.
+func CleanQQMid(id string) string {
+	id = strings.TrimSpace(id)
+	if mid, _, ok := strings.Cut(id, "|"); ok {
+		return strings.TrimSpace(mid)
+	}
+	return id
+}
+
 var (
 	amllMirrorMu       sync.Mutex
 	amllHostCooldown   = map[string]time.Time{}
@@ -194,7 +208,11 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	startedAt := time.Now()
+	enhanceCtx, cancelEnhance := context.WithCancel(ctx)
+	defer cancelEnhance()
 
+	notifyCh := make(chan struct{}, 1)
 	var mu sync.Mutex
 	var pool []candidate
 	add := func(lines []lyrics.Line, src string, conf int) {
@@ -207,6 +225,10 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		mu.Lock()
 		pool = append(pool, candidate{lines: lines, source: src, confidence: conf})
 		mu.Unlock()
+		select {
+		case notifyCh <- struct{}{}:
+		default:
+		}
 	}
 
 	// Cross-source fetch runs up-front or concurrently to potentially discover
@@ -223,14 +245,14 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 			defer wg.Done()
 			defer crossDone.Done()
 			cs := s
-			if lines, src := opts.CrossFetch(ctx, &cs); len(lines) > 0 {
+			if lines, src := opts.CrossFetch(enhanceCtx, &cs); len(lines) > 0 {
 				add(lines, src, 12)
 				songMu.Lock()
 				if songCopy.ID <= 0 && cs.ID > 0 {
 					songCopy.ID = cs.ID
 				}
 				if songCopy.QQMid == "" && cs.QQMid != "" {
-					songCopy.QQMid = cs.QQMid
+					songCopy.QQMid = CleanQQMid(cs.QQMid)
 				}
 				songMu.Unlock()
 			} else {
@@ -239,7 +261,7 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 					songCopy.ID = cs.ID
 				}
 				if songCopy.QQMid == "" && cs.QQMid != "" {
-					songCopy.QQMid = cs.QQMid
+					songCopy.QQMid = CleanQQMid(cs.QQMid)
 				}
 				songMu.Unlock()
 			}
@@ -250,16 +272,16 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if lines, err := amll(ctx, s.ID); err == nil && len(lines) > 0 {
+			if lines, err := amll(enhanceCtx, s.ID); err == nil && len(lines) > 0 {
 				add(lines, "AMLL", 15)
 			}
 		}()
 	}
-	if s.QQMid != "" {
+	if mid := CleanQQMid(s.QQMid); mid != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if lines, err := amllQQ(ctx, s.QQMid); err == nil && len(lines) > 0 {
+			if lines, err := amllQQ(enhanceCtx, mid); err == nil && len(lines) > 0 {
 				add(lines, "AMLL-QQ", 15)
 			}
 		}()
@@ -268,17 +290,21 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for _, lines := range kugouMulti(ctx, s, 3) {
+			for _, lines := range kugouMulti(enhanceCtx, s, 3) {
 				add(lines, "酷狗", 8)
 			}
 		}()
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if lines, err := lrclib(ctx, s); err == nil && len(lines) > 0 {
-				add(lines, "LRCLIB", 5)
-			}
-		}()
+		// LRCLIB serves line-timed untranslated lyrics only, so skip it when
+		// timed base lines already exist.
+		if len(base) == 0 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if lines, err := lrclib(enhanceCtx, s); err == nil && len(lines) > 0 {
+					add(lines, "LRCLIB", 5)
+				}
+			}()
+		}
 	}
 
 	for _, extFn := range externalProvidersSnapshot() {
@@ -286,7 +312,7 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			extCtx, extCancel := context.WithTimeout(ctx, 4*time.Second)
+			extCtx, extCancel := context.WithTimeout(enhanceCtx, 4*time.Second)
 			defer extCancel()
 			if lines, srcName, err := extFn(extCtx, s); err == nil && len(lines) > 0 {
 				if srcName == "" {
@@ -299,33 +325,91 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 
 	// If CrossFetch discovered a new NetEase ID or QQMid we didn't have at start,
 	// query AMLL for that discovered ID before completing.
-	if opts.CrossFetch != nil && (s.ID <= 0 || s.QQMid == "") {
+	if opts.CrossFetch != nil && (s.ID <= 0 || CleanQQMid(s.QQMid) == "") {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			crossDone.Wait()
+			if enhanceCtx.Err() != nil {
+				return
+			}
 			songMu.Lock()
 			discoveredID := songCopy.ID
 			discoveredQQ := songCopy.QQMid
 			songMu.Unlock()
 			if s.ID <= 0 && discoveredID > 0 {
-				if lines, err := amll(ctx, discoveredID); err == nil && len(lines) > 0 {
+				if lines, err := amll(enhanceCtx, discoveredID); err == nil && len(lines) > 0 {
 					add(lines, "AMLL", 15)
 				}
 			}
-			if s.QQMid == "" && discoveredQQ != "" {
-				if lines, err := amllQQ(ctx, discoveredQQ); err == nil && len(lines) > 0 {
+			if CleanQQMid(s.QQMid) == "" && discoveredQQ != "" {
+				if lines, err := amllQQ(enhanceCtx, discoveredQQ); err == nil && len(lines) > 0 {
 					add(lines, "AMLL-QQ", 15)
 				}
 			}
 		}()
 	}
 
-	wg.Wait()
+	allDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(allDone)
+	}()
+
+	var graceTimer *time.Timer
+	var graceC <-chan time.Time
+	stopGrace := func() {
+		if graceTimer != nil {
+			if !graceTimer.Stop() {
+				select {
+				case <-graceTimer.C:
+				default:
+				}
+			}
+			graceTimer = nil
+			graceC = nil
+		}
+	}
+
+waitLoop:
+	for {
+		select {
+		case <-ctx.Done():
+			cancelEnhance()
+			stopGrace()
+			return nil, ""
+		case <-allDone:
+			stopGrace()
+			break waitLoop
+		case <-notifyCh:
+			mu.Lock()
+			satisfied, highConf := enhanceTargetReady(pool, base, priority, opts.AutoBilingual)
+			mu.Unlock()
+			if highConf {
+				cancelEnhance()
+				stopGrace()
+				break waitLoop
+			}
+			if satisfied && graceTimer == nil {
+				graceTimer = time.NewTimer(enhanceGraceWindow)
+				graceC = graceTimer.C
+			}
+		case <-graceC:
+			cancelEnhance()
+			stopGrace()
+			break waitLoop
+		}
+	}
+
+	// Snapshot pool under mu so unwinding goroutines cannot race with fusion/ranking.
+	mu.Lock()
+	snapPool := slices.Clone(pool)
+	mu.Unlock()
+	elapsedMs := time.Since(startedAt).Milliseconds()
 	baseTransCov := translationCoverage(base)
-	if len(pool) == 0 {
-		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%) pool=0 winner=\"\" reason=no-candidate",
-			s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100)
+	if len(snapPool) == 0 {
+		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%) pool=0 winner=\"\" reason=no-candidate ms=%d",
+			s.Name, s.ID, CleanQQMid(s.QQMid), priority, len(base), baseHasWord, baseTransCov*100, elapsedMs)
 		return nil, ""
 	}
 
@@ -340,8 +424,8 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		b := candidate{lines: base, source: "当前源", confidence: 10}
 		bestTrans = &b
 	}
-	for i := range pool {
-		c := &pool[i]
+	for i := range snapPool {
+		c := &snapPool[i]
 		if hasWordTimed(c.lines) && (bestWord == nil || candidateWordRank(*c) > candidateWordRank(*bestWord)) {
 			bestWord = c
 		}
@@ -352,7 +436,7 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 	if bestWord != nil && bestTrans != nil && translationCoverage(bestWord.lines) < 0.30 {
 		fused := lyrics.KeepTranslations(slices.Clone(bestWord.lines), bestTrans.lines)
 		if cov := translationCoverage(fused); cov > translationCoverage(bestWord.lines) {
-			pool = append(pool, candidate{
+			snapPool = append(snapPool, candidate{
 				lines:      fused,
 				source:     bestWord.source + "+" + bestTrans.source,
 				confidence: max(bestWord.confidence, bestTrans.confidence) + 2,
@@ -362,8 +446,8 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 
 	// Also allow candidates lacking base's own translations/romanizations to inherit them.
 	if len(base) > 0 {
-		for i := range pool {
-			pool[i].lines = lyrics.KeepTranslations(slices.Clone(pool[i].lines), base)
+		for i := range snapPool {
+			snapPool[i].lines = lyrics.KeepTranslations(slices.Clone(snapPool[i].lines), base)
 		}
 	}
 
@@ -374,8 +458,8 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 
 	var best *candidate
 	bestScore := baseScore
-	for i := range pool {
-		c := &pool[i]
+	for i := range snapPool {
+		c := &snapPool[i]
 		sc := scoreLines(c.lines, c.confidence, priority, opts.AutoBilingual)
 		// Under PriorityWord with AutoBilingual off, still don't replace existing
 		// timed lines if candidate isn't strictly better.
@@ -385,21 +469,56 @@ func Enhance(ctx context.Context, s Song, opts Options) ([]lyrics.Line, string) 
 		}
 	}
 	if best == nil {
-		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%,score=%d) pool=%d winner=\"\" reason=base-outranks",
-			s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100, baseScore, len(pool))
+		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%,score=%d) pool=%d winner=\"\" reason=base-outranks ms=%d",
+			s.Name, s.ID, CleanQQMid(s.QQMid), priority, len(base), baseHasWord, baseTransCov*100, baseScore, len(snapPool), elapsedMs)
 		return nil, ""
 	}
 	// If PriorityWord and AutoBilingual is false, ensure we didn't downgrade word timing
 	// merely because a line-timed source came from another provider.
 	if priority == PriorityWord && !opts.AutoBilingual && baseHasWord && !hasWordTimed(best.lines) {
-		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%) pool=%d winner=\"\" reason=word-downgrade-guard",
-			s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100, len(pool))
+		diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%) pool=%d winner=\"\" reason=word-downgrade-guard ms=%d",
+			s.Name, s.ID, CleanQQMid(s.QQMid), priority, len(base), baseHasWord, baseTransCov*100, len(snapPool), elapsedMs)
 		return nil, ""
 	}
-	diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%,score=%d) pool=%d winner=%q(word=%v,trans=%.0f%%,score=%d) reason=ok",
-		s.Name, s.ID, s.QQMid, priority, len(base), baseHasWord, baseTransCov*100, baseScore, len(pool),
-		best.source, hasWordTimed(best.lines), translationCoverage(best.lines)*100, bestScore)
+	diagf("lyrics-enhance: song=%q id=%d qq=%q prio=%s base(n=%d,word=%v,trans=%.0f%%,score=%d) pool=%d winner=%q(word=%v,trans=%.0f%%,score=%d) reason=ok ms=%d",
+		s.Name, s.ID, CleanQQMid(s.QQMid), priority, len(base), baseHasWord, baseTransCov*100, baseScore, len(snapPool),
+		best.source, hasWordTimed(best.lines), translationCoverage(best.lines)*100, bestScore, elapsedMs)
 	return best.lines, best.source
+}
+
+func enhanceTargetReady(pool []candidate, base []lyrics.Line, priority Priority, autoBilingual bool) (satisfied, highConf bool) {
+	needTrans := autoBilingual && NeedsBilingual(base)
+	hasWord := len(base) > 0 && hasWordTimed(base)
+	hasTrans := len(base) > 0 && translationCoverage(base) >= 0.30
+	highWordConf := false
+	for i := range pool {
+		c := &pool[i]
+		if hasWordTimed(c.lines) {
+			hasWord = true
+			if c.confidence >= 15 {
+				highWordConf = true
+			}
+		}
+		if translationCoverage(c.lines) >= 0.30 {
+			hasTrans = true
+		}
+	}
+	switch priority {
+	case PriorityBilingual:
+		if needTrans {
+			satisfied = hasTrans
+		} else {
+			satisfied = hasWord
+		}
+		highConf = satisfied && hasWord && highWordConf
+	case PriorityWord:
+		satisfied = hasWord && (!autoBilingual || !needTrans || hasTrans)
+		highConf = satisfied && highWordConf
+	default: // PriorityBilingualWord
+		satisfied = hasWord && (!needTrans || hasTrans)
+		highConf = satisfied && highWordConf
+	}
+	return satisfied, highConf
 }
 
 func candidateWordRank(c candidate) int {
@@ -605,7 +724,7 @@ func amll(ctx context.Context, id int64) ([]lyrics.Line, error) {
 }
 
 func amllQQ(ctx context.Context, mid string) ([]lyrics.Line, error) {
-	mid = strings.TrimSpace(mid)
+	mid = CleanQQMid(mid)
 	if mid == "" {
 		return nil, errNone
 	}
@@ -831,9 +950,35 @@ func kugouMulti(ctx context.Context, s Song, limit int) [][]lyrics.Line {
 	if len(picked) == 0 {
 		return nil
 	}
+	if len(picked) == 1 {
+		if lines, err := downloadKugou(ctx, picked[0], s); err == nil && len(lines) > 0 {
+			return [][]lyrics.Line{lines}
+		}
+		return nil
+	}
+	dlCtx, cancelDL := context.WithCancel(ctx)
+	defer cancelDL()
+	results := make([][]lyrics.Line, len(picked))
+	var wg sync.WaitGroup
+	for i, c := range picked {
+		i, c := i, c
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lines, err := downloadKugou(dlCtx, c, s)
+			if err != nil || len(lines) == 0 {
+				return
+			}
+			results[i] = lines
+			if hasWordTimed(lines) && lyrics.Uneven(lines) && translationCoverage(lines) >= 0.30 {
+				cancelDL()
+			}
+		}()
+	}
+	wg.Wait()
 	out := make([][]lyrics.Line, 0, len(picked))
-	for _, c := range picked {
-		if lines, err := downloadKugou(ctx, c, s); err == nil && len(lines) > 0 {
+	for _, lines := range results {
+		if len(lines) > 0 {
 			out = append(out, lines)
 		}
 	}

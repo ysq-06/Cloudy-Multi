@@ -180,6 +180,43 @@ func TestQuietCheckWaitsGap(t *testing.T) {
 	}
 }
 
+// Deep tray/minimize release clears cached sweep layouts and furigana rubies,
+// arms a working-set trim, and cancels that trim when the window returns.
+func TestReleaseHiddenClearsSweepAndTracksTrim(t *testing.T) {
+	a := newTestApp()
+	a.sweepLaid[0] = &sweepLayout{}
+	a.furiganaCache = map[sweepKey][]furiganaRuby{{text: "東京"}: {}}
+	a.mem.setBackgrounded(true)
+
+	a.releaseHidden(true)
+	if a.sweepLaid[0] != nil {
+		t.Fatal("expected sweepLaid cleared on deep hide release")
+	}
+	if len(a.furiganaCache) != 0 {
+		t.Fatal("expected furiganaCache cleared on deep hide release")
+	}
+	if !a.mem.trimDue {
+		t.Fatal("expected trimDue set on deep hide release")
+	}
+	a.cancelMinimizeDeepRelease()
+	if a.mem.trimDue {
+		t.Fatal("expected trimDue cleared when window is restored")
+	}
+}
+
+// sweepLaid must fit a full viewport/song of annotated lyric lines without thrashing.
+func TestSweepLaidCapacityCoversLyricsPage(t *testing.T) {
+	if len((&app{}).sweepLaid) < 44 {
+		t.Fatalf("sweepLaid capacity %d too small for annotated lyric pages", len((&app{}).sweepLaid))
+	}
+}
+
+func TestDefaultMemoryLimitLeavesHeadroomForActivePlayback(t *testing.T) {
+	if defaultMemoryLimit < 320<<20 {
+		t.Fatalf("defaultMemoryLimit=%d MiB too low for active playback/analysis; want >= 320 MiB", defaultMemoryLimit>>20)
+	}
+}
+
 // Hidden to the tray, the covers beyond hiddenArtLimit go, those asked for
 // last staying.
 func TestReleaseHiddenTrimsArt(t *testing.T) {

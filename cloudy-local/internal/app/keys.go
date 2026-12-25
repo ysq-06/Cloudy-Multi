@@ -261,13 +261,67 @@ func (a *app) lyricScale() float32 {
 	return 1
 }
 
+const (
+	lyricToolCapsuleH = 32
+	lyricToolRowGap   = 6
+	lyricToolGap      = 10
+	lyricToolWrapGap  = 8
+	lyricToolSizeW    = 30 + 48 + 30 + 4
+	lyricToolTimeW    = 44 + 52 + 44 + 4
+	lyricToolKanaW    = 44 + 4
+	lyricToolTwoRowH  = lyricToolCapsuleH*2 + lyricToolRowGap
+)
+
+func lyricToolsUnderW() float32 {
+	return float32(len(lyricUnderLabels)*44 + 4)
+}
+
+func lyricToolsSingleRowW(set lyricToolSet, kana bool) float32 {
+	switch {
+	case set < lyricToolsPlain:
+		return 0
+	case set == lyricToolsPlain:
+		w := float32(lyricToolSizeW)
+		if kana {
+			w += lyricToolGap + lyricToolKanaW
+		}
+		return w
+	default:
+		w := float32(lyricToolSizeW+lyricToolGap+lyricToolTimeW+lyricToolGap) + lyricToolsUnderW()
+		if kana {
+			w += lyricToolGap + lyricToolKanaW
+		}
+		return w
+	}
+}
+
+func lyricToolsMaxSingleRowW() float32 {
+	return lyricToolsSingleRowW(lyricToolsAll, true)
+}
+
+func lyricToolsWrapped(availW float32, set lyricToolSet, kana bool) bool {
+	return set >= lyricToolsAll && availW < lyricToolsSingleRowW(set, kana)
+}
+
+func (a *app) lyricToolsShowKana(set lyricToolSet) bool {
+	if set < lyricToolsPlain || !a.settings.LyricFurigana || a.pl == nil {
+		return false
+	}
+	lines, _ := a.shownLyrics()
+	return a.canShowFurigana(lines)
+}
+
 // lyricTools are under the volume while the pointer is over the window, in
 // at, a box in the row of the cover and the lyrics: their size, and how early
 // or late they run, kept for each song. They are of the view rather than over
-// it, as the tabs are: two capsules in a hairline, their words as faint as
+// it, as the tabs are: capsules in a hairline, their words as faint as
 // the tabs' until the pointer is on them, and a value set brighter than one
 // left as it was. set says which of them the lyrics showing have use for.
 func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolSet) {
+	a.lyricToolsWithKana(c, id, at, set, a.lyricToolsShowKana(set))
+}
+
+func (a *app) lyricToolsWithKana(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolSet, kana bool) {
 	if !a.settings.keeps(id) {
 		return
 	}
@@ -296,13 +350,18 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 			a.settings.save()
 		}
 	}
+	wrapped := lyricToolsWrapped(at.W, set, kana)
+	padY := float32(8)
+	if wrapped {
+		padY = 6
+	}
 	// Hidden till the pointer comes over them: most of the time no one
 	// needs them, and they are in the way of the cover's calm.
-	bar := ui.Row(c.Key("lyric-tools")).Absolute().Left(at.X).Top(at.Y-8).Width(at.W).Padding(8, 0, 8, 0).
-		Justify(ui.Center).Gap(10).AlignItems(ui.Center).Label("歌词调整")
+	bar := ui.Column(c.Key("lyric-tools")).Absolute().Left(at.X).Top(at.Y-padY).Width(at.W).Padding(padY, 0, padY, 0).
+		AlignItems(ui.Center).Gap(lyricToolRowGap).Label("歌词调整")
 	reveal(bar, bar.Hovered()).Children(func() {
 		group := func(key string, chips func()) {
-			ui.Row(c.Key(key)).Height(32).Padding(2).Radius(999).AlignItems(ui.Center).
+			ui.Row(c.Key(key)).Height(lyricToolCapsuleH).Padding(2).Radius(999).AlignItems(ui.Center).
 				Background(white.Alpha(0.04)).Children(chips)
 		}
 		fade := ui.Animation{Duration: 120 * time.Millisecond}
@@ -336,11 +395,6 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 				return ui.Text(c, text).FontSize(12).FontFeatures("tnum").TextColor(fg)
 			}
 		}
-		kana := false
-		if set >= lyricToolsPlain && s.LyricFurigana && a.pl != nil {
-			lines, _ := a.shownLyrics()
-			kana = a.canShowFurigana(lines)
-		}
 		toggleKana := func() {
 			active := !s.HideFurigana
 			b := chip("furigana", "显示假名", 44, active, func() { s.HideFurigana = active; a.lyricAt = -2 }, word("假名", 13))
@@ -349,7 +403,7 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 			}
 		}
 		// The size, between a small A and a large one.
-		if set >= lyricToolsPlain {
+		sizeGroup := func() {
 			group("size", func() {
 				chip("smaller", "歌词字号减小", 30, false, func() { size(-0.1) }, word("A", 11))
 				value := chip("scale", "恢复歌词字号", 48, scale != 100, func() { s.LyricScale = 1 }, number(fmt.Sprintf("%d%%", scale)))
@@ -357,12 +411,8 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 				chip("larger", "歌词字号增大", 30, false, func() { size(0.1) }, word("A", 16))
 			})
 		}
-		if set == lyricToolsPlain && kana {
-			group("kana", toggleKana)
-		}
-		// How early or late they run, and what shows under each line (1.4.0):
-		// of lyrics with times.
-		if set >= lyricToolsAll {
+		// How early or late they run: of lyrics with times.
+		timeGroup := func() {
 			group("time", func() {
 				chip("earlier", "歌词提前 0.1 秒", 44, false, func() { move(100) }, word("提前", 13))
 				precision := 1
@@ -373,7 +423,9 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 				a.lyricWheelOn(value, "滚动滚轮微调歌词时间，点击复位", func(n int) { move(n * 10) })
 				chip("later", "歌词延后 0.1 秒", 44, false, func() { move(-100) }, word("延后", 13))
 			})
-			// What shows under each line: the one or the other (1.4.0).
+		}
+		// What shows under each line: the one or the other (1.4.0).
+		underGroup := func() {
 			group("under", func() {
 				at := a.lyricUnder()
 				for i, l := range lyricUnderLabels {
@@ -382,11 +434,39 @@ func (a *app) lyricTools(c *ui.Context, id music.Ref, at ui.Rect, set lyricToolS
 						b.Background(white.Alpha(0.14))
 					}
 				}
-				if kana {
-					toggleKana()
-				}
 			})
 		}
+		kanaGroup := func() {
+			group("kana", toggleKana)
+		}
+		if wrapped {
+			ui.Row(c.Key("lyric-tools-row-1")).Justify(ui.Center).AlignItems(ui.Center).Gap(lyricToolWrapGap).Children(func() {
+				sizeGroup()
+				timeGroup()
+			})
+			ui.Row(c.Key("lyric-tools-row-2")).Justify(ui.Center).AlignItems(ui.Center).Gap(lyricToolWrapGap).Children(func() {
+				underGroup()
+				if kana {
+					kanaGroup()
+				}
+			})
+			return
+		}
+		ui.Row(c.Key("lyric-tools-row-1")).Justify(ui.Center).AlignItems(ui.Center).Gap(lyricToolGap).Children(func() {
+			if set >= lyricToolsPlain {
+				sizeGroup()
+			}
+			if set == lyricToolsPlain && kana {
+				kanaGroup()
+			}
+			if set >= lyricToolsAll {
+				timeGroup()
+				underGroup()
+				if kana {
+					kanaGroup()
+				}
+			}
+		})
 	})
 }
 

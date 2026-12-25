@@ -202,6 +202,25 @@ func TestUserPlaylistsReadWrite(t *testing.T) {
 		t.Fatalf("RemoveSongsFromPlaylist failed: %v", err)
 	}
 	ref := c.AsMusicSource()
+	refPls, err := ref.Playlists(context.Background())
+	if err != nil {
+		t.Fatalf("QQ source Playlists failed: %v", err)
+	}
+	if len(refPls) != 2 || !refPls[0].Fixed || refPls[0].URL == "" || refPls[1].URL != "https://y.qq.com/n/ryqq/playlist/"+refPls[1].ID {
+		t.Fatalf("unexpected QQ ref playlists: %+v", refPls)
+	}
+	if err := ref.RenamePlaylist(context.Background(), refPls[1].ID, "晚风歌单"); err != nil {
+		t.Fatalf("QQ source RenamePlaylist failed: %v", err)
+	}
+	if err := ref.RenamePlaylist(context.Background(), refPls[0].ID, "改名"); err == nil {
+		t.Fatal("expected QQ source RenamePlaylist on liked playlist to fail")
+	}
+	if err := ref.DeletePlaylist(context.Background(), refPls[1].ID); err != nil {
+		t.Fatalf("QQ source DeletePlaylist failed: %v", err)
+	}
+	if err := ref.DeletePlaylist(context.Background(), refPls[0].ID); err == nil {
+		t.Fatal("expected QQ source DeletePlaylist on liked playlist to fail")
+	}
 	if !ref.Can("like") {
 		t.Fatal("QQ source must advertise song likes")
 	}

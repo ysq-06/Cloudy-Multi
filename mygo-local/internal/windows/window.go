@@ -577,13 +577,18 @@ func (w *window) sized(kind uintptr) {
 	case sizeMaximized:
 		w.fitWorkArea()
 		if w.state != sizeMaximized {
-			if w.state == sizeMinimized {
+			wasMinimized := w.state == sizeMinimized
+			if wasMinimized {
 				w.h.Restored()
 			}
 			w.state = sizeMaximized
 			w.h.Maximized()
+			if wasMinimized && w.surface != nil {
+				w.surface.send(platform.SurfaceEvent{Kind: platform.SurfaceShown})
+			}
 		}
 	case sizeRestored:
+		wasMinimized := w.state == sizeMinimized
 		switch w.state {
 		case sizeMinimized:
 			w.h.Restored()
@@ -591,6 +596,9 @@ func (w *window) sized(kind uintptr) {
 			w.h.Unmaximized()
 		}
 		w.state = sizeRestored
+		if wasMinimized && w.surface != nil {
+			w.surface.send(platform.SurfaceEvent{Kind: platform.SurfaceShown})
+		}
 	}
 	w.h.Resized()
 }
@@ -991,6 +999,7 @@ func (w *window) Show() {
 		procShowWindow.Call(w.hwnd, swShowNoActivate)
 		return
 	}
+	wasHidden := !w.IsVisible()
 	if w.showMaximized {
 		w.showMaximized = false
 		procShowWindow.Call(w.hwnd, swShowMaximized)
@@ -998,16 +1007,23 @@ func (w *window) Show() {
 		procShowWindow.Call(w.hwnd, swShow)
 	}
 	procSetForegroundWindow.Call(w.hwnd)
+	if wasHidden && w.surface != nil && w.opts.Flyout == nil {
+		w.surface.send(platform.SurfaceEvent{Kind: platform.SurfaceShown})
+	}
 }
 
 func (w *window) ShowInactive() {
+	wasHidden := !w.IsVisible()
 	if w.showMaximized {
 		// Maximizing activates the window; there is no inactive variant.
 		w.showMaximized = false
 		procShowWindow.Call(w.hwnd, swShowMaximized)
-		return
+	} else {
+		procShowWindow.Call(w.hwnd, swShowNoActivate)
 	}
-	procShowWindow.Call(w.hwnd, swShowNoActivate)
+	if wasHidden && w.surface != nil && w.opts.Flyout == nil {
+		w.surface.send(platform.SurfaceEvent{Kind: platform.SurfaceShown})
+	}
 }
 func (w *window) Hide() { procShowWindow.Call(w.hwnd, swHide) }
 
@@ -1120,6 +1136,12 @@ func (w *window) SetFullScreen(v bool) {
 		kind = sizeMaximized
 	}
 	w.sized(kind)
+	if w.material() {
+		// Suppress DWM system backdrop/glass extension while covering a whole
+		// monitor to prevent multi-monitor DWM/MPO flicker with Acrylic.
+		w.extendGlass(true)
+		w.syncBackdrop()
+	}
 	if v {
 		w.h.EnteredFullScreen()
 	} else {
@@ -1285,14 +1307,25 @@ func (w *window) buttonsDark() bool {
 	return w.b.isDark()
 }
 
+func (w *window) backdropType() int32 {
+	if w.fullScreen {
+		return backdropNone
+	}
+	return backdropFor(w.vibrancy)
+}
+
+func (w *window) syncBackdrop() {
+	backdrop := w.backdropType()
+	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
+}
+
 func (w *window) SetVibrancy(material string) {
 	if w.bitBltPresentation() {
 		material = ""
 	}
 	w.vibrancy = material
-	backdrop := backdropFor(material)
 	w.extendGlass(true)
-	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
+	w.syncBackdrop()
 	if !w.material() && w.captionless() && w.shadow {
 		w.SetHasShadow(true)
 	}
@@ -1320,7 +1353,7 @@ func (w *window) material() bool { return w.vibrancy != "" && systemBackdrops() 
 // always it extends the frame even when its extension has not changed.
 func (w *window) extendGlass(always bool) {
 	m := margins{}
-	if w.material() {
+	if w.material() && !w.fullScreen {
 		var r rect
 		procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
 		m = glassMargins(w.glassFromBottom(), r.Bottom-r.Top)

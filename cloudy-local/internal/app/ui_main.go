@@ -68,8 +68,10 @@ func (a *app) view(c *ui.Context) {
 	// The bar says where its button is, if it shows it this frame.
 	a.deskBtn = ui.Rect{}
 
-	if c.Vibrancy() {
+	if c.Vibrancy() && !a.npFull {
 		c.Root().Background(ui.Transparent)
+	} else if a.npFull {
+		c.Root().Background(p.bg)
 	}
 	root := ui.Box(c).Fill()
 	npOpen, npSettled := a.npState(c)
@@ -96,8 +98,9 @@ func (a *app) view(c *ui.Context) {
 			// The listener's own picture takes the place of the cover's
 			// colors behind both (#222).
 			image := a.pageImageOn()
+			homeBackdrop := a.hasPluginBackdrop("home")
 			switch {
-			case a.hasPluginBackdrop("home"):
+			case homeBackdrop:
 				a.pluginHomeBackdrop(page)
 			case image:
 				a.imagePageBackdrop(page)
@@ -107,7 +110,7 @@ func (a *app) view(c *ui.Context) {
 			winW, _ := c.Size()
 			side := ui.Column(c).Width(a.sideWidth(winW))
 			switch {
-			case image:
+			case image || homeBackdrop:
 				// A heavier veil than the page's, which tells it apart.
 				side.Background(p.bg.Alpha(0.34))
 			case sideGlass:
@@ -133,7 +136,7 @@ func (a *app) view(c *ui.Context) {
 			// keeps what the page and its bars hold, their edges' fades.
 			main := ui.Box(c.Key("main")).Grow(1)
 			switch {
-			case image:
+			case image || homeBackdrop:
 			case mainGlass && !sharedGlass:
 				main.Background(p.bg.Alpha(0.16))
 			case !mainGlass:
@@ -173,6 +176,8 @@ func (a *app) view(c *ui.Context) {
 	a.loginDialog(c)
 	a.accountFlightView(c)
 	a.globalGlassDialog(c)
+	a.onboardingDialog(c)
+	a.displayCompatGuideDialog(c)
 	a.pluginDialogs(c)
 	a.automixDownloadDialog(c)
 	a.signOutDialog(c)

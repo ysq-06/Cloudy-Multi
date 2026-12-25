@@ -1,6 +1,7 @@
 package netproxy
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -18,16 +20,19 @@ const (
 )
 
 var (
-	mu         sync.RWMutex
-	curMode    = ModeSystem
-	curURL     *url.URL
-	curRootCAs *x509.CertPool
-	transports []*http.Transport
+	mu          sync.RWMutex
+	curMode     = ModeSystem
+	curURL      *url.URL
+	curIPv6     = false
+	curRootCAs  *x509.CertPool
+	transports  []*http.Transport
+	baseDialer  = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 )
 
 func init() {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		base.Proxy = ProxyFunc
+		base.DialContext = DialContext
 	}
 }
 
@@ -43,8 +48,9 @@ func applyRootCAsLocked(t *http.Transport, pool *x509.CertPool) {
 	t.TLSClientConfig.RootCAs = pool
 }
 
-// RegisterTransport ensures t tracks live proxy and root CA configuration
-// changes and immediately inherits the active settings.
+// RegisterTransport ensures t tracks live proxy, IPv6, and root CA
+// configuration changes and immediately inherits the active settings.
+// Existing custom DialContext implementations (e.g. SSRF-guarded dialers) are preserved.
 func RegisterTransport(t *http.Transport) *http.Transport {
 	if t == nil {
 		return nil
@@ -53,12 +59,18 @@ func RegisterTransport(t *http.Transport) *http.Transport {
 	for _, existing := range transports {
 		if existing == t {
 			t.Proxy = ProxyFunc
+			if t.DialContext == nil {
+				t.DialContext = DialContext
+			}
 			applyRootCAsLocked(t, curRootCAs)
 			mu.Unlock()
 			return t
 		}
 	}
 	t.Proxy = ProxyFunc
+	if t.DialContext == nil {
+		t.DialContext = DialContext
+	}
 	applyRootCAsLocked(t, curRootCAs)
 	transports = append(transports, t)
 	mu.Unlock()
@@ -80,6 +92,7 @@ func SetRootCAs(pool *x509.CertPool) {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		cloned := base.Clone()
 		cloned.Proxy = ProxyFunc
+		cloned.DialContext = DialContext
 		if cloned.TLSClientConfig == nil {
 			cloned.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		} else {
@@ -161,6 +174,61 @@ func Apply(mode, rawURL string) error {
 		t.CloseIdleConnections()
 	}
 	return nil
+}
+
+// IPv6Enabled reports whether outbound connections may use IPv6 (default false).
+func IPv6Enabled() bool {
+	mu.RLock()
+	v := curIPv6
+	mu.RUnlock()
+	return v
+}
+
+// SetIPv6 enables or disables IPv6 dialing and drops idle pooled connections
+// so subsequent requests immediately follow the new setting.
+func SetIPv6(enabled bool) {
+	mu.Lock()
+	curIPv6 = enabled
+	list := make([]*http.Transport, len(transports))
+	copy(list, transports)
+	mu.Unlock()
+
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		base.CloseIdleConnections()
+	}
+	for _, t := range list {
+		t.CloseIdleConnections()
+	}
+}
+
+// DialNetwork maps a dual-stack network ("tcp"/"udp"/"ip") to its IPv4-only
+// variant when IPv6 is disabled.
+func DialNetwork(network string) string {
+	if IPv6Enabled() {
+		return network
+	}
+	switch network {
+	case "tcp":
+		return "tcp4"
+	case "udp":
+		return "udp4"
+	case "ip":
+		return "ip4"
+	default:
+		return network
+	}
+}
+
+// DialContext dials addr using IPv4-only when IPv6 is disabled (default),
+// while still allowing explicit loopback literals such as [::1].
+func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if !IPv6Enabled() {
+		if host, _, err := net.SplitHostPort(addr); err == nil && isLoopbackHost(host) {
+			return baseDialer.DialContext(ctx, network, addr)
+		}
+		network = DialNetwork(network)
+	}
+	return baseDialer.DialContext(ctx, network, addr)
 }
 
 // Current returns the currently active proxy mode and normalized URL string.

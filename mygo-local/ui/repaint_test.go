@@ -259,6 +259,59 @@ func TestHeldFrameKeepsNoDisplayTime(t *testing.T) {
 	}
 }
 
+// TestSurfaceShownSettlesTransitionGhosts verifies that restoring from
+// occluded/minimized settles pending and in-flight exit ghosts on the first
+// frame back instead of replaying stale crossfades after background track skips.
+func TestSurfaceShownSettlesTransitionGhosts(t *testing.T) {
+	id := "song-a"
+	tr := ElementTransition{
+		Duration: 280 * time.Millisecond,
+		Enter:    &Motion{Y: 10},
+		Exit:     &Motion{Y: -10},
+	}
+	tt := newRepaintTester(func(c *context) {
+		coreBox(c).Size(200, 60).Children(func() {
+			coreText(c, id).Key(id).Transition(tr)
+		})
+	})
+	tt.frame(8 * time.Millisecond)
+
+	// Switch track while occluded, then restore: no exit ghost may remain.
+	tt.h.hidden = true
+	tt.frame(8 * time.Millisecond)
+	id = "song-b"
+	tt.rt.changed()
+	tt.h.hidden = false
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceShown})
+	tt.frame(8 * time.Millisecond)
+	for _, r := range tt.rt.trans {
+		if r.ghost != nil || r.moving != 0 {
+			t.Fatalf("expected settled transition after SurfaceShown, got ghost=%v moving=%d", r.ghost != nil, r.moving)
+		}
+	}
+
+	// Start a live exit ghost, hide before it completes, then restore: ghost must drop.
+	id = "song-c"
+	tt.rt.changed()
+	tt.frame(8 * time.Millisecond)
+	hasGhost := false
+	for _, r := range tt.rt.trans {
+		if r.ghost != nil {
+			hasGhost = true
+		}
+	}
+	if !hasGhost {
+		t.Fatal("expected in-flight exit ghost during live transition")
+	}
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceShown})
+	tt.frame(8 * time.Millisecond)
+	for _, r := range tt.rt.trans {
+		if r.ghost != nil || r.moving != 0 {
+			t.Fatalf("expected in-flight ghost dropped after SurfaceShown, got ghost=%v moving=%d", r.ghost != nil, r.moving)
+		}
+	}
+}
+
 func TestFocusChangeFrames(t *testing.T) {
 	text, input := "", false
 	tt := newRepaintTester(func(c *context) {

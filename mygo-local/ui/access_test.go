@@ -353,3 +353,27 @@ func BenchmarkAccessTree(b *testing.B) {
 		tt.rt.accessTree()
 	}
 }
+
+// accessTree alternates between two backing buffers so repeated frames do not
+// allocate a new AccessNode slice on every build.
+func TestAccessTreeReusesDoubleBuffers(t *testing.T) {
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Children(func() {
+			coreText(c, "Alpha")
+			coreText(c, "Beta")
+		})
+	}, 320, 240)
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	t1 := tt.rt.accessTree()
+	t2 := tt.rt.accessTree()
+	if t1 == t2 {
+		t.Fatal("expected alternating buffers on consecutive accessTree calls")
+	}
+	t3 := tt.rt.accessTree()
+	if t3 != t1 {
+		t.Fatal("expected third call to reuse first buffer")
+	}
+	if len(t3.Nodes) != len(t1.Nodes) || len(t3.Nodes) == 0 {
+		t.Fatalf("unexpected node count: %d", len(t3.Nodes))
+	}
+}

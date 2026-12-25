@@ -242,10 +242,19 @@ func (t *innerTexts) add(s string) {
 }
 
 // accessTree describes the last frame for assistive technology.
+// It alternates between two reusable buffers so backends can inspect the
+// current tree without allocating a new node slice every frame.
 func (rt *engine) accessTree() *platform.AccessTree {
-	// As many nodes as the last frame's, which the next is usually close
-	// to: growing the slice from empty would copy it again and again.
-	t := &platform.AccessTree{Nodes: make([]platform.AccessNode, 0, rt.accessNodes)}
+	rt.accessTreeIdx ^= 1
+	t := &rt.accessTrees[rt.accessTreeIdx]
+	if cap(t.Nodes) < rt.accessNodes {
+		t.Nodes = make([]platform.AccessNode, 0, rt.accessNodes)
+	} else {
+		clear(t.Nodes)
+		t.Nodes = t.Nodes[:0]
+	}
+	t.Focus = 0
+	t.Announcements = nil
 	defer func() { rt.accessNodes = len(t.Nodes) }()
 	var focused *node
 	switch root := rt.c.root; {

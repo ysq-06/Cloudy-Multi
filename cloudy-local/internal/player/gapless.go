@@ -90,7 +90,7 @@ func (p *Player) startPreload(at int) {
 	t := p.queue[p.order[at]]
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	n := &preload{at: at, ref: t.Ref(), track: t, level: p.level(t), cancel: cancel,
-		audio: make(chan struct{}), words: p.startLyrics(t), art: make(chan struct{}), started: make(chan struct{})}
+		audio: make(chan struct{}), words: p.startLyricsMode(t, true), art: make(chan struct{}), started: make(chan struct{})}
 	n.starting, n.stopStarting = context.WithCancel(context.Background())
 	p.pre = n
 	if p.smart() {
@@ -154,10 +154,18 @@ func (p *Player) level(t music.Track) string {
 
 // A lyricsLoad is a track's lyrics on their way, in lines once done closes.
 type lyricsLoad struct {
-	done   chan struct{}
-	lines  []lyrics.Line
-	failed bool // none, as the source could not be reached: not none it has
+	done     chan struct{}
+	lines    []lyrics.Line
+	failed   bool // none, as the source could not be reached: not none it has
+	enhanced bool // true when lines already came from cache or pre-enhancement
 
+	enhMu    sync.Mutex
+	enhStart bool
+	enhDone  chan struct{}
+	enhLines []lyrics.Line
+
+	ctx      context.Context
+	cancel   context.CancelFunc
 	stop     chan struct{} // closed once no one waits for them
 	stopOnce sync.Once
 }
@@ -166,13 +174,23 @@ type lyricsLoad struct {
 // song skipped, or of a preload dropped. Offline, skipping through songs
 // left each one's retries going for 22 s.
 func (l *lyricsLoad) abandon() {
-	if l != nil && l.stop != nil {
-		l.stopOnce.Do(func() { close(l.stop) })
+	if l != nil && (l.stop != nil || l.cancel != nil) {
+		l.stopOnce.Do(func() {
+			if l.stop != nil {
+				close(l.stop)
+			}
+			if l.cancel != nil {
+				l.cancel()
+			}
+		})
 	}
 }
 
 // abandoned reports whether no one waits for the lyrics any more.
 func (l *lyricsLoad) abandoned() bool {
+	if l == nil || l.stop == nil {
+		return false
+	}
 	select {
 	case <-l.stop:
 		return true
@@ -181,19 +199,118 @@ func (l *lyricsLoad) abandoned() bool {
 	}
 }
 
-func (p *Player) startLyrics(t music.Track) *lyricsLoad {
-	l := &lyricsLoad{done: make(chan struct{}), stop: make(chan struct{})}
+func (l *lyricsLoad) loadCtx() context.Context {
+	if l != nil && l.ctx != nil {
+		return l.ctx
+	}
+	return context.Background()
+}
+
+func (l *lyricsLoad) readyEnhanced() []lyrics.Line {
+	l.enhMu.Lock()
+	defer l.enhMu.Unlock()
+	if l.enhDone == nil {
+		return nil
+	}
+	select {
+	case <-l.enhDone:
+		return l.enhLines
+	default:
+		return nil
+	}
+}
+
+func (l *lyricsLoad) startEnhance(t music.Track, base []lyrics.Line) chan struct{} {
+	l.enhMu.Lock()
+	if l.enhStart {
+		ch := l.enhDone
+		l.enhMu.Unlock()
+		return ch
+	}
+	l.enhStart = true
+	ch := make(chan struct{})
+	l.enhDone = ch
+	l.enhMu.Unlock()
+
+	ctx := l.loadCtx()
 	go func() {
-		defer close(l.done)
-		// A failed fetch is asked again a few times before it is given up
-		// on, and then it says so: never 纯音乐 for a song that has words
-		// (#545).
+		defer close(ch)
+		if l.abandoned() {
+			return
+		}
+		better := callEnhance(ctx, t, base)
+		if len(better) > 0 && (len(base) == 0 || lyrics.Agrees(better, base)) {
+			merged := lyrics.KeepTranslations(better, base)
+			l.enhMu.Lock()
+			l.enhLines = merged
+			l.enhMu.Unlock()
+		}
+	}()
+	return ch
+}
+
+func hasEnhance() bool { return EnhanceLyricsContext != nil || EnhanceLyrics != nil }
+
+func callEnhance(ctx context.Context, t music.Track, base []lyrics.Line) []lyrics.Line {
+	if EnhanceLyricsContext != nil {
+		return EnhanceLyricsContext(ctx, t, base)
+	}
+	if EnhanceLyrics != nil {
+		return EnhanceLyrics(t, base)
+	}
+	return nil
+}
+
+func callMoreWords(ctx context.Context, t music.Track) []lyrics.Line {
+	if MoreWordsContext != nil {
+		return MoreWordsContext(ctx, t)
+	}
+	if MoreWords != nil {
+		return MoreWords(t)
+	}
+	return nil
+}
+
+func shouldEnhanceLyrics(t music.Track, lines []lyrics.Line) bool {
+	if !hasEnhance() || !online(t) || t.IsEpisode() || len(ownLyrics(t)) > 0 || lyrics.IsPlain(lines) {
+		return false
+	}
+	needWords := !anyTimed(lines)
+	needBilingual := NeedsBilingualLyrics != nil && NeedsBilingualLyrics(lines)
+	return (len(lines) > 0 && (needWords || needBilingual)) || len(lines) == 0
+}
+
+func (p *Player) startLyrics(t music.Track) *lyricsLoad {
+	return p.startLyricsMode(t, false)
+}
+
+func (p *Player) startLyricsMode(t music.Track, preload bool) *lyricsLoad {
+	if CachedLyrics != nil && online(t) && !t.IsEpisode() && len(ownLyrics(t)) == 0 {
+		if cached := CachedLyrics(t); len(cached) > 0 {
+			done := make(chan struct{})
+			close(done)
+			return &lyricsLoad{done: done, lines: cached, enhanced: true}
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	l := &lyricsLoad{done: make(chan struct{}), stop: make(chan struct{}), ctx: ctx, cancel: cancel}
+	go func() {
 		var err error
 	tries:
 		for i := 0; ; i++ {
-			l.lines, err = p.fetchLyrics(t)
+			l.lines, err = p.fetchLyricsCtx(l.ctx, t)
 			if !lyricsRetryable(err) || len(l.lines) > 0 || i == len(lyricsRetry) {
 				break
+			}
+			// On first transient failure, try external enhancement right away so
+			// a flaky primary endpoint never stalls the listener for 22 seconds.
+			if i == 0 && len(l.lines) == 0 && hasEnhance() && online(t) && !t.IsEpisode() && len(ownLyrics(t)) == 0 && !l.abandoned() {
+				if better := callEnhance(l.ctx, t, nil); len(better) > 0 {
+					l.lines = better
+					l.enhanced = true
+					err = nil
+					break
+				}
 			}
 			select {
 			case <-time.After(lyricsRetry[i]):
@@ -202,6 +319,13 @@ func (p *Player) startLyrics(t music.Track) *lyricsLoad {
 			}
 		}
 		l.failed = lyricsRetryable(err) && len(l.lines) == 0
+		lines := l.lines
+		failed := l.failed
+		enhanced := l.enhanced
+		close(l.done)
+		if preload && !failed && !enhanced && !l.abandoned() && shouldEnhanceLyrics(t, lines) {
+			l.startEnhance(t, lines)
+		}
 	}()
 	return l
 }
@@ -240,34 +364,49 @@ func (p *Player) showLyrics(t music.Track, from *lyricsLoad) {
 	}
 	again := p.lyricsLoaded
 	shown := false
+	alreadyEnhanced := false
 	select {
 	case <-from.done:
-		// What a preload has in already shows at once.
-		p.lyrics, p.lyricsLoaded, p.lyricsFailed, shown = from.lines, true, from.failed, true
+		// What a preload has in already shows at once (using pre-enhanced lines
+		// immediately if they are already ready).
+		lines := from.lines
+		if enh := from.readyEnhanced(); len(enh) > 0 {
+			lines = enh
+			alreadyEnhanced = true
+		} else if from.enhanced {
+			alreadyEnhanced = true
+		}
+		p.lyrics, p.lyricsLoaded, p.lyricsFailed, shown = lines, true, from.failed, true
 	default:
 	}
 	go func() {
 		<-from.done
 		lines := from.lines
+		if enh := from.readyEnhanced(); len(enh) > 0 && !shown {
+			lines = enh
+			alreadyEnhanced = true
+		} else if from.enhanced {
+			alreadyEnhanced = true
+		}
 		if !shown {
 			show(lines, from.failed, again)
 		}
-		if from.abandoned() {
-			return // skipped meanwhile: no words to look for elsewhere
+		if from.abandoned() || alreadyEnhanced || (from.failed && len(lines) == 0) {
+			return // skipped meanwhile, already enhanced, or external fallback already tried
 		}
-		if EnhanceLyrics != nil && online(t) && !t.IsEpisode() && len(ownLyrics(t)) == 0 && !lyrics.IsPlain(lines) {
-			needWords := !anyTimed(lines)
-			needBilingual := NeedsBilingualLyrics != nil && NeedsBilingualLyrics(lines)
-			missingAll := len(lines) == 0
-			if (len(lines) > 0 && (needWords || needBilingual)) || missingAll {
-				if better := EnhanceLyrics(t, lines); len(better) > 0 && (len(lines) == 0 || lyrics.Agrees(better, lines)) {
-					show(lyrics.KeepTranslations(better, lines), false, true)
-				}
+		if shouldEnhanceLyrics(t, lines) {
+			enhDone := from.startEnhance(t, lines)
+			<-enhDone
+			if from.abandoned() {
+				return
+			}
+			if better := from.readyEnhanced(); len(better) > 0 {
+				show(better, false, true)
 			}
 		} else if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
 			// Lyrics found of another song or version are left out:
 			// their words and NetEase's translations would not agree (#221).
-			if more := MoreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
+			if more := callMoreWords(from.loadCtx(), t); len(more) > 0 && lyrics.Agrees(more, lines) {
 				show(lyrics.KeepTranslations(more, lines), false, true)
 			}
 		}
@@ -280,7 +419,7 @@ func (p *Player) showLyrics(t music.Track, from *lyricsLoad) {
 func (p *Player) ReloadLyrics(changed func(music.Track) bool) {
 	if n := p.pre; n != nil && changed(n.track) {
 		n.words.abandon()
-		n.words = p.startLyrics(n.track)
+		n.words = p.startLyricsMode(n.track, true)
 	}
 	if p.track != nil && changed(*p.track) {
 		p.showLyrics(*p.track, p.startLyrics(*p.track))
@@ -290,11 +429,15 @@ func (p *Player) ReloadLyrics(changed func(music.Track) bool) {
 // fetchLyrics fetches a track's lyrics, or none, with the error of the
 // source when it could not say.
 func (p *Player) fetchLyrics(t music.Track) ([]lyrics.Line, error) {
+	return p.fetchLyricsCtx(context.Background(), t)
+}
+
+func (p *Player) fetchLyricsCtx(parent context.Context, t music.Track) ([]lyrics.Line, error) {
 	if p.Media == nil {
 		return FetchLyrics(t, nil)
 	}
 	return FetchLyrics(t, func(t music.Track) (*music.Lyrics, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), lyricsTimeout)
+		ctx, cancel := context.WithTimeout(parent, lyricsTimeout)
 		defer cancel()
 		return p.Media.Lyrics(music.WithTracks(ctx, t), t.Ref())
 	})
@@ -355,6 +498,16 @@ var MoreWords func(t music.Track) []lyrics.Line
 // EnhanceLyrics, if set, queries multiple lyric sources and returns improved
 // bilingual/word-timed lyrics for t given base lines.
 var EnhanceLyrics func(t music.Track, base []lyrics.Line) []lyrics.Line
+
+// EnhanceLyricsContext, if set, queries multiple lyric sources using ctx so
+// skipping a track cancels in-flight enhancement requests immediately.
+var EnhanceLyricsContext func(ctx context.Context, t music.Track, base []lyrics.Line) []lyrics.Line
+
+// MoreWordsContext, if set, finds word-timed lyrics using a cancellable ctx.
+var MoreWordsContext func(ctx context.Context, t music.Track) []lyrics.Line
+
+// CachedLyrics, if set, returns previously enhanced lyrics for t immediately.
+var CachedLyrics func(t music.Track) []lyrics.Line
 
 // NeedsBilingualLyrics reports whether lines are non-Mandarin/foreign/Cantonese
 // lacking sufficient Chinese translation.

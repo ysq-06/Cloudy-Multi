@@ -3,7 +3,6 @@
 package furigana
 
 import (
-	"archive/zip"
 	"errors"
 	"os"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/ikawaha/kagome-dict/dict"
 	"github.com/ikawaha/kagome/v2/tokenizer"
 
 	"netease-music-mygo/internal/lyrics"
@@ -30,7 +28,7 @@ const maxCachedLines = 2048
 var (
 	mu             sync.RWMutex
 	dictPath       string
-	tokInst        *tokenizer.Tokenizer
+	tokInst        furiganaEngine
 	loadAttempted  bool
 	loadPending    bool
 	loadGeneration uint64
@@ -41,14 +39,19 @@ var (
 // It does not force loading into memory until AnnotateLine runs or Reload is called.
 func Init(path string) {
 	mu.Lock()
-	defer mu.Unlock()
+	var old furiganaEngine
 	if dictPath != path {
 		dictPath = path
+		old = tokInst
 		tokInst = nil
 		loadAttempted = false
 		loadPending = false
 		loadGeneration++
 		clear(cache)
+	}
+	mu.Unlock()
+	if old != nil {
+		_ = old.close()
 	}
 }
 
@@ -80,6 +83,30 @@ func Ready() bool {
 	return err == nil && !info.IsDir() && info.Size() > 1024
 }
 
+// Loaded reports whether the tokenizer dictionary is currently resident in memory.
+func Loaded() bool {
+	mu.RLock()
+	ok := tokInst != nil
+	mu.RUnlock()
+	return ok
+}
+
+// Unload drops the resident tokenizer (unmapping flat dict if mapped) and cached
+// spans while keeping dictionary files on disk for fast lazy reload.
+func Unload() {
+	mu.Lock()
+	old := tokInst
+	tokInst = nil
+	loadAttempted = false
+	loadPending = false
+	loadGeneration++
+	clear(cache)
+	mu.Unlock()
+	if old != nil {
+		_ = old.close()
+	}
+}
+
 // DictFileSize returns the size in bytes of the dictionary file on disk, or 0 if absent.
 func DictFileSize() int64 {
 	mu.RLock()
@@ -96,20 +123,24 @@ func DictFileSize() int64 {
 }
 
 // LoadFile opens and validates an external zipped kagome dictionary at path,
-// activating it for subsequent AnnotateLine calls.
+// compiling or mapping its pointer-free flat cache for subsequent calls.
 func LoadFile(path string) error {
-	tok, err := tokenizerLoader(path)
+	eng, err := loadEngine(path)
 	if err != nil {
 		return err
 	}
 	mu.Lock()
+	old := tokInst
 	dictPath = path
-	tokInst = tok
+	tokInst = eng
 	loadAttempted = true
 	loadPending = false
 	loadGeneration++
 	clear(cache)
 	mu.Unlock()
+	if old != nil {
+		_ = old.close()
+	}
 	return nil
 }
 
@@ -127,8 +158,10 @@ func Preload(path string, done func(error)) {
 		}
 		return
 	}
+	var old furiganaEngine
 	if dictPath != path {
 		dictPath = path
+		old = tokInst
 		tokInst = nil
 		loadAttempted = false
 		loadPending = false
@@ -137,6 +170,9 @@ func Preload(path string, done func(error)) {
 	}
 	if tokInst != nil {
 		mu.Unlock()
+		if old != nil {
+			_ = old.close()
+		}
 		if done != nil {
 			done(nil)
 		}
@@ -144,90 +180,129 @@ func Preload(path string, done func(error)) {
 	}
 	if loadPending {
 		mu.Unlock()
+		if old != nil {
+			_ = old.close()
+		}
 		return
 	}
 	loadPending = true
 	loadAttempted = true
 	generation := loadGeneration
 	mu.Unlock()
+	if old != nil {
+		_ = old.close()
+	}
 
 	go func() {
-		tok, err := tokenizerLoader(path)
+		eng, err := loadEngine(path)
+		var drop furiganaEngine
 		mu.Lock()
 		if loadGeneration == generation && dictPath == path {
 			if err == nil {
-				tokInst = tok
+				drop = tokInst
+				tokInst = eng
 			}
 			loadPending = false
 			clear(cache)
+		} else {
+			drop = eng
 		}
 		mu.Unlock()
+		if drop != nil {
+			_ = drop.close()
+		}
 		if done != nil {
 			done(err)
 		}
 	}()
 }
 
-// RemoveDict unloads the tokenizer, clears cached spans, and removes the dict file on disk.
+// RemoveDict unloads the tokenizer, clears cached spans, and removes both the
+// downloaded zip dictionary and its compiled flat cache file on disk.
 func RemoveDict() error {
 	mu.Lock()
 	p := dictPath
+	old := tokInst
 	tokInst = nil
 	loadAttempted = false
 	loadPending = false
 	loadGeneration++
 	clear(cache)
 	mu.Unlock()
+	if old != nil {
+		_ = old.close()
+	}
 	if p == "" {
 		return nil
 	}
+	_ = os.Remove(flatDictPath(p))
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
 }
 
-func openTokenizerFile(path string) (*tokenizer.Tokenizer, error) {
-	zr, err := zip.OpenReader(path)
-	if err != nil {
-		return nil, err
+// tokenizerLoader is overridden by unit tests; nil uses the default mmap flat-dict loader.
+var tokenizerLoader func(string) (*tokenizer.Tokenizer, error)
+
+func loadEngine(path string) (furiganaEngine, error) {
+	if tokenizerLoader != nil {
+		tok, err := tokenizerLoader(path)
+		if err != nil {
+			return nil, err
+		}
+		return kagomeEngine{tok: tok}, nil
 	}
-	defer zr.Close()
-	d, err := dict.Load(&zr.Reader, true)
-	if err != nil {
-		return nil, err
-	}
-	return tokenizer.New(d, tokenizer.OmitBosEos())
+	return openFlatOrCompile(path)
 }
 
-var tokenizerLoader = openTokenizerFile
+func activeTokenizerLocked() furiganaEngine {
+	return tokInst
+}
 
-func activeTokenizer() *tokenizer.Tokenizer {
-	mu.RLock()
-	tok := tokInst
-	attempted := loadAttempted
-	p := dictPath
-	mu.RUnlock()
-	if tok != nil || attempted || p == "" {
+func ensureTokenizerLoaded() furiganaEngine {
+	mu.Lock()
+	if tokInst != nil || loadAttempted || loadPending || dictPath == "" {
+		tok := tokInst
+		mu.Unlock()
 		return tok
 	}
+	p := dictPath
+	generation := loadGeneration
+	loadPending = true
+	loadAttempted = true
+	mu.Unlock()
 
 	// Lazily load once from disk on first use.
 	info, err := os.Stat(p)
 	if err != nil || info.IsDir() || info.Size() <= 1024 {
 		mu.Lock()
-		loadAttempted = true
+		if loadGeneration == generation && dictPath == p {
+			loadPending = false
+		}
 		mu.Unlock()
 		return nil
 	}
-	loaded, err := tokenizerLoader(p)
+	loaded, err := loadEngine(p)
+	var drop furiganaEngine
 	mu.Lock()
-	loadAttempted = true
-	if err == nil {
-		tokInst = loaded
+	if loadGeneration == generation && dictPath == p {
+		loadPending = false
+		if err == nil {
+			if tokInst == nil {
+				tokInst = loaded
+			} else {
+				drop = loaded
+			}
+		}
+	} else {
+		drop = loaded
 	}
 	res := tokInst
 	mu.Unlock()
+	if drop != nil {
+		_ = drop.close()
+	}
 	return res
 }
 
@@ -328,25 +403,38 @@ func AnnotateLine(text string) []Span {
 		mu.RUnlock()
 		return cached
 	}
+	tok := activeTokenizerLocked()
+	var tokens []furiganaToken
+	if tok != nil {
+		// Hold RLock across tokenization so Unload never unmaps an active flat dict.
+		tokens = tok.tokenize(text)
+	}
 	mu.RUnlock()
 
-	t := activeTokenizer()
-	if t == nil {
-		return nil
+	if tok == nil {
+		if ensureTokenizerLoaded() == nil {
+			return nil
+		}
+		mu.RLock()
+		tok = activeTokenizerLocked()
+		if tok != nil {
+			tokens = tok.tokenize(text)
+		}
+		mu.RUnlock()
+		if tok == nil {
+			return nil
+		}
 	}
 
-	tokens := t.Tokenize(text)
 	var spans []Span
 	u16Pos := 0
-	for _, tok := range tokens {
-		sf := []rune(tok.Surface)
+	for _, tk := range tokens {
+		sf := []rune(tk.surface)
 		sfU16 := utf16Len(sf)
-		if tok.Class != tokenizer.DUMMY && runesContainKanji(sf) {
-			if reading, ok := tok.Reading(); ok && reading != "" && reading != "*" {
-				rd := toHiraganaRunes([]rune(reading))
-				if len(rd) > 0 && !slicesEqual(toHiraganaRunes(sf), rd) {
-					extractKanjiSpans(sf, rd, u16Pos, &spans)
-				}
+		if !tk.dummy && runesContainKanji(sf) && tk.reading != "" && tk.reading != "*" {
+			rd := toHiraganaRunes([]rune(tk.reading))
+			if len(rd) > 0 && !slicesEqual(toHiraganaRunes(sf), rd) {
+				extractKanjiSpans(sf, rd, u16Pos, &spans)
 			}
 		}
 		u16Pos += sfU16

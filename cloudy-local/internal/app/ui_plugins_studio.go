@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -923,7 +924,7 @@ func (a *app) renderV12ActionField(k *settingsKit, id string, field v12plugin.Co
 func (a *app) renderV12ConfigField(k *settingsKit, id string, field v12plugin.ConfigField, enabled bool) {
 	c := k.c
 	fLabel := cmp0(field.Label, field.Key)
-	if field.Type == "string" || field.Type == "secret" || field.Type == "" {
+	if field.Type == "string" || field.Type == "secret" || field.Type == "number" || field.Type == "" {
 		if !k.match(fLabel, field.Description) {
 			return
 		}
@@ -946,12 +947,25 @@ func (a *app) renderV12ConfigField(k *settingsKit, id string, field v12plugin.Co
 		isSecret := field.Type == "secret"
 		revealed := isSecret && a.pluginUI.showSecret[draftKey]
 		placeholder := cmp0(field.Placeholder, "输入后按回车或点保存")
+		if field.Type == "number" && field.Placeholder == "" {
+			placeholder = "输入数值后按回车或点保存"
+		}
 		if isSecret {
 			if curVal != "" {
 				placeholder = "已保存（清空或点清除可移除）"
 			} else {
 				placeholder = cmp0(field.Placeholder, "粘贴凭据或密码")
 			}
+		}
+		saveVal := func() {
+			delete(a.v12UI.fieldDrafts, draftKey)
+			var val any = draft
+			if field.Type == "number" {
+				if n, err := strconv.ParseFloat(strings.TrimSpace(draft), 64); err == nil {
+					val = n
+				}
+			}
+			a.setV12PluginConfig(id, field.Key, val)
 		}
 		dirty := draft != curVal
 		ui.Column(c.Key("v12-stacked-"+draftKey)).Padding(10, 16, 12, 16).Gap(6).
@@ -975,14 +989,12 @@ func (a *app) renderV12ConfigField(k *settingsKit, id string, field v12plugin.Co
 					}
 					a.v12UI.fieldDrafts[draftKey] = draft
 					if in.Submitted() {
-						delete(a.v12UI.fieldDrafts, draftKey)
-						a.setV12PluginConfig(id, field.Key, draft)
+						saveVal()
 					}
 				})
 				if dirty {
 					if k.button("v12-cfg-save-"+draftKey, "保存", nil, false, false).Clicked() {
-						delete(a.v12UI.fieldDrafts, draftKey)
-						a.setV12PluginConfig(id, field.Key, draft)
+						saveVal()
 					}
 				}
 				if isSecret && (curVal != "" || draft != "") {

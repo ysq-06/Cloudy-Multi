@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -474,6 +475,7 @@ func (r *RefSource) Playlists(ctx context.Context) ([]refmusic.Playlist, error) 
 			ID:         tid,
 			Name:       pl.Name,
 			ImageURL:   pl.Cover,
+			URL:        "https://y.qq.com/n/ryqq/playlist/" + tid,
 			TrackCount: pl.Count,
 			Mine:       true,
 			Fixed:      pl.IsLiked,
@@ -529,6 +531,22 @@ func (r *RefSource) RemoveFromPlaylist(ctx context.Context, playlistID string, t
 	return r.editRefPlaylist(ctx, playlistID, trackIDs, false)
 }
 
+func (r *RefSource) RenamePlaylist(ctx context.Context, playlistID, name string) error {
+	dirID, err := r.resolvePlaylistDirID(ctx, playlistID)
+	if err != nil {
+		return err
+	}
+	return mapQQRefError(r.client.RenamePlaylist(ctx, dirID, name))
+}
+
+func (r *RefSource) DeletePlaylist(ctx context.Context, playlistID string) error {
+	dirID, err := r.resolvePlaylistDirID(ctx, playlistID)
+	if err != nil {
+		return err
+	}
+	return mapQQRefError(r.client.DeletePlaylist(ctx, dirID))
+}
+
 func (r *RefSource) editRefPlaylist(ctx context.Context, playlistID string, trackIDs []string, add bool) error {
 	dirID, err := r.resolvePlaylistDirID(ctx, playlistID)
 	if err != nil {
@@ -568,6 +586,13 @@ func (r *RefSource) Playlist(ctx context.Context, id string) (*refmusic.Playlist
 		}
 		if pl.ID != "" {
 			out.ID = pl.ID
+		}
+	}
+	if disstid, err := strconv.ParseInt(out.ID, 10, 64); err == nil && disstid > 0 {
+		if isChartID(int(disstid)) {
+			out.URL = "https://y.qq.com/n/ryqq/toplist/" + out.ID
+		} else {
+			out.URL = "https://y.qq.com/n/ryqq/playlist/" + out.ID
 		}
 	}
 	return out, nil
@@ -834,6 +859,7 @@ func convertLegacyLyricsToRef(ly *legacymusic.Lyrics) *refmusic.Lyrics {
 		return &refmusic.Lyrics{}
 	}
 	lines := make([]refmusic.LyricLine, 0, len(ly.Lines))
+	var romaBuf strings.Builder
 	for i, ln := range ly.Lines {
 		var words []refmusic.LyricWord
 		for _, w := range ln.Words {
@@ -856,6 +882,10 @@ func convertLegacyLyricsToRef(ly *legacymusic.Lyrics) *refmusic.Lyrics {
 			}
 			endMs = end.Milliseconds()
 		}
+		if roma := strings.TrimSpace(ln.Roma); roma != "" {
+			ms := max(int64(0), startMs)
+			fmt.Fprintf(&romaBuf, "[%02d:%02d.%03d]%s\n", ms/60000, (ms%60000)/1000, ms%1000, roma)
+		}
 		lines = append(lines, refmusic.LyricLine{
 			Start:       startMs,
 			End:         endMs,
@@ -864,7 +894,7 @@ func convertLegacyLyricsToRef(ly *legacymusic.Lyrics) *refmusic.Lyrics {
 			Words:       words,
 		})
 	}
-	return &refmusic.Lyrics{Lines: lines}
+	return &refmusic.Lyrics{Lines: lines, Roman: romaBuf.String()}
 }
 
 var _ refmusic.Source = (*RefSource)(nil)

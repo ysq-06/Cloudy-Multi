@@ -44,6 +44,7 @@ type deleteDialog struct {
 	songs   []music.Track
 	aggKeys []music.TrackKey
 	gen     int
+	qqGen   int
 	busy    bool
 }
 
@@ -195,7 +196,11 @@ func (a *app) newPlaylistOf(tracks []music.Track) {
 
 // startRename asks for a new name for the listener's playlist pl.
 func (a *app) startRename(pl *music.Playlist) {
-	a.naming = nameDialog{open: true, name: pl.Name, rename: listRef(pl)}
+	a.startRenameRef(listRef(pl), pl)
+}
+
+func (a *app) startRenameRef(ref music.Ref, pl *music.Playlist) {
+	a.naming = nameDialog{open: true, name: pl.Name, rename: ref}
 }
 
 func (a *app) openNewAggPlaylist(tr *music.Track, all ...music.Track) {
@@ -248,17 +253,28 @@ func (a *app) submitName() {
 		ref := d.rename
 		d.open = false
 		pl := a.editable(ref)
+		if pl == nil {
+			pl = a.editableQQPlaylist(ref)
+		}
 		if pl == nil || pl.Name == name {
 			return
 		}
 		old := pl.Name
+		qqGen := a.qqGen
 		a.setPlaylistName(ref, name)
 		go func() {
 			err := renamePlaylist(ref, name)
 			a.post(func() {
+				if ref.Source == "qq" && qqGen != a.qqGen {
+					return
+				}
 				if err != nil {
 					a.setPlaylistName(ref, old)
 					a.toast = "重命名失败，请稍后再试"
+					return
+				}
+				if ref.Source == "qq" {
+					a.scheduleStartupSnapshotSave()
 				}
 			})
 		}()
@@ -306,7 +322,11 @@ func (a *app) playlistCreated(gen int, pl *music.Playlist, err error, add *music
 
 // confirmDelete asks whether to delete the listener's playlist pl.
 func (a *app) confirmDelete(pl *music.Playlist) {
-	a.deleting = deleteDialog{open: true, id: listRef(pl), name: pl.Name}
+	a.confirmDeleteRef(listRef(pl), pl)
+}
+
+func (a *app) confirmDeleteRef(ref music.Ref, pl *music.Playlist) {
+	a.deleting = deleteDialog{open: true, id: ref, name: pl.Name}
 }
 
 // deleteChosen deletes the playlist the dialog asked about: at once from
@@ -315,12 +335,24 @@ func (a *app) confirmDelete(pl *music.Playlist) {
 func (a *app) deleteChosen() {
 	ref := a.deleting.id
 	a.deleting.open = false
-	i := slices.IndexFunc(a.mine, func(pl music.Playlist) bool { return listRef(&pl) == ref })
-	if i < 0 || a.mine[i].Fixed {
-		return
+	isQQ := ref.Source == "qq"
+	var i int
+	var pl music.Playlist
+	if isQQ {
+		i = slices.IndexFunc(a.qqPlaylists, func(p music.Playlist) bool { return p.ID == ref.ID })
+		if i < 0 || a.qqPlaylists[i].Fixed {
+			return
+		}
+		pl = a.qqPlaylists[i]
+		a.qqPlaylists = slices.Delete(slices.Clone(a.qqPlaylists), i, i+1)
+	} else {
+		i = slices.IndexFunc(a.mine, func(p music.Playlist) bool { return listRef(&p) == ref })
+		if i < 0 || a.mine[i].Fixed {
+			return
+		}
+		pl = a.mine[i]
+		a.mine = slices.Delete(slices.Clone(a.mine), i, i+1)
 	}
-	pl := a.mine[i]
-	a.mine = slices.Delete(slices.Clone(a.mine), i, i+1)
 	// Leave no way back to its page, and leave it for the page before.
 	gone := func(r route) bool { return r.page == pagePlaylist && r.ref == ref }
 	a.history = slices.DeleteFunc(a.history, gone)
@@ -332,15 +364,26 @@ func (a *app) deleteChosen() {
 		}
 		a.show(r)
 	}
+	qqGen := a.qqGen
 	go func() {
 		err := deletePlaylist(ref)
 		a.post(func() {
+			if isQQ && qqGen != a.qqGen {
+				return
+			}
 			if err != nil {
-				a.mine = slices.Insert(a.mine, min(i, len(a.mine)), pl)
+				if isQQ {
+					a.qqPlaylists = slices.Insert(a.qqPlaylists, min(i, len(a.qqPlaylists)), pl)
+				} else {
+					a.mine = slices.Insert(a.mine, min(i, len(a.mine)), pl)
+				}
 				a.toast = "删除失败，请稍后再试"
 				return
 			}
 			delete(a.playlists, ref)
+			if isQQ {
+				a.scheduleStartupSnapshotSave()
+			}
 			a.toast = "已删除歌单"
 		})
 	}()
@@ -348,6 +391,9 @@ func (a *app) deleteChosen() {
 
 func (a *app) setPlaylistName(ref music.Ref, name string) {
 	if pl := a.editable(ref); pl != nil {
+		pl.Name = name
+	}
+	if pl := a.editableQQPlaylist(ref); pl != nil {
 		pl.Name = name
 	}
 	if pl := a.playlists[ref]; pl != nil {
@@ -483,6 +529,7 @@ func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
 // then.
 func (a *app) removeFrom(list music.Ref, tr *music.Track) {
 	gone, song := *tr, tr.Ref()
+	qqGen := a.qqGen
 	pl := a.playlists[list]
 	var before []music.Track
 	if pl != nil {
@@ -493,6 +540,9 @@ func (a *app) removeFrom(list music.Ref, tr *music.Track) {
 	go func() {
 		err := removeFromPlaylist(list, []music.Track{gone})
 		a.post(func() {
+			if list.Source == "qq" && qqGen != a.qqGen {
+				return
+			}
 			if err != nil {
 				if pl != nil && a.playlists[list] == pl {
 					pl.Tracks = before
@@ -502,7 +552,9 @@ func (a *app) removeFrom(list music.Ref, tr *music.Track) {
 			}
 			// The songs listed are right: only the sidebar's covers may
 			// have changed.
-			if a.profile != nil {
+			if list.Source == "qq" {
+				a.loadQQPlaylists()
+			} else if a.profile != nil {
 				a.loadMine(a.uid())
 			}
 		})
@@ -516,7 +568,7 @@ var postPlaylistRemoval = (*app).post
 // removeChosen removes all the songs named in the dialog in one request.
 func (a *app) removeChosen() {
 	d := &a.deleting
-	list, songs, aggKeys, gen := d.id, d.songs, d.aggKeys, d.gen
+	list, songs, aggKeys, gen, qqGen := d.id, d.songs, d.aggKeys, d.gen, d.qqGen
 	if isAggRef(list) {
 		if err := a.aggStore().RemoveTracks(a.aggFallbackDir(), list.ID, aggKeys...); err != nil {
 			a.toast = "移除失败：" + err.Error()
@@ -536,7 +588,11 @@ func (a *app) removeChosen() {
 	go func() {
 		err := remove(list, songs)
 		post(a, func() {
-			if gen != a.accountGen {
+			if list.Source == "qq" {
+				if qqGen != a.qqGen {
+					return
+				}
+			} else if gen != a.accountGen {
 				return
 			}
 			d.busy = false
@@ -557,7 +613,11 @@ func (a *app) removeChosen() {
 				a.cancelBatch()
 			}
 			a.say("playlist-remove", fmt.Sprintf("已从歌单移除 %d 首", len(songs)))
-			a.loadMine(a.uid())
+			if list.Source == "qq" {
+				a.loadQQPlaylists()
+			} else {
+				a.loadMine(a.uid())
+			}
 		})
 	}()
 }
@@ -614,7 +674,7 @@ func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
 			if pl.Fixed {
 				continue
 			}
-			ref := listRef(&pl)
+			ref := music.Ref{Source: "qq", ID: pl.ID}
 			if ref == list {
 				continue
 			}
@@ -658,7 +718,7 @@ func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
 		return nil
 	}
 	acts := []menuAction{{label: "添加到歌单", icon: iconPlus, sub: sub}}
-	if a.editable(list) != nil {
+	if a.editable(list) != nil || (t.Source == "qq" && a.editableQQPlaylist(list) != nil) {
 		acts = append(acts, menuAction{label: "从歌单中移除", icon: iconTrash, do: func() { a.removeFrom(list, tr) }})
 	}
 	return acts
@@ -709,7 +769,7 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 	d := &a.deleting
 	count := max(len(d.songs), len(d.aggKeys))
 	removing := count > 0
-	if removing && d.gen != a.accountGen {
+	if removing && (d.id.Source == "qq" && d.qqGen != a.qqGen || d.id.Source != "qq" && d.gen != a.accountGen) {
 		d.open, d.busy = false, false
 	}
 	open := d.open
@@ -751,11 +811,16 @@ func (a *app) deletePlaylistDialog(c *ui.Context) {
 
 // playlistMenu is what can be done with a playlist of the listener's.
 func (a *app) playlistMenu(pl *music.Playlist) [][]menuAction {
-	look := append([]menuAction{{label: "重命名…", icon: iconRename, do: func() { a.startRename(pl) }}},
-		a.ownCoverActions(ownPlaylistKey(listRef(pl)), "")...)
-	return [][]menuAction{
-		look,
-		{a.shareAction(pl)},
-		{{label: "删除歌单…", icon: iconTrash, danger: true, do: func() { a.confirmDelete(pl) }}},
+	return a.playlistMenuFor(listRef(pl), pl)
+}
+
+func (a *app) playlistMenuFor(ref music.Ref, pl *music.Playlist) [][]menuAction {
+	look := append([]menuAction{{label: "重命名…", icon: iconRename, do: func() { a.startRenameRef(ref, pl) }}},
+		a.ownCoverActions(ownPlaylistKey(ref), "")...)
+	groups := [][]menuAction{look}
+	if !pl.Private && (pl.URL != "" || ref.Source != "qq") {
+		groups = append(groups, []menuAction{a.shareAction(pl)})
 	}
+	groups = append(groups, []menuAction{{label: "删除歌单…", icon: iconTrash, danger: true, do: func() { a.confirmDeleteRef(ref, pl) }}})
+	return groups
 }

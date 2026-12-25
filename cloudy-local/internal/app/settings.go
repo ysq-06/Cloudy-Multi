@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 
 	"github.com/egoist/mygo"
@@ -133,7 +134,11 @@ type settings struct {
 	// DisplayCompat is the Windows preference for the next launch.
 	// displayCompatActive also includes the one-run command line override.
 	DisplayCompat       *bool `json:"displayCompat,omitempty"`
+	OnboardingDone      bool  `json:"onboardingDone,omitempty"`
+	isFreshInstall      bool
 	displayCompatActive bool
+	displayAutoDetail   string
+	displayAdapter      displayAdapterInfo
 	// PageImage is the main window's own background picture, a copy kept
 	// in the app's data (page_image.go), "" for none; PageImageShow how
 	// much of it shows through the window's color, 0 for the default, and
@@ -543,6 +548,7 @@ type settings struct {
 	QQQuality               string                    `json:"qqQuality,omitempty"`
 	ProxyMode               string                    `json:"proxyMode,omitempty"`
 	ProxyURL                string                    `json:"proxyURL,omitempty"`
+	EnableIPv6              bool                      `json:"enableIPv6,omitempty"`
 	LyricPriority           string                    `json:"lyricPriority,omitempty"`
 	LyricAutoTranslateFetch bool                      `json:"lyricAutoTranslateFetch"`
 	HideFurigana            bool                      `json:"hideFurigana,omitempty"`
@@ -587,15 +593,28 @@ type settings struct {
 // startDisplay fixes the presentation mode for the lifetime of the window.
 // Switching swap chain models requires recreating the native window.
 func (s *settings) startDisplay(args []string) string {
+	s.displayAutoDetail = ""
+	if runtime.GOOS == "windows" {
+		s.displayAdapter = inspectPrimaryAdapter()
+	} else {
+		s.displayAdapter = displayAdapterInfo{}
+	}
 	reason := "normal-default"
-	s.displayCompatActive = s.displayPreference()
 	switch {
 	case hasArg(args, "--display-compat"):
 		s.displayCompatActive, reason = true, "command-line"
 	case s.DisplayCompat != nil:
-		reason = "saved-preference"
+		s.displayCompatActive, reason = *s.DisplayCompat, "saved-preference"
 	case displayBuild != "":
-		reason = "diagnostic-default"
+		s.displayCompatActive, reason = true, "diagnostic-default"
+	default:
+		if detail, spoofed := detectSpoofedAdapter(s.displayAdapter); spoofed {
+			// Do not force compatibility mode on; keep full rendering active and
+			// surface a prominent guide dialog recommending it if artifacts appear.
+			s.displayCompatActive, s.displayAutoDetail, reason = false, detail, "spoofed-gpu-prompt"
+		} else {
+			s.displayCompatActive = false
+		}
 	}
 	s.updateOpacity(false)
 	return reason
@@ -606,7 +625,10 @@ func (s settings) displayPreference() bool {
 }
 
 func (s *settings) updateOpacity(systemOpaque bool) {
-	s.opaque = s.displayCompatActive || systemOpaque && !s.IgnoreSystemTransparency
+	// Compatibility mode (BitBlt) only disables desktop window translucency
+	// (mainWindowMaterial); in-app liquid glass and video/image backdrops stay
+	// available unless power saving or system transparency disables them.
+	s.opaque = systemOpaque && !s.IgnoreSystemTransparency
 }
 
 func (s settings) followSystemPowerSaver() bool  { return boolDefault(s.FollowSystemPowerSaver, true) }
@@ -670,10 +692,10 @@ func (s *settings) tidyPanes() {
 	}
 }
 func (s settings) sidebarGlass() bool {
-	return !s.displayCompatActive && !s.saving() && (s.GlobalGlass || s.SidebarGlass)
+	return !s.saving() && (s.GlobalGlass || s.SidebarGlass)
 }
 func (s settings) mainGlass() bool {
-	return !s.displayCompatActive && !s.saving() && (s.GlobalGlass || s.MainGlass)
+	return !s.saving() && (s.GlobalGlass || s.MainGlass)
 }
 
 // glassScene is a place glazed one way or the other: liquid or frosted.
@@ -868,6 +890,8 @@ func loadSettingsFrom(path string) settings {
 				}
 			}
 		}
+	} else if os.IsNotExist(err) {
+		s.isFreshInstall = true
 	}
 	s.VIPBadgeMode = normalizeVIPBadgeMode(s.VIPBadgeMode)
 	s.LyricPriority = string(wordlyrics.NormalizePriority(s.LyricPriority))
@@ -879,6 +903,7 @@ func loadSettingsFrom(path string) settings {
 }
 
 func (s settings) applyProxy() error {
+	netproxy.SetIPv6(s.EnableIPv6)
 	return netproxy.Apply(s.ProxyMode, s.ProxyURL)
 }
 
