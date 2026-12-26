@@ -439,7 +439,7 @@ Cloudy Multi 宿主启动后会同时扫描两条扩展通道：
 
 - **`cloudy.ui.setBackdrop(spec)` / `cloudy.ui.clearBackdrop(id?)`**（需 `ui:backdrop` 权限；返回 `{ dispose() }`，停用/卸载/崩溃时宿主自动调用 `ClearPluginBackdrops` 恢复默认背景）：
   - `spec` 字段：`{ id, targets: ("home"|"nowplaying")[], kind: "shader"|"image"|"video", path?, previewPath?, shaderSource?, opacity?, dim?, fps?, fit?, pauseWhenAudioPaused? }`。
-  - 安全与配额钳制：`opacity` 钳制至 `[0.05, 1.0]`（默认 `0.85`）、`dim` `[0.0, 0.9]`（默认 `0.2`）、`fps` `[1, 30]`（默认 `24`）、`fit` 仅限 `"cover" | "contain"`（默认 `"cover"`）；`shaderSource` 上限 **`32 KiB`**，接入时由宿主调用 `shader.Compile` 预编译校验，渲染时传入只读 Uniform：`Time`、`Bass`、`Deep`、`Fog`。
+  - 安全与配额钳制：`opacity` 钳制至 `[0.05, 1.0]`（默认 `0.85`）、`dim` `[0.0, 0.9]`（默认 `0.2`）、`fps` `[1, 120]`（插件指定视频帧率上限，省略或传 0 时默认 24）、`fit` 仅限 `"cover" | "contain"`（默认 `"cover"`）；`shaderSource` 上限 **`32 KiB`**，接入时由宿主调用 `shader.Compile` 预编译校验，渲染时传入只读 Uniform：`Time`、`Bass`、`Deep`、`Fog`。
   - 媒体格式与解码回退顺序：
     - `image` 支持 `.jpg/.jpeg/.jfif/.png/.webp/.gif/.bmp/.tif/.tiff`（含多帧 GIF；宿主已内置 `golang.org/x/image/bmp` 与 `tiff` 解码器，静态图下采样上限 `1920×1080`）。
     - `video` 支持 `.mp4/.m4v/.webm/.mkv/.mov/.avi/.wmv/.gif`。播放优先级：**1. Windows D3D11/DXGI 三缓冲共享纹理零拷贝硬解**（按屏幕比例 1:1 缩放、硬上限 `4096` / `30fps`、EOF `Flush` 与时间戳重锚定）→ **2. FFmpeg**（前置插件 `cloudy.media.ffmpeg` / exe 同目录 / 系统 `PATH`，隐藏子进程窗口）→ **3. CPU Media Foundation** → **4. `previewPath` 预览图/GIF 回退**。

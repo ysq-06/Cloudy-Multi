@@ -2,6 +2,7 @@ package furigana
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -76,44 +77,92 @@ func DownloadDict(ctx context.Context, destPath, sourceID string, onProgress fun
 	}
 
 	candidates := candidatesForSource(NormalizeSource(sourceID))
-	var lastErr error
-	for _, cand := range candidates {
-		if ctx.Err() != nil {
+	// Race only the first bytes. A single consumer owns the temp file,
+	// validation, progress callbacks and activation.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	type attempt struct {
+		src    DictSource
+		res    *http.Response
+		cancel context.CancelFunc
+		err    error
+	}
+	ready := make(chan attempt)
+	for _, src := range candidates {
+		go func() {
+			if src.ID == "github" && len(candidates) > 1 {
+				select {
+				case <-time.After(750 * time.Millisecond):
+				case <-ctx.Done():
+					return
+				}
+			}
+			reqCtx, cancel := context.WithCancel(ctx)
+			res, err := openDict(reqCtx, cancel, src)
+			select {
+			case ready <- attempt{src, res, cancel, err}:
+			case <-ctx.Done():
+				cancel()
+				if res != nil {
+					res.Body.Close()
+				}
+			}
+		}()
+	}
+	var failures []error
+	for range candidates {
+		var a attempt
+		select {
+		case <-ctx.Done():
 			return "", ctx.Err()
+		case a = <-ready:
 		}
-		if onProgress != nil {
-			onProgress(cand.Label, 0, 0)
-		}
-		tmp := destPath + ".tmp"
-		_ = os.Remove(tmp)
-
-		err := downloadOne(ctx, cand, tmp, onProgress)
-		if err == nil {
-			err = dictValidator(tmp)
-		}
-		if err == nil {
-			if renameErr := replaceFile(tmp, destPath); renameErr != nil {
-				err = renameErr
-			}
-		}
-		if err != nil {
-			_ = os.Remove(tmp)
-			lastErr = fmt.Errorf("%s: %w", cand.Label, err)
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
+		if a.err != nil {
+			a.cancel()
+			failures = append(failures, fmt.Errorf("%s: %w", a.src.Label, a.err))
 			continue
 		}
-
+		if onProgress != nil {
+			onProgress(a.src.Label, 0, a.res.ContentLength)
+		}
+		f, err := os.CreateTemp(filepath.Dir(destPath), ".ipa-*.tmp")
+		if err != nil {
+			a.cancel()
+			a.res.Body.Close()
+			return "", err
+		}
+		err = saveDict(a.res, a.cancel, a.src, f, onProgress)
+		a.cancel()
+		a.res.Body.Close()
+		if err == nil {
+			err = dictValidator(f.Name())
+		}
+		if ctx.Err() != nil {
+			os.Remove(f.Name())
+			return "", ctx.Err()
+		}
+		if err != nil {
+			os.Remove(f.Name())
+			failures = append(failures, fmt.Errorf("%s: %w", a.src.Label, err))
+			continue
+		}
+		stop()
+		if err := os.Rename(f.Name(), destPath); err != nil {
+			os.Remove(f.Name())
+			return "", err
+		}
 		if err := dictLoader(destPath); err != nil {
 			return "", err
 		}
-		return cand.ID, nil
+		return a.src.ID, nil
 	}
-	if lastErr == nil {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if len(failures) == 0 {
 		return "", errors.New("没有可用的词典下载源")
 	}
-	return "", lastErr
+	return "", errors.Join(failures...)
 }
 
 func candidatesForSource(sourceID string) []DictSource {
@@ -133,55 +182,37 @@ func candidatesForSource(sourceID string) []DictSource {
 	return out
 }
 
-func downloadOne(ctx context.Context, src DictSource, dst string, onProgress func(string, int64, int64)) error {
-	// Per-mirror connect/response header timeout while allowing the download body
-	// to run until ctx cancels or stalls cleanly.
-	reqCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, src.URL, nil)
+func openDict(ctx context.Context, cancel context.CancelFunc, src DictSource) (*http.Response, error) {
+	timer := time.AfterFunc(8*time.Second, cancel)
+	defer timer.Stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "Cloudy-Multi/1.0")
-
-	type respRes struct {
-		res *http.Response
-		err error
-	}
-	ch := make(chan respRes, 1)
-	go func() {
-		r, e := downloadHTTPClient.Do(req)
-		ch <- respRes{r, e}
-	}()
-
-	var res *http.Response
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(15 * time.Second):
-		cancel()
-		return errors.New("连接镜像超时")
-	case got := <-ch:
-		if got.err != nil {
-			return got.err
-		}
-		res = got.res
-	}
-	defer res.Body.Close()
-
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", res.StatusCode)
-	}
-	ct := strings.ToLower(res.Header.Get("Content-Type"))
-	if strings.Contains(ct, "text/html") {
-		return errors.New("返回了 HTML 页面而非词典文件")
-	}
-
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	res, err := downloadHTTPClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if res.StatusCode != http.StatusOK || strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "text/html") {
+		res.Body.Close()
+		return nil, fmt.Errorf("词典响应无效 (HTTP %d)", res.StatusCode)
+	}
+	br := bufio.NewReader(res.Body)
+	if _, err := br.Peek(4); err != nil {
+		res.Body.Close()
+		return nil, err
+	}
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{br, res.Body}
+	return res, nil
+}
+
+func saveDict(res *http.Response, cancel context.CancelFunc, src DictSource, f *os.File, onProgress func(string, int64, int64)) error {
+	idle := time.AfterFunc(8*time.Second, cancel)
+	defer idle.Stop()
 	defer f.Close()
 
 	total := res.ContentLength
@@ -191,6 +222,7 @@ func downloadOne(ctx context.Context, src DictSource, dst string, onProgress fun
 	for {
 		n, readErr := res.Body.Read(buf)
 		if n > 0 {
+			idle.Reset(8 * time.Second)
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return werr
 			}
@@ -223,9 +255,4 @@ func validateDictZip(path string) error {
 		return fmt.Errorf("词典格式校验失败: %w", err)
 	}
 	return nil
-}
-
-func replaceFile(src, dst string) error {
-	_ = os.Remove(dst)
-	return os.Rename(src, dst)
 }

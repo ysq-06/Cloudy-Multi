@@ -18,9 +18,9 @@ import (
 )
 
 var (
-	modD3D11                       = windows.NewLazySystemDLL("d3d11.dll")
-	procD3D11CreateDevice          = modD3D11.NewProc("D3D11CreateDevice")
-	procMFCreateDXGIDeviceManager  = modMFPlat.NewProc("MFCreateDXGIDeviceManager")
+	modD3D11                      = windows.NewLazySystemDLL("d3d11.dll")
+	procD3D11CreateDevice         = modD3D11.NewProc("D3D11CreateDevice")
+	procMFCreateDXGIDeviceManager = modMFPlat.NewProc("MFCreateDXGIDeviceManager")
 )
 
 const (
@@ -92,12 +92,12 @@ type d3d11Tex2DDesc struct {
 }
 
 type d3d11VPContentDesc struct {
-	InputFrameFormat                 uint32
-	InputRateNum, InputRateDen       uint32
-	InputWidth, InputHeight          uint32
-	OutputRateNum, OutputRateDen     uint32
-	OutputWidth, OutputHeight        uint32
-	Usage                            uint32
+	InputFrameFormat             uint32
+	InputRateNum, InputRateDen   uint32
+	InputWidth, InputHeight      uint32
+	OutputRateNum, OutputRateDen uint32
+	OutputWidth, OutputHeight    uint32
+	Usage                        uint32
 }
 
 type d3d11VPIVDesc struct {
@@ -114,18 +114,18 @@ type d3d11VPOVDesc struct {
 }
 
 type d3d11VPStream struct {
-	Enable                 int32
-	OutputIndex            uint32
-	InputFrameOrField      uint32
-	PastFrames             uint32
-	FutureFrames           uint32
-	_                      uint32
-	ppPastSurfaces         uintptr
-	pInputSurface          uintptr
-	ppFutureSurfaces       uintptr
-	ppPastSurfacesRight    uintptr
-	pInputSurfaceRight     uintptr
-	ppFutureSurfacesRight  uintptr
+	Enable                int32
+	OutputIndex           uint32
+	InputFrameOrField     uint32
+	PastFrames            uint32
+	FutureFrames          uint32
+	_                     uint32
+	ppPastSurfaces        uintptr
+	pInputSurface         uintptr
+	ppFutureSurfaces      uintptr
+	ppPastSurfacesRight   uintptr
+	pInputSurfaceRight    uintptr
+	ppFutureSurfacesRight uintptr
 }
 
 func mfQueryInterface(p *mfComObj, iid *windows.GUID, out **mfComObj) uintptr {
@@ -381,10 +381,10 @@ func (r *mfD3D11ZeroCopyReader) initVideoProcessor(dispW, dispH int, fit string)
 	vpDesc := d3d11VPContentDesc{
 		InputFrameFormat: d3d11VPFrameFormatProgressive,
 		InputRateNum:     rateNum, InputRateDen: rateDen,
-		InputWidth:       uint32(r.srcW), InputHeight: uint32(r.srcH),
-		OutputRateNum:    rateNum, OutputRateDen: rateDen,
-		OutputWidth:      uint32(r.outW), OutputHeight: uint32(r.outH),
-		Usage:            d3d11VPUsagePlaybackNormal,
+		InputWidth: uint32(r.srcW), InputHeight: uint32(r.srcH),
+		OutputRateNum: rateNum, OutputRateDen: rateDen,
+		OutputWidth: uint32(r.outW), OutputHeight: uint32(r.outH),
+		Usage: d3d11VPUsagePlaybackNormal,
 	}
 	if hr, _, _ := syscall.SyscallN(r.videoDevice.vtbl[10], uintptr(unsafe.Pointer(r.videoDevice)), uintptr(unsafe.Pointer(&vpDesc)), uintptr(unsafe.Pointer(&r.vpEnum))); mfHrFailed(hr) || r.vpEnum == nil {
 		return fmt.Errorf("CreateVideoProcessorEnumerator: 0x%08x", uint32(hr))
@@ -608,6 +608,53 @@ func (r *mfD3D11ZeroCopyReader) close() {
 	}
 }
 
+// mfFrameClock samples the nearest source frame on a fixed output grid when
+// capped. All timestamps are in Media Foundation units (100 ns).
+type mfFrameClock struct {
+	step, halfSource int64
+	last, next       int64
+	due              time.Time
+}
+
+func newMFFrameClock(src float64, capFPS int) mfFrameClock {
+	c := mfFrameClock{last: -1}
+	if src > float64(capFPS)+0.5 {
+		c.step = (10_000_000 + int64(capFPS)/2) / int64(capFPS)
+		c.halfSource = int64(5_000_000 / src)
+	}
+	return c
+}
+
+func (c *mfFrameClock) minDelta() int64 {
+	if c.last < 0 || c.step == 0 {
+		return 0
+	}
+	return c.next - c.halfSource - c.last
+}
+
+func (c *mfFrameClock) schedule(ts int64, now time.Time) time.Time {
+	delta := ts - c.last
+	if c.last < 0 || delta <= 0 || delta > 20_000_000 {
+		c.due = now
+		c.next = ts + c.step
+	} else {
+		if c.step > 0 {
+			// Preserve phase even when the selected sample is early or late.
+			skipped := max(int64(0), (ts+c.halfSource-c.next)/c.step)
+			delta = (1 + skipped) * c.step
+			c.next += delta
+		}
+		interval := time.Duration(delta) * 100 * time.Nanosecond
+		c.due = c.due.Add(interval)
+		// Do not replay a backlog in a burst after a decoder stall.
+		if now.Sub(c.due) >= interval {
+			c.due = now
+		}
+	}
+	c.last = ts
+	return c.due
+}
+
 func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEntry, mediaPath string) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	ent.mu.Lock()
@@ -616,13 +663,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 	ent.videoEngine = "d3d11-mf"
 	ent.mu.Unlock()
 
-	targetFPS := ent.spec.FPS
-	if targetFPS <= 0 {
-		targetFPS = 24
-	}
-	if targetFPS > pluginVideoFPS {
-		targetFPS = pluginVideoFPS
-	}
+	targetFPS := ent.spec.VideoFPS()
 	ready := make(chan bool, 1)
 
 	go func() {
@@ -686,19 +727,9 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			fps = reader.fps
 		}
 		minInterval := time.Duration(float64(time.Second) / fps)
-		var minPTSDelta int64
-		if targetFPS > 0 && reader.fps > float64(targetFPS)+0.5 {
-			if d := minInterval.Nanoseconds()/100 - 20_000; d > 0 {
-				minPTSDelta = d
-			}
-		}
-		baseTS := firstTS
-		lastTS := firstTS
-		lastPresentedTS := firstTS
-		baseTime := time.Now()
+		clock := newMFFrameClock(reader.fps, targetFPS)
+		statStart := clock.schedule(firstTS, time.Now())
 		afterEOF := false
-
-		statStart := baseTime
 		statFrames := 0
 		statAcquireTimeouts := 0
 		statEOF := 0
@@ -734,9 +765,8 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			now := time.Now()
 			if ent.isIdle(now) {
 				// Re-sync clock cleanly upon waking from idle so we never burst frames.
-				baseTS = -1
-				lastTS = -1
-				lastPresentedTS = -1
+				clock.last = -1
+				afterEOF = false
 				statStart = now
 				idleTimer := time.NewTimer(100 * time.Millisecond)
 				select {
@@ -748,7 +778,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				continue
 			}
 			decStart := time.Now()
-			slot, ts, drew, eof, err := reader.renderNextFrameMinTS(lastPresentedTS, minPTSDelta)
+			slot, ts, drew, eof, err := reader.renderNextFrameMinTS(clock.last, clock.minDelta())
 			decElapsed := time.Since(decStart)
 			if decElapsed > statMaxDec {
 				statMaxDec = decElapsed
@@ -779,9 +809,7 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				if ed := time.Since(eofStart); ed > statMaxEOF {
 					statMaxEOF = ed
 				}
-				baseTS = -1
-				lastTS = -1
-				lastPresentedTS = -1
+				clock.last = -1
 				afterEOF = true
 				flushStats(time.Now())
 				continue
@@ -798,38 +826,28 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				flushStats(time.Now())
 				continue
 			}
-			if baseTS < 0 || (lastTS >= 0 && ts < lastTS) || (lastTS >= 0 && (ts-lastTS) > 2*10_000_000) {
-				baseTS = ts
-				baseTime = time.Now()
-				if afterEOF {
-					afterEOF = false
-					// Pace frame 0 of the new loop cleanly by one frame interval.
-					baseTime = baseTime.Add(minInterval)
+			now = time.Now()
+			if afterEOF {
+				// Rewind and decoding already consumed part of the last frame.
+				if next := clock.due.Add(minInterval); next.After(now) {
+					now = next
 				}
+				afterEOF = false
 			}
-			lastTS = ts
-			lastPresentedTS = ts
-			// Pace strictly against source PTS so a single late timer tick never
-			// accumulates permanent drift against baseTime.
-			targetAt := baseTime.Add(time.Duration(ts-baseTS) * 100 * time.Nanosecond)
-			if wait := time.Until(targetAt); wait > 1*time.Millisecond {
-				if wait > 250*time.Millisecond {
-					baseTS = ts
-					baseTime = time.Now()
-				} else {
-					waitTimer := time.NewTimer(wait)
-					select {
-					case <-ctx.Done():
-						waitTimer.Stop()
-						return
-					case <-waitTimer.C:
-					}
+			targetAt := clock.schedule(ts, now)
+			if wait := time.Until(targetAt); wait > 0 {
+				waitTimer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					waitTimer.Stop()
+					return
+				case <-waitTimer.C:
 				}
 			}
 			ent.mu.Lock()
 			ent.videoFrame = sharedBmps[slot]
-			ent.mu.Unlock()
 			ent.sharedDirty.Store(true)
+			ent.mu.Unlock()
 			if m.onFrame != nil {
 				m.onFrame()
 			}

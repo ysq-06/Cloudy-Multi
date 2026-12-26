@@ -78,3 +78,31 @@ func TestDecodeVideoFirstFrameOnLocalE4Videos(t *testing.T) {
 		t.Skip("no local video files found under E:\\4")
 	}
 }
+
+func TestMFVideoCapPreservesSpeed(t *testing.T) {
+	path := `D:\Steam\steamapps\workshop\content\431960\3708869407\stormlight-over-fields.3840x2160.mp4`
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("workshop video unavailable")
+	}
+	for _, capFPS := range []int{24, 60} {
+		r, err := openMFVideoReader(path, 320, 180)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.close()
+		c := newMFFrameClock(r.fps, capFPS)
+		var first int64
+		for i := 0; i <= min(30, capFPS); i++ {
+			img, eof, err := r.nextCappedFrame(320, 180, &c)
+			if err != nil || eof || img == nil {
+				t.Fatalf("frame %d: eof=%v err=%v", i, eof, err)
+			}
+			if i == 0 {
+				first = c.last
+			}
+		}
+		if elapsed := c.last - first; elapsed < 9_990_000 || elapsed > 10_010_000 {
+			t.Fatalf("cap %d: expected one second of source PTS, got %d ticks", capFPS, elapsed)
+		}
+	}
+}

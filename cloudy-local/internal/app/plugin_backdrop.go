@@ -24,8 +24,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
-	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/bmp"
+	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
@@ -38,7 +38,6 @@ const (
 	pluginVideoMaxW    = 1920
 	pluginVideoMaxH    = 1080
 	pluginVideoHardMax = 4096
-	pluginVideoFPS     = 120
 	pluginImageMaxW    = 1920
 	pluginImageMaxH    = 1080
 )
@@ -199,9 +198,10 @@ func (e *pluginBackdropEntry) currentBitmap(now time.Time, paused bool) (*ui.Bit
 	if e.effectiveKind == "video" || e.spec.Kind == "video" {
 		e.mu.RLock()
 		vf, vw, vh, fallback := e.videoFrame, e.videoW, e.videoH, e.videoFallback
+		dirty := e.sharedDirty.Swap(false)
 		e.mu.RUnlock()
 		if !fallback && vf != nil && vw > 0 && vh > 0 {
-			if e.sharedDirty.Swap(false) {
+			if dirty {
 				vf.SharedUpdated()
 			}
 			return vf, vw, vh, !paused
@@ -716,13 +716,7 @@ func (m *pluginBackdropManager) Set(pluginID string, spec v12plugin.HostBackdrop
 
 func (m *pluginBackdropManager) startVideoDecoder(ent *pluginBackdropEntry, ffmpegPath, mediaPath string) {
 	ctx, cancel := context.WithCancel(context.Background())
-	fps := ent.spec.FPS
-	if fps <= 0 {
-		fps = 24
-	}
-	if fps > pluginVideoFPS {
-		fps = pluginVideoFPS
-	}
+	fps := ent.spec.VideoFPS()
 	dispW, dispH := m.targetDisplaySize()
 	maxEdge := max(dispW, dispH)
 	if maxEdge > pluginVideoHardMax {
@@ -732,9 +726,11 @@ func (m *pluginBackdropManager) startVideoDecoder(ent *pluginBackdropEntry, ffmp
 	}
 	w := max(2, dispW&^1)
 	h := max(2, dispH&^1)
-	vf := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,fps=%d", w, h, w, h, fps)
+	// Apply the cap before scaling. Avoid duplicating low-rate source frames.
+	rate := fmt.Sprintf("fps='if(gt(source_fps,0),min(source_fps,%d),%d)'", fps, fps)
+	vf := fmt.Sprintf("%s,scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", rate, w, h, w, h)
 	if ent.spec.Fit == "contain" {
-		vf = fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,fps=%d", w, h, w, h, fps)
+		vf = fmt.Sprintf("%s,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2", rate, w, h, w, h)
 	}
 	cmd := exec.CommandContext(ctx, ffmpegPath,
 		"-hide_banner", "-loglevel", "error",
@@ -799,6 +795,9 @@ func (m *pluginBackdropManager) startVideoDecoder(ent *pluginBackdropEntry, ffmp
 			ent.videoW = w
 			ent.videoH = h
 			ent.mu.Unlock()
+			if m.onFrame != nil {
+				m.onFrame()
+			}
 		}
 	}()
 }
@@ -964,6 +963,24 @@ func (a *app) hasPluginBackdrop(target string) bool {
 	return a.pluginBackdrops != nil && a.pluginBackdrops.HasTarget(target)
 }
 
+func (a *app) hasActivePluginVideoBackdrop() bool {
+	m := a.pluginBackdrops
+	if m == nil || m.hidden.Load() || m.powerPaused.Load() {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, e := range m.entries {
+		e.mu.RLock()
+		kind := e.effectiveKind
+		e.mu.RUnlock()
+		if kind == "video" || kind == "we-native" {
+			return true
+		}
+	}
+	return false
+}
+
 // sharedPluginBackdrop returns the active entry when both home and nowplaying
 // resolve to the exact same plugin backdrop, allowing the root layer to paint
 // it once instead of twice during Now Playing transitions.
@@ -1117,12 +1134,9 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 			ent.mu.RLock()
 			eng := ent.videoEngine
 			ent.mu.RUnlock()
-			// d3d11-mf drives UI wakeups directly on each PTS frame flip via onFrame.
-			if eng != "d3d11-mf" {
-				fps := ent.spec.FPS
-				if fps <= 0 {
-					fps = 24
-				}
+			// Video decoders wake the UI on frame delivery. Animated images need a timer.
+			if eng == "" || ent.mgr == nil || ent.mgr.onFrame == nil {
+				fps := ent.spec.VideoFPS()
 				p.After(time.Second / time.Duration(fps))
 			}
 		}

@@ -4,13 +4,13 @@
 ;   2. 支持「覆盖安装 / 全新安装」可选：
 ;      - 检测到旧版时默认「覆盖安装」（保留 %LOCALAPPDATA%\Cloudy-Installed 全部配置、登录态与聚合歌单）；
 ;      - 首次安装时默认「全新安装」；若选择「全新安装」且存在旧版，会先静默卸载旧版并清理旧配置再安装。
-;   3. 本脚本保持版本号为 1.20.4/261226。
+;   3. 本脚本保持版本号为 1.20.5/261226。
 
 #define MyAppName "Cloudy Multi"
 #ifdef DisplayDiagnostic
 #define MyAppVersion "1.20.2-rc.2 (Display Diagnostic)"
 #else
-#define MyAppVersion "1.20.4/261226"
+#define MyAppVersion "1.20.5/261226"
 #endif
 #define MyAppPublisher "ysq-06"
 #define MyAppExeName "Cloudy-Multi.exe"
@@ -25,7 +25,7 @@ AppPublisher={#MyAppPublisher}
 #ifdef DisplayDiagnostic
 VersionInfoVersion=1.20.2.2
 #else
-VersionInfoVersion=1.20.4.2612
+VersionInfoVersion=1.20.5.2612
 #endif
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} Setup
@@ -53,7 +53,7 @@ OutputDir=build\display
 OutputBaseFilename=Cloudy-Multi-Setup-1.20.2-rc.2-Display
 #else
 OutputDir=build
-OutputBaseFilename=Cloudy-Multi-Setup-1.20.4-261226
+OutputBaseFilename=Cloudy-Multi-Setup-1.20.5-261226
 #endif
 #ifdef DisplayDiagnostic
 Compression=zip/6

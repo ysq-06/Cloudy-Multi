@@ -254,3 +254,27 @@ func TestMarketLiveGitee(t *testing.T) {
 		}
 	}
 }
+
+func TestMarketParallelRegistryOrder(t *testing.T) {
+	second := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			select {
+			case <-second:
+			case <-r.Context().Done():
+				return
+			}
+		} else {
+			close(second)
+		}
+		_, _ = w.Write([]byte(`{"schemaVersion":1,"plugins":[{"id":"same","name":"Test","version":"1.0.0"}]}`))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	urls := []string{srv.URL + "/first", srv.URL + "/second"}
+	items, _, _, errs := newTestApp().fetchV12Registries(ctx, urls)
+	if len(errs) != 0 || len(items) != 1 || items[0].RegistryURL != urls[0] {
+		t.Fatal(items, errs)
+	}
+}

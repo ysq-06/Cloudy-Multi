@@ -417,7 +417,11 @@ func (m *mfVideoReader) refreshFormat(maxW, maxH int) error {
 }
 
 func (m *mfVideoReader) nextFrame(maxW, maxH int) (*image.RGBA, bool, error) {
-	for tries := 0; tries < 8; tries++ {
+	return m.nextCappedFrame(maxW, maxH, nil)
+}
+
+func (m *mfVideoReader) nextCappedFrame(maxW, maxH int, clock *mfFrameClock) (*image.RGBA, bool, error) {
+	for tries, skipped := 0, 0; tries < 8 && skipped < 120; tries++ {
 		var actualIdx, flags uint32
 		var ts int64
 		var sample *mfComObj
@@ -441,6 +445,12 @@ func (m *mfVideoReader) nextFrame(maxW, maxH int) (*image.RGBA, bool, error) {
 			continue
 		}
 		var buf *mfComObj
+		if clock != nil && clock.last >= 0 && ts >= clock.last && ts-clock.last < clock.minDelta() {
+			mfComRelease(sample)
+			skipped++
+			tries-- // Dropping a sample to keep playback speed is not a read failure.
+			continue
+		}
 		hr = mfSampleConvertToContiguous(sample, &buf)
 		mfComRelease(sample)
 		if mfHrFailed(hr) || buf == nil {
@@ -458,6 +468,9 @@ func (m *mfVideoReader) nextFrame(maxW, maxH int) (*image.RGBA, bool, error) {
 		mfBufferUnlock(buf)
 		mfComRelease(buf)
 		if img != nil {
+			if clock != nil {
+				clock.schedule(ts, time.Now())
+			}
 			return img, false, nil
 		}
 	}
@@ -533,13 +546,7 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 	ent.videoEngine = "mf"
 	ent.mu.Unlock()
 
-	targetFPS := ent.spec.FPS
-	if targetFPS <= 0 {
-		targetFPS = 24
-	}
-	if targetFPS > pluginVideoFPS {
-		targetFPS = pluginVideoFPS
-	}
+	targetFPS := ent.spec.VideoFPS()
 	ready := make(chan bool, 1)
 
 	go func() {
@@ -560,7 +567,8 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 		defer reader.close()
 
 		// Decode one frame synchronously enough for callers to know MF works cleanly.
-		firstFrame, _, err := reader.nextFrame(dispW, dispH)
+		clock := newMFFrameClock(reader.fps, targetFPS)
+		firstFrame, _, err := reader.nextCappedFrame(dispW, dispH, &clock)
 		if err != nil || firstFrame == nil {
 			if err != nil {
 				log.Printf("backdrop mf first frame %q: %v", mediaPath, err)
@@ -599,7 +607,7 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 				if ent.isIdle(time.Now()) {
 					continue
 				}
-				img, eof, err := reader.nextFrame(dispW, dispH)
+				img, eof, err := reader.nextCappedFrame(dispW, dispH, &clock)
 				if err != nil {
 					log.Printf("backdrop mf read %q: %v", mediaPath, err)
 					ent.mu.Lock()
@@ -615,6 +623,7 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 					return
 				}
 				if eof {
+					clock.last = -1
 					_ = mfSetCurrentPositionZero(reader.reader)
 					continue
 				}
@@ -627,7 +636,9 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 				ent.videoW = img.Bounds().Dx()
 				ent.videoH = img.Bounds().Dy()
 				ent.mu.Unlock()
-				// Repainting is self-driven (p.After); no per-frame post to the UI queue.
+				if m.onFrame != nil {
+					m.onFrame()
+				}
 			}
 		}
 	}()

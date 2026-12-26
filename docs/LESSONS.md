@@ -24,7 +24,20 @@
 - **扫码页空指针与逆向回缩动效**：`qrTile.blow()` 需判空 `old`（上游 `nya-owo/cloudy#739`）；网易云扫码成功回缩圆环目标为二维码卡片中心 `a.lm.tile`（半径 `36px`），`picFade = words` 消除双头像重影（`TestLoginDoneCircleReversesIntoAvatar`）。
 - **后台切歌后底栏歌名/封面卡在上一首或重影**：`mygo-local/ui/window.go` 的 `waitDisplay` 在窗口隐藏时调用 `p.FrameNow()`（Windows 隐藏窗口不触发 `WM_PAINT`）未清空 `h.rt.frameAt`，导致恢复显示首帧沿用隐藏前时间戳、切换动画冻结或新旧歌名重叠。约束：`p.FrameNow()` 返回后立即清零 `h.rt.frameAt`（移植上游 `nya-owo/cloudy#751` / `mygo f55bcaf88989`，回归测试 `TestFrameNotDrawnLeavesNoTime`）。
 
+## 桌面歌词假名
+- 桌面假名子开关随日语假名总开关显隐，任务栏保留原文和副行。横排按 UTF-16 字位定位，扣除额外行距和正文上方留白，竖排按实际字格和字体高度排版。
+- 用本地词典设置 FURIGANA_TEST_DICT 后运行 TestOverlayFurigana 和 TestTaskbarLyrics 系列，检查桌面标注及任务栏双行显示。
+
+## PC 网络请求与分段传输
+- 插件索引并发取回后按订阅顺序去重，官方主源优先。成功检查后一分钟内切回更新页复用结果，手动刷新始终可触发新检查。
+- 词典自动选源要检测响应正文和停滞，校验通过才替换本地文件。手动指定源时保持单源。
+- 在线播放和下载只在已获准的同一 URL 上预取。校验 206、Content-Range 和可用的版本标记，首段直读，后续按序交付。回归运行 internal/rangeread 及播放器续传、跳转和缓冲测试。
+
 ## Windows 渲染、动态壁纸与内存
+
+- **插件视频帧率**：插件指定 1～120 FPS 上限，宿主不能再压到 30。源帧率较低时保留源节奏，FFmpeg 用 source_fps 取较小值，MF 软件解码在转换前按时间戳跳帧，避免限帧变慢放。
+- **静置播放抽动**：D3D11 壁纸限帧若以实际选中帧为下一次起点，30 fps 限 24 会降到 15。按固定时间网格取最近的源帧，未限帧时沿用源 PTS。测试素材 3708869407 前 4 秒选帧从 60 恢复到 96。
+- 解码停顿后避免突发追帧，循环回卷要扣除已耗时间。共享纹理和刷新标记在同一锁内交接。回归运行 TestMFFrameClock、TestD3D11Wallpaper 和 TestD3D11ZeroCopyMF 系列。
 
 - **BitBlt 兼容模式残影**：`r.bitblt` 开启时必须同步禁用 `r.ctx1` 局部刷新（强制整帧重绘），避免外部 overlay 写入后保留残影（`TestCompatRepaintsExternalDamage`，上游 `nya-owo/mygo#20`）。
 - **显卡伪装兼容引导**：如 RTX 5070（`0x10de`/`0x2f04`）被改名为 `GTX 750 Ti` 或跨厂商改名时，启动前仅用纯 DXGI（`dxgi.dll`，零 WMI）读取 `VendorID`/`DeviceID`/`DedicatedVideoMemory` 做硬矛盾检测（含精简 PCI ID 型号推断与 `nvidia-vram-mismatch`）；未显式选择时**不强制开启兼容模式**，而是弹窗大字提示「如出现花屏、闪屏或重影，请切换到显示兼容模式」（提供「暂不开启 / 切换并重启」，`TestDetectSpoofedAdapter`、`TestFormatAdapterSummaryAndKnownGPU`、`TestDisplayAutoCompatAndGuideDialog`）；兼容模式（`BitBlt`）仅禁用桌面透出材质（`VibrancyNone`），应用内液态玻璃与首页视频/图片/Shader 壁纸保持可用（`ui_main.go` 放行 `homeBackdrop`，`TestDisplayCompatPreference`）。

@@ -134,6 +134,9 @@ func TestArtCacheReaddAndTrim(t *testing.T) {
 // A release asked for when nothing much would go, or soon after the last,
 // is let be; one for a view gone always runs.
 func TestReleaseWorth(t *testing.T) {
+	prevLow := releaseLow
+	releaseLow = 0
+	t.Cleanup(func() { releaseLow = prevLow })
 	a := newTestApp()
 	a.releaseAfter(pageDelay, 1<<62)
 	a.releaseDue()
@@ -303,4 +306,120 @@ func visit(a *app, r route) {
 	a.seePage(r)
 	a.trimPageCaches()
 	time.Sleep(time.Microsecond)
+}
+
+func TestStartupGraceSkipsForegroundRelease(t *testing.T) {
+	prevLow, prevWS, prevTrim := releaseLow, processWorkingSet, trimWorkingSetFn
+	releaseLow = 0
+	var trimmed int
+	processWorkingSet = func() uint64 { return 240 << 20 }
+	trimWorkingSetFn = func(uint64) bool { trimmed++; return true }
+	t.Cleanup(func() {
+		releaseLow, processWorkingSet, trimWorkingSetFn = prevLow, prevWS, prevTrim
+	})
+
+	a := newTestApp()
+	a.startupCache.bootStart = time.Now()
+	a.releaseSoon()
+	a.releaseDue()
+	a.freeOSMemory()
+	a.quietCheck()
+	a.trimHigh()
+	if a.mem.count != 0 || trimmed != 0 {
+		t.Fatalf("expected foreground releases skipped during startupGrace, got count=%d trimmed=%d", a.mem.count, trimmed)
+	}
+
+	// Past startupGrace, foreground trimHigh and freeOSMemory operate normally.
+	a.startupCache.bootStart = time.Now().Add(-startupGrace - time.Second)
+	a.trimHigh()
+	if trimmed != 1 {
+		t.Fatalf("expected trimHigh to run after startupGrace, got trimmed=%d", trimmed)
+	}
+	a.freeOSMemory()
+	if a.mem.count != 1 {
+		t.Fatalf("expected freeOSMemory to run after startupGrace, got count=%d", a.mem.count)
+	}
+}
+
+func TestTrimHighTwoStepGentleWorkingSetAndVideoBackdropSkip(t *testing.T) {
+	prevLow, prevWS, prevTrim := releaseLow, processWorkingSet, trimWorkingSetFn
+	releaseLow = 0
+	var fakeWS uint64
+	var targets []uint64
+	processWorkingSet = func() uint64 { return fakeWS }
+	trimWorkingSetFn = func(max uint64) bool {
+		targets = append(targets, max)
+		return true
+	}
+	t.Cleanup(func() {
+		releaseLow, processWorkingSet, trimWorkingSetFn = prevLow, prevWS, prevTrim
+	})
+
+	a := newTestApp()
+	// Below gentleWSHigh (105 MiB): no trim.
+	fakeWS = 90 << 20
+	a.trimHigh()
+	if len(targets) != 0 {
+		t.Fatalf("expected no trim below gentleWSHigh, got %v", targets)
+	}
+
+	// Above gentleWSStepHigh (200 MiB): step down to 150 MiB first.
+	fakeWS = 240 << 20
+	a.trimHigh()
+	if len(targets) != 1 || targets[0] != gentleWSStepTarget {
+		t.Fatalf("expected step target %d, got %v", gentleWSStepTarget, targets)
+	}
+
+	// Throttled by trimGap on immediate repeat call.
+	a.trimHigh()
+	if len(targets) != 1 {
+		t.Fatalf("expected trimGap throttle, got %v", targets)
+	}
+
+	// Reset throttle; between 105 MiB and 200 MiB: trim to 76 MiB.
+	a.mem.lastTrim = time.Time{}
+	fakeWS = 130 << 20
+	a.trimHigh()
+	if len(targets) != 2 || targets[1] != gentleWSTarget {
+		t.Fatalf("expected target %d, got %v", gentleWSTarget, targets)
+	}
+
+	// Active video plugin backdrop skips foreground working-set trim.
+	a.mem.lastTrim = time.Time{}
+	m := newPluginBackdropManager(nil)
+	m.entries = []*pluginBackdropEntry{{mgr: m, effectiveKind: "video"}}
+	a.pluginBackdrops = m
+	a.trimHigh()
+	if len(targets) != 2 {
+		t.Fatalf("expected trimHigh skipped with active video backdrop, got %v", targets)
+	}
+}
+
+func TestFreeOSMemoryRespectsReleaseLowWhenForegroundButAllowsBackgrounded(t *testing.T) {
+	prevLow, prevWS := releaseLow, processWorkingSet
+	releaseLow = 60 << 20
+	processWorkingSet = func() uint64 { return 40 << 20 }
+	t.Cleanup(func() {
+		releaseLow, processWorkingSet = prevLow, prevWS
+	})
+
+	a := newTestApp()
+	a.freeOSMemory()
+	if a.mem.count != 0 {
+		t.Fatalf("expected foreground freeOSMemory skipped below releaseLow, got count=%d", a.mem.count)
+	}
+	a.mem.setBackgrounded(true)
+	a.freeOSMemory()
+	if a.mem.count != 1 {
+		t.Fatalf("expected backgrounded freeOSMemory allowed below releaseLow, got count=%d", a.mem.count)
+	}
+}
+
+func TestArtLimitIs8MiB(t *testing.T) {
+	if artLimit != 8<<20 {
+		t.Fatalf("artLimit=%d, want %d", artLimit, 8<<20)
+	}
+	if hiddenArtLimit != 2<<20 {
+		t.Fatalf("hiddenArtLimit=%d, want %d", hiddenArtLimit, 2<<20)
+	}
 }

@@ -155,6 +155,9 @@ func (a *app) settingsFuriganaRows(k *settingsKit) {
 	st := &a.furiganaState
 	ready := furigana.Ready()
 	desc := furiganaDictDesc(st, ready, furigana.DictFileSize())
+	if st.downloading && st.sourceLabel != "" {
+		desc = st.sourceLabel + " · " + desc
+	}
 
 	k.rowOf(settingRow{
 		label: "日语分词词典",
@@ -177,7 +180,7 @@ func (a *app) settingsFuriganaRows(k *settingsKit) {
 		}
 	})
 
-	k.row("词典下载源", "自动模式优先尝试 jsDelivr / 国内镜像，可用时自动切换，不可用时回退 GitHub 官方源", func() {
+	k.row("词典下载源", "自动模式并发检查镜像，稍后加入 GitHub 直连。下载停滞或校验失败时自动换源。", func() {
 		labels := make([]string, 0, len(furigana.DictSources))
 		chosen := furigana.DictSources[0].Label
 		cur := furigana.NormalizeSource(s.FuriganaDictSource)

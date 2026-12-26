@@ -32,11 +32,19 @@ type HostBackdropSpec struct {
 	ShaderSource          string   `json:"shaderSource,omitempty"`
 	Opacity               float64  `json:"opacity,omitempty"` // [0.05, 1.0], default 0.85
 	Dim                   float64  `json:"dim,omitempty"`     // [0.0, 0.9], default 0.2
-	FPS                   int      `json:"fps,omitempty"`     // [1, 30], default 24
+	FPS                   int      `json:"fps,omitempty"`     // [1, 120], default 24
 	Fit                   string   `json:"fit,omitempty"`     // "cover" | "contain", default "cover"
 	PauseWhenAudioPaused  bool     `json:"pauseWhenAudioPaused,omitempty"`
 	HasOpacity            bool     `json:"-"`
 	HasDim                bool     `json:"-"`
+}
+
+// VideoFPS returns the plugin's requested rate, with a legacy default for omitted fps.
+func (s HostBackdropSpec) VideoFPS() int {
+	if s.FPS == 0 {
+		return 24
+	}
+	return min(120, max(1, s.FPS))
 }
 
 // WorkshopItem summarizes one Wallpaper Engine workshop item discovered by ScanWorkshopDir.
@@ -225,15 +233,7 @@ func ValidateBackdropSpec(spec HostBackdropSpec, allowedRoots []string) (HostBac
 		out.Dim = 0.9
 	}
 
-	if out.FPS == 0 {
-		out.FPS = 24
-	}
-	if out.FPS < 1 {
-		out.FPS = 1
-	}
-	if out.FPS > 30 {
-		out.FPS = 30
-	}
+	out.FPS = out.VideoFPS()
 
 	out.Fit = strings.ToLower(strings.TrimSpace(out.Fit))
 	switch out.Fit {

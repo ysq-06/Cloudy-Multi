@@ -1,6 +1,8 @@
 package furigana
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -282,5 +284,35 @@ func TestUnloadClearsResidentTokenizerAndStopsStalePreload(t *testing.T) {
 	<-syncDone
 	if Loaded() {
 		t.Fatal("stale synchronous load must not restore tokenizer after Unload")
+	}
+}
+
+func TestDownloadDictStalledBodyAndManualSource(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer slow.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("mock archive")) }))
+	defer good.Close()
+	old, validate, load := DictSources, dictValidator, dictLoader
+	defer func() { DictSources, dictValidator, dictLoader = old, validate, load }()
+	DictSources = []DictSource{{ID: "auto"}, {ID: "slow", URL: slow.URL}, {ID: "good", URL: good.URL}}
+	dictValidator = func(string) error { return nil }
+	dictLoader = func(string) error { return nil }
+	path := filepath.Join(t.TempDir(), "test.dict")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if id, err := DownloadDict(ctx, path, "auto", nil); err != nil || id != "good" {
+		t.Fatal(id, err)
+	}
+	manual, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	if _, err := DownloadDict(manual, path, "slow", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "mock archive" {
+		t.Fatal(err)
 	}
 }

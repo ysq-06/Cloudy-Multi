@@ -538,6 +538,7 @@ func (a *app) deskView(c *ui.Context) {
 						reading.Opacity(nextShown)
 					}
 				}
+				a.deskRubyStrip(c, main, look, false, shown, nil)
 				var line ui.Element
 				if main.scroll {
 					line = a.deskScrollLine(c, main, pos, look)
@@ -625,6 +626,7 @@ func (a *app) deskStanding(c *ui.Context, main deskMain, next string, pos time.D
 		if shown < 1 {
 			line.Opacity(shown)
 		}
+		a.deskRubyStrip(c, main, look, true, shown, nil)
 		if main.reading != "" {
 			under(a.deskColumns(c, "reading", []rune(main.reading), func(int) ui.Color { return look.second }, nextSize*deskReadingSize/19, 700, room, look, false))
 		}

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/rangeread"
 	"netease-music-mygo/internal/store"
 	"netease-music-mygo/internal/store/legacy"
 )
@@ -238,6 +239,7 @@ func fetch(ctx context.Context, src music.Download, tr music.Track, level, dir s
 	if err != nil {
 		return File{}, err
 	}
+	resp.Body = rangeread.Wrap(client, req, resp, 0)
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return File{}, fmt.Errorf("下载请求失败（%d）", resp.StatusCode)

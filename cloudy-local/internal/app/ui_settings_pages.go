@@ -482,6 +482,9 @@ func (a *app) settingsLyricsPage(k *settingsKit) {
 			})
 		})
 		if s.LyricFurigana {
+			k.row("桌面歌词日语假名标注", "横排标在汉字上方，竖排标在右侧", func() {
+				k.toggle("desk-furigana", "桌面歌词日语假名标注", &s.DeskFurigana, false, nil)
+			})
 			a.settingsFuriganaRows(k)
 		}
 		k.row("隐藏制作信息", "不显示作词、作曲、编曲等行", func() {

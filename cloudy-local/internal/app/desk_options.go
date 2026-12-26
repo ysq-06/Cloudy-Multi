@@ -145,6 +145,7 @@ func (a *app) deskSwapOld(c *ui.Context, look deskLook, scale float32, align ui.
 		if m.reading != "" {
 			a.deskLine(c, "reading", m.reading, nil, sung, a.deskNextSize(m.reading, deskReadingSize*scale), look, false, false)
 		}
+		a.deskRubyStrip(c, m, look, false, 1, &s.oldOff)
 		if m.scroll {
 			a.deskScrollStill(c, m, s.oldOff, look)
 		} else {

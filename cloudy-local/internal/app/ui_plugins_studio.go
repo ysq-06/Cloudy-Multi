@@ -1744,7 +1744,7 @@ func (a *app) settingsPluginMarketView(k *settingsKit, installed []pluginStudioI
 				})
 				if tb.Clicked() {
 					st.marketTab = idx
-					if idx == 4 && !a.v12UI.regFetching {
+					if idx == 4 && !a.v12UI.regFetching && time.Since(a.v12UI.regChecked) >= time.Minute {
 						a.refreshV12Registries()
 					}
 				}

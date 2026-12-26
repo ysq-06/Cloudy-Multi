@@ -36,21 +36,40 @@ const (
 	// pageDelay is how long after the last change of page, browsing having
 	// stopped there.
 	pageDelay = 5 * time.Second
-	// quietEvery is how often the app looks whether memory it no longer
-	// uses has piled up without any of the above, as when it is left open
-	// and playing for hours.
-	quietEvery = 30 * time.Second
+	// startupGrace leaves the first moments after launch free of GC trimming
+	// and working-set shrinking so window/cover/font loading stays smooth.
+	startupGrace = 10 * time.Second
+	// trimGap throttles gentle foreground working-set trims.
+	trimGap = 15 * time.Second
+	// gentleWSHigh/gentleWSTarget bound active foreground working-set drift
+	// without emptying the whole working set down to a few megabytes.
+	gentleWSHigh       = 105 << 20
+	gentleWSTarget     = 76 << 20
+	gentleWSStepHigh   = 200 << 20
+	gentleWSStepTarget = 150 << 20
+	softCap            = 230 << 20
+	// quietEvery is how often the app checks whether unused memory or excess
+	// working-set pages should be released; mem-diag logs stay on a 30s cadence.
+	quietEvery = 15 * time.Second
 	// quietGap and eventGap are how long after memory last went back that
 	// such a look, or a blur or page change, may send it back again.
-	quietGap = time.Minute
-	eventGap = 15 * time.Second
+	quietGap = 30 * time.Second
+	eventGap = 10 * time.Second
 	// quietWorth and eventWorth are the least memory that sending back
 	// takes, for a look or for a blur or page change to do it.
-	quietWorth         = 32 << 20
-	eventWorth         = 16 << 20
+	quietWorth         = 16 << 20
+	eventWorth         = 10 << 20
 	idleUnrelWorth     = 32 << 20
 	defaultMemoryLimit = 384 << 20
 	minimizeDeepDelay  = 10 * time.Second
+)
+
+// Package-level hooks & floor (kept off app struct to avoid copylocks in tests).
+var (
+	releaseLow       uint64 = 60 << 20
+	heapKept         atomic.Uint64
+	processWorkingSet = workingSet
+	trimWorkingSetFn  = trimWorkingSetTo
 )
 
 // memRelease is when memory last went back, and the release on its way.
@@ -62,6 +81,8 @@ type memRelease struct {
 	backgrounded uint32 // atomic bool without noCopy so value copies in tests stay clean
 	worth        uint64 // the least memory the release on its way needs to get back; 0, any
 	last         time.Time
+	lastTrim     time.Time
+	lastDiag     time.Time
 	count        int // how many times memory went back, for the mem scene
 }
 
@@ -104,10 +125,20 @@ func (a *app) releaseAfter(d time.Duration, worth uint64) {
 	}
 }
 
+// inStartupGrace reports whether the app is still inside the initial startup
+// window where foreground GC/working-set trimming would cause stutter.
+func (a *app) inStartupGrace() bool {
+	return !a.startupCache.bootStart.IsZero() && time.Since(a.startupCache.bootStart) < startupGrace
+}
+
 // releaseDue runs the release on its way, when its time comes.
 func (a *app) releaseDue() {
 	m := &a.mem
 	if !m.pending {
+		return
+	}
+	if a.inStartupGrace() && !m.isBackgrounded() {
+		m.pending = false
 		return
 	}
 	if a.npMoving() {
@@ -125,35 +156,80 @@ func (a *app) releaseDue() {
 	a.freeOSMemory()
 }
 
+// trimHigh keeps foreground resident memory from drifting high by asking
+// Windows to trim only excess pages down to gentleWSTarget (in two steps if
+// above gentleWSStepHigh). It skips startup, transitions, backgrounded state,
+// and active video backdrops so playback and UI never stutter.
+func (a *app) trimHigh() {
+	m := &a.mem
+	if a.inStartupGrace() || a.npMoving() || m.isBackgrounded() || a.hasActivePluginVideoBackdrop() || time.Since(m.lastTrim) < trimGap {
+		return
+	}
+	ws := processWorkingSet()
+	if ws == 0 || ws < gentleWSHigh {
+		return
+	}
+	target := uint64(gentleWSTarget)
+	if ws > gentleWSStepHigh {
+		target = gentleWSStepTarget
+	}
+	if trimWorkingSetFn(target) {
+		m.lastTrim = time.Now()
+		return
+	}
+	if time.Since(m.last) >= quietGap {
+		a.freeOSMemory()
+		m.lastTrim = time.Now()
+	}
+}
+
 // quietCheck gives back the memory piled up, unused, when quietEvery
 // finds quietWorth of it quietGap after it last went back.
 func (a *app) quietCheck() {
-	a.noteDisplay("30s")
 	a.syncSystemPowerSaver()
+	ws := processWorkingSet()
+	now := time.Now()
+	if a.mem.lastDiag.IsZero() || now.Sub(a.mem.lastDiag) >= 30*time.Second {
+		a.mem.lastDiag = now
+		a.noteDisplay("30s")
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		var idleUnrel uint64
+		if ms.HeapIdle > ms.HeapReleased {
+			idleUnrel = ms.HeapIdle - ms.HeapReleased
+		}
+		diag.Note("mem-diag: goAllocMB=%.1f heapInuseMB=%.1f heapIdleMB=%.1f heapRelMB=%.1f idleUnrelMB=%.1f goHeapSysMB=%.1f goStackMB=%.1f goSysMB=%.1f wsMB=%.1f numGC=%d numG=%d",
+			float64(ms.HeapAlloc)/(1<<20),
+			float64(ms.HeapInuse)/(1<<20),
+			float64(ms.HeapIdle)/(1<<20),
+			float64(ms.HeapReleased)/(1<<20),
+			float64(idleUnrel)/(1<<20),
+			float64(ms.HeapSys)/(1<<20),
+			float64(ms.StackSys)/(1<<20),
+			float64(ms.Sys)/(1<<20),
+			float64(ws)/(1<<20),
+			ms.NumGC,
+			runtime.NumGoroutine(),
+		)
+		maybeDumpHeapProfile()
+	}
+	if a.inStartupGrace() {
+		return
+	}
+	if ws >= gentleWSHigh {
+		a.trimHigh()
+	}
+	m := &a.mem
+	if m.pending || a.npMoving() || time.Since(m.last) < quietGap || (!m.isBackgrounded() && ws > 0 && ws < releaseLow) {
+		return
+	}
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	var idleUnrel uint64
 	if ms.HeapIdle > ms.HeapReleased {
 		idleUnrel = ms.HeapIdle - ms.HeapReleased
 	}
-	diag.Note("mem-diag: goAllocMB=%.1f heapInuseMB=%.1f heapIdleMB=%.1f heapRelMB=%.1f idleUnrelMB=%.1f goHeapSysMB=%.1f goStackMB=%.1f goSysMB=%.1f numGC=%d numG=%d",
-		float64(ms.HeapAlloc)/(1<<20),
-		float64(ms.HeapInuse)/(1<<20),
-		float64(ms.HeapIdle)/(1<<20),
-		float64(ms.HeapReleased)/(1<<20),
-		float64(idleUnrel)/(1<<20),
-		float64(ms.HeapSys)/(1<<20),
-		float64(ms.StackSys)/(1<<20),
-		float64(ms.Sys)/(1<<20),
-		ms.NumGC,
-		runtime.NumGoroutine(),
-	)
-	maybeDumpHeapProfile()
-	m := &a.mem
-	if m.pending || a.npMoving() || time.Since(m.last) < quietGap {
-		return
-	}
-	if reclaimable() < quietWorth && idleUnrel < idleUnrelWorth {
+	if reclaimable() < quietWorth && idleUnrel < idleUnrelWorth && ws < softCap {
 		return
 	}
 	a.freeOSMemory()
@@ -292,25 +368,34 @@ func (c *artCache) setHidden(hidden bool) {
 func (a *app) npMoving() bool { return a.npK > 0.001 && a.npK < 0.999 }
 
 func (a *app) freeOSMemory() {
+	bg := a.mem.isBackgrounded()
+	if !bg {
+		if a.inStartupGrace() {
+			return
+		}
+		if ws := processWorkingSet(); ws > 0 && ws < releaseLow {
+			return
+		}
+	}
 	a.mem.last = time.Now()
 	a.mem.count++
-	trim := a.mem.trimDue && a.mem.isBackgrounded()
+	trim := a.mem.trimDue && bg
 	a.mem.trimDue = false
 	// Off the main thread: collecting takes a few milliseconds that the
 	// window's frames need not wait for. Only trim the Windows working set
 	// if the window is still hidden or minimized once collection finishes.
 	go func() {
 		debug.FreeOSMemory()
+		if objects, _, free, ok := heapNow(); ok {
+			heapKept.Store(objects + free)
+		}
 		if trim && a.mem.isBackgrounded() {
 			trimProcessWorkingSet()
 		}
 	}()
 }
 
-// reclaimable is how many bytes of the heap a collection would free and
-// give back: the garbage made since the last one, and the pages freed
-// that Go still holds.
-func reclaimable() uint64 {
+func heapNow() (objects, live, free uint64, ok bool) {
 	s := []metrics.Sample{
 		{Name: "/memory/classes/heap/objects:bytes"},
 		{Name: "/gc/heap/live:bytes"},
@@ -319,13 +404,26 @@ func reclaimable() uint64 {
 	metrics.Read(s)
 	for _, x := range s {
 		if x.Value.Kind() != metrics.KindUint64 {
-			return 0
+			return 0, 0, 0, false
 		}
 	}
-	objects, live, free := s[0].Value.Uint64(), s[1].Value.Uint64(), s[2].Value.Uint64()
-	var garbage uint64
+	return s[0].Value.Uint64(), s[1].Value.Uint64(), s[2].Value.Uint64(), true
+}
+
+// reclaimable is how many bytes of the heap a collection would free and
+// give back: the garbage made since the last one, the pages freed that Go
+// still holds, and any growth past the heap size after the last release.
+func reclaimable() uint64 {
+	objects, live, free, ok := heapNow()
+	if !ok {
+		return 0
+	}
+	var garbage, grown uint64
 	if objects > live {
 		garbage = objects - live
 	}
-	return garbage + free
+	if kept := heapKept.Load(); kept > 0 && objects+free > kept {
+		grown = objects + free - kept
+	}
+	return max(garbage+free, grown)
 }

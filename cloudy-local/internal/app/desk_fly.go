@@ -74,6 +74,7 @@ type deskMain struct {
 	// reading is how the line reads (音译), over it lying, to its right
 	// standing.
 	reading string
+	kana    bool
 }
 
 const (
@@ -104,6 +105,7 @@ func (a *app) deskLines() (main deskMain, next string) {
 	l := &lines[cur]
 	s := &a.settings
 	main = deskMain{text: l.Text, words: l.Words, size: 32 * scale, at: l.At, end: l.End}
+	main.kana = s.DeskFurigana && a.canShowFurigana(lines)
 	if !l.Timed {
 		// Its words share its time evenly (SpreadWords), not where they are
 		// sung: it lights whole, as in Now Playing (npLine).

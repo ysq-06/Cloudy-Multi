@@ -553,6 +553,7 @@ type settings struct {
 	LyricAutoTranslateFetch bool                      `json:"lyricAutoTranslateFetch"`
 	HideFurigana            bool                      `json:"hideFurigana,omitempty"`
 	LyricFurigana           bool                      `json:"lyricFurigana,omitempty"`
+	DeskFurigana            bool                      `json:"deskFurigana,omitempty"`
 	FuriganaDictSource      string                    `json:"furiganaDictSource,omitempty"`
 	FuriganaMirrorURL       string                    `json:"furiganaMirrorURL,omitempty"`
 	VIPBadgeMode            string                    `json:"vipBadgeMode,omitempty"`

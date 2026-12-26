@@ -44,6 +44,7 @@ type v12PluginView struct {
 	regFetchedNames     map[string]string
 	regMirror           bool
 	regFetching         bool
+	regChecked          time.Time
 	regInstalling       string
 	regErr              string
 	regEntries          []v12RegistryItem
@@ -432,8 +433,8 @@ const defaultGiteePluginRegistry = "https://gitee.com/shuoqi628/cloudy-plugins/r
 var (
 	officialPluginRegistryURL = defaultOfficialPluginRegistry
 	giteePluginRegistryURL    = defaultGiteePluginRegistry
-	primaryRegistryTimeout    = 10 * time.Second
-	mirrorRegistryTimeout     = 12 * time.Second
+	primaryRegistryTimeout    = 4 * time.Second
+	mirrorRegistryTimeout     = 5 * time.Second
 	primaryInstallTimeout     = 12 * time.Second
 	mirrorInstallTimeout      = 45 * time.Second
 )
@@ -538,27 +539,51 @@ func (a *app) fetchV12Registries(ctx context.Context, urls []string) (collected 
 			collected = append(collected, v12RegistryItem{RegistryURL: srcURL, Entry: ent})
 		}
 	}
-	for _, u := range urls {
-		if u == officialPluginRegistryURL && giteePluginRegistryURL != "" && !slices.Contains(urls, giteePluginRegistryURL) {
-			src, idx, mirror, rErrs := fetchOfficialRegistryFast(ctx, u, giteePluginRegistryURL)
-			if idx != nil {
-				if mirror {
-					usedMirror = true
+	// Merge in configured order even when later registries respond first.
+	type result struct {
+		url    string
+		idx    *v12plugin.RegistryIndex
+		mirror bool
+		errs   []string
+	}
+	results := make([]result, len(urls))
+	jobs := make(chan int, len(urls))
+	for i := range urls {
+		jobs <- i
+	}
+	close(jobs)
+	workers := min(4, len(urls))
+	done := make(chan struct{}, workers)
+	for range workers {
+		go func() {
+			for i := range jobs {
+				u := urls[i]
+				r := &results[i]
+				if u == officialPluginRegistryURL && giteePluginRegistryURL != "" && !slices.Contains(urls, giteePluginRegistryURL) {
+					r.url, r.idx, r.mirror, r.errs = fetchOfficialRegistryFast(ctx, u, giteePluginRegistryURL)
+					continue
 				}
-				appendIndex(src, idx)
-				continue
+				reqCtx, cancel := context.WithTimeout(ctx, mirrorRegistryTimeout)
+				idx, err := v12plugin.FetchRegistry(reqCtx, u)
+				cancel()
+				if err != nil {
+					r.errs = []string{registryFailure(inferRegistryName(u), err)}
+					continue
+				}
+				r.url, r.idx = u, idx
 			}
-			errs = append(errs, rErrs...)
-			continue
+			done <- struct{}{}
+		}()
+	}
+	for range workers {
+		<-done
+	}
+	for _, r := range results {
+		if r.idx != nil {
+			appendIndex(r.url, r.idx)
+			usedMirror = usedMirror || r.mirror
 		}
-		reqCtx, cancel := context.WithTimeout(ctx, mirrorRegistryTimeout)
-		idx, err := v12plugin.FetchRegistry(reqCtx, u)
-		cancel()
-		if err != nil {
-			errs = append(errs, registryFailure(inferRegistryName(u), err))
-			continue
-		}
-		appendIndex(u, idx)
+		errs = append(errs, r.errs...)
 	}
 	return collected, fetchedNames, usedMirror, errs
 }
@@ -749,6 +774,10 @@ func latestMarketTag(ctx context.Context, entry v12plugin.RegistryEntry) (string
 }
 
 func resolveMarketVersions(ctx context.Context, items []v12RegistryItem, installed map[string]bool, lookup func(context.Context, v12plugin.RegistryEntry) (string, error)) int {
+	return resolveMarketProgress(ctx, items, installed, lookup, nil)
+}
+
+func resolveMarketProgress(ctx context.Context, items []v12RegistryItem, installed map[string]bool, lookup func(context.Context, v12plugin.RegistryEntry) (string, error), publish func(v12RegistryItem)) int {
 	jobs := make(chan int, len(items))
 	for i, item := range items {
 		e := item.Entry
@@ -764,7 +793,9 @@ func resolveMarketVersions(ctx context.Context, items []v12RegistryItem, install
 			failed := 0
 			for i := range jobs {
 				e := &items[i].Entry
-				tag, err := lookup(ctx, *e)
+				lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+				tag, err := lookup(lookupCtx, *e)
+				cancel()
 				version := strings.TrimPrefix(strings.TrimSpace(tag), "v")
 				if err != nil || version == "" {
 					failed++
@@ -775,6 +806,9 @@ func resolveMarketVersions(ctx context.Context, items []v12RegistryItem, install
 					continue
 				}
 				e.Version = version
+				if publish != nil {
+					publish(items[i])
+				}
 			}
 			results <- failed
 		}()
@@ -808,13 +842,36 @@ func (a *app) refreshV12Registries() {
 	a.v12UI.regErr = ""
 	a.redraw()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 		defer cancel()
 		collected, fetchedNames, mirror, errs := a.fetchV12Registries(ctx, urls)
-		failed := resolveMarketVersions(ctx, collected, installed, latestMarketTag)
+		if len(collected) > 0 && len(installed) > 0 {
+			snapshot := slices.Clone(collected)
+			a.post(func() {
+				if len(a.v12UI.regEntries) == 0 {
+					a.v12UI.regEntries = snapshot
+					a.redraw()
+				}
+			})
+		}
+		failed := resolveMarketProgress(ctx, collected, installed, latestMarketTag, func(item v12RegistryItem) {
+			a.post(func() {
+				for i, existing := range a.v12UI.regEntries {
+					if existing.RegistryURL == item.RegistryURL && existing.Entry.ID == item.Entry.ID {
+						a.v12UI.regEntries[i] = item
+						a.redraw()
+						break
+					}
+				}
+			})
+		})
 		a.post(func() {
 			a.v12UI.regMirror = mirror
 			a.v12UI.regFetching = false
+			a.v12UI.regChecked = time.Time{}
+			if len(errs) == 0 && failed == 0 && len(collected) > 0 {
+				a.v12UI.regChecked = time.Now()
+			}
 			if len(collected) > 0 || len(errs) == 0 {
 				a.v12UI.regEntries = collected
 			}

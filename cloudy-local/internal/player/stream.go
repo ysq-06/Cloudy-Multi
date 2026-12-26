@@ -28,6 +28,7 @@ import (
 
 	"netease-music-mygo/internal/beat"
 	"netease-music-mygo/internal/diag"
+	"netease-music-mygo/internal/rangeread"
 )
 
 // A download fetches a song as it plays: readers wait for the bytes they
@@ -421,6 +422,7 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 		for k, v := range d.headers {
 			req.Header.Set(k, v)
 		}
+		req.Header.Set("Accept-Encoding", "identity")
 		want := http.StatusOK
 		if at > 0 {
 			req.Header.Set("Range", "bytes="+strconv.FormatInt(at, 10)+"-")
@@ -481,7 +483,12 @@ func (d *download) fetch(ctx context.Context, f *fetcher, from int64) {
 			// loops or cache truncated files when API size is 0.
 			d.mu.Lock()
 			d.size = res.ContentLength
+			need := d.need()
+			canPrefetch := f.head && !d.noJump && d.ahead == nil
 			d.mu.Unlock()
+			if canPrefetch {
+				res.Body = rangeread.Wrap(http.DefaultClient, req, res, need)
+			}
 		}
 		respStart, respLen := at, res.ContentLength
 		retryHead := false

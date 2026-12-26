@@ -162,8 +162,17 @@ func TestV13ValidateBackdropSpecAndScanWorkshop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected valid video spec, got %v", err)
 	}
-	if spec.FPS != 30 || spec.Fit != "cover" || spec.Opacity != 0.85 || spec.Dim != 0.2 {
+	if spec.FPS != 120 || spec.Fit != "cover" || spec.Opacity != 0.85 || spec.Dim != 0.2 {
 		t.Fatalf("unexpected normalized video spec: %+v", spec)
+	}
+
+	for requested, want := range map[int]int{-1: 1, 0: 24, 1: 1, 24: 24, 48: 48, 60: 60, 90: 90, 120: 120, 144: 120} {
+		input := spec
+		input.FPS = requested
+		got, err := ValidateBackdropSpec(input, []string{allowed})
+		if err != nil || got.FPS != want {
+			t.Fatalf("plugin fps %d: got %d, want %d (err=%v)", requested, got.FPS, want, err)
+		}
 	}
 
 	// Manifest validation accepts valid v1.3 backdrop contribution and rejects invalid targets.

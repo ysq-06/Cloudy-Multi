@@ -483,7 +483,7 @@ exports.onEnable = function (ctx) {
   - `cloudy.ui.setBackdrop(spec)` -> `{ dispose() }`
   - `cloudy.ui.clearBackdrop(id?)`
   - `spec`：`{ id, targets: ("home"|"nowplaying")[], kind: "shader"|"image"|"video", path?, previewPath?, shaderSource?, opacity?, dim?, fps?, fit?, pauseWhenAudioPaused? }`
-  - 钳制与安全：`opacity` `[0.05, 1.0]`、`dim` `[0.0, 0.9]`、`fps` `[1, 30]`、`fit` `"cover"|"contain"`、`shaderSource <= 32 KiB`；插件停用/卸载/崩溃时宿主自动清理背景。
+  - 钳制与安全：`opacity` `[0.05, 1.0]`、`dim` `[0.0, 0.9]`、`fps` `[1, 120]`（插件指定视频帧率上限，省略或传 0 时默认 24）、`fit` `"cover"|"contain"`、`shaderSource <= 32 KiB`；插件停用/卸载/崩溃时宿主自动清理背景。
   - 支持图片格式：`.jpg/.jpeg/.jfif/.png/.webp/.gif/.bmp/.tif/.tiff`；支持视频格式：`.mp4/.m4v/.webm/.mkv/.mov/.avi/.wmv/.gif`。
   - 视频解码优先级：Windows D3D11/DXGI 三缓冲零拷贝硬解 → FFmpeg（前置插件 `cloudy.media.ffmpeg` / exe 同目录 / `PATH`）→ CPU Media Foundation → `previewPath` 回退。
 - **受控本地媒体扫描**（需权限 `fs:media.read`）：
