@@ -71,7 +71,7 @@ const (
 
 // npFlying reports whether what stays is on its way, drawn by flights.
 func (a *app) npFlying() bool {
-	return a.motion == motionFull && a.npK > 0 && a.npK < 1 && a.barSpot.cover.W > 0 && a.npSpot.cover.W > 0
+	return a.motion == motionFull && a.npTransition() == "" && a.npK > 0 && a.npK < 1 && a.barSpot.cover.W > 0 && a.npSpot.cover.W > 0
 }
 
 // npTitleFlying reports whether flights owns the song title this frame.

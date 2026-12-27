@@ -22,8 +22,8 @@ type downloadState struct {
 	queue     jobQueue[music.Track, songKey]
 	pinned    map[music.Ref]sourceQualityOption // explicit source/quality chosen from menu
 	fixed     bool                              // the downloads without tags were looked at
-	artDir    string // where covers found in the folder are kept
-	index     string // where the index of downloaded songs is kept
+	artDir    string                            // where covers found in the folder are kept
+	index     string                            // where the index of downloaded songs is kept
 	box       ui.Handle
 	pathDraft string // the folder path being typed in the settings
 	view      queueWindow
@@ -89,24 +89,25 @@ type settingsView struct {
 	scroll [settingsCategoryCount]ui.ScrollState
 	// query is what is searched in the settings, searchBox its field, and
 	// searchScroll how far what it found is scrolled.
-	query        string
-	searchBox    ui.Handle
-	searchScroll ui.ScrollState
-	resizeMode   string // "", "w", "h", "wh"
-	dirty        bool                   // a slider moved, and the settings are not kept yet
-	accentDraft     accentPick             // the color well open, and the color it shows
-	lyricColorDraft lyricColorPick         // custom lyric color preset dialog (shared with taskbar lyrics)
-	fontPick     fontPicker             // the dialog of the system's fonts
-	fontLang     int                    // the language of the fonts the settings show (fontLangs)
-	confirmGlass bool                   // asking before enabling global liquid glass
-	materialOpen bool                   // the parts of the material show, to set each
-	latentOpen   bool                   // the rows that set 隐现 out show
-	thumbs       map[string]*sceneThumb // the backdrops' pictures on their cards
-	preview       npPreview              // Now Playing in small, at the head of its page
-	viewTop       float32                // the top of the page's view, as last laid out
-	glassPv       npPreview              // the glass in small, over the two sliders that set it
-	soundNode     int                    // active node in the Playback signal-path preview
-	lyricPlace    int                    // active zone in the Lyrics placement preview
-	homePart      int                    // active zone in the Home & Sidebar preview
-	shortcutLayer int                    // active modifier layer on the interactive keyboard
+	query              string
+	searchBox          ui.Handle
+	searchScroll       ui.ScrollState
+	searchDescriptions bool
+	resizeMode         string                 // "", "w", "h", "wh"
+	dirty              bool                   // a slider moved, and the settings are not kept yet
+	accentDraft        accentPick             // the color well open, and the color it shows
+	lyricColorDraft    lyricColorPick         // custom lyric color preset dialog (shared with taskbar lyrics)
+	fontPick           fontPicker             // the dialog of the system's fonts
+	fontLang           int                    // the language of the fonts the settings show (fontLangs)
+	confirmGlass       bool                   // asking before enabling global liquid glass
+	materialOpen       bool                   // the parts of the material show, to set each
+	latentOpen         bool                   // the rows that set 隐现 out show
+	thumbs             map[string]*sceneThumb // the backdrops' pictures on their cards
+	preview            npPreview              // Now Playing in small, at the head of its page
+	viewTop            float32                // the top of the page's view, as last laid out
+	glassPv            npPreview              // the glass in small, over the two sliders that set it
+	soundNode          int                    // active node in the Playback signal-path preview
+	lyricPlace         int                    // active zone in the Lyrics placement preview
+	homePart           int                    // active zone in the Home & Sidebar preview
+	shortcutLayer      int                    // active modifier layer on the interactive keyboard
 }

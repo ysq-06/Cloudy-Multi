@@ -127,7 +127,7 @@ func (s *aggPlaylistStore) ensureLoadedLocked(fallbackDir string) {
 	}
 	if recs, ok := tryRead(path + ".bak"); ok {
 		s.playlists = recs
-		_ = s.saveLocked()
+		_ = s.writeMainLocked(false)
 		return
 	}
 
@@ -136,10 +136,14 @@ func (s *aggPlaylistStore) ensureLoadedLocked(fallbackDir string) {
 		Name:      defaultAggPlaylistName,
 		UpdatedAt: time.Now(),
 	}}
-	_ = s.saveLocked()
+	_ = s.writeMainLocked(false)
 }
 
 func (s *aggPlaylistStore) saveLocked() error {
+	return s.writeMainLocked(true)
+}
+
+func (s *aggPlaylistStore) writeMainLocked(updateBackup bool) error {
 	if s.path == "" {
 		return nil
 	}
@@ -153,8 +157,12 @@ func (s *aggPlaylistStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if prev, err := os.ReadFile(s.path); err == nil && len(prev) > 0 {
-		_ = os.WriteFile(s.path+".bak", prev, 0o600)
+	if updateBackup {
+		if prev, err := os.ReadFile(s.path); err == nil && len(prev) > 0 {
+			if recs, decErr := decodeAggPlaylistFile(prev); decErr == nil && len(recs) > 0 {
+				_ = writeFileAtomic(s.path+".bak", prev, 0o600)
+			}
+		}
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".aggregated-playlists-*")
 	if err != nil {

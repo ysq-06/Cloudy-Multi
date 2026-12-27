@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/player"
+	"netease-music-mygo/internal/source/lx"
 	"netease-music-mygo/internal/testmusic"
 )
 
@@ -250,5 +253,127 @@ func TestFallbackMediaHonorsSourceOrder(t *testing.T) {
 	st, err := m.Stream(context.Background(), tr.Ref(), "lossless")
 	if err != nil || st == nil || st.URL != first.streamOut.URL || second.searchCalls.Load() != 0 {
 		t.Fatalf("priority ignored: %v %v", st, err)
+	}
+}
+
+type errStreamSource struct {
+	testmusic.Source
+	err error
+}
+
+func (s *errStreamSource) Info() music.Info  { return music.Info{ID: s.ID, Name: s.ID} }
+func (s *errStreamSource) Can(w string) bool { return w == "stream" }
+func (s *errStreamSource) Stream(context.Context, string, string) (*music.Stream, error) {
+	return nil, s.err
+}
+
+func TestLXFallbackStepsDownWhenLosslessFails(t *testing.T) {
+	oldVerify := lx.VerifyStreamURL
+	lx.VerifyStreamURL = func(_ context.Context, rawURL string) (string, string, int64, error) {
+		if strings.HasSuffix(rawURL, ".flac") {
+			return rawURL, "flac", 30_000_000, nil
+		}
+		return rawURL, "mp3", 9_600_000, nil
+	}
+	defer func() { lx.VerifyStreamURL = oldVerify }()
+
+	stepDownScript := `
+lx.send(lx.EVENT_NAMES.inited, {sources:{tx:{qualitys:['128k','320k','flac'],actions:['musicUrl']}}});
+lx.on(lx.EVENT_NAMES.request, ({source, info}) => {
+	if (source === 'tx' && info.type === 'flac') return Promise.reject(new Error('no flac'));
+	return Promise.resolve('https://cdn.example/stepdown-' + info.type + '.mp3');
+});
+`
+	flacScript := `
+lx.send(lx.EVENT_NAMES.inited, {sources:{tx:{qualitys:['128k','320k','flac'],actions:['musicUrl']}}});
+lx.on(lx.EVENT_NAMES.request, ({source, info}) => {
+	return new Promise((resolve) => setTimeout(() => resolve('https://cdn.example/full-' + info.type + '.flac'), 40));
+});
+`
+	primary := music.Track{Source: "qq", ID: "0039MnYb0qxYhV|media", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 240000}
+
+	t.Run("steps-down-to-320k", func(t *testing.T) {
+		withSources(t)
+		sources.Set(&errStreamSource{Source: testmusic.Source{ID: "qq"}, err: music.ErrSignIn})
+		sources.Set(lx.NewRefSource(lx.Entry{ID: "stepdown", Name: "stepdown", Enabled: true, Script: stepDownScript}))
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settings.CrossSourceFallback = true
+		a.settings.LXQualityBestMatch = true
+		a.pl = player.New(func(fn func()) { fn() })
+		a.pl.Cue([]music.Track{primary})
+		fm := &fallbackMedia{app: a}
+		st, err := fm.Stream(context.Background(), primary.Ref(), "lossless")
+		if err != nil || st == nil || st.URL != "https://cdn.example/stepdown-320k.mp3" {
+			t.Fatalf("expected stepped-down 320k stream, got st=%+v err=%v", st, err)
+		}
+	})
+
+	t.Run("prefers-flac-over-stepped-down-320k", func(t *testing.T) {
+		withSources(t)
+		sources.Set(&errStreamSource{Source: testmusic.Source{ID: "qq"}, err: music.ErrSignIn})
+		sources.Set(lx.NewRefSource(lx.Entry{ID: "stepdown", Name: "stepdown", Enabled: true, Script: stepDownScript}))
+		sources.Set(lx.NewRefSource(lx.Entry{ID: "flac", Name: "flac", Enabled: true, Script: flacScript}))
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settings.CrossSourceFallback = true
+		a.settings.LXQualityBestMatch = true
+		a.pl = player.New(func(fn func()) { fn() })
+		a.pl.Cue([]music.Track{primary})
+		fm := &fallbackMedia{app: a}
+		st, err := fm.Stream(context.Background(), primary.Ref(), "lossless")
+		if err != nil || st == nil || st.URL != "https://cdn.example/full-flac.flac" {
+			t.Fatalf("expected flac winner over stepped-down 320k, got st=%+v err=%v", st, err)
+		}
+	})
+}
+
+func TestSignInPrimaryWithFailedFallbackReportsReason(t *testing.T) {
+	withSources(t)
+	primary := music.Track{Source: "qq", ID: "0039MnYb0qxYhV", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 240000}
+	sources.Set(&errStreamSource{Source: testmusic.Source{ID: "qq"}, err: music.ErrSignIn})
+	sources.Set(&raceStubSource{Source: testmusic.Source{ID: "backup"}, track: music.Track{Source: "backup", ID: "b1", Name: "晴天", Artists: []music.Artist{{Name: "周杰伦"}}, Duration: 240000}})
+
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.CrossSourceFallback = true
+	a.pl = player.New(func(fn func()) { fn() })
+	a.pl.Cue([]music.Track{primary})
+	fm := &fallbackMedia{app: a}
+
+	_, err := fm.Stream(context.Background(), primary.Ref(), "lossless")
+	if !errors.Is(err, music.ErrSignIn) {
+		t.Fatalf("expected errors.Is(ErrSignIn), got %v", err)
+	}
+	const wantReason = "QQ 音乐未登录，且备用音源均不可用"
+	if got := music.Reason(err); got != wantReason {
+		t.Fatalf("reason=%q, want %q", got, wantReason)
+	}
+
+	a.settings.CrossSourceFallback = false
+	_, err = fm.Stream(context.Background(), primary.Ref(), "lossless")
+	if !errors.Is(err, music.ErrSignIn) {
+		t.Fatalf("fallback off: expected errors.Is(ErrSignIn), got %v", err)
+	}
+	if got := music.Reason(err); got != "" {
+		t.Fatalf("fallback off: expected empty reason, got %q", got)
+	}
+}
+
+func TestSafeRouteReasonsRedactsURLs(t *testing.T) {
+	got := safeRouteReasons([]string{
+		"qq=sign in first",
+		`lx.a=lx: 音频流不可播 (Get "http://106.0.55.102/secret?key=abc123": context deadline exceeded)`,
+		"lx.b=lx: 检测到试听片段，已跳过 (no permission)",
+		"lx.c=lx: HTTP 404",
+		"lx.d=此脚本未声明该档音质",
+		"lx.e=preview",
+	})
+	want := "qq=signIn; lx.a=timeout; lx.b=trial; lx.c=http404; lx.d=tierUnsupported; lx.e=preview"
+	if got != want {
+		t.Fatalf("safeRouteReasons=%q, want %q", got, want)
+	}
+	if strings.Contains(got, "106.0.55.102") || strings.Contains(got, "abc123") {
+		t.Fatalf("leaked URL/key in %q", got)
 	}
 }

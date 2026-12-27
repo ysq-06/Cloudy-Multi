@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"netease-music-mygo/internal/music"
 )
 
 // Water scenes reuse their uniform buffers, and a departed leaf leaves no stale position.
@@ -49,5 +51,24 @@ func TestStaticBackdropPreviewRefreshesOnSelection(t *testing.T) {
 	tt.Frame()
 	if p.at == original || p.shown.style != "bokeh" || p.shown.moving {
 		t.Error("the preview did not paint the new scene as a still image")
+	}
+}
+
+// When the main window is suspended, backdrop skips shader stepping and frame requests.
+func TestBackdropSuspendedSkipsShaderAndTimer(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.Fog = true
+	a.mainOccluded = true
+	a.pl.Cue([]music.Track{namedSong(1, "suspended")})
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.backdrop(c, nil, ui.RGB(80, 90, 105), 1)
+	}, 400, 300)
+	tt.Frame()
+	if a.backdropCache.canvas != nil {
+		t.Fatal("suspended backdrop rendered a new shader canvas")
+	}
+	if tt.FramePending() {
+		t.Fatal("suspended backdrop scheduled another frame")
 	}
 }

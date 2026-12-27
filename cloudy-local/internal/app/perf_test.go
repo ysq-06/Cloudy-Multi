@@ -260,7 +260,7 @@ func TestFMCoverRestFrames(t *testing.T) {
 	a := newTestApp()
 	a.pl.Cue([]music.Track{fixtureSong(1), fixtureSong(2), fixtureSong(3)})
 	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
-	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current()) }, 360, 300)
+	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current(), fmCoverMost) }, 360, 300)
 	tt.Frame()
 	a.pl.Next()
 	tt.Frame()

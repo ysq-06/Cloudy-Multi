@@ -362,6 +362,12 @@ func (a *app) v12PluginConfigString(pluginID string, field v12plugin.ConfigField
 }
 
 func (a *app) setV12PluginConfig(pluginID, key string, val any) {
+	if gpuTraceBuild != "" && pluginID == wallpaperPluginID {
+		switch key {
+		case "selectedId", "workshopDir", "mediaDir", "target", "filter", "fit", "fps", "opacity", "dim":
+			traceNote("wallpaper setting=%s", key)
+		}
+	}
 	if a.settings.V12PluginConfigs == nil {
 		a.settings.V12PluginConfigs = make(map[string]map[string]any)
 	}
@@ -404,6 +410,10 @@ func (a *app) setV12PluginConfig(pluginID, key string, val any) {
 func (a *app) runV12PluginCommand(fullID, title string) {
 	if a.v12Plugins == nil {
 		return
+	}
+	if fullID == wallpaperPluginID+":scan" && !a.v12UI.studio.wpScanning {
+		a.v12UI.studio.wpDir = ""
+		a.redraw()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

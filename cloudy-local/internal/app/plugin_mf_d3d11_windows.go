@@ -334,7 +334,7 @@ func (r *mfD3D11ZeroCopyReader) initVideoProcessor(dispW, dispH int, fit string)
 		den := uint32(rate & 0xFFFFFFFF)
 		if num > 0 && den > 0 {
 			fps := float64(num) / float64(den)
-			if fps >= 1 && fps <= 120 {
+			if fps >= 1 && fps <= 1000 {
 				rateNum, rateDen = num, den
 				r.fps = fps
 			}
@@ -655,6 +655,8 @@ func (c *mfFrameClock) schedule(ts int64, now time.Time) time.Time {
 	return c.due
 }
 
+const mfHiddenReleaseDelay = 15 * time.Second
+
 func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEntry, mediaPath string) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	ent.mu.Lock()
@@ -670,17 +672,73 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
-		dispW, dispH := m.targetDisplaySize()
-		reader, err := openMFD3D11ZeroCopyReaderFit(mediaPath, dispW, dispH, ent.spec.Fit)
-		if err != nil {
-			log.Printf("backdrop d3d11-mf open %q: %v", mediaPath, err)
-			ent.mu.Lock()
-			ent.videoEngine = ""
-			ent.mu.Unlock()
-			ready <- false
-			return
+		var reader *mfD3D11ZeroCopyReader
+		var sharedBmps []*ui.Bitmap
+		var frozen *mfComObj
+		var resumeTS int64
+		defer func() { mfComRelease(frozen) }()
+
+		closeSession := func() {
+			sharedBmps = nil
+			if reader != nil {
+				reader.close()
+				reader = nil
+			}
 		}
-		defer reader.close()
+
+		openSession := func() (int64, error) {
+			dispW, dispH := m.targetDisplaySize()
+			r, err := openMFD3D11ZeroCopyReaderFit(mediaPath, dispW, dispH, ent.spec.Fit)
+			if err != nil {
+				return 0, fmt.Errorf("open: %w", err)
+			}
+			if resumeTS > 0 {
+				_ = mfSetPosition(r.reader, resumeTS)
+			}
+			firstSlot, firstTS, ok, _, err := r.renderNextFrameTS()
+			if err != nil || !ok || firstSlot < 0 {
+				r.close()
+				if err != nil {
+					return 0, fmt.Errorf("first frame: %w", err)
+				}
+				return 0, fmt.Errorf("first frame unavailable")
+			}
+			bmps := make([]*ui.Bitmap, len(r.slots))
+			for i := range r.slots {
+				bmps[i] = ui.NewSharedBitmap(r.slots[i].handle, r.outW, r.outH, true)
+			}
+			reader = r
+			sharedBmps = bmps
+			ent.mu.Lock()
+			if ent.stopped {
+				ent.mu.Unlock()
+				return 0, context.Canceled
+			}
+			ent.videoFrame = bmps[firstSlot]
+			ent.videoW = r.outW
+			ent.videoH = r.outH
+			ent.videoFallback = false
+			ent.videoEngine = "d3d11-mf"
+			ent.videoFrameSeq.Add(1)
+			ent.mu.Unlock()
+			return firstTS, nil
+		}
+
+		// A slow open can fail after the caller's 350 ms wait. Notify the
+		// fallback only after this decoder has finished clearing its state.
+		started := false
+		defer func() {
+			if !started {
+				ready <- false
+			} else if ctx.Err() == nil {
+				// A failed reopen, read or seek must not leave a blank
+				// backdrop when a software decoder is available.
+				if !m.startSoftwareVideo(ent, mediaPath) {
+					ent.wakeVideo()
+				}
+			}
+		}()
+		defer closeSession()
 		defer func() {
 			ent.mu.Lock()
 			ent.videoFrame = nil
@@ -692,43 +750,21 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			ent.mu.Unlock()
 		}()
 
-		firstSlot, firstTS, ok, _, err := reader.renderNextFrameTS()
-		if err != nil || !ok || firstSlot < 0 {
-			if err != nil {
-				log.Printf("backdrop d3d11-mf first frame %q: %v", mediaPath, err)
-			}
-			ent.mu.Lock()
-			ent.videoEngine = ""
-			ent.mu.Unlock()
-			ready <- false
+		firstTS, err := openSession()
+		if err != nil {
+			log.Printf("backdrop d3d11-mf %q: %v", mediaPath, err)
 			return
 		}
-
-		sharedBmps := make([]*ui.Bitmap, len(reader.slots))
-		for i := range reader.slots {
-			sharedBmps[i] = ui.NewSharedBitmap(reader.slots[i].handle, reader.outW, reader.outH, true)
-		}
-		ent.mu.Lock()
-		ent.videoFrame = sharedBmps[firstSlot]
-		ent.videoW = reader.outW
-		ent.videoH = reader.outH
-		ent.videoFallback = false
-		ent.videoEngine = "d3d11-mf"
-		ent.mu.Unlock()
+		started = true
 		ready <- true
-		if m.onFrame != nil {
-			m.onFrame()
-		}
+		ent.wakeVideo()
 
 		// Pace frame flips against source presentation timestamps (PTS) and wake the UI
 		// directly on each flip so decoder and UI share a single clock (no 3:2 pulldown judder).
-		fps := float64(targetFPS)
-		if reader.fps > 0 && reader.fps < fps {
-			fps = reader.fps
-		}
-		minInterval := time.Duration(float64(time.Second) / fps)
-		clock := newMFFrameClock(reader.fps, targetFPS)
-		statStart := clock.schedule(firstTS, time.Now())
+		var fps float64
+		var minInterval time.Duration
+		var clock mfFrameClock
+		var statStart time.Time
 		afterEOF := false
 		statFrames := 0
 		statAcquireTimeouts := 0
@@ -736,19 +772,8 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 		var statDecodeTotal time.Duration
 		var statMaxDec time.Duration
 		var statMaxEOF time.Duration
-		flushStats := func(now time.Time) {
-			elapsed := now.Sub(statStart)
-			if elapsed < 5*time.Second {
-				return
-			}
-			actualFPS := float64(statFrames) / elapsed.Seconds()
-			avgMs := 0.0
-			if statFrames > 0 {
-				avgMs = float64(statDecodeTotal.Microseconds()) / float64(statFrames) / 1000.0
-			}
-			diag.Note("backdrop-d3d11: media=%q out=%dx%d fps=%.1f frames=%d acquireTimeouts=%d eof=%d avgFrameMs=%.2f maxDecMs=%.1f maxEofMs=%.1f",
-				mediaPath, reader.outW, reader.outH, actualFPS, statFrames, statAcquireTimeouts, statEOF, avgMs,
-				float64(statMaxDec.Microseconds())/1000.0, float64(statMaxEOF.Microseconds())/1000.0)
+		var hiddenSince time.Time
+		resetStats := func(now time.Time) {
 			statStart = now
 			statFrames = 0
 			statAcquireTimeouts = 0
@@ -757,6 +782,37 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			statMaxDec = 0
 			statMaxEOF = 0
 		}
+		initClock := func(ts int64, now time.Time) {
+			fps = float64(targetFPS)
+			if reader.fps > 0 && reader.fps < fps {
+				fps = reader.fps
+			}
+			minInterval = time.Duration(float64(time.Second) / fps)
+			clock = newMFFrameClock(reader.fps, targetFPS)
+			afterEOF = false
+			resetStats(clock.schedule(ts, now))
+		}
+		initClock(firstTS, time.Now())
+		resumeTS = firstTS
+
+		flushStats := func(now time.Time) {
+			elapsed := now.Sub(statStart)
+			if elapsed < 5*time.Second || reader == nil {
+				return
+			}
+			actualFPS := float64(statFrames) / elapsed.Seconds()
+			if gpuTraceBuild != "" {
+				traceNote("decoder fps=%.1f size=%dx%d timeouts=%d loops=%d maxDecMs=%.1f", actualFPS, reader.outW, reader.outH, statAcquireTimeouts, statEOF, float64(statMaxDec.Microseconds())/1000)
+			}
+			avgMs := 0.0
+			if statFrames > 0 {
+				avgMs = float64(statDecodeTotal.Microseconds()) / float64(statFrames) / 1000.0
+			}
+			diag.Note("backdrop-d3d11: media=%q out=%dx%d fps=%.1f frames=%d acquireTimeouts=%d eof=%d avgFrameMs=%.2f maxDecMs=%.1f maxEofMs=%.1f",
+				mediaPath, reader.outW, reader.outH, actualFPS, statFrames, statAcquireTimeouts, statEOF, avgMs,
+				float64(statMaxDec.Microseconds())/1000.0, float64(statMaxEOF.Microseconds())/1000.0)
+			resetStats(now)
+		}
 
 		for {
 			if ctx.Err() != nil {
@@ -764,10 +820,24 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			}
 			now := time.Now()
 			if ent.isIdle(now) {
-				// Re-sync clock cleanly upon waking from idle so we never burst frames.
+				// Re-sync clock and stats cleanly upon waking from idle so we never burst frames or bogus fps logs.
 				clock.last = -1
 				afterEOF = false
-				statStart = now
+				resetStats(now)
+				if m.hidden.Load() {
+					if hiddenSince.IsZero() {
+						hiddenSince = now
+					} else if reader != nil && now.Sub(hiddenSince) >= mfHiddenReleaseDelay {
+						// Keep exactly the displayed shared texture alive while
+						// retiring the decoder. A bitmap handle alone is borrowed.
+						mfComRelease(frozen)
+						slot := &reader.slots[reader.front]
+						frozen, slot.tex = slot.tex, nil
+						closeSession()
+					}
+				} else {
+					hiddenSince = time.Time{}
+				}
 				idleTimer := time.NewTimer(100 * time.Millisecond)
 				select {
 				case <-ctx.Done():
@@ -777,6 +847,23 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				}
 				continue
 			}
+			hiddenSince = time.Time{}
+			if reader == nil {
+				ts, err := openSession()
+				if err != nil {
+					log.Printf("backdrop d3d11-mf reopen %q: %v", mediaPath, err)
+					return
+				}
+				initClock(ts, time.Now())
+				resumeTS = ts
+				ent.wakeVideo()
+				continue
+			}
+			// The UI has consumed the new session's first frame.
+			if frozen != nil && ent.lastPaintedNano.Load() > statStart.UnixNano() {
+				mfComRelease(frozen)
+				frozen = nil
+			}
 			decStart := time.Now()
 			slot, ts, drew, eof, err := reader.renderNextFrameMinTS(clock.last, clock.minDelta())
 			decElapsed := time.Since(decStart)
@@ -785,27 +872,22 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 			}
 			if err != nil {
 				log.Printf("backdrop d3d11-mf read %q: %v", mediaPath, err)
-				ent.mu.Lock()
-				ent.videoFallback = true
-				ent.videoFrame = nil
-				ent.videoW, ent.videoH = 0, 0
-				ent.videoStarted = false
-				ent.videoEngine = ""
-				ent.mu.Unlock()
-				if m.onFrame != nil {
-					m.onFrame()
-				}
 				return
 			}
 			if eof {
 				statEOF++
 				eofStart := time.Now()
+				if gpuTrace.Load() != nil {
+					traceNote("decoder rewind")
+				}
 				if reader.pendingView != nil {
 					mfComRelease(reader.pendingView)
 					reader.pendingView = nil
 				}
 				_ = mfFlushReader(reader.reader)
-				_ = mfSetCurrentPositionZero(reader.reader)
+				if afterEOF || mfHrFailed(mfSetCurrentPositionZero(reader.reader)) {
+					return
+				}
 				if ed := time.Since(eofStart); ed > statMaxEOF {
 					statMaxEOF = ed
 				}
@@ -845,12 +927,16 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 				}
 			}
 			ent.mu.Lock()
+			if ent.stopped {
+				ent.mu.Unlock()
+				return
+			}
 			ent.videoFrame = sharedBmps[slot]
 			ent.sharedDirty.Store(true)
+			ent.videoFrameSeq.Add(1)
 			ent.mu.Unlock()
-			if m.onFrame != nil {
-				m.onFrame()
-			}
+			resumeTS = ts
+			ent.wakeVideo()
 			statFrames++
 			statDecodeTotal += decElapsed
 			flushStats(time.Now())
@@ -861,6 +947,13 @@ func (m *pluginBackdropManager) startD3D11ZeroCopyDecoder(ent *pluginBackdropEnt
 	case ok := <-ready:
 		return ok
 	case <-time.After(350 * time.Millisecond):
+		go func() {
+			if ok := <-ready; !ok && ctx.Err() == nil {
+				if !m.startSoftwareVideo(ent, mediaPath) {
+					ent.wakeVideo()
+				}
+			}
+		}()
 		return true
 	}
 }

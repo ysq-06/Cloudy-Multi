@@ -384,7 +384,7 @@ func collapseAxis(m *Motion, parent *node) uint8 {
 func (rt *engine) animateLayout(root *node, w, h float32) {
 	c := root.c
 	// Changes that resizing the window makes do not animate.
-	resized := w != rt.laidW || h != rt.laidH || rt.instant()
+	resized := w != rt.laidW || h != rt.laidH || rt.instantTransition()
 	rt.laidW, rt.laidH = w, h
 	uses := c.transitions
 	rt.exitsBuilt = false
@@ -522,7 +522,7 @@ func (rt *engine) animateMatches() {
 		box := Rect{e.x, e.y, e.w, e.h}
 		rec := rt.matched[m]
 		switch {
-		case still || rt.instant():
+		case still || rt.instantTransition():
 			r.matching = false
 		case r.fresh && rec != nil && rec.id != e.id && rec.frame+1 == rt.frame:
 			from := [4]float32{rec.box.X, rec.box.Y, rec.box.W, rec.box.H}
@@ -656,7 +656,7 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 		if r.built == rt.frame {
 			continue
 		}
-		if rt.instant() || (r.ghost == nil && (r.t.Exit == nil || still && !r.t.Exit.fades() || r.laid+1 != rt.frame)) {
+		if rt.instantTransition() || (r.ghost == nil && (r.t.Exit == nil || still && !r.t.Exit.fades() || r.laid+1 != rt.frame)) {
 			delete(rt.trans, id)
 			continue
 		}
@@ -816,7 +816,7 @@ func (rt *engine) animateColors(e *node, r *transition) {
 		case !r.colorSet || r.colorFrame+1 != rt.frame:
 			// Not painted in the frame before: its colors show at once.
 			r.colorMoving = false
-		case target != r.colorTarget && rt.instant():
+		case target != r.colorTarget && rt.instantTransition():
 			r.colorMoving = false
 		case target != r.colorTarget:
 			r.colorFrom, r.colorMoving = r.colorShown, true

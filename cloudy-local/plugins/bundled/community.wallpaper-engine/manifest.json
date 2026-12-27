@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": "1.3",
+  "id": "community.wallpaper-engine",
+  "name": "映幕 · Wallpaper Engine",
+  "version": "1.4.1",
+  "description": "支持本机 Steam 工坊图片/动态视频壁纸以及任意本地媒体文件或文件夹（MP4/WebM/MOV/MKV/AVI/WMV/GIF/PNG/JPG/JFIF/WebP/BMP/TIFF）。",
+  "author": "Cloudy Multi 社区",
+  "license": "MIT",
+  "engines": {
+    "cloudy": ">=1.13.0"
+  },
+  "main": "index.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "permissions": [
+    "ui:backdrop",
+    "fs:media.read",
+    "storage:local",
+    "ui:commands",
+    "ui:notify"
+  ],
+  "contributes": {
+    "backdrops": [
+      {
+        "id": "workshop",
+        "name": "Wallpaper Engine / 本地壁纸",
+        "description": "扫描本地创意工坊目录（431960）或任意本地视频/图片目录与单个文件，并设为首页或播放页背景",
+        "targets": [
+          "home",
+          "nowplaying"
+        ]
+      }
+    ]
+  },
+  "configSchema": [
+    {
+      "key": "workshopDir",
+      "type": "string",
+      "label": "Wallpaper Engine 工坊目录（可选）",
+      "placeholder": "C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\431960",
+      "description": "支持 Steam 工坊 431960 目录，也兼容直接填写本地视频/图片目录或单个文件"
+    },
+    {
+      "key": "mediaDir",
+      "type": "string",
+      "label": "本地壁纸目录或文件（可选）",
+      "placeholder": "D:\\Wallpapers 或 D:\\Wallpapers\\loop.mp4",
+      "description": "无需 project.json，直接支持 MP4/WebM/MOV/MKV/AVI/WMV/GIF/PNG/JPG/JFIF/WebP/BMP/TIFF"
+    },
+    {
+      "key": "selectedId",
+      "type": "string",
+      "label": "筛选 ID 或标题（留空显示全部）",
+      "placeholder": "留空按顺序选择，或填工坊数字 ID / 标题关键词",
+      "description": "优先匹配完整 ID，或按标题关键词筛选上一张、下一张和随机范围"
+    },
+    {
+      "key": "target",
+      "type": "select",
+      "label": "应用范围",
+      "default": "both",
+      "options": [
+        {
+          "value": "nowplaying",
+          "label": "仅播放页"
+        },
+        {
+          "value": "home",
+          "label": "仅首页"
+        },
+        {
+          "value": "both",
+          "label": "首页 + 播放页"
+        }
+      ]
+    },
+    {
+      "default": "all",
+      "label": "壁纸类型",
+      "key": "filter",
+      "options": [
+        {
+          "label": "全部（图片与视频）",
+          "value": "all"
+        },
+        {
+          "label": "仅视频",
+          "value": "video"
+        },
+        {
+          "label": "仅 GIF 动图",
+          "value": "gif"
+        },
+        {
+          "label": "仅预览图（省电）",
+          "value": "preview"
+        }
+      ],
+      "type": "select"
+    },
+    {
+      "key": "fit",
+      "type": "select",
+      "label": "缩放模式",
+      "default": "cover",
+      "options": [
+        {
+          "value": "cover",
+          "label": "铺满裁切"
+        },
+        {
+          "value": "contain",
+          "label": "完整居中"
+        }
+      ]
+    },
+    {
+      "key": "fps",
+      "type": "number",
+      "label": "最大帧率（1 - 120）",
+      "description": "默认 60 帧，最高 120 帧。视频帧率低于上限时按原帧率播放。",
+      "default": 60
+    },
+    {
+      "key": "opacity",
+      "type": "number",
+      "label": "不透明度（0.05 - 1.0）",
+      "default": 0.88
+    },
+    {
+      "key": "dim",
+      "type": "number",
+      "label": "压暗遮罩（0.0 - 0.9）",
+      "default": 0.25
+    }
+  ]
+}

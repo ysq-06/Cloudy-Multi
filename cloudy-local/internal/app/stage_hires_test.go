@@ -23,6 +23,14 @@ func TestStageHiResTogglePersists(t *testing.T) {
 	if !found || !paneFound {
 		t.Fatal("the high-resolution switch is not in the lyrics settings")
 	}
+	// The kana rows can push the switch under the bottom fade of the viewport.
+	tester.Scroll(pane.X+50, pane.Y+pane.H/2, 0, title.Y+title.H/2-pane.Y-pane.H/2)
+	tester.Advance(time.Second)
+	tester.Frame()
+	title, found = tester.Find("高清动态文字")
+	if !found || title.Y < pane.Y || title.Y+title.H > pane.Y+pane.H {
+		t.Fatalf("switch %v outside %v", title, pane)
+	}
 	for _, want := range []bool{true, false} {
 		tester.ClickAt(pane.X+pane.W-30-14-22, title.Y+title.H/2)
 		tester.Frame()

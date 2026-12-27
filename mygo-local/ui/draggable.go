@@ -27,6 +27,10 @@ type DraggableOptions struct {
 	// Snap, the element rests where the pointer lets it go. What Snap
 	// returns along an axis the element does not move along is ignored.
 	Snap func(Point) Point
+	// Interrupted chooses a rest point when a drag loses its release
+	// or a moving element is caught and released without a drag.
+	// Nil preserves the normal Snap behavior.
+	Interrupted func() Point
 	// Animation is how the element goes to rest, and to an offset the app
 	// sets: Smooth's spring when zero. A spring starts at the pointer's
 	// velocity as it lets go.
@@ -162,7 +166,10 @@ func (e *node) Draggable(offset *Point, o DraggableOptions) *node {
 				v = flingVelocity(v)
 			}
 			to := shown
-			if o.Snap != nil {
+			if o.Interrupted != nil && (!ended || !st.drag.far) {
+				to = o.Interrupted()
+				finiteMotion("drag offset", float64(to.X), float64(to.Y))
+			} else if o.Snap != nil {
 				to = o.Snap(r.clamp(Point{Project(shown.X, v.X), Project(shown.Y, v.Y)}, shown))
 				finiteMotion("drag offset", float64(to.X), float64(to.Y))
 			}

@@ -12,6 +12,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/source/qq"
+	"netease-music-mygo/internal/testmusic"
 )
 
 // Clicking the account row drops its menu, which takes the focus so the
@@ -33,6 +35,7 @@ func TestAccountMenu(t *testing.T) {
 	if !tt.Focused("我的主页") {
 		t.Fatal("the first item has no focus")
 	}
+	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyDown)
@@ -80,6 +83,72 @@ func TestAccountMenuOpensOwnPage(t *testing.T) {
 	}
 	if a.accountOpen {
 		t.Fatal("the menu stayed open")
+	}
+}
+
+// The built-in QQ account is reachable from NetEase without a QQ plugin.
+func TestAccountWindowBuiltInQQ(t *testing.T) {
+	withSources(t, &accountStandIn{Source: testmusic.Source{ID: accountSource}})
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.profile = &music.Account{ID: "42", Name: "小明"}
+	a.qqClient = qq.New("")
+	a.qqRef = a.qqClient.AsMusicSource()
+	a.openLoginFor(accountSource)
+	list := a.loginSources()
+	if len(list) != 2 || list[1].id != "qq" || list[1].prof != nil {
+		t.Fatal("missing signed-out QQ row")
+	}
+	a.qqClient.SetSession(qq.Session{Cookie: "uin=987654; qqmusic_key=testkey; qm_keyst=testkey", Nick: "小云", AvatarURL: "https://example.invalid/avatar.jpg"})
+	list = a.loginSources()
+	if len(list) != 2 || list[1].prof == nil || list[1].prof.ID != "987654" || list[1].prof.ImageURL != "https://example.invalid/avatar.jpg" {
+		t.Fatal("QQ profile not updated")
+	}
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if err := tt.Click("QQ 音乐：小云"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.login.pick != "qq" || a.pluginUI.login.open || !tt.HasText("已登录QQ 音乐账号") {
+		t.Fatal("signed-in QQ reopened login")
+	}
+	if err := tt.Click("网易云音乐：小明"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.login.pick != accountSource || len(a.loginSources()) != 2 {
+		t.Fatal("lost QQ on switching back")
+	}
+}
+
+// With one source, the menu still opens the login window: others are added
+// there.
+func TestAccountMenuOpensLoginWindow(t *testing.T) {
+	a := newTestApp()
+	withSources(t, &accountStandIn{Source: testmusic.Source{ID: accountSource}})
+	a.settings = defaultSettings()
+	a.profile = &music.Account{ID: "42", Name: "小明"}
+	if n := len(a.loginSources()); n != 1 {
+		t.Fatalf("%d sources to sign in to, want one", n)
+	}
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	tt.Click("小明")
+	tt.Frame()
+	if err := tt.Click("音源账号…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.accountOpen || !a.login.open || a.login.pick != accountSource {
+		t.Fatalf("menu open %v, login window %+v", a.accountOpen, a.login)
+	}
+	for _, words := range []string{"添加插件…", "已登录网易云音乐账号", "退出登录…"} {
+		if !tt.HasText(words) {
+			t.Errorf("no %q in the window", words)
+		}
 	}
 }
 

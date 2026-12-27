@@ -1,11 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -401,23 +403,156 @@ func (a *app) setPlaylistName(ref music.Ref, name string) {
 	}
 }
 
-// addTo adds tr to the listener's playlist list; a toast says how it went.
+// addTo adds tr to the listener's playlist list; cross-source songs are
+// matched via search on list.Source first so aggregated tracks can be saved.
 func (a *app) addTo(list music.Ref, tr *music.Track) {
+	if tr == nil {
+		return
+	}
+	if a.playlistContainsAll(list, []music.Track{*tr}) {
+		a.toast = "歌曲已在歌单中"
+		return
+	}
 	song := *tr
+	if song.Source == list.Source {
+		go func() {
+			err := addToPlaylist(list, []music.Track{song})
+			a.post(func() {
+				switch {
+				case errors.Is(err, music.ErrInPlaylist):
+					a.toast = "歌曲已在歌单中"
+				case err != nil:
+					a.toast = "添加失败，请稍后再试"
+				default:
+					a.toast = "已添加到歌单"
+					a.playlistChanged(list)
+				}
+			})
+		}()
+		return
+	}
+	targetName := playlistSourceName(list.Source)
+	a.say("playlist-add", "正在匹配"+targetName+"对应歌曲…")
+	post := postPlaylistAdd
 	go func() {
-		err := addToPlaylist(list, []music.Track{song})
-		a.post(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		matched, ok := resolveTrackForPlaylist(a, ctx, song, list.Source)
+		if !ok {
+			post(a, func() {
+				a.say("playlist-add", "在"+targetName+"未找到对应歌曲，可添加到聚合歌单")
+			})
+			return
+		}
+		if matched.Source == "" {
+			matched.Source = list.Source
+		}
+		err := addToPlaylist(list, []music.Track{matched})
+		post(a, func() {
 			switch {
 			case errors.Is(err, music.ErrInPlaylist):
-				a.toast = "歌曲已在歌单中"
+				a.rememberPeerTrack(song, list.Source, matched)
+				a.say("playlist-add", "歌曲已在歌单中")
 			case err != nil:
-				a.toast = "添加失败，请稍后再试"
+				a.say("playlist-add", "添加失败，请稍后再试")
 			default:
-				a.toast = "已添加到歌单"
+				a.rememberPeerTrack(song, list.Source, matched)
+				a.say("playlist-add", "已匹配并添加到歌单")
 				a.playlistChanged(list)
 			}
 		})
 	}()
+}
+
+// Check only known entries. Opening a menu must never fetch every playlist.
+func (a *app) playlistContainsAll(ref music.Ref, songs []music.Track) bool {
+	if isAggRef(ref) {
+		store := a.aggStore()
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		store.ensureLoadedLocked(a.aggFallbackDir())
+		for _, pl := range store.playlists {
+			if pl.ID == ref.ID {
+				return containsAllSongs(pl.Tracks, songs)
+			}
+		}
+		return false
+	}
+	pl := a.playlists[ref]
+	if pl == nil || len(songs) == 0 {
+		return false
+	}
+	mapped := make([]music.Track, 0, len(songs))
+	for i := range songs {
+		s := songs[i]
+		if s.Source != ref.Source {
+			peer, ok := a.cachedPeerTrack(s, ref.Source)
+			if !ok {
+				return false
+			}
+			s = peer
+		}
+		mapped = append(mapped, s)
+	}
+	return containsAllSongs(pl.Tracks, mapped)
+}
+
+func containsAllSongs(existing, songs []music.Track) bool {
+	if len(existing) == 0 || len(songs) == 0 {
+		return false
+	}
+	if len(songs) == 1 {
+		key := songs[0].Key()
+		for i := range existing {
+			if existing[i].Key() == key {
+				return true
+			}
+		}
+		return false
+	}
+	missing := make(map[music.TrackKey]bool, len(songs))
+	for i := range songs {
+		missing[songs[i].Key()] = true
+	}
+	for i := range existing {
+		delete(missing, existing[i].Key())
+		if len(missing) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) markAdded(groups [][]menuAction, tracks []music.Track) {
+	for _, group := range groups {
+		for i := range group {
+			item := &group[i]
+			if item.locked != "" {
+				continue
+			}
+			if item.sub != nil {
+				a.markAdded(item.sub, tracks)
+			}
+			dest, ok := item.key.(menuPlaylist)
+			if !ok {
+				continue
+			}
+			ref := music.Ref(dest)
+			songs := tracks
+			if !isAggRef(ref) && len(tracks) > 1 {
+				if cands := candidatePlaylistTracks(tracks); len(cands) > 0 {
+					songs = cands
+				}
+			}
+			if a.playlistContainsAll(ref, songs) {
+				item.locked = "歌曲已在歌单中"
+				if len(songs) > 1 {
+					item.locked = "这些歌曲已在歌单中"
+				}
+				item.note = "已添加"
+			}
+		}
+	}
 }
 
 // addableSongs are those of tracks playlist list can hold, once each:
@@ -436,25 +571,120 @@ func addableSongs(list music.Ref, tracks []music.Track) []music.Track {
 	return songs
 }
 
-// addAllTo adds tracks to the listener's playlist list at once; a toast
-// says how it went.
+// addAllTo adds tracks to the listener's playlist list at once, resolving
+// cross-source tracks when needed; a toast reports the outcome.
 func (a *app) addAllTo(list music.Ref, tracks []music.Track) {
-	songs := addableSongs(list, tracks)
-	if len(songs) == 0 {
+	candidates := candidatePlaylistTracks(tracks)
+	if len(candidates) == 0 {
 		a.toast = "没有可以加入歌单的歌曲"
 		return
 	}
+	needResolve := false
+	for i := range candidates {
+		if candidates[i].Source != list.Source {
+			needResolve = true
+			break
+		}
+	}
+	if !needResolve {
+		songs := addableSongs(list, tracks)
+		if len(songs) == 0 {
+			a.toast = "没有可以加入歌单的歌曲"
+			return
+		}
+		go func() {
+			err := addToPlaylist(list, songs)
+			a.post(func() {
+				switch {
+				case errors.Is(err, music.ErrInPlaylist):
+					a.toast = "这些歌曲已在歌单中"
+				case err != nil:
+					a.toast = "添加失败，请稍后再试"
+				default:
+					a.toast = fmt.Sprintf("已添加 %d 首到歌单", len(songs))
+					a.playlistChanged(list)
+				}
+			})
+		}()
+		return
+	}
+	targetName := playlistSourceName(list.Source)
+	a.say("playlist-add", "正在匹配"+targetName+"对应歌曲…")
+	post := postPlaylistAdd
 	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		songs, missed := a.resolveBatchForSource(ctx, candidates, list.Source)
+		if len(songs) == 0 {
+			post(a, func() {
+				a.say("playlist-add", "未在"+targetName+"找到可添加的对应歌曲，可添加到聚合歌单")
+			})
+			return
+		}
 		err := addToPlaylist(list, songs)
-		a.post(func() {
+		post(a, func() {
 			switch {
 			case errors.Is(err, music.ErrInPlaylist):
-				a.toast = "这些歌曲已在歌单中"
+				a.say("playlist-add", "这些歌曲已在歌单中")
 			case err != nil:
-				a.toast = "添加失败，请稍后再试"
-			default:
-				a.toast = fmt.Sprintf("已添加 %d 首到歌单", len(songs))
+				a.say("playlist-add", "添加失败，请稍后再试")
+			case missed > 0:
+				a.say("playlist-add", fmt.Sprintf("已添加 %d 首到歌单（%d 首未找到对应歌曲）", len(songs), missed))
 				a.playlistChanged(list)
+			default:
+				a.say("playlist-add", fmt.Sprintf("已添加 %d 首到歌单", len(songs)))
+				a.playlistChanged(list)
+			}
+		})
+	}()
+}
+
+func (a *app) addAllToQQ(playlistID, playlistName string, tracks []music.Track) {
+	if a.qqRef == nil || !a.qqLoggedInState() {
+		a.say("playlist-add", "请先登录 QQ 音乐")
+		return
+	}
+	candidates := candidatePlaylistTracks(tracks)
+	if len(candidates) == 0 {
+		a.say("playlist-add", "没有可以加入歌单的歌曲")
+		return
+	}
+	src := a.qqRef
+	gen := a.qqGen
+	post := postPlaylistAdd
+	a.say("playlist-add", "正在匹配 QQ 音乐对应歌曲…")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		songs, missed := a.resolveBatchForSource(ctx, candidates, "qq")
+		if len(songs) == 0 {
+			post(a, func() {
+				if gen == a.qqGen {
+					a.say("playlist-add", "未在 QQ 音乐找到可添加的对应歌曲，可添加到聚合歌单")
+				}
+			})
+			return
+		}
+		ids := make([]string, len(songs))
+		for i := range songs {
+			ids[i] = songs[i].ID
+		}
+		err := src.AddToPlaylist(music.WithTracks(ctx, songs...), playlistID, ids)
+		post(a, func() {
+			if gen != a.qqGen {
+				return
+			}
+			switch {
+			case errors.Is(err, music.ErrInPlaylist):
+				a.say("playlist-add", "这些歌曲已在歌单中")
+			case err != nil:
+				a.say("playlist-add", "添加到 QQ 歌单失败，请稍后重试")
+			case missed > 0:
+				a.say("playlist-add", fmt.Sprintf("已添加 %d 首到 QQ 歌单「%s」（%d 首未找到对应歌曲）", len(songs), playlistName, missed))
+				a.loadQQPlaylists()
+			default:
+				a.say("playlist-add", fmt.Sprintf("已添加 %d 首到 QQ 歌单「%s」", len(songs), playlistName))
+				a.loadQQPlaylists()
 			}
 		})
 	}()
@@ -502,7 +732,7 @@ func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
 	}
 
 	var groups [][]menuAction
-	if a.profile != nil && len(addableSongs(music.Ref{}, tracks)) > 0 {
+	if a.profile != nil && len(candidatePlaylistTracks(tracks)) > 0 {
 		var to []menuAction
 		for i := range a.mine {
 			if pl := &a.mine[i]; !pl.Fixed && listRef(pl) != curRef {
@@ -514,6 +744,26 @@ func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
 		if len(to) > 0 {
 			groups = append(groups, to)
 		}
+	}
+	if len(a.qqPlaylists) > 0 && len(candidatePlaylistTracks(tracks)) > 0 {
+		var qqTo []menuAction
+		for i := range a.qqPlaylists {
+			pl := a.qqPlaylists[i]
+			if pl.Fixed {
+				continue
+			}
+			ref := music.Ref{Source: "qq", ID: pl.ID}
+			if ref == curRef {
+				continue
+			}
+			qqID, qqName := pl.ID, pl.Name
+			qqTo = append(qqTo, menuAction{label: qqName, icon: iconNote, pictured: true, cover: a.playlistCover(ref, &pl), key: menuPlaylist(ref), do: func() { a.addAllToQQ(qqID, qqName, tracks) }})
+		}
+		if len(qqTo) > 0 {
+			groups = append(groups, qqTo)
+		}
+	}
+	if len(groups) > 0 {
 		groups = append(groups, []menuAction{{label: "添加到聚合歌单", icon: iconPlus, sub: [][]menuAction{aggGroup}}})
 	} else {
 		groups = append(groups, []menuAction{aggGroup[0]})
@@ -521,6 +771,7 @@ func (a *app) addAllMenu(b ui.Element, onDark bool, tracks []music.Track) {
 			groups = append(groups, aggGroup[1:])
 		}
 	}
+	a.markAdded(groups, tracks)
 	a.menuBelow(b, onDark, groups, nil)
 }
 
@@ -632,14 +883,11 @@ func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
 	// The list can move under the menu; the song it names cannot.
 	song := *t
 	tr := &song
-	canNetEase := t.Source == accountSource
 	neLocked := ""
-	if !canNetEase {
-		srcName := "该音源"
-		if t.Source == "qq" {
-			srcName = "QQ 音乐"
-		}
-		neLocked = srcName + "歌曲尚未聚合到网易云，暂不可添加到网易云歌单；可添加到聚合歌单"
+	if t.IsEpisode() {
+		neLocked = "播客节目暂不可添加到歌单"
+	} else if strings.TrimSpace(t.Name) == "" {
+		neLocked = "歌曲信息不完整，暂不可添加到网易云歌单"
 	}
 	var sub [][]menuAction
 	if a.profile != nil {
@@ -665,8 +913,8 @@ func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
 	}
 	if len(a.qqPlaylists) > 0 && !t.IsEpisode() {
 		qqLocked := ""
-		if t.Source != "qq" {
-			qqLocked = "非 QQ 音乐歌曲暂不可添加到 QQ 音乐歌单；可添加到聚合歌单"
+		if strings.TrimSpace(t.Name) == "" {
+			qqLocked = "歌曲信息不完整，暂不可添加到 QQ 音乐歌单"
 		}
 		qqSub := make([]menuAction, 0, len(a.qqPlaylists))
 		for i := range a.qqPlaylists {
@@ -717,6 +965,7 @@ func (a *app) playlistActions(t *music.Track, list music.Ref) []menuAction {
 	if len(sub) == 0 {
 		return nil
 	}
+	a.markAdded(sub, []music.Track{song})
 	acts := []menuAction{{label: "添加到歌单", icon: iconPlus, sub: sub}}
 	if a.editable(list) != nil || (t.Source == "qq" && a.editableQQPlaylist(list) != nil) {
 		acts = append(acts, menuAction{label: "从歌单中移除", icon: iconTrash, do: func() { a.removeFrom(list, tr) }})

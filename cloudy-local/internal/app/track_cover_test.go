@@ -245,11 +245,15 @@ func TestCoverStackUsesCachedThumbnailWhileFullSizeLoads(t *testing.T) {
 	check("first frame with only 96px cached", green)
 
 	// Once the 240px image finishes loading, the stack card upgrades to red.
-	select {
-	case apply := <-artPosts:
-		apply()
-	case <-time.After(5 * time.Second):
-		t.Fatal("240px cover image did not load")
+	// Other artwork requested by the playlist can finish first.
+	deadline := time.After(5 * time.Second)
+	for bitmap(a.art.peek(sizedImage(cover1, 240))) == nil {
+		select {
+		case apply := <-artPosts:
+			apply()
+		case <-deadline:
+			t.Fatal("240px cover image did not load")
+		}
 	}
 	tt.Frame()
 	check("after 240px loads", red)

@@ -543,7 +543,12 @@ const helperBody = `
 const fail = (e) => {
   const isObject = e !== null && typeof e === "object";
   const code = String((isObject && e.code) || "");
-  bad(code, isObject ? String(e.message || "") : String(e));
+  let msg = isObject ? String(e.message || "") : String(e);
+  if (isObject && e.cause !== undefined && e.cause !== null) {
+    const cause = typeof e.cause === "object" ? String(e.cause.message || e.cause) : String(e.cause);
+    if (cause && !msg.includes(cause)) msg = msg ? msg + ": " + cause : cause;
+  }
+  bad(code, msg);
 };
 try {
   const controller = new AbortController();
@@ -645,6 +650,9 @@ func (p *Plugin) webOptions() webapi.Options {
 	opts := webapi.Options{Client: &http.Client{}}
 	if !slices.Contains(p.manifest.Permissions.Network, "*") {
 		opts.Allow = p.allow(local...)
+	}
+	if p.manifest.ID == music.NetEase {
+		opts.Client.Transport = newNetEaseFailoverTransport(opts.Allow)
 	}
 	return opts
 }

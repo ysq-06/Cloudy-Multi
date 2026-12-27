@@ -14,6 +14,94 @@ import (
 	"netease-music-mygo/internal/music"
 )
 
+// An idle player does not hold the display, and updates cannot stack requests.
+func TestPlaybackAwake(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	if a.settings.KeepScreenOn {
+		t.Fatal("unexpected default")
+	}
+	held, released := 0, 0
+	sync := func() {
+		a.updatePlaybackAwake(func(reason string, display bool) func() {
+			if !display || reason == "" {
+				t.Fatal("expected display request")
+			}
+			held++
+			return func() { released++ }
+		})
+	}
+	a.settings.KeepScreenOn = true
+	sync()
+	if held != 0 {
+		t.Fatal("idle")
+	}
+	a.pl.Hold(0)
+	sync()
+	sync()
+	if held != 1 || released != 0 {
+		t.Fatal("playing")
+	}
+	a.settings.KeepScreenOn = false
+	sync()
+	sync()
+	if released != 1 {
+		t.Fatal("disabled")
+	}
+	a.settings.KeepScreenOn = true
+	sync()
+	a.pl.Changed = sync
+	a.pl.Clear()
+	if released != 2 {
+		t.Fatal("stopped")
+	}
+	a.pl.Hold(0)
+	sync()
+	a.quitting = true
+	sync()
+	if held != 3 || released != 3 {
+		t.Fatal("quit")
+	}
+}
+
+// Search starts with direct matches and also finds descriptions on demand.
+func TestSettingsSearchCompact(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settingsView.open = true
+	a.settingsView.query = "翻译"
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if tt.HasText("原文下方") || !tt.HasText("外语/粤语歌自动补全翻译") {
+		t.Fatal("expected title matches first")
+	}
+	if err := tt.Click("包含说明匹配"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("原文下方") {
+		t.Fatal("missing description result")
+	}
+	a.settingsView.searchDescriptions = false
+	a.settingsView.query = "息屏"
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("播放时不自动息屏"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !loadSettingsFrom(a.settings.path).KeepScreenOn {
+		t.Fatal("screen preference not persisted")
+	}
+	a.settingsView.query = "保持屏幕常亮"
+	tt.Frame()
+	if tt.HasText("播放期间阻止自动息屏和休眠，暂停或停止后恢复系统设置") {
+		t.Fatal("redundant description")
+	}
+}
+
 func TestRecommendationVisibilitySettings(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
@@ -25,21 +113,7 @@ func TestRecommendationVisibilitySettings(t *testing.T) {
 	tt.Frame()
 	scrollTo := func(label string) {
 		t.Helper()
-		for range 6 {
-			if _, ok := tt.Find(label); ok {
-				return
-			}
-			pane, ok := tt.Find("播放设置项")
-			if !ok {
-				t.Fatal("playback settings pane is missing")
-			}
-			tt.Scroll(pane.X+40, pane.Y+pane.H/2, 0, 440)
-			tt.Advance(time.Second)
-			tt.Frame()
-		}
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("setting %q is not visible", label)
-		}
+		scrollSettingTo(t, tt, "播放设置项", label)
 	}
 	if a.settings.HideHeartMode || a.settings.HideQQGuessMode {
 		t.Fatal("recommendation cards should be visible by default")
@@ -63,6 +137,28 @@ func TestRecommendationVisibilitySettings(t *testing.T) {
 	stored := loadSettingsFrom(a.settings.path)
 	if !stored.HideHeartMode || !stored.HideQQGuessMode {
 		t.Fatalf("visibility settings were not persisted: heart=%v qq=%v", stored.HideHeartMode, stored.HideQQGuessMode)
+	}
+}
+
+// The playback transition chosen under appearance survives a restart.
+func TestAppearancePlaybackTransition(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settingsView.open, a.settingsView.tab = true, settingsAppearance
+	a.settingsView.materialOpen = true
+	tt := ui.NewTester(a.view, 1000, 700)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	scrollAppearanceTo(t, tt, "选择播放页开合动画")
+	for _, label := range []string{"选择播放页开合动画", "底部抽屉"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if loadSettingsFrom(a.settings.path).NPTransition != "drawer" {
+		t.Fatal("transition not saved")
 	}
 }
 
@@ -292,6 +388,53 @@ func TestSettingsSearch(t *testing.T) {
 	tt.Frame()
 	if a.settingsView.query != "" || a.settingsView.tab != settingsPlayback {
 		t.Fatal("choosing a category did not leave the search")
+	}
+}
+
+// Choosing 无限 for either cache limit saves the unbounded setting through the settings control.
+func TestSettingsChooseUnlimitedCacheLimits(t *testing.T) {
+	runCase := func(label string, check func(a *app) bool) {
+		t.Helper()
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+		a.settingsView.open, a.settingsView.tab = true, settingsStorage
+		a.cacheUsed, a.otherUsed = 0, 0
+		a.art.disk = &artDisk{dir: t.TempDir(), limit: 200 << 20, size: 0}
+
+		tt := ui.NewTester(a.view, 1000, 760)
+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		tt.Frame()
+		pane, ok := tt.Find("下载与缓存设置项")
+		if !ok {
+			t.Fatal("cache settings page is missing")
+		}
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("open %s select: %v", label, err)
+		}
+		settle(tt)
+		if err := tt.Click("无限"); err != nil {
+			t.Fatalf("choose 无限 for %s: %v", label, err)
+		}
+		tt.Frame()
+		if !check(a) {
+			t.Fatalf("choosing unlimited did not save %s", label)
+		}
+		tt.Scroll(pane.X+40, pane.Y+pane.H/2, 0, 2000)
+		tt.Advance(time.Second)
+		tt.Frame()
+		if !tt.HasText("0 MB / 无限") {
+			t.Fatalf("cache meter did not display unlimited for %s", label)
+		}
+	}
+	runCase("歌曲缓存上限", func(a *app) bool {
+		return a.settings.CacheMB == cacheUnlimited && loadSettingsFrom(a.settings.path).CacheMB == cacheUnlimited
+	})
+	runCase("图片缓存上限", func(a *app) bool {
+		return a.settings.OtherCacheMB == cacheUnlimited && loadSettingsFrom(a.settings.path).OtherCacheMB == cacheUnlimited
+	})
+	if shelfRoom(cacheUnlimited, cacheMost) != cacheMost || shelfRoom(cacheUnlimited, otherCacheMost) != otherCacheMost || shelfRoom(2048, cacheMost) != 2048 {
+		t.Fatal("shelfRoom did not map unlimited cache limits to the largest shelf capacity")
 	}
 }
 

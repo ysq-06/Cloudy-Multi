@@ -2,6 +2,7 @@ package lx
 
 import (
 	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -13,6 +14,7 @@ type ScriptMetadata struct {
 	Author      string
 	Description string
 	Homepage    string
+	UpdateURL   string
 }
 
 // ParsedScript holds metadata and HTTP endpoint or JS runtime script
@@ -23,6 +25,7 @@ type ParsedScript struct {
 	Author      string
 	Description string
 	Homepage    string
+	UpdateURL   string
 	BaseURL     string
 	APIKey      string
 	RawScript   string
@@ -30,7 +33,7 @@ type ParsedScript struct {
 }
 
 var (
-	metaTagRe      = regexp.MustCompile(`(?m)^\s*(?://|\*+)?\s*@(name|version|author|description|homepage)\s+(.+?)\s*$`)
+	metaTagRe      = regexp.MustCompile(`(?im)^\s*(?://|\*+)?\s*@(name|version|author|description|homepage|updateurl|downloadurl|source)\s+(.+?)\s*$`)
 	namedURLRe     = regexp.MustCompile(`(?i)\b(?:API_URL|api_url|apiUrl|BASE_URL|base_url|baseUrl|URL)\b\s*[:=]\s*['"` + "`" + `](https?://[^'"` + "`" + `\s]+)['"` + "`" + `]`)
 	namedKeyRe     = regexp.MustCompile(`(?i)\b(?:API_KEY|api_key|apiKey|REQUEST_KEY|request_key|requestKey|X-Request-Key)\b\s*[:=]\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)
 	headerKeyRe    = regexp.MustCompile(`(?i)['"]X-Request-Key['"]\s*:\s*['"` + "`" + `]([^'"` + "`" + `\s]+)['"` + "`" + `]`)
@@ -48,13 +51,26 @@ func HasJSBridge(content string) bool {
 		strings.Contains(content, "EVENT_NAMES.request")
 }
 
-// ParseScriptMetadata extracts @name, @version, @author, @description, and
-// @homepage header tags from an LX script without requiring a URL.
+// NormalizeUpdateURL returns raw trimmed if it is a valid https:// URL, else "".
+func NormalizeUpdateURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
+// ParseScriptMetadata extracts @name, @version, @author, @description,
+// @homepage, and @updateUrl/@downloadUrl/@source header tags from an LX script.
 func ParseScriptMetadata(content string) ScriptMetadata {
 	var meta ScriptMetadata
 	for _, m := range metaTagRe.FindAllStringSubmatch(content, -1) {
 		val := strings.TrimSpace(m[2])
-		switch m[1] {
+		switch strings.ToLower(m[1]) {
 		case "name":
 			if meta.Name == "" {
 				meta.Name = val
@@ -75,6 +91,12 @@ func ParseScriptMetadata(content string) ScriptMetadata {
 			if meta.Homepage == "" {
 				meta.Homepage = val
 			}
+		case "updateurl", "downloadurl", "source":
+			if meta.UpdateURL == "" {
+				if norm := NormalizeUpdateURL(val); norm != "" {
+					meta.UpdateURL = norm
+				}
+			}
 		}
 	}
 	return meta
@@ -91,6 +113,7 @@ func ParseScript(content string) (ParsedScript, error) {
 		Author:      meta.Author,
 		Description: meta.Description,
 		Homepage:    meta.Homepage,
+		UpdateURL:   meta.UpdateURL,
 	}
 
 	if HasJSBridge(content) {

@@ -102,7 +102,9 @@ func (a *app) loginSources() []loginSource {
 			list = append(list, s)
 		}
 	}
-	if !seen["qq"] && a.login.pick == "qq" {
+	// Built-in QQ is available even with no sign-in plugin. Keep its row
+	// visible when the window opens on NetEase or switches back to it.
+	if !seen["qq"] && (a.qqRef != nil || a.login.pick == "qq") {
 		s := loginSource{id: "qq", name: "QQ 音乐", v12: true, status: "未登录"}
 		if id, name, pic, ok := a.qqAccountInfo(); ok {
 			s.prof = &music.Account{ID: id, Name: name, ImageURL: pic}

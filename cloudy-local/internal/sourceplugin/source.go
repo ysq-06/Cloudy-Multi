@@ -198,7 +198,8 @@ func (s *Plugin) DeletePlaylist(ctx context.Context, id string) error {
 }
 
 func (s *Plugin) AddToPlaylist(ctx context.Context, id string, trackIDs []string) error {
-	return s.callContext(ctx, "addToPlaylist", args{"id": id, "trackIds": trackIDs}.withExtras(ctx, trackIDs), nil)
+	err := s.callContext(ctx, "addToPlaylist", args{"id": id, "trackIds": trackIDs}.withExtras(ctx, trackIDs), nil)
+	return music.PlaylistAddError(s.Info().ID, err)
 }
 
 func (s *Plugin) RemoveFromPlaylist(ctx context.Context, id string, trackIDs []string) error {

@@ -60,18 +60,30 @@ func (a *app) marqueeLine(c *ui.Context, key, text string, size float32, weight 
 	if !a.marqueeDone(s, now) {
 		round := 2*marqueeHold + 2*slide
 		t := now.Sub(s.start) % round
+		wait := time.Second / 60
+		if a.powerSaving() || a.animatedBackdropActive() {
+			wait = time.Second / 30
+		}
 		switch {
 		case t < marqueeHold:
-			c.After(marqueeHold - t)
+			if !a.mainWindowSuspended() {
+				c.After(marqueeHold - t)
+			}
 		case t < marqueeHold+slide:
 			off = run * float32(easeInOut(float64(t-marqueeHold)/float64(slide)))
-			c.AnimationFrame()
+			if !a.mainWindowSuspended() {
+				c.After(wait)
+			}
 		case t < 2*marqueeHold+slide:
 			off = run
-			c.After(2*marqueeHold + slide - t)
+			if !a.mainWindowSuspended() {
+				c.After(2*marqueeHold + slide - t)
+			}
 		default:
 			off = run * float32(1-easeInOut(float64(t-2*marqueeHold-slide)/float64(slide)))
-			c.AnimationFrame()
+			if !a.mainWindowSuspended() {
+				c.After(wait)
+			}
 		}
 	}
 	box.Children(func() {

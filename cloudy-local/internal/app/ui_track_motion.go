@@ -60,6 +60,7 @@ func (a *app) movingTrackRows(tracks []music.Track, items []int, groups []albumG
 }
 
 type trackRowPlace struct {
+	order    int
 	top      float32
 	revision int
 }
@@ -68,21 +69,38 @@ type trackRowPlace struct {
 // left by an unlike. A later edit can retarget an unfinished move. part is
 // how far it stands aside for a song dragged past it: let go there, the rows
 // are where they stood aside to already.
-func (a *app) trackRowShift(row ui.Element, top, part float32) float32 {
-	place := ui.Local(row, "song-place", func() trackRowPlace { return trackRowPlace{top, a.likeRevision + a.orderRevision} })
+func (a *app) trackRowShift(row ui.Element, id music.TrackKey, top, part float32) float32 {
+	place := ui.Local(row, "song-place", func() trackRowPlace { return trackRowPlace{a.orderRevision, top, a.likeRevision} })
 	anim := ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.CubicBezier(0.22, 0.8, 0.25, 1)}
 	if a.songDrag.on {
 		anim = motionLand
 	}
 	shift := row.AnimateTo("song-shift", part, anim)
 	// Songs leaving move the rows after them themselves (track_leave.go).
-	if a.motion == motionFull && place.revision != a.likeRevision+a.orderRevision && place.top != top && !a.tracksLeaving {
+	if place.order != a.orderRevision {
+		isDraggedPrimary := a.songDrag.on && id == a.songDrag.id
+		if isDraggedPrimary || a.motion != motionFull {
+			// The drag card animates the dropped primary row. Keep its
+			// underlying hit target locked at the new slot immediately.
+			shift = row.Jump("song-shift", part)
+		} else {
+			// Neighboring displaced rows and multi-select companions carry
+			// their remaining visual offset smoothly into their new slot.
+			carry := shift + (place.top - top)
+			if abs32(carry) < 0.5 {
+				shift = row.Jump("song-shift", part)
+			} else {
+				row.Jump("song-shift", carry)
+				shift = row.AnimateTo("song-shift", part, anim)
+			}
+		}
+	} else if a.motion == motionFull && place.revision != a.likeRevision && place.top != top && !a.tracksLeaving {
 		row.Jump("song-shift", shift+place.top-top)
 		shift = row.AnimateTo("song-shift", part, anim)
 	} else if a.motion != motionFull {
 		row.Jump("song-shift", part)
 		shift = part
 	}
-	*place = trackRowPlace{top, a.likeRevision + a.orderRevision}
+	*place = trackRowPlace{a.orderRevision, top, a.likeRevision}
 	return shift
 }

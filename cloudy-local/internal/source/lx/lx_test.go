@@ -600,7 +600,7 @@ on(EVENT_NAMES.request, ({ action, info }) => {
 		t.Fatalf("expected JS metadata & console.group test to pass: res=%+v err=%v", res, err)
 	}
 
-	// 2. Exceeding maxJSHTTPRequests (12) in a single run must be rejected without runaway requests.
+	// 2. Exceeding maxJSHTTPRequests (32) in a single run must be rejected without runaway requests.
 	hits = 0
 	scriptLoop := `
 const { EVENT_NAMES, on, request } = globalThis.lx
@@ -611,7 +611,7 @@ on(EVENT_NAMES.request, () => {
       request('` + srv.URL + `', (err) => {
         if (err) return reject(err)
         n++
-        if (n > 20) return resolve('https://cdn.example/never.mp3')
+        if (n > 40) return resolve('https://cdn.example/never.mp3')
         next()
       })
     }
@@ -620,7 +620,7 @@ on(EVENT_NAMES.request, () => {
 })
 `
 	if _, err := New(Config{Enabled: true, ScriptName: "Loop", Script: scriptLoop}).StreamURL(context.Background(), SourceNetease, "186016", "standard"); err == nil || !strings.Contains(err.Error(), "请求次数超限") {
-		t.Fatalf("expected HTTP quota error after 12 requests, got %v (hits=%d)", err, hits)
+		t.Fatalf("expected HTTP quota error after %d requests, got %v (hits=%d)", maxJSHTTPRequests, err, hits)
 	}
 	if hits != maxJSHTTPRequests {
 		t.Fatalf("expected exactly %d HTTP hits before quota trip, got %d", maxJSHTTPRequests, hits)

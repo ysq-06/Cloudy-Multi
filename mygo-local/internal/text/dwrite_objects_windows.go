@@ -83,16 +83,15 @@ func objectGetBreakConditions(this, before, after uintptr) uintptr {
 	return 0
 }
 
-// layoutObjects keeps the objects of the layout being made alive and in
-// place until the next.
-var layoutObjects struct {
+// Each layout owns its pinned objects until after its COM Release.
+type inlineObjects struct {
 	objects []dwObject
 	pinner  runtime.Pinner
 }
 
 // setObjects makes each rune of the spans with an ObjectWidth an inline
 // object of the layout; units are the code units of the runes.
-func setObjects(layout uintptr, spans []Span, units []uint32) {
+func (lo *inlineObjects) setObjects(layout uintptr, spans []Span, units []uint32) {
 	n := 0
 	from := 0
 	for _, sp := range spans {
@@ -102,10 +101,7 @@ func setObjects(layout uintptr, spans []Span, units []uint32) {
 		}
 		from = to
 	}
-	lo := &layoutObjects
-	lo.pinner.Unpin()
 	if n == 0 {
-		lo.objects = nil
 		return
 	}
 	lo.objects = make([]dwObject, n)

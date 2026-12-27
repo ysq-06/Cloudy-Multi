@@ -11,22 +11,9 @@ import (
 	"unsafe"
 )
 
-// The taskbar lyrics window lives inside Shell_TrayWnd as a child flyout
-// (ported from upstream A14 / #377): clicks on the taskbar, tray or Start
-// never push it behind, and it moves/hides with the taskbar without z-order
-// polling. UI Automation probing runs on a dedicated COM MTA thread triggered
-// by WinEvent show/hide notifications, taskbar moves/restarts, and a 10s
-// safety sweep.
-
-const tbHostSupported = true
-
 var (
-	procSetParentTb        = user32.NewProc("SetParent")
 	procGetWindowLongPtrTb = user32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrTb = user32.NewProc("SetWindowLongPtrW")
-	procSetWindowPosTb     = user32.NewProc("SetWindowPos")
 	procFindWindowTb       = user32.NewProc("FindWindowW")
-	procGetParentTb        = user32.NewProc("GetParent")
 	procGetWindowTb        = user32.NewProc("GetWindow")
 	procPostThreadMsgTb    = user32.NewProc("PostThreadMessageW")
 	procGetMessageTb       = user32.NewProc("GetMessageW")
@@ -36,54 +23,6 @@ var (
 	procCurrentThreadTb    = syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentThreadId")
 	procDispatchMsgTb      = user32.NewProc("DispatchMessageW")
 )
-
-// tbRelativeRect converts a screen-space rectangle into coordinates relative
-// to layout.Bar (the parent Shell_TrayWnd).
-func tbRelativeRect(layout taskbarLayout, x, y, w, h int) taskbarRect {
-	l := x - layout.Bar.Left
-	t := y - layout.Bar.Top
-	return taskbarRect{Left: l, Top: t, Right: l + w, Bottom: t + h}
-}
-
-// tbAttach reparents hwnd as a child of Shell_TrayWnd, clearing popup and
-// topmost flags so Explorer manages its z-order and lifetime.
-func tbAttach(hwnd, taskbar uintptr) bool {
-	if hwnd == 0 || taskbar == 0 {
-		return false
-	}
-	const (
-		gwlStyle, gwlExStyle = ^uintptr(15), ^uintptr(19) // -16, -20
-		wsPopup              = 0x80000000
-		wsChild              = 0x40000000
-		wsClipSiblings       = 0x04000000
-		wsExTopmost          = 0x00000008
-	)
-	style, _, _ := procGetWindowLongPtrTb.Call(hwnd, gwlStyle)
-	procSetWindowLongPtrTb.Call(hwnd, gwlStyle, style&^wsPopup|wsChild|wsClipSiblings)
-	ex, _, _ := procGetWindowLongPtrTb.Call(hwnd, gwlExStyle)
-	procSetWindowLongPtrTb.Call(hwnd, gwlExStyle, ex&^wsExTopmost)
-	procSetParentTb.Call(hwnd, taskbar)
-	p, _, _ := procGetParentTb.Call(hwnd)
-	return p == taskbar
-}
-
-func tbParent(hwnd uintptr) uintptr {
-	if hwnd == 0 {
-		return 0
-	}
-	p, _, _ := procGetParentTb.Call(hwnd)
-	return p
-}
-
-// tbMove positions the child hwnd at taskbar-relative coordinates (x, y, w, h)
-// without activating it.
-func tbMove(hwnd uintptr, x, y, w, h int) {
-	if hwnd == 0 || w <= 0 || h <= 0 {
-		return
-	}
-	const swpNoActivate = 0x0010
-	procSetWindowPosTb.Call(hwnd, 0 /* HWND_TOP */, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate)
-}
 
 var (
 	tbOwnMu   sync.Mutex

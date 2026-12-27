@@ -65,7 +65,11 @@ func (s *displayStats) record(r *Renderer, hr uintptr, elapsed time.Duration) {
 }
 
 func (s *displayStats) flush(r *Renderer, reason string) {
-	if reason == "interval" && time.Since(s.since) < 30*time.Second {
+	interval := 30 * time.Second
+	if renderdiag.GPUTrace.Load() {
+		interval = time.Second
+	}
+	if reason == "interval" && time.Since(s.since) < interval {
 		return
 	}
 	renderdiag.Note("d3d11: id=%d %s spanMs=%d size=%dx%d full=%d partial=%d unchanged=%d deferred=%d resized=%d failed=%d slowPresent100ms=%d maxPresentMs=%d", s.id, reason, time.Since(s.since).Milliseconds(), r.w, r.h, s.full, s.partial, s.unchanged, s.deferred, s.resized, s.failed, s.slow, s.maxPresent.Milliseconds())

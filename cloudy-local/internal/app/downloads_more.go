@@ -222,6 +222,11 @@ func (a *app) downloadQueuePath() string {
 	return filepath.Join(filepath.Dir(a.settings.path), "download-queue.json")
 }
 
+type legacyDownloadQueue struct {
+	queueFile[legacy.Saved, failedDownload]
+	Pins map[string]store.DownloadPin `json:"pins,omitempty"`
+}
+
 // saveDownloadQueue keeps the queue, so that a song waiting, or the one
 // downloading as the app quit, is downloaded once it opens again.
 func (a *app) saveDownloadQueue() {
@@ -235,12 +240,41 @@ func (a *app) saveDownloadQueue() {
 		queue[i].Track = t
 	}
 	path := a.downloadQueuePath()
-	if store.Path(path) == path {
-		saveQueueFile(path, queue, failed)
+	var current store.DownloadQueue
+	var old legacyDownloadQueue
+	// A pin belongs to the job through running, failure and retry.
+	if len(a.dl.pinned) > 0 {
+		current.Pins = make(map[string]store.DownloadPin)
+		keepPin := func(tr music.Track) {
+			if p, ok := a.dl.pinned[tr.Ref()]; ok {
+				current.Pins[tr.Ref().Key()] = store.DownloadPin{SourceID: p.SourceID, TrackID: p.TrackID, Level: p.Level, RawLevel: p.RawLevel}
+			}
+		}
+		for _, tr := range kept {
+			keepPin(tr)
+		}
+		for _, f := range a.dl.queue.failed {
+			keepPin(f.item)
+		}
+		for ref := range a.dl.pinned {
+			if _, ok := current.Pins[ref.Key()]; !ok {
+				delete(a.dl.pinned, ref)
+			}
+		}
+		old.Pins = current.Pins
+	}
+	if path == "" {
 		return
 	}
-	var current store.DownloadQueue
-	var old queueFile[legacy.Saved, failedDownload]
+	if store.Path(path) == path {
+		if len(queue)+len(failed) == 0 {
+			os.Remove(path)
+			return
+		}
+		old.Queue, old.Failed = queue, failed
+		store.WriteJSON(path, old)
+		return
+	}
 	for _, t := range queue {
 		current.Queue = append(current.Queue, store.StoredTrack(t))
 		if legacy.Storable(t.Track) {
@@ -265,6 +299,7 @@ func (a *app) restoreDownloadQueue() {
 	}
 	q.restored = true
 	path := a.downloadQueuePath()
+	var pins map[string]store.DownloadPin
 	var queue []music.Track
 	var failed []failedJob[music.Track]
 	if dest := store.Path(path); dest != path {
@@ -272,6 +307,7 @@ func (a *app) restoreDownloadQueue() {
 		if store.ReadJSON(dest, &kept) != nil {
 			return
 		}
+		pins = kept.Pins
 		paused := kept.Imported
 		for _, t := range kept.Queue {
 			if paused {
@@ -284,16 +320,33 @@ func (a *app) restoreDownloadQueue() {
 			failed = append(failed, failedJob[music.Track]{f.Track.Track, f.Reason})
 		}
 	} else {
-		kept, ok := readQueueFile[legacy.Saved, failedDownload](path)
-		if !ok {
+		var kept legacyDownloadQueue
+		if store.ReadJSON(path, &kept) != nil {
 			return
 		}
+		pins = kept.Pins
 		for _, t := range kept.Queue {
 			queue = append(queue, t.Track)
 		}
 		for _, f := range kept.Failed {
 			failed = append(failed, failedJob[music.Track]{f.Track.Track, f.Reason})
 		}
+	}
+	restorePin := func(tr music.Track) {
+		if p, ok := pins[tr.Ref().Key()]; ok && p.SourceID != "" {
+			if a.dl.pinned == nil {
+				a.dl.pinned = make(map[music.Ref]sourceQualityOption)
+			}
+			if _, exists := a.dl.pinned[tr.Ref()]; !exists && !q.pending(q.key(tr)) {
+				a.dl.pinned[tr.Ref()] = sourceQualityOption{SourceID: p.SourceID, TrackID: p.TrackID, Level: p.Level, RawLevel: p.RawLevel}
+			}
+		}
+	}
+	for _, tr := range queue {
+		restorePin(tr)
+	}
+	for _, f := range failed {
+		restorePin(f.item)
 	}
 	q.restore(queue, failed)
 	if len(queue) > 0 {

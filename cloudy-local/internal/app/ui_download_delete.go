@@ -70,7 +70,7 @@ func (a *app) deleteDownload() {
 	a.dropEmptyDownloadDirs(d.path)
 	keep := a.dl.items[:0]
 	for _, it := range a.dl.items {
-		if it.Track.Ref() != d.track.Ref() && downloadPathKey(it.Path) != downloadPathKey(d.path) {
+		if downloadPathKey(it.Path) != downloadPathKey(d.path) {
 			keep = append(keep, it)
 		}
 	}

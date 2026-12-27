@@ -139,7 +139,7 @@ func TestCommunityWallpaperEngineImageAndVideoOnly(t *testing.T) {
 			},
 		},
 	})
-	pluginDir := filepath.Join("..", "..", "plugins", "upstream-compat", "dist", "community.wallpaper-engine")
+	pluginDir := filepath.Join("..", "..", "plugins", "bundled", "community.wallpaper-engine")
 	if err := mgr.LoadDir(pluginDir); err != nil {
 		t.Fatalf("LoadDir community.wallpaper-engine: %v", err)
 	}
@@ -169,5 +169,16 @@ func TestCommunityWallpaperEngineImageAndVideoOnly(t *testing.T) {
 	}
 	if applied[len(applied)-1].Kind != "video" || filepath.Base(applied[len(applied)-1].Path) != "loop.m4v" {
 		t.Fatalf("expected wrap back to 2001 loop.m4v (skipping scene & web), got %+v", applied[len(applied)-1])
+	}
+	// The shipping JS used to clamp high rates to 30 even on a 120 Hz host.
+	if got := applied[0].VideoFPS(); got != 60 {
+		t.Fatalf("startup video cap = %d, want 60", got)
+	}
+	for _, tc := range []struct{ input, want int }{{30, 30}, {48, 48}, {60, 60}, {90, 90}, {120, 120}, {144, 120}, {1, 1}} {
+		before := len(applied)
+		mgr.SetPluginConfig("community.wallpaper-engine", map[string]any{"fps": tc.input})
+		if len(applied) == before || applied[len(applied)-1].VideoFPS() != tc.want {
+			t.Fatalf("setting %d fps: got %+v, want %d", tc.input, applied[len(applied)-1], tc.want)
+		}
 	}
 }

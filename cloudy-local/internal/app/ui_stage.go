@@ -127,7 +127,7 @@ func (a *app) stage(c *ui.Context, tr *music.Track, accent ui.Color) {
 	cur := lyrics.Index(lines, pos)
 	// Under a hot comment there is nothing to move: the quiet asks for
 	// the frame where it ends.
-	if pl.Playing() && !(quiet && dim > 0.98) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
+	if pl.PositionAdvancing() && !a.mainWindowSuspended() && !(quiet && dim > 0.98) && a.settings.StageStyle != "chisu" && !a.sceneOn(lines) {
 		// 倾诉 shows a part of a line a little before it is sung.
 		lead := 80 * time.Millisecond
 		switch a.settings.StageStyle {
@@ -136,7 +136,12 @@ func (a *app) stage(c *ui.Context, tr *music.Track, accent ui.Color) {
 		case "cadenza":
 			lead = cadenzaLead
 		}
-		stageNextFrame(c, lines, cur, pos, lead)
+		if !pl.Playing() {
+			// Keep rendering through the output fade instead of skipping its final words.
+			c.AnimationFrame()
+		} else {
+			stageNextFrame(c, lines, cur, pos, lead)
+		}
 		if a.settings.StageStyle == "cadenza" && cur >= 0 && !stageBreak(lines, cur, pos) && a.motion != motionOff {
 			// 心象's cloud floats all through a line.
 			c.AnimationFrame()
@@ -240,7 +245,7 @@ func stageNextFrame(c *ui.Context, lines []lyrics.Line, cur int, pos, lead time.
 			switch {
 			case pos >= start && pos < max(start+700*time.Millisecond, end+900*time.Millisecond):
 				// Springing in, filling, or its glow fading.
-				c.AnimationFrame()
+				c.After(time.Second / 60)
 				return
 			case pos >= end && pos < end+5*time.Second:
 				drifting = true

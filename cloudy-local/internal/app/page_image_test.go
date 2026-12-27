@@ -3,6 +3,7 @@ package app
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	v12plugin "netease-music-mygo/internal/plugin"
 )
 
 // redPicture is a picture w×h, red, to tell it from the window's colors.
@@ -364,4 +367,78 @@ func TestPageGalleryRowToggles(t *testing.T) {
 	if !a.pageGallery.open {
 		t.Error("a later click did not open it")
 	}
+}
+
+func TestPageAuraSkippedOverCustomAndPluginBackdrop(t *testing.T) {
+	redPath := redPicture(t, 64, 48)
+	cover := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	draw.Draw(cover, cover.Bounds(), image.NewUniform(color.RGBA{30, 60, 220, 255}), image.Point{}, draw.Src)
+	coverURL := "https://example.invalid/aura-seam.jpg"
+
+	setup := func() *app {
+		a, _ := socialAlbum(1200)
+		a.motion = motionOff
+		a.settings.GlobalGlass, a.settings.MainGlass, a.settings.SidebarGlass = false, false, false
+		bmp := ui.NewBitmap(cover)
+		a.art.add(sizedImage(coverURL, 600)+"#backdrop", &artwork{bmp: bmp, backdrop: bmp, tint: ui.RGB(30, 60, 220), used: time.Now(), size: 1})
+		a.albums[neteaseRef(7)].album.Album.ImageURL = coverURL
+		return a
+	}
+
+	assertNoSeam := func(t *testing.T, name string, a *app) {
+		t.Helper()
+		if a.pageArt() == "" {
+			t.Fatalf("%s: expected non-empty pageArt()", name)
+		}
+		tt := ui.NewTester(a.view, 1200, 900)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(2 * time.Second)
+		tt.Frame()
+		m := tt.Image()
+		b := m.Bounds()
+		x := b.Dx() * 1100 / 1200
+		above := m.RGBAAt(x, b.Dy()*580/900)
+		below := m.RGBAAt(x, b.Dy()*660/900)
+		if int(above.R)-int(above.B) < 40 || int(below.R)-int(below.B) < 40 {
+			t.Fatalf("%s: expected red backdrop above and below 620px, got above=%v below=%v", name, above, below)
+		}
+		diff := func(p, q uint8) int {
+			if p > q {
+				return int(p - q)
+			}
+			return int(q - p)
+		}
+		if diff(above.R, below.R) > 12 || diff(above.G, below.G) > 12 || diff(above.B, below.B) > 12 {
+			t.Fatalf("%s: horizontal cutoff seam detected across 620px: above=%v below=%v", name, above, below)
+		}
+	}
+
+	t.Run("custom-page-image", func(t *testing.T) {
+		a := setup()
+		withPageImage(t, a, redPath, false)
+		if !a.pageImageOn() {
+			t.Fatal("expected pageImageOn()")
+		}
+		assertNoSeam(t, "custom-page-image", a)
+	})
+
+	t.Run("plugin-home-backdrop", func(t *testing.T) {
+		a := setup()
+		defer a.stopPluginBackdrops()
+		if err := a.ensurePluginBackdrops().Set("test-wp", v12plugin.HostBackdropSpec{
+			ID:      "wp",
+			Targets: []string{"home"},
+			Kind:    "image",
+			Path:    redPath,
+			Opacity: 1,
+			Fit:     "cover",
+		}); err != nil {
+			t.Fatalf("Set backdrop: %v", err)
+		}
+		if !a.hasPluginBackdrop("home") {
+			t.Fatal("expected hasPluginBackdrop(home)")
+		}
+		assertNoSeam(t, "plugin-home-backdrop", a)
+	})
 }

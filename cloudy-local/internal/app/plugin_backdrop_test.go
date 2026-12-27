@@ -106,8 +106,25 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		t.Fatalf("video fallback Set failed: %v", err)
 	}
 	ent := m.activeFor("nowplaying")
-	if ent == nil || ent.pluginID != "example.video" || !ent.videoFallback || len(ent.frames) != 1 {
-		t.Fatalf("expected video fallback to preview image, got %+v", ent)
+	if ent == nil || ent.pluginID != "example.video" || len(ent.frames) != 1 {
+		t.Fatal("expected video with a preview image")
+	}
+	// Slow native initialization may still be in progress when Set returns.
+	// The preview must be usable immediately and the failure must settle.
+	if got, _, _, moving := ent.currentBitmap(time.Now(), false); got != ent.frames[0] || moving {
+		t.Fatal("missing static preview during video initialization")
+	}
+	for deadline := time.Now().Add(8 * time.Second); ; {
+		ent.mu.RLock()
+		fallback := ent.videoFallback
+		ent.mu.RUnlock()
+		if fallback {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("decoder failure did not reach preview fallback")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 5. ClearPlugin removes only that plugin's backdrops.
@@ -124,11 +141,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 func TestComputeBackdropVideoSizeMatchesDisplayCover(t *testing.T) {
 	cases := []struct {
-		name                   string
-		srcW, srcH             int
-		dispW, dispH           int
-		fit                    string
-		wantW, wantH           int
+		name         string
+		srcW, srcH   int
+		dispW, dispH int
+		fit          string
+		wantW, wantH int
 	}{
 		{"4K 3:2 on 1440p cover -> 1:1 width", 3840, 2558, 2560, 1440, "cover", 2560, 1706},
 		{"4K 3:2 on 1080p cover -> 1:1 width", 3840, 2558, 1920, 1080, "cover", 1920, 1280},

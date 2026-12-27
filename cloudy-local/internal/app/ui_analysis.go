@@ -60,7 +60,11 @@ func anCols(W float32) (textW, rc, lw float32) {
 
 // anView is what the pane shows, eased and kept from frame to frame.
 type anView struct {
-	stepped time.Time
+	infoGlass, cardGlass anLayer[anGlassKey]
+	disc                 anLayer[struct{}]
+	history              anLayer[anHistoryKey]
+	droppedAt            time.Time
+	stepped              time.Time
 
 	l, r, pkL, pkR [player.AnBands]float32 // the bands, eased, and their peaks
 	lvL, lvR       float32                 // the channels' levels, 0 to 1
@@ -164,11 +168,22 @@ type anLabel struct {
 // anGramW is how many columns the spectrogram keeps.
 const anGramW = 220
 
+func (v *anView) hasLayers() bool {
+	return v.infoGlass.canvas != nil || v.cardGlass.canvas != nil || v.disc.canvas != nil ||
+		v.history.canvas != nil || v.gram[0] != nil || v.gram[1] != nil ||
+		v.labels[0].canvas != nil || v.labels[1].canvas != nil
+}
+
 // drop lets go of the canvases the card drew with: hidden, it holds them for
 // nothing, and each is drawn again for what it shows then.
 func (v *anView) drop() {
+	v.infoGlass.clear()
+	v.cardGlass.clear()
+	v.disc.clear()
+	v.history.clear()
 	v.labels = [2]anLabel{}
 	v.gram, v.front, v.gramAt = [2]*ui.Canvas{}, 0, time.Time{}
+	v.droppedAt = time.Time{}
 }
 
 // A new song's record comes out of its sleeve: it waits anOutWait, the
@@ -493,12 +508,21 @@ func (a *app) analysisPane(c *ui.Context, tr *music.Track, art *artwork, accent 
 	bmp := bitmap(art)
 	S := func(v float32) float32 { return v * s }
 	// The progress's row: the buttons, the time, the bar, the time.
-	const ctlW = 150
-	barX := float32(anTextX + ctlW + 58)
+	// roundButton normally adds 16 fixed DIPs. Scale that padding with
+	// this card and reserve the actual hit areas before placing either clock.
+	icon := max(25*fl, S(25))
+	side, middle := icon*0.85+S(16), icon*1.15+S(16)
+	controlsX, gap := S(anTextX-8), S(2)
+	clockX := controlsX + 2*side + middle + 2*gap + max(6, S(10))
+	timeStyle := ui.Span{Text: clock(max(pl.Duration(), 99*time.Minute)), Size: max(13*fl, S(13)), Weight: 500, Color: white.Alpha(0.6), Features: "tnum"}
+	timeW, timeH := c.MeasureText(0, timeStyle)
+	timeSlot := max(S(58), timeW+max(8, S(12)))
+	barX, barEnd := clockX+timeSlot, S(anTextX+textW)-timeSlot
+	rowY := S(anInfoY + 262)
 	ui.Box(c.Key("an")).Absolute().Left(x0).Top(y0).Width(S(W)).Height(S(tall)).Children(func() {
 		// The top card, the record half out of its sleeve over it, the cover.
 		info := ui.Box(c.Key("an-info")).Absolute().Left(0).Top(S(anInfoY)).Width(S(W)).Height(S(anInfoH))
-		glazed := a.anSurface(info, s, S(anInfoH))
+		glazed := a.anSurface(c, info, s, S(anInfoH), &st.infoGlass)
 		info.Draw(func(p *ui.Painter, r ui.Rect) {
 			st.step(p.Now(), pl)
 			if !glazed {
@@ -506,12 +530,13 @@ func (a *app) analysisPane(c *ui.Context, tr *music.Track, art *artwork, accent 
 			}
 			// The times either side of the progress, and the little
 			// spectrum under it.
-			ty := r.Y + S(262) - S(9)
-			t := ui.Span{Text: clock(pl.Position()), Size: max(13*fl, S(13)), Weight: 500, Color: white.Alpha(0.6), Features: "tnum"}
-			p.RichText(r.X+S(anTextX+ctlW), ty, S(80), t)
+			ty := r.Y + S(262) - timeH/2
+			t := timeStyle
+			t.Text = clock(pl.Position())
+			p.RichText(r.X+clockX, ty, 0, t)
 			t.Text = clock(pl.Duration())
-			tw, _ := p.MeasureText(S(80), t)
-			p.RichText(r.X+S(anTextX+textW)-tw, ty, S(80), t)
+			tw, _ := p.MeasureText(0, t)
+			p.RichText(r.X+S(anTextX+textW)-tw, ty, 0, t)
 			anMiniSpectrum(p, ui.Rect{X: r.X + S(anTextX), Y: r.Y + S(298), W: S(textW), H: S(40)}, st, s)
 			if pl.Playing() {
 				// The clock again when its second turns.
@@ -545,7 +570,7 @@ func (a *app) analysisPane(c *ui.Context, tr *music.Track, art *artwork, accent 
 				Transition(ui.ElementTransition{Animation: &coverSlide, Colors: true, Enter: enter, Exit: st.sleeveExit}).Children(func() {
 				ui.Box(c.Key("an-record")).Absolute().Left(S(anRecX)).Top(S(anRecY)).Width(S(anRecD)).Height(S(anRecD)).Draw(func(p *ui.Painter, r ui.Rect) {
 					// The sleeve going draws its record as it was, still.
-					st.record(p, r, bmp, pl.Playing(), id != st.sleeveTrack, s)
+					st.record(p, r, bmp, pl.Playing(), id != st.sleeveTrack, a.mainWindowSuspended(), s)
 				})
 				ui.Box(c.Key("an-cover")).Absolute().Left(0).Top(0).Width(S(anCover)).Height(S(anCover)).Label("专辑封面").Draw(func(p *ui.Painter, r ui.Rect) {
 					p.Shadow(r, S(22), 0, S(16), S(40), 0, ui.RGBA(0, 0, 0, 0.42))
@@ -586,29 +611,26 @@ func (a *app) analysisPane(c *ui.Context, tr *music.Track, art *artwork, accent 
 		})
 		// The buttons: the song before, play, the next. Calm, they fade, as
 		// Now Playing's controls do; the progress stays.
-		// No wider than the room left of the time: larger, the buttons ran
-		// over it (#98).
-		icon := min(max(25*fl, S(25)), S(ctlW)/3.6)
-		npFade(ui.Row(c.Key("an-transport")), npCalmFade(calm)).Absolute().Left(S(anTextX - 8)).Top(S(anInfoY+262) - icon).Height(2 * icon).
-			Gap(S(2)).AlignItems(ui.Center).Children(func() {
-			if iconButton(c.Key("an-prev"), iconPrev, icon*0.85, white.Alpha(0.85), "上一首").Clicked() {
+		npFade(ui.Row(c.Key("an-transport")), npCalmFade(calm)).Absolute().Left(controlsX).Top(rowY - middle/2).Height(middle).
+			Gap(gap).AlignItems(ui.Center).Children(func() {
+			if iconButton(c.Key("an-prev"), iconPrev, icon*0.85, white.Alpha(0.85), "上一首").Size(side, side).Clicked() {
 				pl.Prev()
 			}
-			if playButton(c.Key("an-play"), pl.Playing(), icon*1.15, white).Clicked() {
+			if playButton(c.Key("an-play"), pl.Playing(), icon*1.15, white).Size(middle, middle).Clicked() {
 				pl.TogglePlay()
 			}
-			if iconButton(c.Key("an-next"), iconNext, icon*0.85, white.Alpha(0.85), "下一首").Clicked() {
+			if iconButton(c.Key("an-next"), iconNext, icon*0.85, white.Alpha(0.85), "下一首").Size(side, side).Clicked() {
 				pl.Next()
 			}
 		})
 		// Where it is: a bar to seek on, between the times painted on the
 		// card.
-		ui.Box(c.Key("an-progress")).Absolute().Left(S(barX)).Top(S(anInfoY + 262 - 8)).Width(S(anTextX+textW-58) - S(barX)).Height(S(16)).Children(func() {
+		ui.Box(c.Key("an-progress")).Absolute().Left(barX).Top(rowY - S(3)/2).Width(max(0, barEnd-barX)).Height(S(3)).Children(func() {
 			a.scrubber(c.Key("an-scrub"), &a.anScrub, white.Alpha(0.2), accent, S(3), ui.Transparent)
 		})
 		// The analysis.
 		card := ui.Box(c.Key("an-card")).Absolute().Left(0).Top(S(anCardY)).Width(S(W)).Height(S(anCardH))
-		cardGlazed := a.anSurface(card, s, S(anCardH))
+		cardGlazed := a.anSurface(c, card, s, S(anCardH), &st.cardGlass)
 		card.Draw(func(p *ui.Painter, r ui.Rect) {
 			now := p.Now()
 			st.step(now, pl)
@@ -616,8 +638,12 @@ func (a *app) analysisPane(c *ui.Context, tr *music.Track, art *artwork, accent 
 				anCard(p, r, s)
 			}
 			a.anDraw(p, r, s, W, accent, now)
-			if st.moving(pl.Playing()) && !a.npMoving() {
-				p.AnimationFrameRate(60)
+			if st.moving(pl.Playing()) && !a.npMoving() && !a.mainWindowSuspended() {
+				fps := float32(60)
+				if a.powerSaving() {
+					fps = 30
+				}
+				p.AnimationFrameRate(fps)
 			}
 		})
 		card.Children(func() { anHints(c, s, W) })
@@ -636,16 +662,34 @@ func (a *app) analysisPane(c *ui.Context, tr *music.Track, art *artwork, accent 
 // liquid glass of the panes, as clear and bending as theirs, or in frosted;
 // and reports whether it did. With no glass (界面玻璃 off, saving power,
 // the desktop asking for opaque), the card paints its own (anCard).
-func (a *app) anSurface(e ui.Element, s, basis float32) bool {
+func (a *app) anSurface(c *ui.Context, e ui.Element, s, basis float32, layer *anLayer[anGlassKey]) bool {
 	if !a.settings.glassIn(sceneAnalysis) {
+		layer.clear()
 		return false
 	}
 	e.Radius(34*s).Shadow(0, 18*s, 48*s, 0, ui.RGBA(0, 0, 0, 0.22))
-	if a.settings.frosted(sceneAnalysis) {
-		e.Material(glass.Glass{Tint: ui.RGBA(255, 255, 255, 0.07), Basis: basis}).Border(1, white.Alpha(0.14))
-	} else {
-		e.Material(a.paneGlass(true, basis, sceneAnalysis))
+	frosted := a.settings.frosted(sceneAnalysis)
+	g := a.paneGlass(true, basis, sceneAnalysis)
+	moving := a.npMoving()
+	g.analysisMotion = moving || a.settings.Fog || a.hasPluginBackdrop("nowplaying") || a.sharedPluginBackdrop() != nil
+	var material ui.Material = g
+	if frosted {
+		material = glass.Glass{Tint: ui.RGBA(255, 255, 255, 0.07), Basis: basis}
+		e.Border(1, white.Alpha(0.14))
 	}
+	if a.anGlassCacheable(c) {
+		w, h := c.Size()
+		m := anGlassMaterial{base: material, layer: layer, bd: &a.backdropCache, key: anGlassKey{w: w, h: h, glass: g, frosted: frosted}, moving: moving}
+		if ent := a.nowPlayingPluginBackdrop(); ent != nil {
+			m.pluginEnt = ent
+			m.pluginPaused = a.pluginBackdropPaused(ent)
+			m.pluginBaseBg = a.pal.bg
+		}
+		material = m
+	} else {
+		layer.clear()
+	}
+	e.Material(material)
 	return true
 }
 
@@ -664,10 +708,10 @@ func anCard(p *ui.Painter, r ui.Rect, s float32) {
 // record paints the record in r, its label the cover, bmp, at scale s,
 // turning while playing, coming out of its sleeve as v has it. going, it
 // is the record of the sleeve going as another comes, still as it was.
-func (v *anView) record(p *ui.Painter, r ui.Rect, bmp *ui.Bitmap, playing, going bool, s float32) {
+func (v *anView) record(p *ui.Painter, r ui.Rect, bmp *ui.Bitmap, playing, going, suspended bool, s float32) {
 	now := p.Now()
 	moving := false
-	if !going {
+	if !going && !suspended {
 		if now != v.recAt {
 			dt := float32(now.Sub(v.recAt).Seconds())
 			if v.recAt.IsZero() || dt > 0.25 {
@@ -704,24 +748,31 @@ func (v *anView) record(p *ui.Painter, r ui.Rect, bmp *ui.Bitmap, playing, going
 	}
 	if moving {
 		// Its own frames: nothing else here paints it again.
-		p.AnimationFrameRate(60)
+		fps := float32(60)
+		if v.paused > 0.99 {
+			fps = 30
+		}
+		p.AnimationFrameRate(fps)
 	}
 	R := r.W / 2
 	cx, cy := r.X+R, r.Y+R
 	p.Shadow(r, R, 0, R*0.04, R*0.12, 0, ui.RGBA(0, 0, 0, 0.45))
-	p.Fill(r, ui.RGB(16, 16, 18), R)
-	// The grooves.
-	for i := range 14 {
-		rr := R * (0.42 + 0.56*float32(i)/14)
-		g := ui.Rect{X: cx - rr, Y: cy - rr, W: 2 * rr, H: 2 * rr}
-		p.Stroke(g, white.Alpha(0.035+0.02*float32(i%3)), rr, 1)
-	}
-	// Its sheen, which stays as the record turns under it.
-	p.FillConicGradient(r, ui.ConicGradient{Angle: 30, Stops: []ui.GradientStop{
-		{Color: white.Alpha(0), At: 0}, {Color: white.Alpha(0.08), At: 0.08}, {Color: white.Alpha(0), At: 0.2},
-		{Color: white.Alpha(0), At: 0.5}, {Color: white.Alpha(0.06), At: 0.58}, {Color: white.Alpha(0), At: 0.7},
-		{Color: white.Alpha(0), At: 1},
-	}}, R)
+	v.disc.draw(p, r, struct{}{}, func(p *ui.Painter, r ui.Rect) {
+		cx, cy := r.X+R, r.Y+R
+		p.Fill(r, ui.RGB(16, 16, 18), R)
+		// The grooves.
+		for i := range 14 {
+			rr := R * (0.42 + 0.56*float32(i)/14)
+			g := ui.Rect{X: cx - rr, Y: cy - rr, W: 2 * rr, H: 2 * rr}
+			p.Stroke(g, white.Alpha(0.035+0.02*float32(i%3)), rr, 1)
+		}
+		// Its sheen, which stays as the record turns under it.
+		p.FillConicGradient(r, ui.ConicGradient{Angle: 30, Stops: []ui.GradientStop{
+			{Color: white.Alpha(0), At: 0}, {Color: white.Alpha(0.08), At: 0.08}, {Color: white.Alpha(0), At: 0.2},
+			{Color: white.Alpha(0), At: 0.5}, {Color: white.Alpha(0.06), At: 0.58}, {Color: white.Alpha(0), At: 0.7},
+			{Color: white.Alpha(0), At: 1},
+		}}, R)
+	})
 	lr := R * 0.36
 	label := ui.Rect{X: cx - lr, Y: cy - lr, W: 2 * lr, H: 2 * lr}
 	if bmp == nil {
@@ -881,45 +932,49 @@ func (a *app) anDraw(p *ui.Painter, r ui.Rect, s, W float32, accent ui.Color, no
 		p.Fill(ui.Rect{X: mg.X - S(2), Y: py, W: mg.W + S(4), H: max(1, S(2))}, accent, 0)
 	}
 	lg := ui.Rect{X: r.X + S(anLX+meterW+8), Y: r.Y + S(anLoudY), W: S(anLW - meterW - 8), H: S(anLoudH)}
-	p.Fill(lg, white.Alpha(0.04), S(8))
-	pad := lg.H * 0.08
-	yOf := func(lv float32) float32 { return lg.Y + pad + (1-lv)*(lg.H-2*pad) }
-	for _, l := range []float64{-10, -20} {
-		y := yOf(lufsShown(l))
-		p.Fill(ui.Rect{X: lg.X + S(26), Y: y, W: lg.W - S(26), H: 1}, white.Alpha(0.07), 0)
-		tiny(lg.X+S(6), y-small(10)*0.65, fmt.Sprint(l), 0)
-	}
-	if v.loudN >= 2 {
-		n := len(v.loud)
-		step := lg.W / float32(n-1)
-		var line, area ui.Path
-		x0 := lg.X + float32(n-v.loudN)*step
-		var sum float32
-		for i := range v.loudN {
-			lv := v.loud[(v.loudI-v.loudN+i+2*n)%n]
-			sum += lv
-			x, y := x0+float32(i)*step, yOf(lv)
-			if i == 0 {
-				line.MoveTo(x, y)
-				area.MoveTo(x, lg.Y+lg.H)
+	historyKey := anHistoryKey{i: v.loudI, n: v.loudN, at: v.loudAt, songOK: v.songOK, lufs: v.songLUFS, accent: accent, s: s}
+	v.history.draw(p, lg, historyKey, func(p *ui.Painter, lg ui.Rect) {
+		p.Fill(lg, white.Alpha(0.04), S(8))
+		pad := lg.H * 0.08
+		yOf := func(lv float32) float32 { return lg.Y + pad + (1-lv)*(lg.H-2*pad) }
+		for _, l := range []float64{-10, -20} {
+			y := yOf(lufsShown(l))
+			p.Fill(ui.Rect{X: lg.X + S(26), Y: y, W: lg.W - S(26), H: 1}, white.Alpha(0.07), 0)
+			p.RichText(lg.X+S(6), y-small(10)*0.65, S(200), ui.Span{Text: fmt.Sprint(l), Size: small(10), Weight: 600, Color: white.Alpha(0.42), Features: "tnum"})
+		}
+		if v.loudN >= 2 {
+			n := len(v.loud)
+			step := lg.W / float32(n-1)
+			var line, area ui.Path
+			x0 := lg.X + float32(n-v.loudN)*step
+			var sum float32
+			for i := range v.loudN {
+				lv := v.loud[(v.loudI-v.loudN+i+2*n)%n]
+				sum += lv
+				x, y := x0+float32(i)*step, yOf(lv)
+				if i == 0 {
+					line.MoveTo(x, y)
+					area.MoveTo(x, lg.Y+lg.H)
+				}
+				line.LineTo(x, y)
+				area.LineTo(x, y)
 			}
-			line.LineTo(x, y)
-			area.LineTo(x, y)
+			area.LineTo(lg.X+lg.W, lg.Y+lg.H).Close()
+			p.Clip(lg, S(8), func() {
+				p.FillPath(&area, white.Alpha(0.12))
+				p.StrokePath(&line, max(1, S(1.4)), white.Alpha(0.85))
+			})
+			mean := sum / float32(v.loudN)
+			if v.songOK {
+				mean = lufsShown(v.songLUFS)
+			}
+			ay := yOf(mean)
+			for dx := float32(0); dx < lg.W; dx += S(8) {
+				p.Fill(ui.Rect{X: lg.X + dx, Y: ay, W: S(4), H: 1}, accent, 0)
+			}
 		}
-		area.LineTo(lg.X+lg.W, lg.Y+lg.H).Close()
-		p.Clip(lg, S(8), func() {
-			p.FillPath(&area, white.Alpha(0.12))
-			p.StrokePath(&line, max(1, S(1.4)), white.Alpha(0.85))
-		})
-		mean := sum / float32(v.loudN)
-		if v.songOK {
-			mean = lufsShown(v.songLUFS)
-		}
-		ay := yOf(mean)
-		for dx := float32(0); dx < lg.W; dx += S(8) {
-			p.Fill(ui.Rect{X: lg.X + dx, Y: ay, W: S(4), H: 1}, accent, 0)
-		}
-	}
+
+	})
 
 	// The tempo, a beat lighting as it comes; the key beside it.
 	label(anRC, 32, "速度")

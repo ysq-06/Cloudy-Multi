@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"time"
 	"unicode/utf8"
 
@@ -56,25 +57,30 @@ func (a *app) deskSweepX(words []lyrics.Word, font ui.Font, pos time.Duration) (
 
 // deskSwept lays the line twice, by lay: not lit (0), and over it lit (1)
 // as far as at across it, from a little before the line's start, its edge
-// in deskSweepBands steps between the two over feather.
+// in deskSweepBands steps between the two over feather. Cuts are snapped to
+// whole DIPs so software fallback renders never jitter subpixelly.
 func deskSwept(c *ui.Context, at, feather, reach float32, lay func(key any, lit float32) ui.Element) {
 	lay("unsung", 0).Absolute().Left(0).Top(0)
 	if at < 0 {
 		return
 	}
+	snap := func(v float32) float32 {
+		return float32(math.Round(float64(v)))
+	}
 	cut := func(key any, x0, x1, lit float32) {
-		if x1 <= x0 {
+		sx0, sx1 := snap(x0), snap(x1)
+		if sx1 <= sx0 {
 			return
 		}
-		ui.Box(c.Key(key)).Absolute().Left(x0).Top(0).Bottom(0).Width(x1 - x0).ClipX().PassThrough().Children(func() {
+		ui.Box(c.Key(key)).Absolute().Left(sx0).Top(0).Bottom(0).Width(sx1 - sx0).ClipX().PassThrough().Children(func() {
 			// Laid as wide as the line, not the cut: never cut short.
-			ui.Box(c.Key("whole")).Absolute().Left(-x0).Top(0).Bottom(0).Width(deskSweptRoom).PassThrough().Children(func() {
+			ui.Box(c.Key("whole")).Absolute().Left(-sx0).Top(0).Bottom(0).Width(deskSweptRoom).PassThrough().Children(func() {
 				lay(key, lit).Absolute().Left(0).Top(0)
 			})
 		})
 	}
-	from := at - feather/2
-	cut("sung", -reach, from, 1)
+	from := snap(at - feather/2)
+	cut("sung", snap(-reach), from, 1)
 	step := feather / deskSweepBands
 	for k := range deskSweepBands {
 		x0 := from + step*float32(k)

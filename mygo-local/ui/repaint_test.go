@@ -399,9 +399,9 @@ func TestAnimationFrameRate(t *testing.T) {
 		told    float32
 	}{
 		{120, 60, 2, 60},
-		{120, 50, 2, 60}, // what the display shows evenly, at least as many
+		{120, 50, 3, 40}, // even cadence without exceeding the requested cap
 		{120, 30, 4, 30},
-		{120, 100, 1, 0},
+		{120, 100, 2, 60},
 		{120, 120, 1, 0},
 		{60, 60, 1, 0},
 		{60, 30, 2, 30},

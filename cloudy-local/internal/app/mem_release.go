@@ -336,6 +336,7 @@ func (a *app) releaseHidden(tray bool) {
 // reveal, and the gallery's previews, a megabyte each.
 func (a *app) releaseViews() {
 	a.backdropCache = backdropCache{}
+	a.desk.lineCache = [2]deskLineCache{}
 	clear(a.sweepLaid[:])
 	clear(a.furiganaCache)
 	a.an.drop()

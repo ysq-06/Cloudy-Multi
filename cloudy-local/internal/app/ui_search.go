@@ -81,6 +81,7 @@ var searchKinds = []struct {
 
 // searchData is what a search found, as far as its pages have loaded.
 type searchData struct {
+	aggregate   aggCursor
 	res         music.SearchResult
 	itemSources searchItemSources
 	page        paged
@@ -182,7 +183,7 @@ func (a *app) moreResults(r route, d *searchData) {
 			err     error
 		)
 		if isAgg {
-			res, srcMeta, err = aggregateSearchWithFilter(r, searchLimit, offset, orderCopy, skipUnconfigured, func(sid string) {
+			res, srcMeta, err = d.aggregate.search(r, searchLimit, orderCopy, skipUnconfigured, func(sid string) {
 				a.ensureMediaBridge().markSourceNeedsSetup(sid)
 				clearAggSearchCache()
 			})

@@ -232,7 +232,14 @@ func (a *app) settingsV12PluginsGroups(k *settingsKit) {
 		}
 	})
 	_ = music.NetEase
-	if cmds := a.v12Plugins.Commands(); len(cmds) > 0 {
+	cmds := a.v12Plugins.Commands()
+	for _, info := range infos {
+		if info.Manifest.ID == wallpaperPluginID {
+			cmds = a.wallpaperControls(k, cmds, a.runV12PluginCommand)
+			break
+		}
+	}
+	if len(cmds) > 0 {
 		k.group("扩展命令（插件注册）", func() {
 			for _, cmd := range cmds {
 				cmd := cmd

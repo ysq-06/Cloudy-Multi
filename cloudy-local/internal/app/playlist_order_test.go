@@ -319,3 +319,122 @@ func TestListedIn(t *testing.T) {
 		t.Error("in another order")
 	}
 }
+
+func TestDragSongTwiceAndClickNewPosition(t *testing.T) {
+	a, _, answers := orderTestApp(t)
+	a.motion = motionFull
+	answers <- nil
+	answers <- nil
+	tt := ui.NewTester(a.view, 1200, 900)
+	tick := func(n int) {
+		for range n {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	tick(55)
+	third, _ := tt.Find("歌曲 3")
+	dragSong(t, tt, "歌曲 1", "歌曲 3")
+	tick(2)
+	tt.ClickAt(third.X+4, third.Y+third.H/2)
+	if got := a.pl.Current(); got == nil || got.ID != "1" {
+		t.Errorf("clicked third, got %v, listed %v", got, listed(a))
+	}
+	// Let smoothly carried neighbor rows finish settling before the next drag.
+	tick(30)
+	dragSong(t, tt, "歌曲 4", "歌曲 2")
+	tick(60)
+	if got := listed(a); !slices.Equal(got, []int64{4, 2, 3, 1, 5}) {
+		t.Fatalf("listed %v drag %+v", got, a.songDrag)
+	}
+	for i, id := range listed(a) {
+		r, ok := tt.Find(fmt.Sprintf("歌曲 %d", id))
+		dy := r.Y - third.Y - float32((i-2)*songRowH)
+		if !ok || dy < -1 || dy > 1 {
+			t.Errorf("row %d offset %v", id, dy)
+		}
+	}
+}
+
+func TestDragSongLandsFromRelease(t *testing.T) {
+	for _, dir := range []float32{1, -1} {
+		a, _, answers := orderTestApp(t)
+		answers <- nil
+		tt := ui.NewTester(a.view, 1200, 900)
+		tick := func() { tt.Advance(16 * time.Millisecond); tt.Frame() }
+		for range 30 {
+			tick()
+		}
+		r, ok := tt.Find("歌曲 3")
+		if !ok {
+			t.Fatal("missing middle song")
+		}
+		x, y := r.X+4, r.Y+r.H/2
+		tt.Press(x, y)
+		tt.Move(x, y+dir*12)
+		tt.Move(x, y+dir*70)
+		tt.Frame()
+		tt.Frame()
+		rd, active := a.trackList.Drag()
+		if !active {
+			t.Fatal("drag not active")
+		}
+		d := &a.songDrag
+		want := 2 + int(dir)*2
+		home := d.base + float32(want)*songRowH
+		// Release crosses the halfway point without another move.
+		drop := y + dir*90
+		tt.Release(x, drop)
+		tt.Frame()
+		if !d.settling || !d.on || d.slot != want || abs32(d.y-(drop-rd.GrabY)) > 1 || a.playlists[d.playlist].Tracks[want].Key() != d.id {
+			t.Fatalf("release at %v, target %v, drag %+v", drop-rd.GrabY, home, d)
+		}
+		start := d.y
+		for range 4 {
+			tick()
+		}
+		mid := d.y
+		for range 4 {
+			tick()
+		}
+		end := d.y
+		if !(dir*(mid-start) > dir*(end-mid) && dir*(end-mid) > 0 && dir*(home-end) >= -0.5) {
+			t.Fatalf("expected deceleration toward %v, got %v %v %v", home, start, mid, end)
+		}
+		for range 45 {
+			tick()
+		}
+		if d.on || abs32(d.y-home) > 1 {
+			t.Fatalf("not settled at %v: %+v", home, d)
+		}
+	}
+}
+
+func TestDragFastReleaseKeepsBaseAndSmoothlySettlesNeighbors(t *testing.T) {
+	a, _, answers := orderTestApp(t)
+	a.motion = motionFull
+	answers <- nil
+	tt := ui.NewTester(a.view, 1200, 900)
+	tick := func(n int) {
+		for range n {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	tick(30)
+	row1, _ := tt.Find("歌曲 1")
+	row4, _ := tt.Find("歌曲 4")
+	baseBefore := a.songDrag.base
+	tt.Press(row1.X, row1.Y+row1.H/2)
+	tt.Move(row1.X, row4.Y+row4.H/2)
+	tt.Frame() // fast drag: neighbors still mid-part animation
+	tt.Release(row1.X, row4.Y+row4.H/2)
+	tt.Frame()
+	if abs32(a.songDrag.base-baseBefore) > 1 {
+		t.Fatalf("d.base corrupted on drop frame: before=%v after=%v", baseBefore, a.songDrag.base)
+	}
+	tick(60)
+	if a.songDrag.on {
+		t.Fatalf("card did not finish settling: %+v", a.songDrag)
+	}
+}

@@ -122,7 +122,7 @@ func (a *app) dailySourceCard(c *ui.Context, now time.Time, back bool, pg deckPa
 			// refreshes between skipped by more than they should be.
 			spin.to = turn
 			if spin.step(p.Now(), turn) {
-				p.AnimationFrame()
+				p.AnimationFrameRate(60)
 			}
 			// Where the record turns: at the right, in its sleeve's stack.
 			cx := r.X + r.W - dailyPadX - 12 - deckSmallCover/2
@@ -491,7 +491,7 @@ func (a *app) dailyStack(c *ui.Context, songs []music.Track, spin *spinState, fa
 				// left it as it was painted once the pointer rested, and it
 				// stepped on as the view built again (a viewer, 1.3.1).
 				if spin.step(p.Now(), spin.to) {
-					p.AnimationFrame()
+					p.AnimationFrameRate(60)
 				}
 				drawRecord(p, r, bitmap(a.art.get(sizedImage(songs[0].Album.ImageURL, 240), false)), float32(spin.angle))
 			})

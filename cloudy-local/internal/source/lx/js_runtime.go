@@ -531,7 +531,7 @@ func extractURLValue(vm *goja.Runtime, val goja.Value) (string, error) {
 	return "", music.ErrNoPermission
 }
 
-const maxJSHTTPRequests = 12
+const maxJSHTTPRequests = 32
 
 func installJSGlobals(
 	vm *goja.Runtime,
@@ -1073,16 +1073,9 @@ func startHTTPAsync(
 			}
 		}
 
-		resp, err := client.Do(req)
-		if err != nil {
-			done(err, 0, "", nil, nil, "")
-			return
-		}
-		defer resp.Body.Close()
-
-		rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		if err != nil {
-			done(err, resp.StatusCode, resp.Status, nil, nil, "")
+		resp := batchRead(client, req, 2<<20)
+		if resp.err != nil {
+			done(resp.err, resp.StatusCode, resp.Status, nil, nil, "")
 			return
 		}
 		hdrs := make(map[string]string, len(resp.Header))
@@ -1091,12 +1084,12 @@ func startHTTPAsync(
 				hdrs[strings.ToLower(k)] = vals[0]
 			}
 		}
-		rawStr := string(rawBytes)
+		rawStr := string(resp.data)
 		var bodyAny any = rawStr
 		trimmed := strings.TrimSpace(rawStr)
 		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 			var parsed any
-			if json.Unmarshal(rawBytes, &parsed) == nil {
+			if json.Unmarshal(resp.data, &parsed) == nil {
 				bodyAny = parsed
 			}
 		}

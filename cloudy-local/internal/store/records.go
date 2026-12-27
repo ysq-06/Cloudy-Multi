@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/music"
+	"netease-music-mygo/internal/store/legacy"
 )
 
 // StoredTrack includes the host's local path in the on-disk track.
@@ -90,9 +91,12 @@ type LocalItem struct {
 	Match *music.Ref `json:"match,omitempty"`
 }
 
+type DownloadPin = legacy.DownloadPin
+
 type DownloadQueue struct {
-	Queue  []StoredTrack    `json:"queue"`
-	Failed []FailedDownload `json:"failed"`
+	Pins   map[string]DownloadPin `json:"pins,omitempty"`
+	Queue  []StoredTrack          `json:"queue"`
+	Failed []FailedDownload       `json:"failed"`
 	// Imported says the jobs came over from 1.5 and wait, paused, until
 	// the app saves the queue again.
 	Imported bool `json:"imported,omitempty"`

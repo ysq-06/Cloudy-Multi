@@ -49,9 +49,17 @@ type IndexItem struct {
 	ModTime  time.Time `json:"modTime,omitzero"`
 }
 
+type DownloadPin struct {
+	SourceID string `json:"sourceId"`
+	TrackID  string `json:"trackId"`
+	Level    string `json:"level"`
+	RawLevel string `json:"rawLevel,omitempty"`
+}
+
 type DownloadQueue struct {
-	Queue  []Track          `json:"queue"`
-	Failed []FailedDownload `json:"failed"`
+	Pins   map[string]DownloadPin `json:"pins,omitempty"`
+	Queue  []Track                `json:"queue"`
+	Failed []FailedDownload       `json:"failed"`
 }
 
 type FailedDownload struct {

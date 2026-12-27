@@ -15,8 +15,8 @@ func TestTaskbarLyricsDefaultsAndHelpers(t *testing.T) {
 	if s.TaskbarLyrics {
 		t.Fatal("expected TaskbarLyrics default false")
 	}
-	if s.taskbarAutoSize() {
-		t.Fatal("expected taskbarAutoSize default false (fixed width + marquee scroll)")
+	if !s.taskbarAutoSize() {
+		t.Fatal("expected taskbarAutoSize default true")
 	}
 	if !s.taskbarTwoLine() || !s.taskbarKaraoke() || !s.taskbarShowArt() || !s.taskbarShowControls() {
 		t.Fatal("expected pointer-bool taskbar defaults to be true")
@@ -257,6 +257,7 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 	}
 
 	// Fixed width keeps right-aligned window left edge (cover) completely steady as lyric length changes.
+	setBoolPtr(&a.settings.TaskbarAutoSize, false)
 	a.settings.TaskbarArea = "right"
 	a.settings.TaskbarWinAlign = "auto"
 	a.taskbar.hovered = false
@@ -277,6 +278,7 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 		t.Fatalf("expected larger TaskbarTextWidth to widen overlay: narrow=%d wide=%d", fwNarrow, fwWide)
 	}
 	a.settings.TaskbarTextWidth = 0
+	setBoolPtr(&a.settings.TaskbarAutoSize, true)
 
 	// Render the taskbar lyrics overlay with karaoke/transition state.
 	a.motion = motionFull
@@ -339,6 +341,7 @@ func TestTaskbarLyricsTargetRectAndSubpageControls(t *testing.T) {
 	}
 
 	a.taskbar.openTune = true
+	setBoolPtr(&a.settings.TaskbarAutoSize, false)
 	tt := ui.NewTester(a.settingsPanel, 1024, 760)
 	tt.Frame()
 	for _, want := range []string{
@@ -450,7 +453,8 @@ func TestTaskbarLyricsP95WidthAndAsyncSubRemeasure(t *testing.T) {
 		t.Fatalf("expected P95 width (%d) to cover long lines well above short width (%d)", p95W, shortW)
 	}
 
-	// Verify songWKey updates when async translation arrives on the same track.
+	// Verify songWKey updates when async translation arrives on the same track (fixed-width mode).
+	setBoolPtr(&a.settings.TaskbarAutoSize, false)
 	a.pl.SetLyrics(shortLines)
 	a.taskbar.songWKey = ""
 	a.taskbar.songWLocked = false
@@ -529,5 +533,115 @@ func TestTaskbarLyricsSecondLineNeverVerticallyClipped(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTaskbarCompactControlAlignment(t *testing.T) {
+	for _, scale := range []float64{0.6, 1, 1.6} {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settings.TaskbarArtScale = scale
+		a.pl.Cue([]music.Track{namedSong(9, "row")})
+		a.taskbar.hovered, a.taskbar.ctrlReveal = true, 1
+		a.taskbar.layout = taskbarLayout{OK: true, DPI: 96}
+		tt := ui.NewTester(a.taskbarLyricsView, 360, 48)
+		tt.Frame()
+		size, _, _ := a.settings.taskbarControlSizes()
+		if scale == 1 && size > 19 {
+			t.Fatal("default controls too far apart")
+		}
+		var first ui.Rect
+		for i, label := range []string{"喜欢", "上一首", "播放或暂停", "下一首"} {
+			r, ok := tt.Find(label)
+			if i == 0 {
+				first = r
+			}
+			if !ok || r.Y != first.Y || r.H != size || r.W != size || r.X != first.X+float32(i)*size {
+				t.Fatalf("scale %v first=%+v %s=%+v expected size %v", scale, first, label, r, size)
+			}
+		}
+	}
+}
+
+func TestTaskbarHoverFromRestShowsAllControls(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.pl.Cue([]music.Track{namedSong(9, "hover")})
+	a.taskbar.layout = taskbarLayout{OK: true, DPI: 96}
+	tt := ui.NewTester(a.taskbarLyricsView, 360, 48)
+	tt.Frame()
+	if !a.watchTaskbarPointer() || a.taskbar.hovered {
+		t.Fatal("idle auto-hide must still sample the pointer")
+	}
+	now := time.Now()
+	inside := a.taskbarPointerInside(180, 20, 360, 48)
+	if !a.taskbar.updateHover(now, inside, true) {
+		t.Fatal("first pointer entry ignored")
+	}
+	a.taskbar.stepControls(now.Add(time.Second), false, false)
+	tt.Frame()
+	for _, name := range []string{"喜欢", "上一首", "播放或暂停", "下一首"} {
+		if _, ok := tt.Find(name); !ok {
+			t.Errorf("missing %s", name)
+		}
+	}
+	a.liked = map[music.Ref]bool{neteaseRef(9): true}
+	tt.Frame()
+	if _, ok := tt.Find("取消喜欢"); !ok {
+		t.Fatal("liked track has no unlike control")
+	}
+}
+
+func TestTaskbarTransitionOverlapAndAutoSizeNoMidShrink(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.motion = motionFull
+	a.settings.TaskbarTransition = "slide"
+	setBoolPtr(&a.settings.TaskbarTwoLine, true)
+	a.pl.Cue([]music.Track{{Source: "netease", ID: "1", Name: "花に亡霊", Artists: []music.Artist{{Name: "ヨルシカ"}}}})
+	a.pl.SetLyrics([]lyrics.Line{
+		{At: 0, Text: "オイルにまみれて泥だらけ", Translation: "满身油污泥泞不堪"},
+	})
+	a.taskbar.layout = taskbarLayout{
+		OK:         true,
+		DPI:        96,
+		Bar:        taskbarRect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080},
+		ChosenArea: taskbarRect{Left: 0, Top: 1032, Right: 600, Bottom: 1080},
+	}
+	a.taskbar.lastKey = "这是一句非常非常长的上一句日语歌词用来测试宽度不会中途收缩"
+	a.taskbar.lastSub = "这是对应的非常非常长的旧中文翻译文字"
+	a.taskbar.lastMainW = 260
+	a.taskbar.lastSubW = 190
+	a.taskbar.measuredW = 310
+	v := ui.NewTester(a.taskbarLyricsView, 360, 48)
+	v.Frame()
+	if a.taskbar.measuredW < 310 {
+		t.Fatalf("auto-size shrank mid-transition: measuredW=%d", a.taskbar.measuredW)
+	}
+	oldMainB, okOld := v.Find("这是一句非常非常长的上一句日语歌词用来测试宽度不会中途收缩")
+	newMainB, okNew := v.Find("オイルにまみれて泥だらけ")
+	if !okOld || !okNew {
+		t.Fatalf("expected both outgoing and incoming lines during transition: old=%v new=%v", okOld, okNew)
+	}
+	if oldMainB.X >= newMainB.X+newMainB.W-1 && newMainB.X >= oldMainB.X+oldMainB.W-1 {
+		t.Fatalf("expected overlapping stack transition, got side-by-side old=%+v new=%+v", oldMainB, newMainB)
+	}
+	// The shell handle identifies the bar, not the parent of the lyrics.
+	a.taskbar.layout.TaskbarHWND = 0x1234
+	if _, _, _, _, vis := a.taskbarTargetRectPx(a.taskbar.layout); !vis {
+		t.Fatal("taskbar layout should stay visible")
+	}
+	// Verify true 60 FPS taskbar cadence (30 FPS in power saver) and event-driven line wait.
+	if got := taskbarAnimFPS(a); got != 60 {
+		t.Fatalf("expected taskbarAnimFPS=60, got %v", got)
+	}
+	a.settings.PowerSaver = true
+	if got := taskbarAnimFPS(a); got != 30 {
+		t.Fatalf("expected power-saver taskbarAnimFPS=30, got %v", got)
+	}
+	a.settings.PowerSaver = false
+	lines := []lyrics.Line{{At: 0, Text: "a"}, {At: 2 * time.Second, Text: "b"}}
+	if w := taskbarNextLineWait(lines, 1500*time.Millisecond, 1); w < 500*time.Millisecond || w > 550*time.Millisecond {
+		t.Fatalf("unexpected taskbarNextLineWait: %v", w)
 	}
 }

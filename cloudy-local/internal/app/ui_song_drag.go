@@ -23,6 +23,8 @@ const (
 	songLiftOut, songLiftUp = 8, 1
 )
 
+var songDropMotion = ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.CubicBezier(0.22, 0.8, 0.25, 1)}
+
 // songDrag is the song being dragged, or settling where it was let go.
 type songDrag struct {
 	on       bool
@@ -37,9 +39,10 @@ type songDrag struct {
 	base        float32 // where the first song's row is, in the window, as it scrolls
 	left, width float32 // where the rows are
 
-	settling bool
-	settleAt time.Time
-	jumped   bool // the card's way to where it settles began
+	settling   bool
+	settleAt   time.Time
+	releaseY   float32 // fixed origin, even when the target row moves
+	layoutWait int     // frames after reorder before LayoutBounds match new indices
 }
 
 // moving reports whether the song is in the pointer's hand.
@@ -76,24 +79,29 @@ func (a *app) followSongDrag(pl *music.Playlist, tracks []music.Track, lowest fl
 			}
 		}
 	}
-	// Along the list alone, and no further than it shows.
+	d.position(rd, len(tracks), lowest)
+}
+
+func (d *songDrag) position(rd ui.RowDrag, count int, lowest float32) {
 	d.y = rd.Y - rd.GrabY
 	if lowest > 0 {
 		d.y = min(d.y, lowest-songRowH)
 	}
 	d.slot = int(math.Round(float64((d.y - d.base) / songRowH)))
-	d.slot = min(max(d.slot, 0), len(tracks)-1)
+	d.slot = min(max(d.slot, 0), count-1)
 }
 
 // settle lets the song go where it is.
-func (d *songDrag) settle() { d.settling, d.settleAt, d.jumped = true, time.Now(), false }
+func (d *songDrag) settle() { d.settling, d.settleAt, d.releaseY = true, time.Now(), d.y }
 
 // dropSongs moves the songs dragged to where the one grabbed would be.
-func (a *app) dropSongs(pl *music.Playlist, tracks []music.Track) {
+func (a *app) dropSongs(pl *music.Playlist, tracks []music.Track, lowest float32) {
 	d := &a.songDrag
 	if !d.moving() || d.playlist != a.route.ref || a.playlists[d.playlist] != pl {
 		return
 	}
+	rd, _ := a.trackList.Drag()
+	d.position(rd, len(tracks), lowest)
 	d.settle()
 	if d.slot == d.from && len(d.ids) == 1 {
 		return
@@ -114,6 +122,7 @@ func (a *app) dropSongs(pl *music.Playlist, tracks []music.Track) {
 	for i, k := range d.ids {
 		ids[i] = k.Ref.ID
 	}
+	d.layoutWait = 1
 	a.moveSongs(d.playlist, ids, before)
 }
 
@@ -137,6 +146,11 @@ func (d *songDrag) goesAlong(id music.TrackKey) bool {
 
 // noteRow notes where the rows are, from row, the song's listed at i.
 func (d *songDrag) noteRow(row ui.Element, i int) {
+	if d.layoutWait > 0 {
+		// On the first frame after a reorder, row.LayoutBounds() still holds
+		// the pre-reorder slot while i is the new index; keep d.base intact.
+		return
+	}
 	if d.on && i == d.from && !d.settling {
 		// Kept though it scrolled out of view.
 		return
@@ -154,6 +168,10 @@ func (a *app) songCard(c *ui.Context, pl *music.Playlist, tracks []music.Track, 
 	if !d.on || pl == nil {
 		return
 	}
+	// Reorder may have replaced the slice during this very list build.
+	if d.settling {
+		tracks = pl.Tracks
+	}
 	at := slices.IndexFunc(tracks, func(tr music.Track) bool { return tr.Key() == d.id })
 	if at < 0 || d.settling && a.motion != motionFull {
 		d.on = false
@@ -168,6 +186,9 @@ func (a *app) songCard(c *ui.Context, pl *music.Playlist, tracks []music.Track, 
 		// Not laid out yet: its place is known in the next frame.
 		c.AnimationFrame()
 	}
+	if d.layoutWait > 0 {
+		d.layoutWait--
+	}
 	over.Children(func() {
 		card := ui.Box(c.Key(d.n)).Absolute().Height(songRowH).Width(d.width).Left(d.left - o.X)
 		// Where it is: in the hand, or on its way to its row, wherever the
@@ -175,13 +196,11 @@ func (a *app) songCard(c *ui.Context, pl *music.Playlist, tracks []music.Track, 
 		y, shown, away := d.y, at, float32(0)
 		if d.settling {
 			home := d.base + float32(at)*songRowH
-			if !d.jumped {
-				d.jumped = true
-				card.Jump("settle", d.y-home)
-			}
-			off := card.AnimateTo("settle", 0, motionLand)
-			y, away = home+off, float32(math.Abs(float64(off)))
+			progress := card.AnimateTo("settle", 1, songDropMotion)
+			y = d.releaseY + (home-d.releaseY)*progress
+			d.y, away = y, abs32(y-home)
 		} else {
+			card.Jump("settle", 0)
 			shown = d.slot
 		}
 		// Settling, the pane stays until the song is nearly home, so that the
@@ -191,6 +210,14 @@ func (a *app) songCard(c *ui.Context, pl *music.Playlist, tracks []music.Track, 
 			lift = clamp01(card.AnimateTo("lift", lift, motionFast))
 		}
 		if d.settling && lift < 0.01 && away < 0.5 {
+			// Draw the landed row on the exit frame so the real row taking over
+			// on the next frame causes zero 1-frame blank flicker.
+			y = d.base + float32(at)*songRowH
+			y = min(max(y, top-songRowH), bottom)
+			card.Top(y - o.Y)
+			card.Children(func() {
+				cells(c, card, tr, at, 0)
+			})
 			d.on = false
 			a.redraw()
 			return

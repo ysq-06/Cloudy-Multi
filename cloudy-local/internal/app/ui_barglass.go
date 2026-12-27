@@ -34,10 +34,11 @@ import (
 // lets more of what is bright through; bent more, the edge bends further, and
 // its curve reaches further in. At 0.5 they are the glass as it was tuned.
 type barGlass struct {
-	dark        bool
-	clear, bend float32
-	surface     bool // use the same optics on a rounded panel
-	translucent bool // let the native window material show through
+	analysisMotion bool // a large analysis card over an animated background
+	dark           bool
+	clear, bend    float32
+	surface        bool // use the same optics on a rounded panel
+	translucent    bool // let the native window material show through
 	// basis, for a pane on its way to its size, as one growing out of a
 	// button, is the smaller side it has there: its rim bends what shows
 	// through as it will there, the same all the way, rather than as each
@@ -56,9 +57,14 @@ type barGlass struct {
 // dialogs', whose shorter side is basis if not 0. A dialog's words are
 // more and longer than a menu's: it is denser over what is busy, and blurs
 // a little more.
+func (a *app) animatedBackdropActive() bool {
+	return a.settings.Fog || a.hasPluginBackdrop("home") || a.hasPluginBackdrop("nowplaying") || a.sharedPluginBackdrop() != nil
+}
+
 func (a *app) paneGlass(dark bool, basis float32, scene glassScene) barGlass {
 	g := barGlass{dark: dark, clear: a.settings.glassClear(a.pal.dark), bend: float32(a.settings.GlassBend),
-		surface: true, translucent: true, basis: basis, veil: [2]float32{0.2, 0.5}, frost: 2}
+		surface: true, translucent: true, basis: basis, veil: [2]float32{0.2, 0.5}, frost: 2,
+		analysisMotion: a.animatedBackdropActive()}
 	if scene == sceneDialog {
 		g.veil, g.frost = [2]float32{0.24, 0.62}, 3
 	}
@@ -84,7 +90,7 @@ func (a *app) barMaterial(dark bool) ui.Material {
 // and in light mode the middle of the bar went dark.
 func (a *app) floatGlass(dark bool) barGlass {
 	return barGlass{dark: dark, clear: a.settings.glassClear(a.pal.dark), bend: float32(a.settings.GlassBend),
-		translucent: a.settings.GlobalGlass || a.settings.mainGlass()}
+		translucent: a.settings.GlobalGlass || a.settings.mainGlass(), analysisMotion: a.animatedBackdropActive()}
 }
 
 // How the glass of the bar looks, whatever the listener chose.
@@ -99,7 +105,7 @@ const (
 	barGlassDarkLight = 0.34
 )
 
-const barGlassSource = `package main
+const barGlassHead = `package main
 
 var Bend float
 var Bezel float
@@ -160,8 +166,11 @@ func tone(c vec3, t vec4) vec3 {
 	return clamp(vec3(v)+(c-vec3(l))*k, vec3(0), vec3(1))
 }
 
-// scene reads what is behind the glass at 5 × 3 points over it, each the
-// mean of four around it so that a stroke of a word doesn't swing it, and
+`
+
+const barGlassScene = `
+// scene reads what is behind the glass at 5 × 3 points over it, each a
+// bilinear sample from the already downsampled and blurred backdrop, and
 // drops the two darkest and the two brightest: it returns their lightness,
 // how far the brightest and darkest left are apart, how colorful they are,
 // and how much of it the app painted (the rest, under a translucent window,
@@ -179,9 +188,7 @@ func scene(size vec2) vec4 {
 	for j := 0; j < 3; j++ {
 		for i := 0; i < 5; i++ {
 			at := (vec2(float(i), float(j)) + 0.5) / vec2(5.0, 3.0) * size
-			s := backdropSample(at+vec2(-3.0, -2.0)) + backdropSample(at+vec2(3.0, -2.0)) +
-				backdropSample(at+vec2(-3.0, 2.0)) + backdropSample(at+vec2(3.0, 2.0))
-			s /= 4.0
+			s := backdropSample(at)
 			rgb := s.rgb / max(s.a, 0.01)
 			l := dot(rgb, vec3(0.299, 0.587, 0.114))
 			sum += l
@@ -213,6 +220,40 @@ func scene(size vec2) vec4 {
 	return vec4(clamp(mean, 0.0, 1.0), clamp(hi2-lo2, 0.0, 1.0), clamp(chroma/15.0, 0.0, 1.0), clamp(cover/15.0, 0.0, 1.0))
 }
 
+`
+
+// Analysis cards cover broad areas of already blurred artwork. Estimate the
+// veil from a trimmed 3x3 grid while that background is moving. Keep the
+// original lens, dispersion, highlights and tone mapping.
+const analysisGlassScene = `
+func scene(size vec2) vec4 {
+ sum := 0.0
+ chroma := 0.0
+ cover := 0.0
+ lo0 := 2.0
+ lo1 := 2.0
+ hi0 := -1.0
+ hi1 := -1.0
+ for j := 0; j < 3; j++ {
+  for i := 0; i < 3; i++ {
+   at := (vec2(float(i), float(j)) + 0.5) / 3.0 * size
+   s := backdropSample(at)
+   rgb := s.rgb / max(s.a, 0.01)
+   l := dot(rgb, vec3(0.299, 0.587, 0.114))
+   sum += l
+   chroma += max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b))
+   cover += s.a
+   lo1 = min(lo1, max(lo0, l))
+   lo0 = min(lo0, l)
+   hi1 = max(hi1, min(hi0, l))
+   hi0 = max(hi0, l)
+  }
+ }
+ return clamp(vec4((sum-lo0-hi0)/7.0, hi1-lo1, chroma/9.0, cover/9.0), vec4(0), vec4(1))
+}
+`
+
+const barGlassFragment = `
 func Fragment(dst vec4, pos vec2) vec4 {
 	size := rectSize()
 	half := size / 2.0
@@ -234,9 +275,13 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	density := clamp(0.55*(1.0-abs(sc.x-InkLum))+0.7*sc.y+0.3*sc.z, 0.0, 1.0)
 	density = mix(1.0, density, sc.w)
 	tn := mix(ToneThin, ToneDense, density)
-	r := backdropSample(pos - bend*(1.0+Spread))
 	g := backdropSample(pos - bend)
-	b := backdropSample(pos - bend*(1.0-Spread))
+	r := g
+	b := g
+	if t < bezel && Spread > 0.0 {
+		r = backdropSample(pos - bend*(1.0+Spread))
+		b = backdropSample(pos - bend*(1.0-Spread))
+	}
 	c := tone(vec3(r.r, g.g, b.b), tn)
 	alpha := Film
 	if Film < 1.0 {
@@ -277,6 +322,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	return vec4(c * alpha, alpha)
 }
 `
+
+const barGlassSource = barGlassHead + barGlassScene + barGlassFragment
+
+var analysisGlassShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(barGlassHead + analysisGlassScene + barGlassFragment) })
 
 var barGlassShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(barGlassSource) })
 
@@ -357,5 +406,9 @@ func (g barGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 		"Corner": radii[0], "Surface": surface, "Film": film,
 	}}
 
-	barGlassShader().Draw(p, box, options)
+	if g.analysisMotion {
+		analysisGlassShader().Draw(p, box, options)
+	} else {
+		barGlassShader().Draw(p, box, options)
+	}
 }

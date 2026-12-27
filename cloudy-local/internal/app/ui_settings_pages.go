@@ -679,12 +679,26 @@ func (a *app) materialGroup(k *settingsKit) {
 		}
 		a.pageImageRows(k)
 		open := sv.materialOpen
-		k.opens("material-custom", "自定义材质", "自定义", "分别设置侧栏、主界面、播放栏和弹窗", open, func() {
+		k.opens("material-custom", "自定义材质", "自定义", "播放页开合动画、侧栏、主界面、播放栏和弹窗", open, func() {
 			sv.materialOpen = !open
 			a.redraw()
 		})
 		// What it opens: in a drawer, but as rows where a search looks.
 		parts := func() {
+			k.sub("播放页开合动画", "打开和收起播放页时使用。精简动效只保留淡入淡出", true, func() {
+				modes := [...]string{"", "fade", "drawer", "side", "off"}
+				i := 0
+				for j, mode := range modes {
+					if mode == s.NPTransition {
+						i = j
+					}
+				}
+				labels := []string{"非线性展开", "淡入淡出", "底部抽屉", "侧滑", "关闭"}
+				k.choose("np-transition", "选择播放页开合动画", labels[i], labels, func(i int) {
+					s.NPTransition = modes[i]
+					a.changed()
+				})
+			})
 			k.sub("全局液态玻璃", "通透的封面色背景，播放栏、菜单和对话框都用玻璃（需开启系统透明效果）", true, func() {
 				on := s.GlobalGlass
 				if settingSwitch(c.Key("global-glass"), &on).Label("切换全局液态玻璃").Changed() {

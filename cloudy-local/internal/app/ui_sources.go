@@ -19,8 +19,9 @@ import (
 )
 
 type lxFileInput struct {
-	Name    string
-	Content string
+	Name      string
+	Content   string
+	SourceURL string
 }
 
 type lxHealthState struct {
@@ -63,8 +64,11 @@ type pluginQRState struct {
 }
 
 type sourcesUIState struct {
+	lxHeaders           []lxHeaderCache
 	lxImportURL         string
 	lxImportBusy        bool
+	lxUpdateAllBusy     bool
+	lxUpdatingByID      map[string]bool
 	lxHealthAll         bool
 	lxHealthByID        map[string]lxHealthState
 	lxManualOpen        bool
@@ -126,6 +130,11 @@ func (a *app) mountedPluginSourceIDs() []string {
 	return out
 }
 
+type lxHeaderCache struct {
+	head string
+	meta lx.ScriptMetadata
+}
+
 func (a *app) ensureLXSourcesMigrated() {
 	s := &a.settings
 	if len(s.LXSources) == 0 && strings.TrimSpace(s.LXSourceURL) != "" {
@@ -141,6 +150,45 @@ func (a *app) ensureLXSourcesMigrated() {
 			Platforms: []string{lx.SourceNetease, lx.SourceQQ},
 			Enabled:   true,
 		}}
+	}
+	// This also runs while drawing settings. Cache missing tags as well as
+	// present ones so older scripts aren't scanned on every frame.
+	if len(a.sourcesUI.lxHeaders) != len(s.LXSources) {
+		a.sourcesUI.lxHeaders = make([]lxHeaderCache, len(s.LXSources))
+	}
+	for i := range s.LXSources {
+		script := s.LXSources[i].Script
+		if strings.TrimSpace(script) == "" {
+			continue
+		}
+		needUpd := lx.NormalizeUpdateURL(s.LXSources[i].UpdateURL) == ""
+		needHome := strings.TrimSpace(s.LXSources[i].Homepage) == ""
+		needVer := strings.TrimSpace(s.LXSources[i].Version) == ""
+		if !needUpd && !needHome && !needVer {
+			continue
+		}
+		head := script
+		if len(head) > 8192 {
+			head = head[:8192]
+		}
+		if !strings.Contains(head, "@") {
+			continue
+		}
+		cached := &a.sourcesUI.lxHeaders[i]
+		if cached.head != head {
+			cached.head = strings.Clone(head)
+			cached.meta = lx.ParseScriptMetadata(cached.head)
+		}
+		meta := cached.meta
+		if needUpd && meta.UpdateURL != "" {
+			s.LXSources[i].UpdateURL = meta.UpdateURL
+		}
+		if needHome && meta.Homepage != "" {
+			s.LXSources[i].Homepage = meta.Homepage
+		}
+		if needVer && meta.Version != "" {
+			s.LXSources[i].Version = meta.Version
+		}
 	}
 	s.SourceOrder = lx.NormalizeSourceOrderWithExtras(s.SourceOrder, s.LXSources, a.mountedPluginSourceIDs())
 }
@@ -246,6 +294,9 @@ func lxSourceSubtitle(ent lx.Entry) string {
 	if strings.TrimSpace(ent.Script) != "" {
 		kind = "JS 音源脚本"
 	}
+	if lx.NormalizeUpdateURL(ent.UpdateURL) != "" {
+		return scope + " · " + kind + " · 可更新"
+	}
 	return scope + " · " + kind
 }
 
@@ -323,10 +374,37 @@ func (a *app) nextLXEntryID(baseName string) string {
 func (a *app) upsertLXEntry(entry lx.Entry) {
 	a.ensureLXSourcesMigrated()
 	entry.Platforms = lx.NormalizePlatforms(entry.Platforms)
+	mergeMeta := func(dst *lx.Entry, src lx.Entry) {
+		if v := lx.NormalizeUpdateURL(src.UpdateURL); v != "" {
+			dst.UpdateURL = v
+		}
+		if v := strings.TrimSpace(src.Homepage); v != "" {
+			dst.Homepage = v
+		}
+		if v := strings.TrimSpace(src.Version); v != "" {
+			dst.Version = v
+		}
+		if v := strings.TrimSpace(src.UpdatedAt); v != "" {
+			dst.UpdatedAt = v
+		}
+	}
 	for i := range a.settings.LXSources {
 		if a.settings.LXSources[i].ID == entry.ID {
 			if len(entry.Platforms) == 0 {
 				entry.Platforms = a.settings.LXSources[i].Platforms
+			}
+			prev := a.settings.LXSources[i]
+			if lx.NormalizeUpdateURL(entry.UpdateURL) == "" {
+				entry.UpdateURL = prev.UpdateURL
+			}
+			if strings.TrimSpace(entry.Homepage) == "" {
+				entry.Homepage = prev.Homepage
+			}
+			if strings.TrimSpace(entry.Version) == "" {
+				entry.Version = prev.Version
+			}
+			if strings.TrimSpace(entry.UpdatedAt) == "" {
+				entry.UpdatedAt = prev.UpdatedAt
 			}
 			a.settings.LXSources[i] = entry
 			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
@@ -341,6 +419,7 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 			if len(entry.Platforms) > 0 {
 				a.settings.LXSources[i].Platforms = entry.Platforms
 			}
+			mergeMeta(&a.settings.LXSources[i], entry)
 			a.settings.LXSources[i].Enabled = entry.Enabled
 			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 			return
@@ -350,6 +429,7 @@ func (a *app) upsertLXEntry(entry lx.Entry) {
 			if len(entry.Platforms) > 0 {
 				a.settings.LXSources[i].Platforms = entry.Platforms
 			}
+			mergeMeta(&a.settings.LXSources[i], entry)
 			a.settings.LXSources[i].Enabled = entry.Enabled
 			a.settings.SourceOrder = lx.NormalizeSourceOrderWithExtras(a.settings.SourceOrder, a.settings.LXSources, a.mountedPluginSourceIDs())
 			return
@@ -366,6 +446,8 @@ func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []st
 	a.ensureLXSourcesMigrated()
 	var importedBundle *lx.ExportBundle
 	var overlapNotes []string
+	var backfilled int
+	var lastBackfilledName string
 	for _, f := range files {
 		ext := strings.ToLower(filepath.Ext(f.Name))
 		if ext == ".json" || (ext == "" && strings.HasPrefix(strings.TrimSpace(f.Content), "{")) {
@@ -403,16 +485,41 @@ func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []st
 			baseURL = ""
 			scriptContent = parsed.RawScript
 		}
+		updateURL := lx.NormalizeUpdateURL(f.SourceURL)
+		if updateURL == "" {
+			updateURL = lx.NormalizeUpdateURL(parsed.UpdateURL)
+		}
+		updatedAt := ""
+		if updateURL != "" {
+			updatedAt = time.Now().Format(time.RFC3339)
+		}
 		entry := lx.Entry{
-			ID:      a.nextLXEntryID(name),
-			Name:    name,
-			BaseURL: baseURL,
-			APIKey:  parsed.APIKey,
-			Script:  scriptContent,
-			Enabled: true,
+			ID:        a.nextLXEntryID(name),
+			Name:      name,
+			BaseURL:   baseURL,
+			APIKey:    parsed.APIKey,
+			Script:    scriptContent,
+			Enabled:   true,
+			UpdateURL: updateURL,
+			Homepage:  parsed.Homepage,
+			Version:   parsed.Version,
+			UpdatedAt: updatedAt,
 		}
 		rep := lx.CheckOverlap(entry, a.settings.LXSources)
 		if rep.ExactMatchName != "" {
+			dst := &a.settings.LXSources[rep.ExactMatchIndex]
+			if entry.UpdateURL != "" && lx.NormalizeUpdateURL(dst.UpdateURL) == "" {
+				dst.UpdateURL, dst.UpdatedAt = entry.UpdateURL, entry.UpdatedAt
+				if strings.TrimSpace(dst.Homepage) == "" {
+					dst.Homepage = entry.Homepage
+				}
+				if strings.TrimSpace(dst.Version) == "" {
+					dst.Version = entry.Version
+				}
+				backfilled++
+				lastBackfilledName = dst.Name
+				continue
+			}
 			errs = append(errs, fmt.Sprintf("%s: 与已有音源「%s」完全重复，已跳过", filepath.Base(f.Name), rep.ExactMatchName))
 			continue
 		}
@@ -444,6 +551,18 @@ func (a *app) importLXFilesContent(files []lxFileInput) (imported int, errs []st
 		}
 		if len(overlapNotes) > 0 {
 			a.toast += "（" + overlapNotes[0] + "）"
+		}
+		if backfilled > 0 {
+			a.toast += fmt.Sprintf("；已为 %d 个已有音源补充更新地址", backfilled)
+		}
+	} else if backfilled > 0 {
+		a.changed()
+		if backfilled == 1 && len(errs) == 0 && lastBackfilledName != "" {
+			a.toast = "已为已有音源补充更新地址：" + lastBackfilledName
+		} else if len(errs) > 0 {
+			a.toast = fmt.Sprintf("已为 %d 个已有音源补充更新地址，%d 个跳过/失败（%s）", backfilled, len(errs), errs[0])
+		} else {
+			a.toast = fmt.Sprintf("已为 %d 个已有音源补充更新地址", backfilled)
 		}
 	} else if len(errs) > 0 {
 		a.toast = errs[0]
@@ -511,12 +630,286 @@ func (a *app) importLXFromURL() {
 				strings.HasPrefix(strings.TrimSpace(body), "{") {
 				fileName = "online.json"
 			}
-			imported, errs := a.importLXFilesContent([]lxFileInput{{Name: fileName, Content: body}})
+			imported, errs := a.importLXFilesContent([]lxFileInput{{Name: fileName, Content: body, SourceURL: rawURL}})
 			if imported > 0 && len(errs) == 0 {
 				a.sourcesUI.lxImportURL = ""
 			}
 		})
 	}()
+}
+
+var lxAutoUpdateDelay = 8 * time.Second
+
+func (a *app) hasUpdatableLXSources() bool {
+	for _, e := range a.settings.LXSources {
+		if lx.NormalizeUpdateURL(e.UpdateURL) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+type lxUpdateOutcome struct {
+	next     lx.Entry
+	updated  bool
+	upToDate bool
+	health   lx.HealthResult
+	label    string
+	errMsg   string
+}
+
+func fetchAndValidateLXUpdate(ctx context.Context, ent lx.Entry, mirror string) lxUpdateOutcome {
+	updURL := lx.NormalizeUpdateURL(ent.UpdateURL)
+	if updURL == "" {
+		return lxUpdateOutcome{errMsg: "该音源未记录 HTTPS 更新地址"}
+	}
+	body, _, err := fetchLXURL(ctx, updURL, mirror)
+	if err != nil {
+		return lxUpdateOutcome{errMsg: err.Error()}
+	}
+	parsed, err := lx.ParseScript(body)
+	if err != nil {
+		return lxUpdateOutcome{errMsg: "新脚本解析失败，已保留原音源：" + err.Error()}
+	}
+	next := ent
+	next.BaseURL = parsed.BaseURL
+	next.APIKey = parsed.APIKey
+	next.Script = ""
+	if parsed.IsJSBridge {
+		next.BaseURL = ""
+		next.Script = parsed.RawScript
+	}
+	if parsed.Name != "" {
+		name := parsed.Name
+		if parsed.Version != "" {
+			name += " v" + parsed.Version
+		}
+		next.Name = name
+	}
+	if v := strings.TrimSpace(parsed.Version); v != "" {
+		next.Version = v
+	}
+	if v := strings.TrimSpace(parsed.Homepage); v != "" {
+		next.Homepage = v
+	}
+	if v := lx.NormalizeUpdateURL(parsed.UpdateURL); v != "" {
+		next.UpdateURL = v
+	} else {
+		next.UpdateURL = updURL
+	}
+	next.UpdatedAt = time.Now().Format(time.RFC3339)
+
+	if strings.TrimSpace(next.Script) == strings.TrimSpace(ent.Script) &&
+		next.BaseURL == ent.BaseURL &&
+		next.APIKey == ent.APIKey {
+		return lxUpdateOutcome{next: next, upToDate: true}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	res := probeLXEntryWithMirror(probeCtx, next, mirror)
+	cancel()
+	if !res.OK {
+		return lxUpdateOutcome{errMsg: "新版本测速未通过，已保留原音源：" + ent.Name}
+	}
+	label := strings.TrimSpace(res.Label)
+	if label == "" {
+		label = fmt.Sprintf("连通正常 · %dms", res.Latency.Milliseconds())
+	}
+	okTrue := true
+	next.LastHealthOK = &okTrue
+	next.LastHealthLabel = label
+	if len(res.Platforms) > 0 {
+		next.Platforms = lx.NormalizePlatforms(res.Platforms)
+	}
+	return lxUpdateOutcome{next: next, updated: true, health: res, label: label}
+}
+
+func (a *app) applyLXUpdateOutcome(id string, out lxUpdateOutcome) bool {
+	idx := slices.IndexFunc(a.settings.LXSources, func(e lx.Entry) bool { return e.ID == id })
+	if idx < 0 {
+		return false
+	}
+	if out.upToDate {
+		cur := a.settings.LXSources[idx]
+		cur.Version = out.next.Version
+		cur.Homepage = out.next.Homepage
+		cur.UpdateURL = out.next.UpdateURL
+		cur.UpdatedAt = out.next.UpdatedAt
+		a.settings.LXSources[idx] = cur
+		return true
+	}
+	if !out.updated {
+		return false
+	}
+	cur := a.settings.LXSources[idx]
+	next := out.next
+	// Strictly preserve user-owned ID, Enabled state, and SourceOrder.
+	next.ID = cur.ID
+	next.Enabled = cur.Enabled
+	if len(next.Platforms) == 0 {
+		next.Platforms = cur.Platforms
+	}
+	a.settings.LXSources[idx] = next
+	if a.sourcesUI.lxHealthByID == nil {
+		a.sourcesUI.lxHealthByID = make(map[string]lxHealthState)
+	}
+	a.sourcesUI.lxHealthByID[id] = lxHealthState{
+		checking: false,
+		has:      true,
+		ok:       true,
+		label:    out.label,
+	}
+	if a.multiMedia != nil {
+		a.multiMedia.recordSourceSuccess("lx." + id)
+	}
+	return true
+}
+
+func (a *app) updateOneLXSource(id string, silent bool) {
+	a.ensureLXSourcesMigrated()
+	idx := slices.IndexFunc(a.settings.LXSources, func(e lx.Entry) bool { return e.ID == id })
+	if idx < 0 {
+		return
+	}
+	ent := a.settings.LXSources[idx]
+	if lx.NormalizeUpdateURL(ent.UpdateURL) == "" {
+		if !silent {
+			a.toast = "该音源未记录 HTTPS 更新地址"
+			a.redraw()
+		}
+		return
+	}
+	if a.sourcesUI.lxUpdatingByID == nil {
+		a.sourcesUI.lxUpdatingByID = make(map[string]bool)
+	}
+	if a.sourcesUI.lxUpdatingByID[id] {
+		return
+	}
+	a.sourcesUI.lxUpdatingByID[id] = true
+	if !silent {
+		a.toast = "正在检查并更新音源：" + ent.Name
+	}
+	mirror := strings.TrimSpace(a.settings.LXMirrorURL)
+	a.redraw()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		out := fetchAndValidateLXUpdate(ctx, ent, mirror)
+		a.post(func() {
+			delete(a.sourcesUI.lxUpdatingByID, id)
+			switch {
+			case out.updated:
+				if a.applyLXUpdateOutcome(id, out) {
+					a.syncLXRefSources()
+					a.changed()
+					if !silent {
+						a.toast = "已更新音源：" + out.next.Name
+					}
+				}
+			case out.upToDate:
+				if a.applyLXUpdateOutcome(id, out) {
+					a.changed()
+				}
+				if !silent {
+					a.toast = "已是最新：" + ent.Name
+				}
+			default:
+				if !silent {
+					a.toast = out.errMsg
+				}
+			}
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) updateAllLXSources(silent bool) {
+	a.ensureLXSourcesMigrated()
+	if a.sourcesUI.lxUpdateAllBusy {
+		return
+	}
+	targets := make([]lx.Entry, 0, len(a.settings.LXSources))
+	for _, e := range a.settings.LXSources {
+		if lx.NormalizeUpdateURL(e.UpdateURL) != "" {
+			targets = append(targets, e)
+		}
+	}
+	if len(targets) == 0 {
+		if !silent {
+			a.toast = "当前音源均未绑定 HTTPS 更新地址，请使用 HTTPS 链接重新导入"
+			a.redraw()
+		}
+		return
+	}
+	a.sourcesUI.lxUpdateAllBusy = true
+	if a.sourcesUI.lxUpdatingByID == nil {
+		a.sourcesUI.lxUpdatingByID = make(map[string]bool)
+	}
+	for _, e := range targets {
+		a.sourcesUI.lxUpdatingByID[e.ID] = true
+	}
+	mirror := strings.TrimSpace(a.settings.LXMirrorURL)
+	if !silent {
+		a.toast = fmt.Sprintf("正在检查 %d 个可更新音源…", len(targets))
+	}
+	a.redraw()
+
+	go func() {
+		updated, upToDate, failed := 0, 0, 0
+		for _, ent := range targets {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			out := fetchAndValidateLXUpdate(ctx, ent, mirror)
+			cancel()
+			entID := ent.ID
+			switch {
+			case out.updated:
+				updated++
+			case out.upToDate:
+				upToDate++
+			default:
+				failed++
+			}
+			a.post(func() {
+				delete(a.sourcesUI.lxUpdatingByID, entID)
+				if out.updated || out.upToDate {
+					a.applyLXUpdateOutcome(entID, out)
+				}
+				a.redraw()
+			})
+		}
+		a.post(func() {
+			a.sourcesUI.lxUpdateAllBusy = false
+			if updated > 0 {
+				a.syncLXRefSources()
+				a.changed()
+			} else if upToDate > 0 {
+				a.changed()
+			}
+			if !silent {
+				a.toast = fmt.Sprintf("音源更新完成：更新 %d 个，已是最新 %d 个，跳过/失败 %d 个", updated, upToDate, failed)
+			} else if updated > 0 {
+				a.toast = fmt.Sprintf("洛雪音源自动更新完成：已更新 %d 个", updated)
+			}
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) autoUpdateLXSources() {
+	if !a.settings.LXAutoUpdate {
+		return
+	}
+	time.Sleep(lxAutoUpdateDelay)
+	if a.quitting {
+		return
+	}
+	a.post(func() {
+		if a.quitting || !a.settings.LXAutoUpdate || !a.hasUpdatableLXSources() {
+			return
+		}
+		a.updateAllLXSources(true)
+	})
 }
 
 func (a *app) addManualLXEntry() {
@@ -574,6 +967,10 @@ func (a *app) exportLXSources() {
 }
 
 func (a *app) checkOneLXHealth(id string) {
+	a.checkLXHealth(lx.WithRequestBatch(context.Background()), id)
+}
+
+func (a *app) checkLXHealth(batch context.Context, id string) {
 	a.ensureLXSourcesMigrated()
 	idx := slices.IndexFunc(a.settings.LXSources, func(e lx.Entry) bool { return e.ID == id })
 	if idx < 0 {
@@ -588,7 +985,7 @@ func (a *app) checkOneLXHealth(id string) {
 	a.redraw()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(batch, 20*time.Second)
 		defer cancel()
 		res := probeLXEntryWithMirror(ctx, ent, mirror)
 		a.post(func() {
@@ -630,8 +1027,9 @@ func (a *app) checkAllLXHealth() {
 		a.toast = "暂无可检测的洛雪音源"
 		return
 	}
+	batch := lx.WithRequestBatch(context.Background())
 	for _, ent := range a.settings.LXSources {
-		a.checkOneLXHealth(ent.ID)
+		a.checkLXHealth(batch, ent.ID)
 	}
 }
 
@@ -1468,13 +1866,10 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 				a.changed()
 			}
 		})
-		k.row("手动连通性检测", "仅在点击检测时探测各洛雪脚本连通性与可用平台", func() {
-			k.toggle("lx-manual-check", "手动连通性检测", &s.LXManualHealthCheck, false, nil)
-		})
 		k.row("跨源音质探寻与自动择优", "打开音质菜单时自动并发探测多音源可用音质并支持按源选播", func() {
 			k.toggle("lx-quality-best", "跨源音质探寻与自动择优", &s.LXQualityBestMatch, false, nil)
 		})
-		k.row("导入与批量导出", "导入本地 .js / .json 音源、批量导出配置或全部测速", func() {
+		k.row("导入与批量导出", "导入本地 .js / .json 音源、批量导出配置、测速或一键更新", func() {
 			if k.button("lx-import-js", "导入音源 (.js / .json)…", iconFolder, false, false).Clicked() {
 				a.chooseLXScripts()
 			}
@@ -1483,6 +1878,13 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 			}
 			if k.button("lx-check-all", "检测全部畅通性", nil, len(s.LXSources) == 0, false).Clicked() {
 				a.checkAllLXHealth()
+			}
+			updAllLbl := "更新全部音源"
+			if a.sourcesUI.lxUpdateAllBusy {
+				updAllLbl = "更新中…"
+			}
+			if k.button("lx-update-all", updAllLbl, nil, a.sourcesUI.lxUpdateAllBusy || len(s.LXSources) == 0, false).Clicked() {
+				a.updateAllLXSources(false)
 			}
 		})
 		k.row("在线导入音源", "输入 .js 脚本或 .json 订阅地址（支持镜像加速）", func() {
@@ -1500,6 +1902,9 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 					a.importLXFromURL()
 				}
 			})
+		})
+		k.row("启动时自动更新洛雪音源", "仅对已记录 HTTPS 更新地址的脚本生效，测速通过后才替换旧脚本", func() {
+			k.toggle("lx-auto-update", "启动时自动更新洛雪音源", &s.LXAutoUpdate, false, nil)
 		})
 		mirrorLabels := make([]string, 0, 1+len(lx.DefaultMirrors))
 		mirrorValues := make([]string, 0, 1+len(lx.DefaultMirrors))
@@ -1771,6 +2176,16 @@ func (a *app) settingsSourcesPage(k *settingsKit) {
 							if statusText != "" {
 								ui.Text(c, statusText).FontSize(11.5).FontWeight(600).
 									TextColor(statusColor).Shrink(0).SingleLine()
+							}
+							if lx.NormalizeUpdateURL(ent.UpdateURL) != "" {
+								updating := a.sourcesUI.lxUpdatingByID[sid]
+								updLbl := "更新"
+								if updating {
+									updLbl = "更新中"
+								}
+								if settingButton(c.Key("update"), k.ink, updLbl, nil, updating, false).Height(28).PaddingX(12).Clicked() {
+									a.updateOneLXSource(sid, false)
+								}
 							}
 							probeLbl := "测速"
 							if hst.checking {

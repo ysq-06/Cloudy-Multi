@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -222,6 +223,9 @@ type engine struct {
 	matched map[any]*matchRec
 	// instantFrame is the frame that DisableAnimations shows at once.
 	instantFrame uint64
+	// A restored window discards stale transition ghosts without
+	// suppressing newly requested springs or drags.
+	restoreFrame uint64
 	// paints counts the frames painted, those painting the last frame's
 	// elements again included.
 	paints uint64
@@ -321,14 +325,18 @@ type engine struct {
 	// what moves or what changed, waits for the window to show; input
 	// tells that an event other than a frame's came since the last frame
 	// built.
-	animating  bool
-	repainting bool
-	repaintAt  time.Time
-	redraw     bool
-	held       bool
-	input      bool
-	painted    [3]float32
-	gen        uint64
+	animating         bool
+	repainting        bool
+	externalPaint     bool
+	pausedPaint       bool
+	animationInterval time.Duration
+	wakePaint         func()
+	repaintAt         time.Time
+	redraw            bool
+	held              bool
+	input             bool
+	painted           [3]float32
+	gen               uint64
 	// repaintRate is the most frames a second the drawings that move ask
 	// for with Painter.AnimationFrameRate, repaintFull whether one asked
 	// for the display's with Painter.AnimationFrame. paceEvery is how many
@@ -410,10 +418,10 @@ type engine struct {
 	accessNodes   int
 	accessTrees   [2]platform.AccessTree
 	accessTreeIdx int
-	blinkStart  time.Time
-	inFrame     bool
-	dark        bool
-	darkKnown   bool
+	blinkStart    time.Time
+	inFrame       bool
+	dark          bool
+	darkKnown     bool
 	// prefs are the desktop's preferences, read once until they change.
 	prefs      Preferences
 	prefsKnown bool
@@ -559,6 +567,9 @@ func (rt *engine) runFrame() {
 	rt.gen = rt.text.Generation()
 	rt.painted = [3]float32{w, h, scale}
 	rt.animating, rt.repainting, rt.repaintAt = false, false, time.Time{}
+	rt.pausedPaint = false
+	rt.animationInterval = 0
+	rt.externalPaint = false
 	rt.repaintRate, rt.repaintFull, rt.untracked = 0, false, false
 	rt.routeKeys()
 	rt.glideWheels(now)
@@ -747,8 +758,23 @@ func (rt *engine) next() {
 	rt.redraw, rt.repaintDue, rt.held = false, time.Time{}, false
 	moving := rt.animating || rt.repainting || !rt.repaintAt.IsZero()
 	switch {
+	case rt.pausedPaint:
+		rt.pace(0)
 	case moving && rt.host.occluded():
 		rt.held = true
+	case rt.animationInterval > 0 && moving:
+		// Pace only self-scheduled frames. Decoder delivery, input and
+		// state changes still request the surface directly.
+		rt.redraw = !rt.animating
+		rt.pace(0)
+		interval := rt.animationInterval
+		if !rt.animating && rt.repainting && !rt.repaintFull && rt.repaintRate > 0 {
+			interval = max(interval, time.Duration(float64(time.Second)/float64(rt.repaintRate)))
+		}
+		rt.repaintDue = rt.c.now.Add(interval)
+		if !rt.animating && !rt.repainting && rt.repaintAt.After(rt.repaintDue) {
+			rt.repaintDue = rt.repaintAt
+		}
 	case rt.animating:
 		rt.pace(0)
 		rt.host.requestFrame()
@@ -764,6 +790,7 @@ func (rt *engine) next() {
 		rt.pace(0)
 		rt.redraw, rt.repaintDue = true, rt.repaintAt
 	default:
+		rt.redraw = rt.externalPaint
 		rt.pace(0)
 	}
 	rt.host.repaintTimer(rt.repaintDue)
@@ -771,7 +798,7 @@ func (rt *engine) next() {
 
 // pace has the frames that only paint again come at fps frames a second,
 // or at each of the display's refreshes for 0: every so many refreshes,
-// the most that still give fps frames a second, so that they come evenly,
+// the fewest that stay within the requested rate, so they come evenly,
 // as a 120 Hz display draws 60, 40 or 30 frames a second but not 50. The
 // surface is told, where it can have the display refresh as often
 // (platform.FrameRateSurface), as ProMotion displays do; elsewhere, and
@@ -780,8 +807,10 @@ func (rt *engine) next() {
 func (rt *engine) pace(fps float32) {
 	every, rate := 1, float32(0)
 	if hz := rt.host.refreshRate(); fps > 0 && hz > 0 {
-		// A display of 59.94 Hz draws 30 frames a second every 2.
-		every = max(1, int(hz/fps+0.05))
+		// Round up so high-refresh displays (e.g. 144/170 Hz) never overshoot
+		// the requested cap, while preserving exact integer divisors such as
+		// 59.94 Hz at 30 fps (every = 2) and 120 Hz at 60 fps (every = 2).
+		every = max(1, int(math.Ceil(float64(hz)/float64(fps)-0.05)))
 		if every > 1 {
 			rate = hz / float32(every)
 		}
@@ -879,6 +908,10 @@ func (rt *engine) holdFrame() bool {
 	return true
 }
 
+func (rt *engine) instantTransition() bool {
+	return rt.instant() || (rt.frame != 0 && rt.restoreFrame == rt.frame)
+}
+
 // repaintFrame paints the elements of the last frame again, at the time of
 // this one, for drawings that move with it (Painter.AnimationFrame) while
 // nothing else changed: the view is neither built nor laid out, so what
@@ -896,6 +929,8 @@ func (rt *engine) repaintFrame(w, h, scale float32) {
 	// parts alone, and the layer stood still.
 	untracked := rt.untracked
 	rt.repainting, rt.repaintAt = false, time.Time{}
+	rt.animationInterval = 0
+	rt.externalPaint = false
 	rt.repaintRate, rt.repaintFull, rt.untracked = 0, false, false
 	root := rt.c.root
 	rt.repose()

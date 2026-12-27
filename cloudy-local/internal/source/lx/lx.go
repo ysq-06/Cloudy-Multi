@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -41,11 +40,13 @@ type Client struct {
 	http *http.Client
 }
 
+var apiHTTPClient = &http.Client{Timeout: 8 * time.Second}
+
 // New creates an LX custom source client.
 func New(cfg Config) *Client {
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Timeout: 8 * time.Second},
+		http: apiHTTPClient,
 	}
 }
 
@@ -69,6 +70,9 @@ func (c *Client) StreamURLWithMeta(ctx context.Context, source, songID, level st
 		return nil, music.ErrNoPermission
 	}
 	lxQuality := mapQuality(level)
+	if ctx != nil && ctx.Value(batchKey{}) != nil {
+		ctx = context.WithValue(ctx, trackKey{}, requestTrack{lxSource, songID, lxQuality})
+	}
 
 	if script := strings.TrimSpace(c.cfg.Script); script != "" {
 		res, err := ExecuteScriptStream(ctx, script, c.cfg.ScriptName, lxSource, songID, lxQuality, meta)
@@ -100,21 +104,15 @@ func (c *Client) StreamURLWithMeta(ctx context.Context, source, songID, level st
 		req.Header.Set("X-Request-Key", key)
 	}
 
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, c.redactErr(err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, c.redactErr(err)
+	resp := batchRead(c.http, req, 1<<20)
+	if resp.err != nil {
+		return nil, c.redactErr(resp.err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, c.redactErr(fmt.Errorf("lx: HTTP %d", resp.StatusCode))
 	}
 
-	resolved, err := parseStreamResponse(body)
+	resolved, err := parseStreamResponse(resp.data)
 	if err != nil {
 		return nil, c.redactErr(err)
 	}

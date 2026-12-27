@@ -20,6 +20,10 @@ import (
 // taskbar lyrics overlay (scheme A: never injected into explorer.exe) and its
 // dedicated settings subpage drafts.
 type taskbarLyricsState struct {
+	metrics          [4]taskbarMeasure
+	lastPaint        time.Time
+	pendingPlacement bool
+
 	win          *mygo.Window
 	testWin      *mygo.Window
 	scan         *tbScanner
@@ -28,7 +32,6 @@ type taskbarLyricsState struct {
 	pollArea     string
 	lastPlaying  bool
 	layout       taskbarLayout
-	placed       taskbarRect
 	through      bool
 	hovered      bool
 	ctrlFrom     float32 // reveal at the last pointer reversal
@@ -47,7 +50,9 @@ type taskbarLyricsState struct {
 	oldSubW      float32
 	subSwapAt    time.Time
 	lineElapsed  time.Duration
+	lineStartAt  time.Time
 	lastFrameAt  time.Time
+	clock        lyricClock
 	lastArtKey   string
 	lastArtBmp   *ui.Bitmap
 	lastPlacedOK bool
@@ -148,7 +153,7 @@ func setBoolPtr(p **bool, v bool) {
 	*p = &b
 }
 
-func (s *settings) taskbarAutoSize() bool { return boolDefault(s.TaskbarAutoSize, false) }
+func (s *settings) taskbarAutoSize() bool { return boolDefault(s.TaskbarAutoSize, true) }
 func (s *settings) taskbarTextWidth() int {
 	if s.TaskbarTextWidth <= 0 {
 		return defaultTaskbarTextWidth
@@ -179,9 +184,9 @@ func (s *settings) taskbarArtScale() float32 {
 
 func (s *settings) taskbarControlSizes() (btnSz, icSz, totalW float32) {
 	sc := s.taskbarArtScale()
-	btnSz = float32(math.Round(float64(max(18, min(28, 22*sc)))))
+	btnSz = float32(math.Round(float64(max(17, min(24, 19*sc)))))
 	icSz = float32(math.Round(float64(max(10, min(16, 12*sc)))))
-	totalW = btnSz*4 + 2*3 + 8 // 4 buttons (like/prev/play/next) + gaps + margin toward text
+	totalW = btnSz*4 + 8 // adjacent, equally sized hit areas plus outer padding
 	return btnSz, icSz, totalW
 }
 
@@ -291,11 +296,14 @@ func (a *app) openTaskbarLyricsWindow(layout taskbarLayout) {
 		w = min(max(96, pxToDIP(layout.ChosenArea.Width(), layout.DPI)), 480)
 		h = max(32, pxToDIP(layout.ChosenArea.Height(), layout.DPI))
 	}
+	// Keep this a non-activating popup. Parenting it to Shell_TrayWnd
+	// couples Explorer's input queue to the main window's UI thread.
 	opts := mygo.FlyoutOptions{
-		Hidden:  true,
-		Width:   w,
-		Height:  h,
-		Content: ui.View(a.taskbarLyricsView),
+		Focusable: false,
+		Hidden:    true,
+		Width:     w,
+		Height:    h,
+		Content:   ui.View(a.taskbarLyricsView),
 	}
 	if a.tray != nil {
 		opts.Tray = a.tray
@@ -308,20 +316,16 @@ func (a *app) openTaskbarLyricsWindow(layout taskbarLayout) {
 			e.PreventDefault()
 		}
 	})
-	// When Explorer restarts it destroys Shell_TrayWnd and its child windows;
-	// clearing win/placed lets the next scan callback rebuild and re-attach.
 	win.OnClosed(func() {
 		if a.taskbar.win == win {
 			a.taskbar.win = nil
 			a.taskbar.lastPlacedOK = false
-			a.taskbar.placed = taskbarRect{}
 			tbSetOwn(taskbarRect{})
 		}
 	})
 	if opts.Parent != nil {
 		off := a.win.OnMove(func() {
 			a.taskbar.lastPlacedOK = false
-			a.taskbar.placed = taskbarRect{}
 			a.placeTaskbarLyricsLayout(a.taskbar.layout, true)
 		})
 		win.OnClosed(off)
@@ -329,7 +333,6 @@ func (a *app) openTaskbarLyricsWindow(layout taskbarLayout) {
 	a.taskbar.win = win
 	a.taskbar.through = false
 	a.taskbar.lastPlacedOK = false
-	a.taskbar.placed = taskbarRect{}
 }
 
 func (a *app) applyTaskbarLyrics() {
@@ -364,13 +367,15 @@ func (a *app) stopTaskbarLyrics() {
 		a.taskbar.pollArea = ""
 	}
 	tbSetOwn(taskbarRect{})
-	a.taskbar.placed = taskbarRect{}
 	a.taskbar.layout = taskbarLayout{}
 	if w := a.taskbar.win; w != nil {
 		a.taskbar.win = nil
 		w.Hide()
 		w.Destroy()
 	}
+	a.taskbar.metrics = [4]taskbarMeasure{}
+	a.taskbar.pendingPlacement = false
+	a.taskbar.lastPaint = time.Time{}
 	a.taskbar.measuredW = 0
 	a.taskbar.hovered = false
 	a.taskbar.ctrlFrom = 0
@@ -390,7 +395,9 @@ func (a *app) stopTaskbarLyrics() {
 	a.taskbar.swapIsRoll = false
 	a.taskbar.subSwapAt = time.Time{}
 	a.taskbar.lineElapsed = 0
+	a.taskbar.lineStartAt = time.Time{}
 	a.taskbar.lastFrameAt = time.Time{}
+	a.taskbar.clock = lyricClock{}
 	a.taskbar.lastArtKey = ""
 	a.taskbar.lastArtBmp = nil
 	a.taskbar.lastPlacedOK = false
@@ -434,21 +441,23 @@ func (a *app) startTaskbarLyricsWatch(force bool) {
 			if changed || a.taskbar.win == nil {
 				a.placeTaskbarLyricsLayout(l, changed)
 			}
-			if a.taskbar.win != nil && a.taskbar.win.IsVisible() {
+			if changed && a.taskbar.win != nil && a.taskbar.win.IsVisible() {
 				a.taskbar.win.Invalidate()
 			}
 		})
 	})
 	go func() {
-		// Dynamic cadence: 60ms only while playing (non-power-saver) or animating
-		// hover controls; 250ms in power saver playback; 400ms when idle.
-		// UIA layout probing is event-driven on tbScanner's dedicated COM thread.
+		// Sample the pointer independently of repainting. Paint-only karaoke and
+		// marquee run via p.AnimationFrameRate(60); this loop only watches for
+		// line changes, hover, and playback state changes.
 		const (
 			activeTick     = 60 * time.Millisecond
+			playingTick    = 100 * time.Millisecond
 			powerSaverTick = 250 * time.Millisecond
 			idleTick       = 400 * time.Millisecond
 		)
 		delay := idleTick
+		var lastCheck time.Time
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		for {
@@ -464,24 +473,37 @@ func (a *app) startTaskbarLyricsWatch(force bool) {
 						return
 					}
 					playing := a.pl != nil && a.pl.Playing()
-					animating := a.taskbar.hovered || !a.taskbar.ctrlAnimAt.IsZero() || !a.taskbar.swapAt.IsZero() || !a.taskbar.subSwapAt.IsZero()
-					if playing != a.taskbar.lastPlaying || (a.taskbar.win == nil && a.taskbar.layout.OK) {
+					animating := !a.taskbar.ctrlAnimAt.IsZero() || !a.taskbar.swapAt.IsZero() || !a.taskbar.subSwapAt.IsZero()
+					// Explorer can raise the taskbar without moving it. Recheck
+					// visibility and stacking on the existing timer, not per paint.
+					check := a.taskbar.layout.OK && time.Since(lastCheck) >= 500*time.Millisecond
+					if playing != a.taskbar.lastPlaying || check || (a.taskbar.win == nil && a.taskbar.layout.OK) {
+						lastCheck = time.Now()
 						a.taskbar.lastPlaying = playing
 						a.placeTaskbarLyricsLayout(a.taskbar.layout, false)
 					}
-					if a.taskbar.win != nil && a.taskbar.win.IsVisible() && (playing || animating) {
-						a.taskbar.win.Invalidate()
+					if a.taskbar.win != nil && a.taskbar.win.IsVisible() {
+						if animating {
+							a.taskbar.win.Invalidate()
+						} else if playing {
+							mainNow, subNow, _, _ := a.taskbarCurrentState()
+							if mainNow != a.taskbar.lastKey || subNow != a.taskbar.lastSub {
+								a.taskbar.win.Invalidate()
+							}
+						}
 					}
-					if animating || a.taskbar.hovered {
+					// Hover must be sampled before it has started, including during pause.
+					watching := a.taskbar.win != nil && a.taskbar.win.IsVisible() && a.watchTaskbarPointer()
+					if watching {
 						a.updateTaskbarClickThrough()
 					}
 					switch {
-					case animating:
+					case animating || watching && !a.powerSaving():
 						d = activeTick
-					case playing && a.powerSaving():
+					case (playing || watching) && a.powerSaving():
 						d = powerSaverTick
 					case playing:
-						d = activeTick
+						d = playingTick
 					default:
 						d = idleTick
 					}
@@ -568,7 +590,7 @@ func (a *app) taskbarTargetRectPx(layout taskbarLayout) (x, y, w, h int, visible
 			if a.settings.taskbarTwoLine() && subLine != "" {
 				textW = max(textW, taskbarTextEstimateDIP(subLine, subSz))
 			}
-			extra := float32(20) // horizontal padding + slack
+			extra := float32(24) // horizontal padding (12) + italic/CJK slack (12)
 			if a.settings.taskbarShowArt() {
 				extra += float32(math.Round(float64(28*artSc))) + 8
 			}
@@ -646,35 +668,6 @@ func (a *app) placeTaskbarLyricsLayout(layout taskbarLayout, forceZ bool) {
 	win := a.taskbar.win
 	st := &a.taskbar
 	hwnd := win.NativeHandle()
-	if tbHostSupported && layout.TaskbarHWND != 0 {
-		if tbParent(hwnd) != layout.TaskbarHWND {
-			if !tbAttach(hwnd, layout.TaskbarHWND) {
-				st.win = nil
-				st.lastPlacedOK = false
-				st.placed = taskbarRect{}
-				tbSetOwn(taskbarRect{})
-				win.Hide()
-				win.Destroy()
-				return
-			}
-			st.lastPlacedOK = false
-			st.placed = taskbarRect{}
-			forceZ = true
-		}
-		rel := tbRelativeRect(layout, x, y, w, h)
-		if forceZ || !st.lastPlacedOK || rel != st.placed {
-			tbMove(hwnd, rel.Left, rel.Top, rel.Width(), rel.Height())
-			st.placed = rel
-			st.lastPlacedOK = true
-			st.lastPlacedX, st.lastPlacedY, st.lastPlacedW, st.lastPlacedH = x, y, w, h
-			tbSetOwn(taskbarRect{Left: x, Top: y, Right: x + w, Bottom: y + h})
-		}
-		if !win.IsVisible() {
-			win.ShowInactive()
-			win.Invalidate()
-		}
-		return
-	}
 	if !win.IsVisible() {
 		win.ShowInactive()
 		win.Invalidate()
@@ -686,6 +679,8 @@ func (a *app) placeTaskbarLyricsLayout(layout taskbarLayout, forceZ bool) {
 		st.lastPlacedOK = true
 		st.lastPlacedX, st.lastPlacedY, st.lastPlacedW, st.lastPlacedH = x, y, w, h
 		tbSetOwn(taskbarRect{Left: x, Top: y, Right: x + w, Bottom: y + h})
+	} else {
+		keepOverTaskbar(hwnd)
 	}
 }
 
@@ -762,6 +757,10 @@ func (st *taskbarLyricsState) stepControls(now time.Time, pinned, noMotion bool)
 	}
 	st.ctrlReveal = st.ctrlFrom + (target-st.ctrlFrom)*easeOutCubic(dt)
 	return true
+}
+
+func (a *app) watchTaskbarPointer() bool {
+	return a.taskbar.hovered || (a.settings.taskbarShowControls() && a.settings.taskbarAutoHideControls())
 }
 
 func (a *app) updateTaskbarClickThrough() {
@@ -934,8 +933,8 @@ func (a *app) computeTaskbarSongTextWidth(c *ui.Context, fontFam string, mainSz,
 	if len(lines) == 0 {
 		titleW, _ := c.MeasureText(0, ui.Span{Text: cur.Name, Font: fontFam, Size: mainSz, Weight: 650})
 		best := int(math.Ceil(float64(titleW))) + 8
-		// Not locked yet so real lyrics can resize once they finish loading.
-		return max(80, min(capTextW, best)), false
+		// The song key includes lyricCount, so arriving lyrics invalidate this estimate.
+		return max(80, min(capTextW, best)), true
 	}
 	firstSung := taskbarFirstSungIndex(lines)
 	if firstSung >= len(lines) {
@@ -1006,7 +1005,42 @@ func (a *app) taskbarColors() (fg, sub, shadow ui.Color) {
 	return ui.RGBA(20, 20, 24, 0.96), ui.RGBA(50, 50, 60, 0.78), ui.RGBA(255, 255, 255, 0.65)
 }
 
+// Separate slots for the two lines before and after fitting a short bar.
+type taskbarMeasure struct {
+	text, font string
+	size       float32
+	weight     int
+	dpi        int
+	w, h       float32
+}
+
+func (m *taskbarMeasure) measure(c *ui.Context, span ui.Span, dpi int) (float32, float32) {
+	if m.text != span.Text || m.font != span.Font || m.size != span.Size || m.dpi != dpi || m.weight != span.Weight {
+		m.weight = span.Weight
+		m.text, m.font, m.size, m.dpi = span.Text, span.Font, span.Size, dpi
+		m.w, m.h = c.MeasureText(0, span)
+	}
+	return m.w, m.h
+}
+
+func (a *app) requestTaskbarPlacement() {
+	st := &a.taskbar
+	if st.win == nil || st.pendingPlacement {
+		return
+	}
+	st.pendingPlacement = true
+	win := st.win
+	// A taskbar resize does not require redrawing the player and all other windows.
+	win.Update(func() {
+		st.pendingPlacement = false
+		if st.win == win && a.settings.TaskbarLyrics && !a.quitting {
+			a.placeTaskbarLyricsLayout(st.layout, false)
+		}
+	})
+}
+
 func (a *app) taskbarLyricsView(c *ui.Context) {
+	a.taskbar.lastPaint = time.Now()
 	a.floatTheme(c)
 	st := &a.taskbar
 	s := &a.settings
@@ -1029,10 +1063,10 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 	gap := float32(max(0, min(16, s.TaskbarLineGap)))
 	// Measure actual rendered text width and height (DirectWrite metrics can
 	// exceed sz * lineMult for CJK / italic fonts and would clip the bottom line).
-	mainW, mainMeasH := c.MeasureText(0, ui.Span{Text: mainText, Font: fontFam, Size: mainSz, Weight: 650})
+	mainW, mainMeasH := st.metrics[0].measure(c, ui.Span{Text: mainText, Font: fontFam, Size: mainSz, Weight: 650}, int(st.layout.DPI))
 	subW, subMeasH := float32(0), float32(0)
 	if twoLine {
-		subW, subMeasH = c.MeasureText(0, ui.Span{Text: subText, Font: fontFam, Size: subSz, Weight: 450})
+		subW, subMeasH = st.metrics[1].measure(c, ui.Span{Text: subText, Font: fontFam, Size: subSz, Weight: 450}, int(st.layout.DPI))
 	}
 	mainLineH := max(mainSz*lineMult, mainMeasH+1.5)
 	subLineH := float32(0)
@@ -1044,8 +1078,8 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 			fit := max(float32(0.65), availH/(mainLineH+subLineH))
 			mainSz *= fit
 			subSz *= fit
-			mainW, mainMeasH = c.MeasureText(0, ui.Span{Text: mainText, Font: fontFam, Size: mainSz, Weight: 650})
-			subW, subMeasH = c.MeasureText(0, ui.Span{Text: subText, Font: fontFam, Size: subSz, Weight: 450})
+			mainW, mainMeasH = st.metrics[2].measure(c, ui.Span{Text: mainText, Font: fontFam, Size: mainSz, Weight: 650}, int(st.layout.DPI))
+			subW, subMeasH = st.metrics[3].measure(c, ui.Span{Text: subText, Font: fontFam, Size: subSz, Weight: 450}, int(st.layout.DPI))
 			mainLineH = max(mainSz*lineMult, mainMeasH+1.5)
 			subLineH = max(subSz*lineMult, subMeasH+1.5)
 		}
@@ -1057,12 +1091,12 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 	artSz := min(artMax, float32(math.Round(float64(28*artScale))))
 	btnSz, icSz, _ := s.taskbarControlSizes()
 	ctrlTotalW := s.taskbarStripWidth(winW)
-	extraW := float32(20) // padding (6*2) + slack (8)
+	extraW := float32(24) // padding (6*2) + italic/CJK overhang slack (12)
 	if s.taskbarShowArt() {
 		extraW += artSz + 8
 	}
 	// Per-song adaptive width: recompute ONCE when the track (or font/scale/width
-	// cap) changes, using the P75 lyric line width so most lines sit snugly
+	// cap) changes, using the P95 lyric line width so most lines sit snugly
 	// against the anchored edge while rare long lines scroll smoothly.
 	if !s.taskbarAutoSize() {
 		capTextW := s.taskbarTextWidth()
@@ -1094,19 +1128,11 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 				if wDIP != st.songTextW {
 					st.songTextW = wDIP
 					if st.win != nil {
-						a.post(func() { a.placeTaskbarLyricsLayout(st.layout, false) })
+						a.requestTaskbarPlacement()
 					}
 				}
 				st.songWLocked = locked
 			}
-		}
-	}
-
-	idealW := int(math.Ceil(float64(max(mainW, subW) + extraW)))
-	if s.taskbarAutoSize() && (idealW-st.measuredW > 4 || st.measuredW-idealW > 4) {
-		st.measuredW = idealW
-		if st.win != nil {
-			a.post(func() { a.placeTaskbarLyricsLayout(st.layout, false) })
 		}
 	}
 
@@ -1148,7 +1174,11 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 		st.lastMainW = mainW
 		st.lastSubW = subW
 		st.lineElapsed = 0
-	} else if subText != st.lastSub {
+		st.lineStartAt = now
+	} else if st.lineStartAt.IsZero() {
+		st.lineStartAt = now
+	}
+	if mainText == st.lastKey && subText != st.lastSub {
 		if st.lastSub != "" && s.TaskbarTransition != "none" && a.motion != motionOff {
 			st.oldSub = st.lastSub
 			st.oldSubW = st.lastSubW
@@ -1218,6 +1248,25 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 			}
 			c.AnimationFrame()
 		}
+	}
+
+	// Update auto-size width after transition state is known: expand immediately
+	// to fit both outgoing and incoming lines, and defer shrinking until the
+	// transition finishes so the cover and outgoing text never clip mid-swap.
+	maxLineW := max(mainW, subW)
+	if transitioning || subTransitioning {
+		maxLineW = max(maxLineW, max(st.oldMainW, st.oldSubW))
+	}
+	idealW := int(math.Ceil(float64(maxLineW + extraW)))
+	if s.taskbarAutoSize() {
+		if idealW > st.measuredW+2 || (!transitioning && !subTransitioning && st.measuredW-idealW > 6) {
+			st.measuredW = idealW
+			if st.win != nil {
+				a.requestTaskbarPlacement()
+			}
+		}
+	} else if st.measuredW == 0 {
+		st.measuredW = idealW
 	}
 
 	aligned := a.taskbarAlignedSide()
@@ -1309,7 +1358,7 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 		} else if ctrlOnLeft {
 			slideDir = -slideDist
 		}
-		row := ui.Row(c.Key("tb-ctrls")).Gap(2).AlignItems(ui.Center).Shrink(0).
+		row := ui.Row(c.Key("tb-ctrls")).Gap(0).AlignItems(ui.Center).Shrink(0).
 			Opacity(st.ctrlReveal).Translate(slideDir*(1-st.ctrlReveal), 0).
 			Draw(func(_ *ui.Painter, r ui.Rect) {
 				st.ctrlRect = r
@@ -1321,7 +1370,7 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 				}
 				return a.pl.Current()
 			}(); tr != nil && !heartless(tr) {
-				a.heartButton(c.Key("tb-like"), tr, icSz, fg, ui.Hex("#ff3b43"), iconHeart, iconHeartFill).Size(btnSz, btnSz)
+				a.sizedHeartButton(c.Key("tb-like"), tr, icSz, btnSz, fg, ui.Hex("#ff3b43"), iconHeart, iconHeartFill).Size(btnSz, btnSz)
 			} else {
 				ui.Box(c.Key("tb-like")).Size(btnSz, btnSz)
 			}
@@ -1358,36 +1407,108 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 		return box
 	}
 
-	bodyW := winW - ctrlTotalW
-	availTextW := max(float32(40), bodyW-extraW+8)
+	bodyW := max(float32(0), winW-ctrlTotalW)
+	availTextW := max(float32(40), bodyW-extraW+12)
 	hasKaraoke := s.taskbarKaraoke() && !s.TaskbarSongInfoOnly && len(curLine.Words) > 0 && curLine.Text == mainText
 	isPlaying := a.pl == nil || a.pl.Playing()
+	animFPS := taskbarAnimFPS(a)
 
 	drawMarqueeShadowed := func(key any, txt string, textW, sz, lineH float32, weight int, colr ui.Color, alpha, shiftY float32, allowScroll bool) {
 		padX := max(float32(8), sz*0.35)
-		scrollX := float32(0)
-		if allowScroll {
-			var scrolling bool
-			scrollX, scrolling = taskbarMarqueeOffset(textW, availTextW, st.lineElapsed)
-			if scrolling && isPlaying {
-				c.AnimationFrame()
-			}
-		}
-		lineW := max(availTextW, textW)
-		if scrollX == 0 && textW <= availTextW+1 {
+		if !allowScroll || textW <= availTextW+1 {
 			el := drawShadowedText(key, txt, sz, lineH, weight, colr).Width(min(max(textW+padX, 1), availTextW)).Opacity(alpha).Translate(0, shiftY)
 			el.MaxWidth(availTextW)
 			return
 		}
-		clip := ui.Box(c.Key(key)).Width(availTextW).Height(lineH).Shrink(0).ClipX().Opacity(alpha).Translate(0, shiftY)
-		clip.Children(func() {
-			inner := ui.Box(c.Key("mq")).Absolute().Left(0).Top(0).Width(lineW+padX).Height(lineH).Translate(-scrollX, 0)
-			inner.Children(func() {
-				sh := ui.Text(c.Key("sh"), txt).FontSize(sz).FontWeight(weight).TextColor(shadowFg).SingleLine().Absolute().Left(0.6).Top(0.8)
-				tx := ui.Text(c.Key("tx"), txt).FontSize(sz).FontWeight(weight).TextColor(colr).SingleLine().Absolute().Left(0).Top(0)
-				if fontFam != "" {
-					sh.Font(fontFam)
-					tx.Font(fontFam)
+		laid := ui.ShapeText(txt, ui.Font{Family: fontFam, Size: sz, Weight: weight}, 0)
+		_, lh := laid.Size()
+		scaleAlpha := func(col ui.Color, factor float32) ui.Color {
+			return col.Alpha(float32(col.A) / 255 * factor)
+		}
+		shCol := scaleAlpha(shadowFg, alpha)
+		txCol := scaleAlpha(colr, alpha)
+		clip := ui.Box(c.Key(key)).Width(availTextW).Height(lineH).Shrink(0).ClipX().Translate(0, shiftY)
+		clip.Draw(func(p *ui.Painter, r ui.Rect) {
+			elapsed := st.lineElapsed
+			if isPlaying && !st.lineStartAt.IsZero() {
+				elapsed = p.Now().Sub(st.lineStartAt)
+			}
+			scrollX, scrolling := taskbarMarqueeOffset(textW, availTextW, elapsed)
+			if scrolling && isPlaying {
+				p.AnimationFrameRate(animFPS)
+			}
+			yOff := r.Y + (r.H-lh)/2
+			xOff := r.X - scrollX
+			p.Clip(r, 0, func() {
+				p.TextLayout(laid, xOff+0.6, yOff+0.8, shCol)
+				p.TextLayout(laid, xOff, yOff, txCol)
+			})
+		})
+	}
+
+	drawKaraokeLine := func(key any, txt string, words []lyrics.Word, textW, sz, lineH float32, dimCol, brightCol ui.Color, alpha, shiftY float32, allowScroll bool) {
+		padX := max(float32(8), sz*0.35)
+		font := ui.Font{Family: fontFam, Size: sz, Weight: 650}
+		l := a.sweepFor(words, font, 0, 0, false)
+		outerW := min(max(max(textW, l.w)+padX, 1), availTextW)
+		scaleAlpha := func(col ui.Color, factor float32) ui.Color {
+			return col.Alpha(float32(col.A) / 255 * factor)
+		}
+		shCol := scaleAlpha(shadowFg, alpha)
+		dimDraw := scaleAlpha(dimCol, alpha)
+		brightDraw := scaleAlpha(brightCol, alpha)
+		lineBox := ui.Box(c.Key(key)).Width(outerW).Height(lineH).Shrink(0).ClipX().Translate(0, shiftY)
+		lineBox.Draw(func(p *ui.Painter, r ui.Rect) {
+			if l == nil || l.layout == nil {
+				return
+			}
+			pNow := p.Now()
+			livePos := pos
+			if a.pl != nil && a.pl.Playing() {
+				livePos = a.lyricNowOn(&st.clock, pNow, a.pl)
+				p.AnimationFrameRate(animFPS)
+			}
+			wi, wf := lyrics.SungAt(words, livePos)
+			rowIdx, at := l.sweepTo(wi, wf)
+			feather := float32(0)
+			if rowIdx >= 0 {
+				feather = sweepEdge(font.Size, l.edgeRoom(wi, rowIdx, at))
+			}
+			scrollX := float32(0)
+			if allowScroll && textW > availTextW+1 {
+				elapsed := st.lineElapsed
+				if isPlaying && !st.lineStartAt.IsZero() {
+					elapsed = pNow.Sub(st.lineStartAt)
+				}
+				scrollX, _ = taskbarMarqueeOffset(textW, availTextW, elapsed)
+			}
+			yOff := r.Y + (r.H-l.h)/2
+			xOff := r.X - scrollX
+			if p.Accelerated() || sweepShaderAlways {
+				// Single-pass GPU sweepShader driven live in Draw: VSync-locked
+				// 60 FPS with 1ms interpolated position and zero tree rebuilds.
+				p.Clip(r, 0, func() {
+					p.TextLayout(l.layout, xOff+0.6, yOff+0.8, shCol)
+					paintSweep(p, l, ui.Point{X: xOff, Y: yOff}, rowIdx, at, sweepPaint{
+						dim:     dimDraw,
+						bright:  brightDraw,
+						feather: feather,
+					})
+				})
+				return
+			}
+			// Software fallback: snap the hard clip boundary to whole DIPs.
+			p.Clip(r, 0, func() {
+				p.TextLayout(l.layout, xOff+0.6, yOff+0.8, shCol)
+				p.TextLayout(l.layout, xOff, yOff, dimDraw)
+				if rowIdx >= 0 && at >= 0 {
+					snapX := float32(math.Round(float64(xOff + at)))
+					clipW := snapX - r.X
+					if clipW > 0 {
+						p.Clip(ui.Rect{X: r.X, Y: r.Y, W: min(clipW, r.W), H: r.H}, 0, func() {
+							p.TextLayout(l.layout, xOff, yOff, brightDraw)
+						})
+					}
 				}
 			})
 		})
@@ -1395,39 +1516,7 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 
 	drawMainLine := func(key any, txt string, textW float32, alpha, shiftY float32, allowKaraoke, allowScroll bool) {
 		if allowKaraoke && hasKaraoke {
-			padX := max(float32(8), mainSz*0.35)
-			scrollX := float32(0)
-			if allowScroll {
-				var scrolling bool
-				scrollX, scrolling = taskbarMarqueeOffset(textW, availTextW, st.lineElapsed)
-				if scrolling && isPlaying {
-					c.AnimationFrame()
-				}
-			}
-			at, feather := a.deskSweepX(curLine.Words, ui.Font{Family: fontFam, Size: mainSz, Weight: 650}, pos)
-			if isPlaying {
-				c.AnimationFrame()
-			}
-			outerW := min(max(textW+padX, 1), availTextW)
-			lineBox := ui.Box(c.Key(key)).Width(outerW).Height(mainLineH).Shrink(0).ClipX().Opacity(alpha).Translate(0, shiftY)
-			lineBox.Children(func() {
-				inner := ui.Box(c.Key("kw-in")).Absolute().Left(0).Top(0).Width(max(textW+padX, outerW)).Height(mainLineH).Translate(-scrollX, 0)
-				inner.Children(func() {
-					// Subtle base shadow for contrast on translucent taskbars.
-					sh := ui.Text(c.Key("ksh"), txt).FontSize(mainSz).FontWeight(650).TextColor(shadowFg).SingleLine().Absolute().Left(0.6).Top(0.8)
-					if fontFam != "" {
-						sh.Font(fontFam)
-					}
-					deskSwept(c, at, feather, 0, func(sk any, lit float32) ui.Element {
-						colr := fg.Alpha(0.50).Mix(fg, lit)
-						el := ui.Text(c.Key(sk), txt).FontSize(mainSz).FontWeight(650).TextColor(colr).SingleLine()
-						if fontFam != "" {
-							el.Font(fontFam)
-						}
-						return el
-					})
-				})
-			})
+			drawKaraokeLine(key, txt, curLine.Words, textW, mainSz, mainLineH, fg.Alpha(0.50), fg, alpha, shiftY, allowScroll)
 			return
 		}
 		drawMarqueeShadowed(key, txt, textW, mainSz, mainLineH, 650, fg, alpha, shiftY, allowScroll)
@@ -1443,9 +1532,10 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 				subY := mainH + gap
 				totalH := subY + subH
 				promSz := subSz + (mainSz-subSz)*easeP
-				promH := max(promSz*lineMult, subLineH+(mainLineH-subLineH)*easeP)
+				promH := subH + (mainH-subH)*easeP
+				promY := (subY+subH/2-promH/2)*(1-easeP) + (mainH/2-promH/2)*easeP
 				promColr := subFg.Mix(fg, easeP)
-				promW := max(st.oldSubW, mainW)
+				promW := st.oldSubW + (mainW-st.oldSubW)*easeP
 				stage := ui.Box(c.Key("tb-roll")).Width(availTextW).Height(totalH).Shrink(0).Clip()
 				stage.Children(func() {
 					if st.oldMain != "" {
@@ -1456,10 +1546,14 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 							})
 						})
 					}
-					promBox := ui.Box(c.Key("roll-prom")).Absolute().Top(0).Left(0).Width(availTextW).Height(mainH).Translate(0, subY*(1-easeP))
+					promBox := ui.Box(c.Key("roll-prom")).Absolute().Top(promY).Left(0).Width(availTextW).Height(promH)
 					promBox.Children(func() {
 						ui.Row(c).Fill().AlignItems(ui.Center).Justify(contentAlign).Children(func() {
-							drawMarqueeShadowed("tx", mainText, promW, promSz, promH, 650, promColr, 1, 0, false)
+							if hasKaraoke {
+								drawKaraokeLine("tx", mainText, curLine.Words, promW, promSz, promH, subFg.Mix(fg.Alpha(0.50), easeP), promColr, 1, 0, false)
+							} else {
+								drawMarqueeShadowed("tx", mainText, promW, promSz, promH, 650, promColr, 1, 0, false)
+							}
 						})
 					})
 					if subText != "" {
@@ -1474,27 +1568,53 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 				return
 			}
 			drawStack := func(stackKey string, txt string, textW float32, isMain bool) {
+				lineH := subLineH
+				if isMain {
+					lineH = mainLineH
+				}
+				wrapAlign := func(childKey any, alpha, shiftY float32, draw func(any)) {
+					layer := ui.Box(c.Key(childKey)).Absolute().Top(0).Left(0).Width(availTextW).Height(lineH).Opacity(alpha).Translate(0, shiftY)
+					layer.Children(func() {
+						ui.Row(c).Fill().AlignItems(ui.Center).Justify(contentAlign).Children(func() {
+							draw("tx")
+						})
+					})
+				}
 				if isMain {
 					if transitioning && st.oldMain != "" && st.oldMain != txt {
-						stackW := min(max(max(st.oldMainW, textW), 80), availTextW)
-						ui.Box(c.Key(stackKey)).Width(stackW).Height(mainLineH).Shrink(0).ClipY().Children(func() {
-							drawMainLine("out", st.oldMain, st.oldMainW, outAlpha, outShiftY, false, false)
-							drawMainLine("in", txt, textW, inAlpha, inShiftY, true, false)
+						ui.Box(c.Key(stackKey)).Width(availTextW).Height(mainLineH).Shrink(0).Clip().Children(func() {
+							wrapAlign("out", outAlpha, outShiftY, func(k any) {
+								drawMainLine(k, st.oldMain, st.oldMainW, 1, 0, false, false)
+							})
+							wrapAlign("in", inAlpha, inShiftY, func(k any) {
+								drawMainLine(k, txt, textW, 1, 0, true, false)
+							})
 						})
 						return
 					}
-					drawMainLine(stackKey, txt, textW, inAlpha, inShiftY, true, !transitioning)
-					return
-				}
-				if subTransitioning && st.oldSub != "" && st.oldSub != txt {
-					stackW := min(max(max(st.oldSubW, textW), 80), availTextW)
-					ui.Box(c.Key(stackKey)).Width(stackW).Height(subLineH).Shrink(0).ClipY().Children(func() {
-						drawMarqueeShadowed("out", st.oldSub, st.oldSubW, subSz, subLineH, 450, subFg, subOutAlpha, subOutShiftY, false)
-						drawMarqueeShadowed("in", txt, textW, subSz, subLineH, 450, subFg, subInAlpha, subInShiftY, false)
+					ui.Box(c.Key(stackKey)).Width(availTextW).Height(mainLineH).Shrink(0).Clip().Children(func() {
+						wrapAlign("steady", inAlpha, inShiftY, func(k any) {
+							drawMainLine(k, txt, textW, 1, 0, true, !transitioning)
+						})
 					})
 					return
 				}
-				drawMarqueeShadowed(stackKey, txt, textW, subSz, subLineH, 450, subFg, subInAlpha, subInShiftY, !subTransitioning)
+				if subTransitioning && st.oldSub != "" && st.oldSub != txt {
+					ui.Box(c.Key(stackKey)).Width(availTextW).Height(subLineH).Shrink(0).Clip().Children(func() {
+						wrapAlign("out", subOutAlpha, subOutShiftY, func(k any) {
+							drawMarqueeShadowed(k, st.oldSub, st.oldSubW, subSz, subLineH, 450, subFg, 1, 0, false)
+						})
+						wrapAlign("in", subInAlpha, subInShiftY, func(k any) {
+							drawMarqueeShadowed(k, txt, textW, subSz, subLineH, 450, subFg, 1, 0, false)
+						})
+					})
+					return
+				}
+				ui.Box(c.Key(stackKey)).Width(availTextW).Height(subLineH).Shrink(0).Clip().Children(func() {
+					wrapAlign("steady", subInAlpha, subInShiftY, func(k any) {
+						drawMarqueeShadowed(k, txt, textW, subSz, subLineH, 450, subFg, 1, 0, !subTransitioning)
+					})
+				})
 			}
 			if twoLine && !origTop {
 				drawStack("tb-sub", subText, subW, false)
@@ -1509,6 +1629,7 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 	}
 
 	bodyShift := taskbarBodyOffset(a.taskbarAlignedSide(), ctrlOnLeft, ctrlTotalW, st.ctrlReveal)
+	bodyShift = min(max(bodyShift, 0), max(0, winW-bodyW))
 	drawCtrlsLayer := func() {
 		if !showCtrls {
 			return
@@ -1552,6 +1673,38 @@ func (a *app) taskbarLyricsView(c *ui.Context) {
 			drawCtrlsLayer()
 		}
 	})
+	if a.pl != nil && a.pl.Playing() && !transitioning && !subTransitioning {
+		if ls, _ := a.pl.Lyrics(); len(ls) > 0 {
+			c.After(taskbarNextLineWait(ls, pos, a.pl.Speed()))
+		}
+	}
+}
+
+func taskbarNextLineWait(lines []lyrics.Line, pos time.Duration, speed float64) time.Duration {
+	const (
+		minWait = 40 * time.Millisecond
+		maxWait = time.Second
+	)
+	wait := maxWait
+	cur := lyrics.Index(lines, pos)
+	if cur+1 < len(lines) {
+		if d := lines[cur+1].At - pos; d > 0 {
+			wait = min(wait, d)
+		} else {
+			wait = 0
+		}
+	}
+	if speed > 0 {
+		wait = time.Duration(float64(wait) / speed)
+	}
+	return max(minWait, min(maxWait, wait+10*time.Millisecond))
+}
+
+func taskbarAnimFPS(a *app) float32 {
+	if a.powerSaving() {
+		return 30
+	}
+	return 60
 }
 
 func (a *app) toggleTaskbarTester() {
@@ -1812,7 +1965,7 @@ func (a *app) settingsTaskbarLyricsPage(k *settingsKit) {
 		}
 		k.row("自适应尺寸", "关闭时固定歌词显示宽度，过长歌词自动横向滚动", func() {
 			v := s.taskbarAutoSize()
-			k.toggle("tb-autosize", "自适应尺寸", &v, false, func() { setBoolPtr(&s.TaskbarAutoSize, v); apply() })
+			k.toggle("tb-autosize", "自适应尺寸", &v, true, func() { setBoolPtr(&s.TaskbarAutoSize, v); apply() })
 		})
 		if !s.taskbarAutoSize() {
 			k.sub("歌词宽度", "换歌时按歌词自适应，超出则滚动（默认 180）", true, func() {

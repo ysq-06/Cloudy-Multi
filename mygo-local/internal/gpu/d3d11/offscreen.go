@@ -45,11 +45,16 @@ func destroyWindow(hwnd uintptr) { user32.NewProc("DestroyWindow").Call(hwnd) }
 
 // read copies the back buffer to memory: BGRA rows and their stride.
 func (r *Renderer) read() ([]byte, int, error) {
-	var back, staging uintptr
+	var back uintptr
 	if hr := call(r.swapChain, scGetBuffer, 0, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&back))); failed(hr) {
 		return nil, 0, fmt.Errorf("d3d11: no back buffer: %#x", uint32(hr))
 	}
 	defer free(&back)
+	return r.readTexture(back)
+}
+
+func (r *Renderer) readTexture(back uintptr) ([]byte, int, error) {
+	var staging uintptr
 	const usageStaging, cpuAccessRead, mapRead, ctxCopyResource = 3, 0x20000, 1, 47
 	desc := texture2DDesc{Width: uint32(r.bw), Height: uint32(r.bh), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm,
 		SampleCount: 1, Usage: usageStaging, CPUAccessFlags: cpuAccessRead}

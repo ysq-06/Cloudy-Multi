@@ -27,6 +27,10 @@ type Entry struct {
 	Enabled         bool     `json:"enabled"`
 	LastHealthOK    *bool    `json:"lastHealthOK,omitempty"`
 	LastHealthLabel string   `json:"lastHealthLabel,omitempty"`
+	UpdateURL       string   `json:"updateURL,omitempty"`
+	Homepage        string   `json:"homepage,omitempty"`
+	Version         string   `json:"version,omitempty"`
+	UpdatedAt       string   `json:"updatedAt,omitempty"`
 }
 
 // NormalizePlatforms keeps recognized providers in a stable order.
@@ -127,6 +131,10 @@ func MarshalBundleWithQuality(order []string, entries []Entry, quality map[strin
 		e.Name = strings.TrimSpace(e.Name)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.APIKey = strings.TrimSpace(e.APIKey)
+		e.UpdateURL = strings.TrimSpace(e.UpdateURL)
+		e.Homepage = strings.TrimSpace(e.Homepage)
+		e.Version = strings.TrimSpace(e.Version)
+		e.UpdatedAt = strings.TrimSpace(e.UpdatedAt)
 		e.Platforms = NormalizePlatforms(e.Platforms)
 		if e.ID == "" || (e.BaseURL == "" && strings.TrimSpace(e.Script) == "") {
 			continue
@@ -158,6 +166,10 @@ func ParseBundle(data []byte) (ExportBundle, error) {
 		e.Name = strings.TrimSpace(e.Name)
 		e.BaseURL = strings.TrimSpace(e.BaseURL)
 		e.APIKey = strings.TrimSpace(e.APIKey)
+		e.UpdateURL = strings.TrimSpace(e.UpdateURL)
+		e.Homepage = strings.TrimSpace(e.Homepage)
+		e.Version = strings.TrimSpace(e.Version)
+		e.UpdatedAt = strings.TrimSpace(e.UpdatedAt)
 		e.Platforms = NormalizePlatforms(e.Platforms)
 		hasHTTP := strings.HasPrefix(e.BaseURL, "http://") || strings.HasPrefix(e.BaseURL, "https://")
 		if !hasHTTP && strings.TrimSpace(e.Script) == "" {

@@ -486,13 +486,13 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 		own = nil
 	}
 	a.trackList.Reorder, a.trackList.Fixed, a.trackList.Lift = nil, nil, false
+	_, h := c.Size()
 	if own != nil {
-		a.trackList.Reorder = func([]int, int) { a.dropSongs(own, tracks) }
+		a.trackList.Reorder = func([]int, int) { a.dropSongs(own, tracks, h-listBottom) }
 		a.trackList.Lift = true
 		a.trackList.Fixed = func(row int) bool { return row == 0 || row > len(items) }
 	}
 	d := &a.songDrag
-	_, h := c.Size()
 	a.followSongDrag(own, tracks, h-listBottom)
 	moveRows := likedRows || own != nil
 	var positions []float32
@@ -513,7 +513,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 	cells := func(c *ui.Context, row ui.Element, tr *music.Track, at int, hovered bool) {
 		id := tr.Key()
 		playing := cur != nil && cur.Ref() == tr.Ref()
-		selected := batch && a.batch.selected[id]
+		selected := batch && a.batchRowSelected(*tr)
 		length, faint := clock(tr.Length()), p.faint
 		if d.moving() && id == d.id && len(d.ids) > 1 {
 			// How many its card stands for.
@@ -637,11 +637,15 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 		tr := &tracks[i]
 		id := tr.Key()
 		playing := cur != nil && cur.Ref() == tr.Ref()
-		selected := batch && a.batch.selected[id]
-		row := ui.ButtonBase(c.Key(tr.Key())).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
+		selected := batch && a.batchRowSelected(*tr)
+		rowKey := any(tr.Key())
+		if a.route.page == pageDownloads && tr.LocalPath != "" {
+			rowKey = downloadPathKey(tr.LocalPath)
+		}
+		row := ui.ButtonBase(c.Key(rowKey)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tr.Name)
 		shift := float32(0)
 		if moveRows {
-			shift = a.trackRowShift(row, positions[slot], float32(d.part(i)*songRowH))
+			shift = a.trackRowShift(row, id, positions[slot], float32(d.part(i)*songRowH))
 		}
 		if own != nil {
 			d.noteRow(row, i)
@@ -792,7 +796,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []music.Track, groups []alb
 		// The row it comes to be, chosen or playing, shows as its pane goes.
 		rest := float32(0)
 		switch {
-		case batch && a.batch.selected[tr.Key()]:
+		case batch && a.batchRowSelected(*tr):
 			rest = 0.14
 		case cur != nil && cur.Ref() == tr.Ref():
 			rest = 0.09

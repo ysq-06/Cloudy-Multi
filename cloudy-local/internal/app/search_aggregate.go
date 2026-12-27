@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -26,34 +27,43 @@ type aggSearchCacheKey struct {
 }
 
 type aggSearchCacheEntry struct {
+	pages      map[string]aggSourcePage
 	at         time.Time
 	sourcesPtr *music.Sources
 	res        music.SearchResult
 	itemSrcs   searchItemSources
 }
 
-type aggSeenKey struct {
-	kind  music.SearchKind
-	query string
-	limit int
-	order string
+type aggSourcePage struct {
+	offset, total int
+	done          bool
 }
 
-type aggSeenState struct {
-	sourcesPtr *music.Sources
-	trackKeys  map[string]bool
+// One cursor per search, advanced by the single in-flight request for that page.
+type aggCursor struct {
+	pages map[string]aggSourcePage
+	seen  map[music.Ref]bool
+}
+
+func (c *aggCursor) filter(tracks []music.Track) []music.Track {
+	out := tracks[:0]
+	for _, tr := range tracks {
+		if !c.seen[tr.Ref()] {
+			out = append(out, tr)
+			c.seen[tr.Ref()] = true
+		}
+	}
+	return out
 }
 
 var (
 	aggCacheMu sync.Mutex
 	aggCache   = make(map[aggSearchCacheKey]aggSearchCacheEntry)
-	aggSeen    = make(map[aggSeenKey]*aggSeenState)
 )
 
 func clearAggSearchCache() {
 	aggCacheMu.Lock()
 	clear(aggCache)
-	clear(aggSeen)
 	aggCacheMu.Unlock()
 }
 
@@ -665,11 +675,19 @@ func mergeAggregatedShows(existing []music.Show, existingSrcs []string, batches 
 	return out, srcs
 }
 
-func aggregateSearchWithSources(r route, limit, offset int, sourceOrder []string) (music.SearchResult, searchItemSources, error) {
-	return aggregateSearchWithFilter(r, limit, offset, sourceOrder, nil, nil)
+func (c *aggCursor) search(r route, limit int, order []string, skip map[string]bool, onSetupErr func(string)) (music.SearchResult, searchItemSources, error) {
+	// Bound consecutive duplicate-only reads, including broken sources repeating a page.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		res, meta, err := c.readPage(ctx, r, limit, order, skip, onSetupErr)
+		if err != nil || res.Len() > 0 || !res.More || attempt >= 3 {
+			return res, meta, err
+		}
+	}
 }
 
-func aggregateSearchWithFilter(r route, limit, offset int, sourceOrder []string, skip map[string]bool, onSetupErr func(sourceID string)) (music.SearchResult, searchItemSources, error) {
+func (c *aggCursor) readPage(ctx context.Context, r route, limit int, sourceOrder []string, skip map[string]bool, onSetupErr func(sourceID string)) (music.SearchResult, searchItemSources, error) {
 	allSrcs := searchableSourcesOrdered(sourceOrder)
 	srcs := make([]music.Source, 0, len(allSrcs))
 	for _, s := range allSrcs {
@@ -689,36 +707,39 @@ func aggregateSearchWithFilter(r route, limit, offset int, sourceOrder []string,
 	}
 
 	curSources := sources
-	orderKey := strings.Join(sourceOrder, ",")
+	ids := make([]string, len(srcs))
+	for i, s := range srcs {
+		ids[i] = s.Info().ID
+	}
+	orderKey := strings.Join(ids, ",")
 	cacheKey := aggSearchCacheKey{kind: r.kind, query: r.query, limit: limit, order: orderKey}
-	seenKey := aggSeenKey{kind: r.kind, query: r.query, limit: limit, order: orderKey}
-
-	if offset == 0 {
+	first := c.pages == nil
+	if first {
 		aggCacheMu.Lock()
 		cached, hit := aggCache[cacheKey]
 		aggCacheMu.Unlock()
 		if hit && cached.sourcesPtr == curSources && time.Since(cached.at) < aggSearchCacheTTL {
-			out := cached.res
-			out.Tracks = slices.Clone(out.Tracks)
-			out.Artists = slices.Clone(out.Artists)
-			out.Albums = slices.Clone(out.Albums)
-			out.Playlists = slices.Clone(out.Playlists)
-			out.Users = slices.Clone(out.Users)
-			out.Shows = slices.Clone(out.Shows)
+			c.pages = maps.Clone(cached.pages)
+			c.seen = make(map[music.Ref]bool)
+			out := cloneAggResult(cached.res)
+			c.filter(out.Tracks)
 			return out, cached.itemSrcs, nil
 		}
 	}
 
 	perLimit := max(20, limit/len(srcs)+15)
-	perOffset := offset / len(srcs)
-
+	pages := maps.Clone(c.pages)
+	if pages == nil {
+		pages = make(map[string]aggSourcePage)
+	}
 	parts := make([]aggPartResult, len(srcs))
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
 	var wg sync.WaitGroup
 	for i, s := range srcs {
-		i, s := i, s
+		page := pages[s.Info().ID]
+		if page.done {
+			continue
+		}
+		perOffset := page.offset
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -747,7 +768,10 @@ func aggregateSearchWithFilter(r route, limit, offset int, sourceOrder []string,
 	userBatches := make([]userBatch, 0, len(parts))
 	showBatches := make([]showBatch, 0, len(parts))
 
-	for _, p := range parts {
+	for i, p := range parts {
+		if pages[ids[i]].done {
+			continue
+		}
 		if p.err != nil || p.res == nil {
 			if p.err != nil && onSetupErr != nil && isSetupErrorText(p.err.Error()) {
 				onSetupErr(p.sourceID)
@@ -758,14 +782,12 @@ func aggregateSearchWithFilter(r route, limit, offset int, sourceOrder []string,
 			continue
 		}
 		succeeded++
-		if p.res.Total > 0 {
-			sumTotal += p.res.Total
-		} else {
-			sumTotal += p.res.Len()
-		}
-		if p.res.More {
-			anyMore = true
-		}
+		page := pages[p.sourceID]
+		page.offset += p.res.Len()
+		page.total = max(page.total, p.res.Total, page.offset)
+		page.done = !p.res.More || p.res.Len() == 0
+		pages[p.sourceID] = page
+		anyMore = anyMore || !page.done
 		if len(p.res.Tracks) > 0 {
 			trackBatches = append(trackBatches, p.res.Tracks)
 			trackSrcs = append(trackSrcs, p.src)
@@ -797,7 +819,7 @@ func aggregateSearchWithFilter(r route, limit, offset int, sourceOrder []string,
 
 	pairLeft, pairRight := -1, -1
 	var totals [][2]aggCommentTotal
-	if r.kind == music.SearchTracks && offset == 0 && len(trackBatches) >= 2 {
+	if r.kind == music.SearchTracks && first && len(trackBatches) >= 2 {
 		for i, id := range trackSrcIDs {
 			if id == accountSource || id == "qq" {
 				if pairLeft < 0 {
@@ -822,44 +844,40 @@ func aggregateSearchWithFilter(r route, limit, offset int, sourceOrder []string,
 	out.Users, itemSrcs.users = mergeAggregatedUsers(nil, nil, userBatches)
 	out.Shows, itemSrcs.shows = mergeAggregatedShows(nil, nil, showBatches)
 
-	// Cross-page seen suppression (v1.11 finalizeSearchPage parity) so next
-	// pages never re-emit already displayed tracks.
-	if r.kind == music.SearchTracks {
-		aggCacheMu.Lock()
-		st := aggSeen[seenKey]
-		if offset == 0 || st == nil || st.sourcesPtr != curSources {
-			st = &aggSeenState{sourcesPtr: curSources, trackKeys: make(map[string]bool)}
-			aggSeen[seenKey] = st
-		} else if len(out.Tracks) > 0 {
-			filtered := out.Tracks[:0]
-			for _, tr := range out.Tracks {
-				if !st.trackKeys[tr.Source+"\x00"+tr.ID] {
-					filtered = append(filtered, tr)
-				}
-			}
-			out.Tracks = filtered
-		}
-		for _, tr := range out.Tracks {
-			st.trackKeys[tr.Source+"\x00"+tr.ID] = true
-		}
-		aggCacheMu.Unlock()
+	c.pages = pages
+	if c.seen == nil {
+		c.seen = make(map[music.Ref]bool)
 	}
-
+	out.Tracks = c.filter(out.Tracks)
+	for _, page := range pages {
+		sumTotal += page.total
+	}
 	out.Total = max(sumTotal, out.Len())
-	out.More = anyMore && (r.kind != music.SearchTracks || len(out.Tracks) > 0)
+	out.More = anyMore
 
 	// Cache first page only when all queried sources succeeded (never cache degraded results).
-	if offset == 0 && succeeded == len(parts) {
+	if first && succeeded == len(parts) {
 		aggCacheMu.Lock()
 		aggCache[cacheKey] = aggSearchCacheEntry{
 			at:         time.Now(),
 			sourcesPtr: curSources,
-			res:        out,
+			pages:      maps.Clone(pages),
+			res:        cloneAggResult(out),
 			itemSrcs:   itemSrcs,
 		}
 		aggCacheMu.Unlock()
 	}
 	return out, itemSrcs, nil
+}
+
+func cloneAggResult(out music.SearchResult) music.SearchResult {
+	out.Tracks = slices.Clone(out.Tracks)
+	out.Artists = slices.Clone(out.Artists)
+	out.Albums = slices.Clone(out.Albums)
+	out.Playlists = slices.Clone(out.Playlists)
+	out.Users = slices.Clone(out.Users)
+	out.Shows = slices.Clone(out.Shows)
+	return out
 }
 
 func splitBatchesBySource[T, B any](items []T, srcs []string, wrap func(string, []T) B) []B {

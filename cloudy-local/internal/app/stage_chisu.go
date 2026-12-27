@@ -698,9 +698,20 @@ func (a *app) paintChisu(p *ui.Painter, r ui.Rect, page *chisuPage, accent ui.Co
 // at once while the camera or the caret moves, a character comes in or a
 // line fades; else when the next character is due, or the caret blinks,
 // since it was last moved.
+func (a *app) stagePaintFPS() float32 {
+	if a.powerSaving() {
+		return 30
+	}
+	return 60
+}
+
 func (a *app) chisuNextFrame(p *ui.Painter, page *chisuPage, cur, n int, pos time.Duration, overview, moving bool, since time.Duration) {
+	if a.mainWindowSuspended() {
+		return
+	}
+	fps := a.stagePaintFPS()
 	if moving {
-		p.AnimationFrame()
+		p.AnimationFrameRate(fps)
 		return
 	}
 	wait := time.Duration(-1)
@@ -711,13 +722,13 @@ func (a *app) chisuNextFrame(p *ui.Painter, page *chisuPage, cur, n int, pos tim
 	}
 	if a.pl.Playing() {
 		if ov := pos - page.overviewAt; !a.settings.Chisu.NoOverview && ov >= 0 && ov < 1600*time.Millisecond {
-			p.AnimationFrame()
+			p.AnimationFrameRate(fps)
 			return
 		}
 		for k := max(cur-2, 0); k < len(page.blocks) && k <= cur+1; k++ {
 			b := page.blocks[k]
 			if m := b.written(pos); m > 0 && pos-b.g[m-1].at < chisuFresh || pos >= b.pass && pos < b.pass+1200*time.Millisecond {
-				p.AnimationFrame()
+				p.AnimationFrameRate(fps)
 				return
 			}
 			soon(b.pass - pos)

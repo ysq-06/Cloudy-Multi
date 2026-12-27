@@ -49,6 +49,29 @@ type deskState struct {
 	// gpu is whether the lyrics paint on the GPU, as last painted, once
 	// gpuKnown: a line sliding fades as one there (deskFadeAsOne).
 	gpu, gpuKnown bool
+
+	lineCache [2]deskLineCache
+	clock     lyricClock
+	lastFG    uintptr
+	lastShow  bool
+}
+
+type deskLineCacheKey struct {
+	text         string
+	nWords       int
+	fam          string
+	size         float32
+	weight       int
+	edge, base   ui.Color
+	wrap         bool
+	karaoke      bool
+	pad, w, h    float32
+	scale        float32
+}
+
+type deskLineCache struct {
+	canvas *ui.Canvas
+	key    deskLineCacheKey
 }
 
 // watchDesk follows, while the desktop lyrics are open, the pointer over
@@ -60,14 +83,24 @@ func (a *app) watchDesk() {
 	stop := make(chan struct{})
 	a.desk.stop = stop
 	go func() {
-		t := time.NewTicker(120 * time.Millisecond)
-		defer t.Stop()
+		delay := 120 * time.Millisecond
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
 		for {
 			select {
 			case <-stop:
 				return
-			case <-t.C:
-				mygo.RunOnMain(a.deskTick)
+			case <-timer.C:
+				next := make(chan time.Duration, 1)
+				mygo.RunOnMain(func() {
+					next <- a.deskTick()
+				})
+				select {
+				case <-stop:
+					return
+				case delay = <-next:
+					timer.Reset(delay)
+				}
 			}
 		}
 	}()
@@ -81,6 +114,10 @@ func (a *app) stopDeskWatch() {
 	}
 	a.desk.near, a.desk.covered, a.desk.idle = false, false, false
 	a.desk.idleSince = time.Time{}
+	a.desk.lineCache = [2]deskLineCache{}
+	a.desk.clock = lyricClock{}
+	a.desk.lastFG = 0
+	a.desk.lastShow = false
 	a.dropFloat(&a.desk.unlockWin)
 }
 
@@ -90,18 +127,24 @@ func (a *app) ownFullscreenCovers(desk uintptr) bool {
 	return a.win != nil && a.win.IsVisible() && a.win.IsFullScreen() && ownFullscreenInFront(a.win.NativeHandle(), desk)
 }
 
-// deskTick is a tick of watchDesk, on the main thread.
-func (a *app) deskTick() {
+// deskTick is a tick of watchDesk, on the main thread, returning when it
+// should run again (slower while paused or hidden to save GPU/DWM wakeups).
+func (a *app) deskTick() time.Duration {
+	const (
+		activeDelay = 120 * time.Millisecond
+		idleDelay   = 500 * time.Millisecond
+	)
 	w := a.deskWin
 	if w == nil || a.desk.stop == nil {
 		a.showDeskUnlock(false)
-		return
+		return idleDelay
 	}
 	s := &a.settings
 	now := time.Now()
+	playing := a.pl != nil && a.pl.Playing()
 	// Nothing playing a moment, not between two songs, they go.
 	switch {
-	case !s.DeskHideStopped || a.pl.Playing():
+	case !s.DeskHideStopped || playing:
 		a.desk.idleSince = time.Time{}
 	case a.desk.idleSince.IsZero():
 		a.desk.idleSince = now
@@ -118,21 +161,32 @@ func (a *app) deskTick() {
 			a.applyDeskLyrics()
 		}
 	}
-	if !s.DeskDown && w.IsVisible() && a.deskFly.win == nil {
-		// Left on the taskbar, over it, as it comes over them (#360): the
-		// unlock button first, for the lyrics to go under it.
-		if u := a.desk.unlockWin; u != nil && u.IsVisible() {
-			keepOverTaskbar(u.NativeHandle())
+	vis := w.IsVisible()
+	if !vis {
+		a.desk.lastShow = false
+	} else if !s.DeskDown && a.deskFly.win == nil {
+		// Re-raise over the taskbar only when visibility or foreground changes
+		// rather than spamming SetWindowPos every 120ms.
+		fg := foregroundWindowHandle()
+		if !a.desk.lastShow || fg != a.desk.lastFG {
+			a.desk.lastShow = true
+			a.desk.lastFG = fg
+			if u := a.desk.unlockWin; u != nil && u.IsVisible() {
+				keepOverTaskbar(u.NativeHandle())
+			}
+			keepOverTaskbar(w.NativeHandle())
 		}
-		keepOverTaskbar(w.NativeHandle())
 	}
-	if !w.IsVisible() || !s.DeskLock || a.deskFly.win != nil {
+	if !vis || !s.DeskLock || a.deskFly.win != nil {
 		a.desk.near = false
 		a.showDeskUnlock(false)
-		if w.IsVisible() && !s.DeskLock {
+		if vis && !s.DeskLock {
 			a.deskPassAround(w)
 		}
-		return
+		if !vis || (!playing && !a.desk.over) {
+			return idleDelay
+		}
+		return activeDelay
 	}
 	p := mygo.Screen.CursorScreenPoint()
 	b := w.Bounds()
@@ -147,6 +201,10 @@ func (a *app) deskTick() {
 	// With no unlock button, a pointer over them in a game unlocks nothing
 	// (#255): the tray's menu, the shortcut or the settings do.
 	a.showDeskUnlock(near && !s.DeskNoUnlock)
+	if !playing && !near {
+		return idleDelay
+	}
+	return activeDelay
 }
 
 // deskUnlockSize is how large the unlock button's window is: the button,

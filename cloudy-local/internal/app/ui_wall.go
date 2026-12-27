@@ -4,7 +4,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/lyrics"
@@ -31,9 +30,11 @@ var wallGlide = ui.Animation{Spring: ui.SpringOptions{Duration: 800 * time.Milli
 
 // wallState is the wall as the pointer and the trackpad move it.
 type wallState struct {
-	off   ui.Point // where Draggable rests it
-	pan   ui.Point // where the trackpad moved it, besides
-	shown ui.Point // where Draggable showed it in the last frame
+	layout   wallLayout
+	viewport wallViewport
+	off      ui.Point // where Draggable rests it
+	pan      ui.Point // where the trackpad moved it, besides
+	shown    ui.Point // where Draggable showed it in the last frame
 	// The song the wall last brought into view, none until it shows.
 	track music.TrackKey
 	find  wallFind
@@ -66,6 +67,30 @@ func layWall(n int, w, h, top, foot float32) wallLayout {
 		b.Y, b.H = top, 0
 	}
 	return wallLayout{cols, rows, b}
+}
+
+type wallViewport struct{ w, h, top, foot float32 }
+
+// On resize retain the visible focus, or the cover under the old centre
+// when the listener has panned away. Reset the old gesture with the layout.
+func (ws *wallState) reflow(l wallLayout, n, playing int, w, h, top, foot float32) {
+	old, v := ws.layout, ws.viewport
+	ws.layout, ws.viewport = l, wallViewport{w, h, top, foot}
+	if old.cols == 0 || old == l || n == 0 {
+		return
+	}
+	at := addPoint(ws.shown, ws.pan)
+	focus := ws.find.current()
+	if !ws.find.finding() || focus < 0 || focus >= n {
+		focus = playing
+	}
+	if focus < 0 || focus >= n || !old.shows(focus, at, v.w, v.h, v.top, v.foot) {
+		col := max(0, min(old.cols-1, int((v.w/2-at.X)/wallPitch)))
+		row := max(0, int(((v.top+v.h-v.foot)/2-at.Y)/wallPitch))
+		focus = min(n-1, row*old.cols+col)
+	}
+	ws.off = l.centre(focus, w, h, top, foot)
+	ws.shown, ws.pan = ws.off, ui.Point{}
 }
 
 // clamp returns p held within the offsets the wall rests at.
@@ -106,23 +131,6 @@ func (a *app) wallPane(c *ui.Context, tr *music.Track, art *artwork, accent ui.C
 	const frost, foot = 72, 112
 	wallY := top + songH - frost/2
 	a.wall(c, wallY, w, h-wallY, frost, foot, frost)
-	// Up into the frost, covers blur more and more and fade into the
-	// backdrop, painted again over them, opaque by the frost's top: there
-	// it shows what shows above it, so that no edge does.
-	ui.Box(c.Key("wall-frost")).Absolute().Top(wallY).Left(0).Right(0).Height(frost).PassThrough().
-		Material(glass.Blur{Radius: 16, Mask: &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180}}).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 {
-				return 1 - smoothstep(0.1, 0.85, t)
-			})
-		})
-	// Down under the controls, they blur and fade most of the way, for
-	// the controls to read over them.
-	ui.Box(c.Key("wall-foot")).Absolute().Left(0).Right(0).Bottom(0).Height(foot).PassThrough().
-		Material(glass.Blur{Radius: 14, Mask: &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 0}}).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 { return 0.7 * smoothstep(0, 0.9, t) })
-		})
 	a.wallSong(c, tr, art, top, songH)
 	a.wallBar(c, accent)
 	tabs := npTabsRow(c, w)
@@ -197,6 +205,7 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 	if order, at := pl.PlayOrder(); at >= 0 && at < len(order) {
 		playing = order[at]
 	}
+	ws.reflow(l, len(queue), playing, w, h, top, foot)
 	// Shown, the wall brings the song playing to its middle; after, it
 	// glides to the next as little as shows it, unless held.
 	if tr := pl.Current(); tr != nil && tr.Key() != ws.track && playing >= 0 {
@@ -239,11 +248,14 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 		ws.pan = subPoint(l.clamp(ui.Point{X: at.X - ev.DX, Y: at.Y - ev.DY}), ws.shown)
 		return true
 	})
+	area.Effect(newWallSoften(frost, foot, true))
 	area.Children(func() {
-		bounds := l.bounds
+		ui.Box(c.Key("wall-soften-x")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Effect(newWallSoften(frost, foot, false)).Children(func() {
+			bounds := l.bounds
 		bounds.X -= ws.pan.X
 		bounds.Y -= ws.pan.Y
-		plane := ui.Box(c.Key("wall-plane")).Absolute().Top(0).Left(0).
+		plane := ui.Box(c.Key(l)).Absolute().Top(0).Left(0).
 			Size(float32(l.cols)*wallPitch, float32(l.rows)*wallPitch).
 			Translate(ws.pan.X, ws.pan.Y).
 			Draggable(&ws.off, ui.DraggableOptions{Bounds: &bounds, Snap: func(p ui.Point) ui.Point { return p }, Animation: glide})
@@ -329,12 +341,13 @@ func (a *app) wall(c *ui.Context, y, w, h, top, foot, frost float32) {
 		if hover >= 0 {
 			a.songContext(plane, &queue[hover], music.Ref{})
 		}
-		if plane.Clicked() && hover >= 0 && hover != playing && !queue[hover].Unavailable {
-			if finding {
-				a.closeWallFind()
+			if plane.Clicked() && hover >= 0 && hover != playing && !queue[hover].Unavailable {
+				if finding {
+					a.closeWallFind()
+				}
+				pl.Jump(hover)
 			}
-			pl.Jump(hover)
-		}
+		})
 	})
 }
 

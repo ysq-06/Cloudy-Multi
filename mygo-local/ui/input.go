@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/renderdiag"
 )
 
 // event handles a surface event on the main thread. It reports whether
@@ -29,6 +30,15 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 	// The window's DIPs, zoomed, are the content's.
 	rt.fromWindow(&ev)
 	x, y := float32(ev.X), float32(ev.Y)
+	if renderdiag.GPUTrace.Load() {
+		switch ev.Kind {
+		case platform.PointerDown, platform.PointerUp:
+			w, h, _ := rt.size()
+			renderdiag.Note("input: pointer down=%t button=%d cell=%d,%d size=%dx%d", ev.Kind == platform.PointerDown, ev.Button, int(x/32), int(y/32), int(w), int(h))
+		case platform.PointerScroll:
+			renderdiag.Note("input: scroll")
+		}
+	}
 	if ev.Kind == platform.PointerDown || ev.Kind == platform.WebViewPress {
 		// A press is of no element until countPress finds it one.
 		rt.lastPress.prev, rt.lastPress.id = rt.lastPress.id, 0
@@ -49,7 +59,7 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		// Settle transitions on the first frame back from minimized/hidden so
 		// changes made out of sight (e.g. taskbar track skips) never replay
 		// stale enter/exit ghosts after restore.
-		rt.instantFrame = rt.frame + 1
+		rt.restoreFrame = rt.frame + 1
 		if rt.held {
 			// What moves goes on from where the time puts it.
 			rt.held = false
@@ -148,6 +158,12 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		rt.updateTextInput()
 	}
 	return taken
+}
+
+// SetGPUTrace enables a local diagnostic sink for input and frame timing.
+func SetGPUTrace(f func(string, ...any)) {
+	renderdiag.Set(f)
+	renderdiag.GPUTrace.Store(f != nil)
 }
 
 // hitChain returns the ids of the topmost element at (x, y) and of its

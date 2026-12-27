@@ -283,15 +283,25 @@ func TestAggPlaylistSongMenuActions(t *testing.T) {
 		return false
 	}
 
+	hasFavorite := func(groups [][]menuAction) bool {
+		for _, g := range groups {
+			for _, m := range g {
+				if (m.label == "添加到歌单" || m.label == "添加到聚合歌单") && hasLabel(m.sub, defaultAggPlaylistName) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	ncmTrack := fixtureTrack(101, music.Track{Name: "宝船"})
 	ncmGroups := a.songActions(&ncmTrack, music.Ref{})
-	if !hasLabel(ncmGroups, "添加到聚合歌单") {
+	if !hasFavorite(ncmGroups) {
 		t.Fatalf("expected 添加到聚合歌单 on netease track menu, got %+v", ncmGroups)
 	}
 
 	qqTrack := music.Track{Source: "qq", ID: "qq-9", Name: "反方向的钟"}
 	qqGroups := a.songActions(&qqTrack, music.Ref{})
-	if !hasLabel(qqGroups, "添加到聚合歌单") {
+	if !hasFavorite(qqGroups) {
 		t.Fatalf("expected 添加到聚合歌单 on qq track menu, got %+v", qqGroups)
 	}
 

@@ -211,3 +211,21 @@ func Reason(err error) string {
 	}
 	return ""
 }
+
+// PlaylistAddError normalizes duplicate replies only for add operations.
+// A bare HTTP 502 can mean a bad gateway, not a playlist response.
+func PlaylistAddError(source string, err error) error {
+	if err == nil || errors.Is(err, ErrInPlaylist) {
+		return err
+	}
+	msg := strings.ToLower(err.Error())
+	for _, phrase := range []string{"歌曲已在歌单", "歌曲已存在", "歌单内已有", "已添加过该歌曲", "歌单中已存在", "已在该歌单", "已在此歌单", "already in the playlist", "already in playlist", "alreadyinplaylist", "inplaylisterror"} {
+		if strings.Contains(msg, phrase) {
+			return ErrInPlaylist
+		}
+	}
+	if source == NetEase && (strings.Contains(msg, "add playlist songs: code 502") || strings.Contains(msg, "manipulate/tracks: code 502")) {
+		return ErrInPlaylist
+	}
+	return err
+}

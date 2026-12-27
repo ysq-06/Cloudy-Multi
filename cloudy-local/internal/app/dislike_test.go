@@ -33,7 +33,7 @@ func TestDailyDislike(t *testing.T) {
 		t.Fatalf("the song stayed: %d songs", len(a.daily))
 	}
 	// What the request posts, without a window to post it to.
-	a.dailyReplaced(1, new(fixtureSong(9)), nil)
+	a.recommendationReplaced(&a.daily, 1, new(fixtureSong(9)), nil)
 	var ids []int64
 	for _, d := range a.daily {
 		ids = append(ids, trackNum(&d))
@@ -47,6 +47,49 @@ func TestDailyDislike(t *testing.T) {
 	a.profile = nil
 	if _, do := a.dislikeKind(&a.daily[0]); do != nil {
 		t.Fatal("signed out, 不感兴趣 shows")
+	}
+}
+
+// A style song's menu removes it from style picks even if it also occurs in Daily.
+func TestStyleDislike(t *testing.T) {
+	a := editTestApp()
+	a.route.page = pageStyle
+	a.daily = []music.Track{namedSong(1, "一")}
+	a.style.songs.Tracks = []music.Track{a.daily[0], namedSong(2, "二")}
+	if label, do := a.dislikeKind(&a.style.songs.Tracks[1]); label != "不感兴趣" || do == nil {
+		t.Fatal("missing style action")
+	}
+	asked := make(chan string, 1)
+	old := dailyDislike
+	dailyDislike = func(id string) (*music.Track, error) { asked <- id; return nil, nil }
+	defer func() { dailyDislike = old }()
+	var action func()
+	for _, group := range a.songActions(&a.style.songs.Tracks[0], music.Ref{}) {
+		for _, item := range group {
+			if item.label == "不感兴趣" {
+				action = item.do
+			}
+		}
+	}
+	if action == nil {
+		t.Fatal("missing song menu action")
+	}
+	a.route.page = pageDaily
+	action()
+	select {
+	case id := <-asked:
+		if id != "1" {
+			t.Fatal(id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing feedback")
+	}
+	if len(a.daily) != 1 || len(a.style.songs.Tracks) != 1 || a.style.songs.Tracks[0].ID != "2" {
+		t.Fatal("wrong recommendation removed")
+	}
+	a.recommendationReplaced(&a.style.songs.Tracks, 0, new(fixtureSong(9)), nil)
+	if len(a.style.songs.Tracks) != 2 || a.style.songs.Tracks[0].ID != "9" || len(a.daily) != 1 {
+		t.Fatal("wrong replacement")
 	}
 }
 

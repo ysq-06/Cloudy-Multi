@@ -160,7 +160,8 @@ type settings struct {
 	// IgnoreSystemMotion keeps the app moving while the desktop asks for
 	// less motion (Windows's animation effects off), as Motion says: some
 	// turn those off for the desktop's speed, not to keep apps still (PR #28).
-	IgnoreSystemMotion bool `json:"ignoreSystemMotion,omitempty"`
+	IgnoreSystemMotion bool   `json:"ignoreSystemMotion,omitempty"`
+	NPTransition       string `json:"npTransition,omitempty"`
 	// AccentCover takes the accent from the cover playing: else the app's red.
 	AccentCover bool `json:"accentCover"`
 	// Accent is the color the listener gave the app, #RRGGBB, or empty for
@@ -287,7 +288,7 @@ type settings struct {
 	TaskbarContentAlign     string  `json:"taskbarContentAlign,omitempty"`     // "auto" | "left" | "center" | "right"
 	TaskbarArtAlign         string  `json:"taskbarArtAlign,omitempty"`         // "auto" | "left" | "right"
 	TaskbarOrigPos          string  `json:"taskbarOrigPos,omitempty"`          // "top" | "bottom"
-	TaskbarAutoSize         *bool   `json:"taskbarAutoSize,omitempty"`         // default false (fixed width + marquee scroll)
+	TaskbarAutoSize         *bool   `json:"taskbarAutoSize,omitempty"`         // default true (fits lyric width, defers shrink until transition ends)
 	TaskbarTextWidth        int     `json:"taskbarTextWidth,omitempty"`        // fixed lyric text area width in DIPs (0 = default 180)
 	TaskbarColorMode        string  `json:"taskbarColorMode,omitempty"`        // "taskbar" | "light" | "dark" | "accent"
 	TaskbarTwoLine          *bool   `json:"taskbarTwoLine,omitempty"`          // default true
@@ -320,7 +321,8 @@ type settings struct {
 	DeskColor string `json:"deskColor,omitempty"`
 	// ChorusMarks shows the choruses on the progress bars (#94): off
 	// unless turned on, also for those updating.
-	ChorusMarks bool `json:"chorusMarks,omitempty"`
+	ChorusMarks  bool `json:"chorusMarks,omitempty"`
+	KeepScreenOn bool `json:"keepScreenOn,omitempty"`
 	// DeskFont is the desktop lyrics' own font, "" for the lyrics'.
 	DeskFont string `json:"deskFont,omitempty"`
 	// DeskDown keeps the desktop lyrics down on the desktop, under the
@@ -444,7 +446,7 @@ type settings struct {
 	// once the listener has downloaded the model.
 	Captions bool `json:"captions"`
 	// CacheMB is how many megabytes the songs kept on disk may take; 0
-	// keeps none.
+	// keeps none, and cacheUnlimited keeps any amount.
 	CacheMB int `json:"cacheMB"`
 	// DownloadFolder is where the songs they download are kept; empty for
 	// the Cloudy Downloads folder among their music.
@@ -453,7 +455,8 @@ type settings struct {
 	// their own; empty for the app's cache directory.
 	CacheFolder string `json:"cacheFolder,omitempty"`
 	// OtherCacheMB is how many megabytes the pictures kept on disk may
-	// take, the covers and avatars (art_disk.go), apart from the songs'.
+	// take, the covers and avatars (art_disk.go), apart from the songs'; 0
+	// keeps none, and cacheUnlimited keeps any amount.
 	OtherCacheMB int `json:"otherCacheMB"`
 	// SideOrder is the order of the sidebar's entries and groups, by
 	// sideItem id; SideHidden those it does not show, and SideFolded the
@@ -541,6 +544,7 @@ type settings struct {
 	SaverBefore             *savedEffects `json:"saverBefore,omitempty"`
 	FollowSystemPowerSaver  *bool         `json:"followSystemPowerSaver,omitempty"`
 	PowerSaverPauseBackdrop *bool         `json:"powerSaverPauseBackdrop,omitempty"`
+	PauseBackdropOnBlur     *bool         `json:"pauseBackdropOnBlur,omitempty"`
 
 	// Cloudy Multi custom extensions
 	CrossSourceFallback     bool                      `json:"crossSourceFallback"`
@@ -568,7 +572,7 @@ type settings struct {
 	V12PluginRegistryNames  map[string]string         `json:"v12PluginRegistryNames,omitempty"`
 	LXSourceEnabled         bool                      `json:"lxSourceEnabled,omitempty"`
 	LXQualityBestMatch      bool                      `json:"lxQualityBestMatch"`
-	LXManualHealthCheck     bool                      `json:"lxManualHealthCheck,omitempty"`
+	LXAutoUpdate            bool                      `json:"lxAutoUpdate,omitempty"`
 	LXSources               []lx.Entry                `json:"-"` // stored separately in lx-sources.json to keep settings.json tiny
 	LXSourceURL             string                    `json:"lxSourceURL,omitempty"`
 	LXSourceKey             string                    `json:"lxSourceKey,omitempty"`
@@ -634,6 +638,7 @@ func (s *settings) updateOpacity(systemOpaque bool) {
 
 func (s settings) followSystemPowerSaver() bool  { return boolDefault(s.FollowSystemPowerSaver, true) }
 func (s settings) powerSaverPauseBackdrop() bool { return boolDefault(s.PowerSaverPauseBackdrop, true) }
+func (s settings) pauseBackdropOnBlur() bool     { return boolDefault(s.PauseBackdropOnBlur, true) }
 func (s settings) saving() bool {
 	return s.PowerSaver || (s.followSystemPowerSaver() && s.sysPowerSaver)
 }
@@ -980,6 +985,16 @@ var qualityLevels = []struct{ level, label string }{
 	{qualityBest, "可用最高音质"},
 }
 
+// cacheUnlimited is the limit, in megabytes, of a cache that has none.
+const cacheUnlimited = -1
+
+// cacheMost and otherCacheMost are the largest limits there are to choose, in
+// megabytes, short of none.
+const (
+	cacheMost      = 51200
+	otherCacheMost = 5120
+)
+
 // cacheLimits are the sizes the song cache may take, in megabytes.
 var cacheLimits = []struct {
 	mb    int
@@ -990,6 +1005,9 @@ var cacheLimits = []struct {
 	{2048, "2 GB"},
 	{5120, "5 GB"},
 	{10240, "10 GB"},
+	{20480, "20 GB"},
+	{cacheMost, "50 GB"},
+	{cacheUnlimited, "无限"},
 }
 
 // savedMap is what the app keeps of songs or artists in its files. The

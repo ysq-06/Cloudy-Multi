@@ -102,6 +102,7 @@ func TestGlassBarFrames(t *testing.T) {
 // a panic there: a mistake in it must show here.
 func TestBarGlassCompiles(t *testing.T) {
 	barGlassShader()
+	analysisGlassShader()
 }
 
 // The selection glass used to cover and dim the playlist label beneath it.

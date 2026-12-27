@@ -122,8 +122,13 @@ func (a *app) npCover(c *ui.Context, tr *music.Track, art *artwork, size float32
 		exit = nil
 	}
 	wrap.Transition(ui.ElementTransition{Animation: &coverSlide, Colors: true, Enter: enter, Exit: exit})
+	rest := func() ui.Point {
+		cs.flung = 0
+		return ui.Point{}
+	}
 	wrap.Draggable(&cs.off, ui.DraggableOptions{
-		Axis: ui.Horizontal,
+		Axis:        ui.Horizontal,
+		Interrupted: rest,
 		Snap: func(p ui.Point) ui.Point {
 			switch {
 			case p.X < -size*0.4:
@@ -131,7 +136,7 @@ func (a *app) npCover(c *ui.Context, tr *music.Track, art *artwork, size float32
 			case p.X > size*0.4:
 				fling(-1)
 			default:
-				return ui.Point{}
+				return rest()
 			}
 			return cs.off
 		},
@@ -143,6 +148,12 @@ func (a *app) npCover(c *ui.Context, tr *music.Track, art *artwork, size float32
 	}
 	// Two fingers swiping across the trackpad move it as a drag does.
 	wrap.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+			// A new press takes ownership from a fling or a pending swipe.
+			cs.flung, cs.swipe, cs.decided = 0, 0, false
+			cs.swipeAt = time.Time{}
+			cs.off = ui.Point{}
+		}
 		if ev.Kind != ui.InputScroll || !ev.Precise || cs.flung != 0 {
 			return false
 		}
@@ -170,12 +181,12 @@ func (a *app) npCover(c *ui.Context, tr *music.Track, art *artwork, size float32
 	}
 
 	// A tap, which a drag never is, closes the view, as the chevron does.
-	if wrap.Clicked() && cs.flung == 0 && cs.swipe == 0 {
+	at := wrap.DragOffset()
+	if wrap.Clicked() && cs.flung == 0 && cs.swipe == 0 && abs32(at.X) < 1 {
 		a.nowPlaying = false
 	}
 
-	at := wrap.DragOffset()
-	if cs.flung != 0 && math.Abs(float64(at.X)) >= float64(far)*0.97 {
+	if cs.flung != 0 && !wrap.Dragging() && -float32(cs.flung)*at.X >= far*0.97 {
 		// Gone: the next cover comes in from the other side.
 		dir := cs.flung
 		cs.flung, cs.gen, cs.enter = 0, cs.gen+1, float32(dir)*far
@@ -282,6 +293,7 @@ func (a *app) letSwipeGo(size float32, fling func(int)) {
 	case cs.swipe > size*0.3:
 		fling(-1)
 	default:
+		cs.flung = 0
 		cs.off = ui.Point{}
 	}
 	cs.swipe, cs.decided = 0, true

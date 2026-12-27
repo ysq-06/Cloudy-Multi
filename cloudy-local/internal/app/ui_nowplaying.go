@@ -63,6 +63,20 @@ func (a *app) npState(c *ui.Context) (open, settled bool) {
 	return open, remaining <= 0
 }
 
+func (a *app) npTransition() string {
+	if a.motion == motionOff || a.settings.NPTransition == "off" {
+		return "off"
+	}
+	if a.motion == motionLite {
+		return "fade"
+	}
+	switch a.settings.NPTransition {
+	case "fade", "drawer", "side":
+		return a.settings.NPTransition
+	}
+	return ""
+}
+
 // npProgress is shared by the playback view and the page beneath it, so
 // their handover stays in sync even if the animation reverses midway.
 func (a *app) npProgress(root ui.Element, open bool) float32 {
@@ -70,8 +84,16 @@ func (a *app) npProgress(root ui.Element, open bool) float32 {
 	if open {
 		to, move = 1, npOpening
 	}
-	if a.motion == motionOff || a.pl.Current() == nil {
+	style := a.npTransition()
+	if style == "off" || a.pl.Current() == nil {
+		root.Jump("now-playing", to)
 		return to
+	}
+	switch style {
+	case "fade":
+		move = ui.Animation{Duration: 260 * time.Millisecond, Ease: ui.CubicBezier(0.4, 0, 0.6, 1)}
+	case "drawer", "side":
+		move = ui.Animation{Duration: 390 * time.Millisecond, Ease: ui.CubicBezier(0.22, 0.8, 0.25, 1)}
 	}
 	return clamp01(root.AnimateTo("now-playing", to, move))
 }
@@ -82,8 +104,25 @@ func (a *app) npProgress(root ui.Element, open bool) float32 {
 // staying put where it is at full size, so that nothing in it stretches.
 func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 	w, h := c.Size()
-	// The player measures the analysis only while its pane shows.
-	player.SetAnalyzing(open && a.npPane == paneAnalysis)
+	// The player measures the analysis only while its pane shows and the main
+	// window is active on screen. Retain static canvases for 20s across quick
+	// pane toggles to avoid GPU rebuild spikes on re-entry.
+	const anDropGrace = 20 * time.Second
+	player.SetAnalyzing(open && a.npPane == paneAnalysis && !a.mainWindowSuspended())
+	if a.npPane != paneAnalysis || (!open && settled) {
+		if a.an.hasLayers() {
+			if a.an.droppedAt.IsZero() {
+				a.an.droppedAt = c.Now()
+				c.After(anDropGrace)
+			} else if wait := anDropGrace - c.Now().Sub(a.an.droppedAt); wait <= 0 {
+				a.an.drop()
+			} else {
+				c.After(wait)
+			}
+		}
+	} else {
+		a.an.droppedAt = time.Time{}
+	}
 	if !open || a.npPane != paneAnalysis {
 		// Shown again, its sleeve is there already, not coming in.
 		a.an.sleeveTrack = music.TrackKey{}
@@ -113,11 +152,20 @@ func (a *app) nowPlayingLayer(c *ui.Context, open, settled bool) {
 		// On its way out, the window under it takes the clicks.
 		layer.PassThrough()
 	}
+	style := a.npTransition()
 	pluginFade := a.hasPluginBackdrop("home") || a.hasPluginBackdrop("nowplaying")
-	if pluginFade {
+	if pluginFade || style != "" {
 		// Avoid allocating/blitting a 4K offscreen nowPlayingReveal render target
 		// every frame while a plugin video backdrop is active.
 		layer.Top(0).Left(0).Right(0).Bottom(0)
+		switch style {
+		case "fade":
+			layer.Opacity(k)
+		case "drawer":
+			layer.Translate(0, h*(1-k))
+		case "side":
+			layer.Translate(w*(1-k), 0)
+		}
 		layer.Children(func() {
 			full := ui.Box(c.Key("now-playing-full")).Absolute().Left(0).Top(0).Size(w, h)
 			full.Children(func() {
@@ -204,7 +252,7 @@ func (a *app) nowPlayingView(c *ui.Context) {
 	// it came from among them.
 	controls := (pointerIn || a.menu.open) && !a.more.npCalm.calm
 	k := a.npK
-	if k < 1 {
+	if k < 1 && a.npTransition() == "" {
 		// The view comes in through the bar's glass, and what is on it later,
 		// once there is room for it.
 		fadeEnd := float32(0.3)
@@ -228,14 +276,25 @@ func (a *app) nowPlayingView(c *ui.Context) {
 		// Over the backdrop, which is positioned too: positioned elements
 		// paint over those in the flow.
 		body := ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() { a.nowPlayingBody(c, tr, art, accent, w, h, controls, calm) })
-		if k < 1 {
+		if k < 1 && a.npTransition() == "" {
 			body.Opacity(easeRange(k, npTextStart, 0.95))
 		}
-		if k > npTextStart || a.npDrawer > 0 {
+		if a.npContentVisible() || a.npDrawer > 0 {
 			a.commentDrawer(c, tr, w)
 			a.npCalmCover(c)
 		}
 	})
+}
+
+func (a *app) npContentVisible() bool {
+	if a.npK > npTextStart {
+		return true
+	}
+	switch a.npTransition() {
+	case "fade", "drawer", "side":
+		return a.npK > 0
+	}
+	return false
 }
 
 func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accent ui.Color, w, h float32, pointerIn bool, calm float32) {
@@ -298,14 +357,14 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 			// The analysis takes the whole view too.
 			tabs := npTabsRow(c, w)
 			npFade(reveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs) })
-			if a.npK > npTextStart {
+			if a.npContentVisible() {
 				a.analysisPane(c, tr, art, accent, w, h, pointerIn, calm)
 			}
 			return
 		}
 		if a.npPane == paneWall {
 			// The wall takes the whole view too, under the song playing.
-			if a.npK > npTextStart {
+			if a.npContentVisible() {
 				a.wallPane(c, tr, art, accent, w, h, pointerIn)
 			}
 			return
@@ -510,7 +569,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 				// which the lyrics would follow in one jump.
 				ui.Box(c).Height(pane.AnimateTo("pane-top", a.npPaneTop, ui.Animation{Duration: 300 * time.Millisecond, Ease: motionEase}))
 				// Keep the cover and flight anchors laid out while the pane is transparent.
-				if a.npK > npTextStart {
+				if a.npContentVisible() {
 					tools = a.npPaneBody(c, tr, h)
 				}
 			})

@@ -419,6 +419,7 @@ func (a *app) settingsSidebar(c *ui.Context, pw float32) {
 				FontSize(13).Label("搜索设置").Placeholder("搜索")
 			if in.Changed() {
 				a.settingsView.searchScroll = ui.ScrollState{}
+				a.settingsView.searchDescriptions = false
 			}
 			if a.settingsView.query != "" {
 				if iconButton(c.Key("settings-clear"), iconX, 11, ink.muted, "清除搜索").Size(22, 22).Clicked() {
@@ -509,8 +510,10 @@ type settingsKit struct {
 	query string // what is searched, lowered; empty while not searching
 	// searching is whether the listener searches, while a group whose
 	// title matched shows all its rows, query emptied.
-	searching bool
-	probe     bool // counting the rows that match, building nothing
+	searching                            bool
+	category                             string
+	hasDescriptions, includeDescriptions bool
+	probe                                bool // counting the rows that match, building nothing
 	// plain is the settings' own way with rows: a row is its name and
 	// its control, on one line; what more there is to say of it is said
 	// under its card (foot), or as the pointer rests on it, unless it
@@ -589,7 +592,15 @@ func (k *settingsKit) group(title string, rows func()) {
 	if k.plain {
 		top = 24
 	}
-	if title == "" {
+	if k.searching {
+		ui.Row(k.c).Gap(7).AlignItems(ui.Center).Margin(14, 0, 6, 4).Children(func() {
+			ui.Text(k.c, k.category).FontSize(13).FontWeight(600)
+			if title != "" && title != k.category {
+				ui.Text(k.c, "›").FontSize(13).TextColor(k.ink.faint)
+				ui.Text(k.c, title).FontSize(12.5).TextColor(k.ink.muted).SingleLine().Shrink(1)
+			}
+		})
+	} else if title == "" {
 		ui.Box(k.c).Height(top - 10) // the about card heads its page, untitled
 	} else {
 		ui.Text(k.c, title).FontSize(12.5).FontWeight(600).TextColor(k.ink.muted).Margin(top, 0, 8, 16)
@@ -638,8 +649,14 @@ func (k *settingsKit) sub(label, desc string, on bool, control func()) {
 }
 
 func (k *settingsKit) rowOf(r settingRow, control func()) {
-	if !k.match(r.label, r.desc, r.tip) {
-		return
+	if !k.match(r.label) {
+		if !k.match(r.desc, r.tip) {
+			return
+		}
+		k.hasDescriptions = true
+		if !k.includeDescriptions {
+			return
+		}
 	}
 	if k.probe {
 		k.hits++
@@ -705,20 +722,19 @@ const subIndent = 18
 
 // plainRow is a row as the settings have them: its name, and its
 // control at the end of the line; under its name what it has to say
-// only if that is a caution or how things stand, or while searching,
-// where it may be what was found.
+// only if that is a caution, a detail or a value.
 func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	c, ink := k.c, k.ink
 	line := ink.line.Alpha(0.75)
 	// A row of the one above it stands in from it, its hairline with it.
 	left := float32(16)
-	if r.sub {
+	if r.sub && !k.searching {
 		left += subIndent
 	}
-	// Under its name only a caution, or anything while searching, where it
-	// may be what was found. How things stand is its value, at its end
-	// (keep); what it is, said as the pointer rests on its name.
-	said := r.desc != "" && (r.detail || r.warn || k.searching)
+	// Preserve warnings and drawer summaries. A description-only hit
+	// gets a short excerpt; the full explanation stays on the label.
+	said := r.desc != "" && (r.detail || r.warn || (k.searching && r.opens != nil))
+	excerpt := k.searching && !said && !r.keep && !k.match(r.label)
 	state := r.keep && r.desc != "" && !said
 	row := k.rowOpening(r.opens)
 	row.Padding(4, 12, 4, left).Gap(16).AlignItems(ui.Center).MinHeight(48).
@@ -753,6 +769,12 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 						color = warnColor
 					}
 					ui.Text(c, r.desc).FontSize(12).TextColor(color).LineHeight(1.4)
+				} else if excerpt {
+					text := r.desc
+					if !k.match(text) {
+						text = r.tip
+					}
+					ui.Text(c, settingsExcerpt(text, k.query)).FontSize(12).TextColor(ink.muted).SingleLine().Tooltip(text)
 				}
 			})
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
@@ -1061,24 +1083,37 @@ func (a *app) settingsBody(c *ui.Context) {
 				})
 				return
 			}
-			ui.Text(c, "搜索结果").FontSize(26).FontWeight(700).Margin(0, 40, 0, 4)
-			found := false
+			var direct, related [settingsCategoryCount]bool
+			found, more := false, false
 			for cat := settingsCategory(0); cat < settingsCategoryCount; cat++ {
-				if k.count(func() { a.settingsPage(k, cat) }) == 0 {
+				k.hasDescriptions = false
+				direct[cat] = k.count(func() { a.settingsPage(k, cat) }) > 0
+				related[cat] = k.hasDescriptions
+				more = more || related[cat]
+				found = found || direct[cat]
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(12).Margin(0, 40, 2, 4).Children(func() {
+				ui.Text(c, "搜索结果").FontSize(21).FontWeight(700).Grow(1)
+				if found && more {
+					label := "包含说明匹配"
+					if a.settingsView.searchDescriptions {
+						label = "仅看名称匹配"
+					}
+					if k.button("search-descriptions", label, nil, false, false).Clicked() {
+						a.settingsView.searchDescriptions = !a.settingsView.searchDescriptions
+						a.redraw()
+					}
+				}
+			})
+			k.includeDescriptions = more && (!found || a.settingsView.searchDescriptions)
+			for cat := settingsCategory(0); cat < settingsCategoryCount; cat++ {
+				if !direct[cat] && !(related[cat] && k.includeDescriptions) {
 					continue
 				}
-				found = true
-				ui.Column(c.Key(cat)).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(22, 0, -10, 4).Children(func() {
-						ui.Box(c).Size(22, 22).Radius(8).Center().Shrink(0).Background(k.ink.hover).Children(func() {
-							ui.Icon(c, settingsCategories[cat].icon).Size(14, 14).TextColor(k.ink.muted)
-						})
-						ui.Text(c, settingsCategories[cat].label).FontSize(16).FontWeight(700)
-					})
-					a.settingsPage(k, cat)
-				})
+				k.category = settingsCategories[cat].label
+				ui.Column(c.Key(cat)).Children(func() { a.settingsPage(k, cat) })
 			}
-			if !found {
+			if !found && !more {
 				ui.Column(c).Padding(80, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconSearch).Size(28, 28).TextColor(k.ink.faint)
 					ui.Text(c, "没有找到「"+strings.TrimSpace(a.settingsView.query)+"」相关的设置").FontSize(14).TextColor(k.ink.muted)
@@ -1195,6 +1230,26 @@ func (a *app) scrobbleRow(k *settingsKit) {
 	k.rowOf(row, func() {
 		k.toggle("scrobble", "计入"+accountSourceName()+"听歌记录", &s.Scrobble, a.profile == nil, nil)
 	})
+}
+
+func settingsExcerpt(text, query string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	lower := strings.ToLower(text)
+	at := strings.Index(lower, query)
+	if at < 0 {
+		return text
+	}
+	r := []rune(text)
+	start := max(0, len([]rune(lower[:at]))-6)
+	end := min(len(r), start+max(30, len([]rune(query))+8))
+	out := string(r[start:end])
+	if start > 0 {
+		out = "…" + out
+	}
+	if end < len(r) {
+		out += "…"
+	}
+	return out
 }
 
 func (a *app) settingsPlaybackPage(k *settingsKit) {
@@ -1319,6 +1374,9 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 			sleepRow = k.stateRow
 		}
 		a.sleepRow(c, sleepRow)
+		k.row("播放时保持屏幕常亮", "播放期间阻止自动息屏和休眠，暂停或停止后恢复系统设置", func() {
+			k.toggle("keep-screen-on", "播放时不自动息屏", &s.KeepScreenOn, false, a.syncPlaybackAwake)
+		})
 		a.podcastSpeedRow(c, k.row)
 		k.row("标出副歌", "在进度条上用浅色标出副歌，鼠标停在上面显示时间。音源没有标的歌，按歌词里重复的段落推测", func() {
 			k.toggle("chorus-marks", "在进度条上标出副歌", &s.ChorusMarks, false, nil)
@@ -1715,7 +1773,11 @@ func (k *settingsKit) cacheMeter(key, label string, used int64, limitMB int, lit
 	first := k.rows == 0
 	k.rows++
 	line := ink.line.Alpha(0.75)
-	words := cacheAmount(used) + " / " + cacheAmount(int64(limitMB)<<20)
+	limitWords := "无限"
+	if limitMB != cacheUnlimited {
+		limitWords = cacheAmount(cacheLimitBytes(limitMB))
+	}
+	words := cacheAmount(used) + " / " + limitWords
 	switch {
 	case used < 0:
 		words = "正在计算…"
@@ -1736,7 +1798,7 @@ func (k *settingsKit) cacheMeter(key, label string, used int64, limitMB int, lit
 					w := (r.W - gap*(n-1)) / n
 					on := 0
 					if used > 0 && limitMB > 0 {
-						on = int(math.Ceil(float64(used) / float64(int64(limitMB)<<20) * n))
+						on = int(math.Ceil(float64(used) / float64(cacheLimitBytes(limitMB)) * n))
 						on = max(1, min(on, n))
 					}
 					for i := range n {

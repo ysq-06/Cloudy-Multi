@@ -128,7 +128,7 @@ func (p *Painter) AnimationFrame() {
 // slow wave or a level meter: the window paints it again as often, rather
 // than at each of the display's refreshes, 120 a second on ProMotion and
 // many others, and has the display refresh as often where it can (macOS),
-// for less power. The rate rounds up to one the display shows evenly, a
+// for less power. The rate rounds down to one the display shows evenly, a
 // whole number of its refreshes a frame: 60, 40 or 30 a second of a
 // 120 Hz display's, 60 or 30 of a 60 Hz one's. The window draws at the
 // fastest anything in it asks for: at the display's while another drawing

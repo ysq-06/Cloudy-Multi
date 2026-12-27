@@ -524,7 +524,7 @@ func (r *RefSource) resolvePlaylistDirID(ctx context.Context, playlistID string)
 }
 
 func (r *RefSource) AddToPlaylist(ctx context.Context, playlistID string, trackIDs []string) error {
-	return r.editRefPlaylist(ctx, playlistID, trackIDs, true)
+	return refmusic.PlaylistAddError("qq", r.editRefPlaylist(ctx, playlistID, trackIDs, true))
 }
 
 func (r *RefSource) RemoveFromPlaylist(ctx context.Context, playlistID string, trackIDs []string) error {

@@ -87,3 +87,20 @@ func TestNestedCanvas(t *testing.T) {
 		t.Error("no text drawn in the canvas")
 	}
 }
+
+func TestCanvasDrawScaled(t *testing.T) {
+	cv := NewCanvas(16, 8)
+	tt := coreNewTester(func(c *context) {
+		coreBox(c).Size(16, 8).Draw(func(p *Painter, r Rect) {
+			cv.DrawScaled(p, 2, func(cp *Painter) {
+				cp.Fill(Rect{W: 4, H: 4}, RGB(255, 0, 0), 0)
+				cp.Fill(Rect{X: 4, W: 4, H: 4}, RGB(0, 0, 255), 0)
+			})
+			p.Image(cv.Bitmap(), r, FillBox)
+		})
+	}, 16, 8)
+	im := tt.Image()
+	if im.RGBAAt(7, 4).R != 255 || im.RGBAAt(8, 4).B != 255 {
+		t.Fatal("expected DIP boundary at pixel 8")
+	}
+}

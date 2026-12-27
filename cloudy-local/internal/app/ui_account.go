@@ -282,7 +282,7 @@ func formatNetEaseLoginErr(err error, hasQR bool) string {
 		strings.Contains(low, "sign-in cancelled") ||
 		strings.Contains(low, "operation was aborted") ||
 		strings.Contains(low, "aborterror"):
-		return "登录请求已取消或被中断，请点击刷新重试（或改用 Cookie 登录）"
+		return "登录请求已取消或被中断（网络超时也会触发），请检查网络或代理设置后刷新重试（或改用 Cookie 登录）"
 	case errors.Is(err, context.DeadlineExceeded) ||
 		strings.Contains(low, "deadline exceeded") ||
 		strings.Contains(low, "timed out") ||
@@ -727,12 +727,11 @@ func (a *app) accountItems(c *ui.Context, open, qqMenu bool) {
 		a.accountOpen = false
 		a.openSettings()
 	}
-	if qqMenu || len(a.loginSources()) > 1 {
-		if row := a.menuItem(c, iconPuzzle, "音源账号…", ""); row.Clicked() && open {
-			a.growFrom("login", row, 14)
-			a.accountOpen = false
-			a.openLoginFor(id)
-		}
+	// There with one source too: its window is where others are added.
+	if row := a.menuItem(c, iconPuzzle, "音源账号…", ""); row.Clicked() && open {
+		a.growFrom("login", row, 14)
+		a.accountOpen = false
+		a.openLoginFor(id)
 	}
 	ui.Box(c.Key("account-line")).Height(0.5).Margin(4, 8).Background(pop.edge)
 	if row := a.menuItem(c, iconSignOut, "退出登录…", ""); row.Clicked() && open {

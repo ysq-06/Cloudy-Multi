@@ -16,15 +16,16 @@ func drawCanvases(s *scene.Scene) {
 		}
 		cs := c.Scene
 		cs.Width, cs.Height = c.W, c.H
-		img := NewImage(c.W, c.H)
-		var r Renderer
-		r.d.draw(img, cs, image.Rect(0, 0, c.W, c.H), r.opBounds(cs))
 		if len(c.Pix) != 4*c.W*c.H {
 			c.Pix = make([]byte, 4*c.W*c.H)
 		}
-		// From BGRA to the RGBA of images.
-		for i := 0; i+3 < len(img.Pix); i += 4 {
-			c.Pix[i], c.Pix[i+1], c.Pix[i+2], c.Pix[i+3] = img.Pix[i+2], img.Pix[i+1], img.Pix[i], img.Pix[i+3]
+		// draw clears the entire target, and EachCanvas draws dependencies
+		// first. Reuse the canvas pixels and swap BGRA to RGBA in place.
+		img := &Image{W: c.W, H: c.H, Stride: 4 * c.W, Pix: c.Pix}
+		var r Renderer
+		r.d.draw(img, cs, image.Rect(0, 0, c.W, c.H), r.opBounds(cs))
+		for i := 0; i+3 < len(c.Pix); i += 4 {
+			c.Pix[i], c.Pix[i+2] = c.Pix[i+2], c.Pix[i]
 		}
 		c.PixVersion = c.Version()
 	})

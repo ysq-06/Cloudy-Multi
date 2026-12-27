@@ -112,7 +112,7 @@ func (a *app) songActionsNext(t *music.Track, pid music.Ref, withNext bool) [][]
 	} else if agg := a.aggPlaylistActions(t, pid); len(agg) > 0 {
 		groups = append(groups, agg)
 	}
-	if label, do := a.dislikeKind(t); do != nil {
+	if label, do := a.dislikeKind(t); do != nil && (withNext || !a.radioFeedbackFor(t)) {
 		groups = append(groups, []menuAction{{label: label, icon: iconTrash, do: do}})
 	}
 	// On the drive's page, a song of the drive can leave it (#75).
@@ -157,6 +157,7 @@ func (a *app) aggPlaylistActions(t *music.Track, pid music.Ref) []menuAction {
 	if len(subLists) > 0 {
 		sub = append(sub, subLists)
 	}
+	a.markAdded(sub, []music.Track{song})
 	acts := []menuAction{{label: "添加到聚合歌单", icon: iconNote, sub: sub}}
 	if isAggRef(pid) {
 		aggID := pid.ID
@@ -388,18 +389,33 @@ func (a *app) songMenu(c *ui.Context, tr *music.Track, size float32, color ui.Co
 	return a.songMenuLabeled(c, tr, false, size, color, "更多")
 }
 
+func (a *app) radioFeedbackFor(tr *music.Track) bool {
+	cur, radio := a.pl.Current(), a.pl.Radio()
+	return (radio == heartRadio || radio == qqGuessRadio) && cur != nil && cur.Key() == tr.Key() && cur.LocalPath == tr.LocalPath
+}
+
+func (a *app) moreSongActions(tr *music.Track, extra ...[]menuAction) [][]menuAction {
+	fx := menuAction{label: "音效", icon: iconWave, note: a.effectsNote(), do: a.openEffects}
+	first := append([]menuAction{fx, a.qualityAction(tr)}, a.nextActions(*tr)...)
+	if a.radioFeedbackFor(tr) {
+		song, radio := *tr, a.pl.Radio()
+		first = append(first, menuAction{label: "不感兴趣", icon: iconTrash, do: func() {
+			if a.pl.Radio() == radio && a.radioFeedbackFor(&song) {
+				a.dislikeFM()
+			}
+		}})
+	}
+	groups := append([][]menuAction{first}, extra...)
+	return append(groups, a.songActionsNext(tr, music.Ref{}, false)...)
+}
+
 // songMenuLabeled is songMenu with the name its button is known by: the
 // player bar calls it details. onDark makes its menu dark whatever the
 // theme; both take the theme now.
 func (a *app) songMenuLabeled(c *ui.Context, tr *music.Track, onDark bool, size float32, color ui.Color, label string, extra ...[]menuAction) ui.Element {
 	b := iconButton(c, iconMore, size, color, label)
 	if b.Clicked() {
-		// The details of what plays, which the sound effects shape too.
-		fx := menuAction{label: "音效", icon: iconWave, note: a.effectsNote(), do: a.openEffects}
-		// 下一首播放, or 再听一遍, under 音质 (the user, 2026-12-03).
-		first := append([]menuAction{fx, a.qualityAction(tr)}, a.nextActions(*tr)...)
-		groups := append([][]menuAction{first}, extra...)
-		a.menuBelow(b, onDark, append(groups, a.songActionsNext(tr, music.Ref{}, false)...), a.songHead(tr))
+		a.menuBelow(b, onDark, a.moreSongActions(tr, extra...), a.songHead(tr))
 	}
 	return b
 }
@@ -418,6 +434,10 @@ func (a *app) compactPlayerActions(tr *music.Track) []menuAction {
 		{label: "播放模式", icon: modeIcon(a.pl.Mode()), note: a.pl.Mode().Name(), sub: [][]menuAction{modes}},
 		{label: "桌面歌词", icon: iconSubtitles, checked: a.settings.DeskLyrics, do: a.toggleDeskLyrics},
 		{label: "迷你窗口", icon: iconMiniWin, do: a.showMini},
+	}
+	if mode := a.transportMode(); mode.icon == iconHeart {
+		mode.label = "退出" + mode.label
+		actions[0] = mode
 	}
 	// Signed in, the song actions already have the playlist submenu.
 	if a.profile == nil && tr.Source == music.NetEase && !tr.IsEpisode() {

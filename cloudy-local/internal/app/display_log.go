@@ -46,6 +46,13 @@ func (a *app) trackDisplay(c *ui.Context) {
 }
 
 func (a *app) noteDisplay(event string) {
+	if gpuTraceBuild != "" {
+		if w := a.win; w != nil && event != "30s" {
+			traceNote("window event=%s foreground=%t maximized=%t minimized=%t minimizable=%t taskbarLyrics=%t", event, w.IsFocused(), w.IsMaximized(), w.IsMinimized(), w.IsMinimizable(), a.settings.TaskbarLyrics)
+		} else {
+			traceNote("window event=%s", event)
+		}
+	}
 	if displayBuild == "" {
 		return
 	}

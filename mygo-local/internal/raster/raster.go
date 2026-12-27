@@ -1444,6 +1444,12 @@ func (r *renderer) image(op *scene.Op) {
 	box := newShape(op.Rect, radii)
 	round := hasRadii(radii)
 	sx, sy := op.Src.W/op.Rect.W, op.Src.H/op.Rect.H
+	// A canvas drawn at its native size samples exact pixel centers. In
+	// the solid interior opaque pixels can replace the destination directly.
+	dx, dy := op.Src.X-op.Rect.X, op.Src.Y-op.Rect.Y
+	direct := sx == 1 && sy == 1 && opacity == 1 && !op.Grayscale && !op.Pixelated &&
+		(op.Color == (scene.Color{}) || op.Color == (scene.Color{R: 255, G: 255, B: 255, A: 255})) &&
+		dx == float32(int(dx)) && dy == float32(int(dy))
 	x0, y0, x1, y1 := r.pixelBounds(op.Rect)
 	for y := y0; y < y1; y++ {
 		row := r.dst.Pix[y*r.dst.Stride:]
@@ -1461,6 +1467,17 @@ func (r *renderer) image(op *scene.Op) {
 			}
 			if cov <= 0 {
 				continue
+			}
+			if direct && cov == 1 {
+				ix, iy := x+int(dx), y+int(dy)
+				if uint(ix) < uint(img.W) && uint(iy) < uint(img.H) {
+					i := 4 * (iy*img.W + ix)
+					if img.Pix[i+3] == 255 {
+						copyPixel := row[4*x : 4*x+4]
+						copyPixel[0], copyPixel[1], copyPixel[2], copyPixel[3] = img.Pix[i+2], img.Pix[i+1], img.Pix[i], 255
+						continue
+					}
+				}
 			}
 			c := sampleOp(op, op.Src.X+(px-op.Rect.X)*sx, op.Src.Y+(py-op.Rect.Y)*sy, abs32(sx), abs32(sy))
 			blend(row[4*x:4*x+4], c, cov)

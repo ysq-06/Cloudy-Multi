@@ -50,6 +50,38 @@ func TestSidebarPlaylistExpand(t *testing.T) {
 	}
 }
 
+func TestSidebarPlaylistLandsFromRelease(t *testing.T) {
+	a := mineApp(t, 8)
+	a.motion = motionFull
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	tt := ui.NewTester(a.view, 1200, 1200)
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	const label = "拖动排序 歌单 3"
+	r, ok := tt.Find(label)
+	if !ok {
+		t.Fatal("missing grip")
+	}
+	x, y := r.X+r.W/2, r.Y+r.H/2
+	step := a.side().row + sidePlaylistGap
+	tt.Press(x, y)
+	tt.Move(x, y+1.2*step)
+	tt.Frame()
+	tt.Release(x, y+1.65*step)
+	tt.Frame()
+	start, _ := tt.Find(label)
+	tt.Advance(64 * time.Millisecond)
+	tt.Frame()
+	mid, _ := tt.Find(label)
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	end, _ := tt.Find(label)
+	if abs32(start.Y-r.Y-1.65*step) > 1 || abs32(end.Y-r.Y-2*step) > 1 || mid.Y <= start.Y || mid.Y >= end.Y {
+		t.Fatalf("step %v: grip moved from %v to %v, %v, %v", step, r.Y, start.Y, mid.Y, end.Y)
+	}
+}
+
 // A drag can bring a formerly hidden playlist to the top without disturbing liked songs or the main page order.
 func TestSidebarPlaylistDragKeepsOrder(t *testing.T) {
 	a := mineApp(t, 12)

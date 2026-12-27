@@ -2,7 +2,11 @@ package app
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -11,19 +15,42 @@ var (
 	procGetWindowThreadProcessIdDesk = user32.NewProc("GetWindowThreadProcessId")
 	procMonitorFromWindowDesk        = user32.NewProc("MonitorFromWindow")
 	procIsIconicDesk                 = user32.NewProc("IsIconic")
+	procGetWindowLongPtrDesk         = user32.NewProc("GetWindowLongPtrW")
+	kernel32Desk                     = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcessDesk              = kernel32Desk.NewProc("OpenProcess")
+	procQueryFullProcessImageDesk    = kernel32Desk.NewProc("QueryFullProcessImageNameW")
+	procCloseHandleDesk              = kernel32Desk.NewProc("CloseHandle")
 )
+
+const fullscreenConfirmDelay = 350 * time.Millisecond
+
+var fullscreenDebounce struct {
+	mu    sync.Mutex
+	since time.Time
+}
 
 // fullscreenInFront reports whether another app is full screen in front: a
 // game, in a full-screen mode of its own or in a window as large as the
-// screen, a video played full screen, or a presentation. Windows says so as
-// it holds back its notifications; the window in front must also cover its
-// screen. Windows says so of the desktop too, which the app's window
-// minimized or left behind often hands the front to: the lyrics hid as
-// soon as the app did (#67, found by jiangpiguai). The app's own full
-// screen is left out, and so is one on another monitor than the lyrics'
-// window desk (0: any): a game on the main screen hid the lyrics kept on
-// the second one (a viewer's comment, 2026-11-26).
+// screen, a video played full screen, or a presentation. Transient screenshot
+// overlays are ignored and positive readings are debounced by 350ms so
+// quick captures never make desktop lyrics flicker.
 func fullscreenInFront(desk uintptr) bool {
+	raw := rawFullscreenInFront(desk)
+	fullscreenDebounce.mu.Lock()
+	defer fullscreenDebounce.mu.Unlock()
+	if !raw {
+		fullscreenDebounce.since = time.Time{}
+		return false
+	}
+	now := time.Now()
+	if fullscreenDebounce.since.IsZero() {
+		fullscreenDebounce.since = now
+		return false
+	}
+	return now.Sub(fullscreenDebounce.since) >= fullscreenConfirmDelay
+}
+
+func rawFullscreenInFront(desk uintptr) bool {
 	if procSHQueryUserNotificationState.Find() != nil {
 		return false
 	}
@@ -59,6 +86,18 @@ func fullscreenInFront(desk uintptr) bool {
 	if shellWindowClass(syscall.UTF16ToString(buf[:])) {
 		return false
 	}
+	const (
+		gwlExStyle      = ^uintptr(19) // -20
+		wsExToolWindow  = 0x00000080
+		wsExLayered     = 0x00080000
+	)
+	ex, _, _ := procGetWindowLongPtrDesk.Call(hwnd, gwlExStyle)
+	if ex&(wsExToolWindow|wsExLayered) == (wsExToolWindow | wsExLayered) {
+		return false
+	}
+	if screenshotOverlayProcess(pid) {
+		return false
+	}
 	var win trayRect
 	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&win))); r == 0 {
 		return false
@@ -79,6 +118,30 @@ func fullscreenInFront(desk uintptr) bool {
 		return false
 	}
 	return coversMonitor(win, mi.monitor)
+}
+
+func screenshotOverlayProcess(pid uint32) bool {
+	if pid == 0 {
+		return false
+	}
+	const processQueryLimitedInformation = 0x1000
+	h, _, _ := procOpenProcessDesk.Call(processQueryLimitedInformation, 0, uintptr(pid))
+	if h == 0 {
+		return false
+	}
+	defer procCloseHandleDesk.Call(h)
+	var pathBuf [512]uint16
+	size := uint32(len(pathBuf))
+	r, _, _ := procQueryFullProcessImageDesk.Call(h, 0, uintptr(unsafe.Pointer(&pathBuf[0])), uintptr(unsafe.Pointer(&size)))
+	if r == 0 || size == 0 {
+		return false
+	}
+	name := strings.ToLower(filepath.Base(syscall.UTF16ToString(pathBuf[:size])))
+	switch name {
+	case "screenclippinghost.exe", "snippingtool.exe", "snipaste.exe", "pixpin.exe", "sharex.exe", "fscapture.exe":
+		return true
+	}
+	return false
 }
 
 // ownFullscreenInFront reports whether the app's own window main, full

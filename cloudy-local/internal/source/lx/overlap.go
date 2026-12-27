@@ -11,11 +11,12 @@ import (
 
 // OverlapReport summarizes how a candidate LX entry compares against existing entries.
 type OverlapReport struct {
-	ExactMatchName string   // non-empty when an existing entry has the same normalized script hash or BaseURL
-	MatchedHosts   []string // API hosts shared with existing entries
-	TotalHosts     int      // total extracted non-generic API hosts in the candidate entry
-	BestMatchName  string   // existing entry with the largest host overlap
-	BestMatchCount int      // number of hosts shared with BestMatchName
+	ExactMatchIndex int      // index in existing, valid when ExactMatchName is set
+	ExactMatchName  string   // non-empty when an existing entry has the same normalized script hash or BaseURL
+	MatchedHosts    []string // API hosts shared with existing entries
+	TotalHosts      int      // total extracted non-generic API hosts in the candidate entry
+	BestMatchName   string   // existing entry with the largest host overlap
+	BestMatchCount  int      // number of hosts shared with BestMatchName
 }
 
 var lxHostRe = regexp.MustCompile(`https?://([a-zA-Z0-9.-]+)`)
@@ -94,15 +95,17 @@ func CheckOverlap(candidate Entry, existing []Entry) OverlapReport {
 	rep.TotalHosts = len(candHosts)
 
 	sharedAll := map[string]bool{}
-	for _, ex := range existing {
+	for i, ex := range existing {
 		if candidate.ID != "" && ex.ID == candidate.ID {
 			continue
 		}
 		if candDigest != "" && scriptDigest(ex.Script) == candDigest {
+			rep.ExactMatchIndex = i
 			rep.ExactMatchName = ex.Name
 			return rep
 		}
 		if candURL != "" && strings.TrimRight(strings.ToLower(strings.TrimSpace(ex.BaseURL)), "/") == candURL {
+			rep.ExactMatchIndex = i
 			rep.ExactMatchName = ex.Name
 			return rep
 		}

@@ -13,9 +13,14 @@ import (
 // before clicking so changes to the appearance preview do not hide them.
 func scrollAppearanceTo(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
-	pane, ok := tt.Find("外观设置项")
+	scrollSettingTo(t, tt, "外观设置项", label)
+}
+
+func scrollSettingTo(t *testing.T, tt *ui.Tester, page, label string) {
+	t.Helper()
+	pane, ok := tt.Find(page)
 	if !ok {
-		t.Fatal("appearance settings pane missing")
+		t.Fatalf("%s pane missing", page)
 	}
 	for range 5 {
 		dy := pane.H / 2
@@ -29,7 +34,7 @@ func scrollAppearanceTo(t *testing.T, tt *ui.Tester, label string) {
 		tt.Advance(time.Second)
 		tt.Frame()
 	}
-	t.Fatalf("could not bring %q into the appearance viewport", label)
+	t.Fatalf("could not bring %q into %s", label, page)
 }
 
 // Scrolling settings must keep the viewport's text as glyphs, not a resampled image.

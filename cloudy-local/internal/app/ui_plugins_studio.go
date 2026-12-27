@@ -988,7 +988,7 @@ func (a *app) renderV12ConfigField(k *settingsKit, id string, field v12plugin.Co
 			if field.Description != "" {
 				ui.Text(c, field.Description).FontSize(12).TextColor(k.ink.muted).LineHeight(1.35)
 			}
-			ui.Row(c.Key("v12-row-"+draftKey)).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("v12-row-" + draftKey)).Gap(6).AlignItems(ui.Center).Children(func() {
 				box := ui.Row(c.Key("v12-box-"+draftKey)).Height(34).Padding(0, 10).Radius(8).
 					AlignItems(ui.Center).Background(k.ink.press).Grow(1).Shrink(1).MinWidth(0)
 				box.Children(func() {
@@ -1148,6 +1148,144 @@ func (a *app) studioWorkshopGrid(k *settingsKit, pluginID string, items []v12plu
 	})
 }
 
+const wallpaperPluginID = "community.wallpaper-engine"
+
+// The manual pause belongs to the selected wallpaper. A replacement
+// starts playing normally and other backdrop providers are unaffected.
+func (a *app) pausableWallpaper() *pluginBackdropEntry {
+	if a.pluginBackdrops == nil {
+		return nil
+	}
+	for _, target := range []string{"home", "nowplaying"} {
+		e := a.pluginBackdrops.activeFor(target)
+		if e == nil || e.pluginID != wallpaperPluginID {
+			continue
+		}
+		e.mu.RLock()
+		moving := !e.stopped && ((e.effectiveKind == "video" && !e.videoFallback) || len(e.frames) > 1)
+		e.mu.RUnlock()
+		if moving {
+			return e
+		}
+	}
+	return nil
+}
+
+var wallpaperActions = [...]struct {
+	id, label string
+	icon      *ui.SVG
+}{
+	{"prev", "上一张", iconPrev}, {"random", "随机换一张", iconShuffle}, {"next", "下一张", iconNext},
+	{"apply", "应用当前筛选", iconCheck}, {"scan", "重新扫描壁纸", iconRefresh}, {"clear", "恢复默认背景", iconReload},
+}
+
+// Keep the registered full IDs and leave unrecognized commands in the
+// ordinary list, including any a newer plugin may add.
+func (a *app) wallpaperControls(k *settingsKit, cmds []v12plugin.PluginCommand, run func(string, string)) []v12plugin.PluginCommand {
+	var actions [len(wallpaperActions)]string
+	var rest []v12plugin.PluginCommand
+	for _, cmd := range cmds {
+		found := false
+		if cmd.PluginID == wallpaperPluginID {
+			for i, action := range wallpaperActions {
+				if cmd.ID == action.id {
+					actions[i] = cmd.FullID
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			rest = append(rest, cmd)
+		}
+	}
+	k.group("壁纸控制", func() {
+		e := a.pausableWallpaper()
+		paused := e != nil && e.manualPaused.Load()
+		title, icon := "暂停壁纸", iconPause
+		if paused {
+			title, icon = "继续播放壁纸", iconPlay
+		}
+		k.row("动态壁纸", "仅控制当前视频或动图，不影响音乐播放", func() {
+			c := k.c
+			b := ui.ButtonBase(c.Key("wp-playback")).Height(32).Radius(9).PaddingX(12).Gap(6).AlignItems(ui.Center).Label(title).Disabled(e == nil)
+			bg := k.ink.hover
+			if e == nil {
+				b.Opacity(0.4)
+			} else {
+				b.Cursor(ui.CursorPointer)
+				if paused {
+					bg = a.pal.accent.Alpha(0.18)
+				}
+				if b.Hovered() {
+					bg = k.ink.press
+				}
+			}
+			b.Background(bg).Children(func() {
+				ui.Icon(c, icon).Size(13, 13).TextColor(k.ink.text)
+				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(k.ink.text).SingleLine()
+			})
+			if b.Clicked() && e != nil {
+				e.manualPaused.Store(!paused)
+				traceNote("wallpaper manualPause=%t", !paused)
+				a.redraw()
+			}
+		})
+		const label = "失焦时自动暂停壁纸"
+		k.rowOf(settingRow{label: label, desc: "切到其他应用 2 秒后暂停，回到 Cloudy 后继续播放", detail: true}, func() {
+			on := a.settings.pauseBackdropOnBlur()
+			k.toggle("wp-pause-on-blur", label+"开关", &on, false, func() { a.setPauseBackdropOnBlur(on) })
+		})
+		for start := 0; start < len(actions); start += 3 {
+			var indices []int
+			for i := start; i < start+3; i++ {
+				if actions[i] != "" && k.match(wallpaperActions[i].label, "映幕") {
+					indices = append(indices, i)
+				}
+			}
+			if len(indices) == 0 {
+				continue
+			}
+			if k.probe {
+				k.hits++
+				continue
+			}
+			c, ink := k.c, k.ink
+			ui.Row(c.Key(start)).Padding(0, 12, 10, 12).Gap(7).Children(func() {
+				for _, i := range indices {
+					action := wallpaperActions[i]
+					b := ui.ButtonBase(c.Key("wp-action-" + action.id)).Label(action.label).Basis(0).Grow(1).MinWidth(0).
+						Height(54).Radius(10).Center().Cursor(ui.CursorPointer)
+					bg, fg := ink.hover, ink.text
+					if action.id == "apply" {
+						bg = a.pal.accent.Alpha(0.18)
+					}
+					if b.Hovered() {
+						bg = ink.press
+					}
+					if b.Pressed() {
+						bg = a.pal.accent.Alpha(0.32)
+					}
+					b.Background(bg).Children(func() {
+						ui.Column(c).Center().Gap(4).Children(func() {
+							ui.Icon(c, action.icon).Size(15, 15).TextColor(fg)
+							ui.Text(c, action.label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+						})
+					})
+					if b.Clicked() {
+						if action.id == "scan" && !a.v12UI.studio.wpScanning {
+							a.v12UI.studio.wpDir = ""
+						}
+						traceNote("wallpaper action=%s", action.id)
+						run(actions[i], action.label)
+					}
+				}
+			})
+		}
+	})
+	return rest
+}
+
 func (a *app) studioPluginCommandsBlock(k *settingsKit, pluginID string) {
 	if a.v12Plugins == nil {
 		return
@@ -1157,6 +1295,9 @@ func (a *app) studioPluginCommandsBlock(k *settingsKit, pluginID string) {
 		if cmd.PluginID == pluginID {
 			mine = append(mine, cmd)
 		}
+	}
+	if pluginID == wallpaperPluginID {
+		mine = a.wallpaperControls(k, mine, a.runV12PluginCommand)
 	}
 	if len(mine) == 0 {
 		return

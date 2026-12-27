@@ -47,6 +47,14 @@ func (cv *Canvas) Size() (w, h int) { return cv.img.W, cv.img.H }
 // clips. Drawn, the canvas shows it from this frame on.
 func (cv *Canvas) Draw(p *Painter, fn func(cp *Painter)) { cv.draw(p, 1, fn) }
 
+// DrawScaled draws in DIPs at scale pixels per DIP. Size the canvas in pixels.
+func (cv *Canvas) DrawScaled(p *Painter, scale float32, fn func(cp *Painter)) {
+	if !(scale > 0) {
+		panic("ui: canvas scale must be positive")
+	}
+	cv.draw(p, scale, fn)
+}
+
 // draw is Draw with scale pixels a DIP, the units fn paints in.
 func (cv *Canvas) draw(p *Painter, scale float32, fn func(cp *Painter)) {
 	cv.drawPart(p, scale, cv.img.W, cv.img.H, fn)

@@ -27,7 +27,17 @@ const (
 	shelfH                   = 100
 )
 
-func (k *settingsKit) shelf(key, label, tip string, used int64, limitMB int, records bool, limits []string, chosen int, pick func(i int), clear func()) {
+// shelfRoom is how many megabytes a full shelf stands for: the limit, or, for
+// a cache with none, the largest there is to choose, most. Without it the
+// shelf of a cache of 31 GB stood empty.
+func shelfRoom(limitMB, most int) int {
+	if limitMB == cacheUnlimited {
+		return most
+	}
+	return limitMB
+}
+
+func (k *settingsKit) shelf(key, label, tip string, used int64, roomMB int, records bool, limits []string, chosen int, pick func(i int), clear func()) {
 	k.block(label+"上限 已用 清除 占用空间", func() {
 		a, c, ink := k.a, k.c, k.ink
 		first := k.rows == 1
@@ -36,15 +46,15 @@ func (k *settingsKit) shelf(key, label, tip string, used int64, limitMB int, rec
 			n = shelfRecords
 		}
 		full := 0
-		if used > 0 && limitMB > 0 {
-			full = int(math.Ceil(float64(used) / float64(int64(limitMB)<<20) * float64(n)))
+		if used > 0 && roomMB > 0 {
+			full = int(math.Ceil(float64(used) / float64(cacheLimitBytes(roomMB)) * float64(n)))
 			full = max(1, min(full, n))
 		}
 		words := cacheAmount(max(used, 0))
 		switch {
 		case used < 0:
 			words = "正在计算…"
-		case limitMB == 0:
+		case roomMB == 0:
 			words += "，已关闭"
 		}
 		line := ink.line.Alpha(0.75)
@@ -147,7 +157,7 @@ func (a *app) storagePreviewGroup(k *settingsKit) {
 				chosen = i
 			}
 		}
-		k.shelf("shelf-cache", "歌曲缓存", "听过的歌保存在本机，再听不用等也不耗流量；满了先删最久没听的，下载的歌不算在里面", a.cacheUsed, s.CacheMB, true, labels, chosen, func(i int) {
+		k.shelf("shelf-cache", "歌曲缓存", "听过的歌保存在本机，再听不用等也不耗流量；满了先删最久没听的，下载的歌不算在里面", a.cacheUsed, shelfRoom(s.CacheMB, cacheMost), true, labels, chosen, func(i int) {
 			s.CacheMB = cacheLimits[i].mb
 			a.changed()
 			a.applyCacheLimit()
@@ -160,7 +170,7 @@ func (a *app) storagePreviewGroup(k *settingsKit) {
 					oChosen = i
 				}
 			}
-			k.shelf("shelf-other-cache", "图片缓存", "专辑封面、头像等图片保存在本机，翻页和下次启动时不用重新下载", a.otherUsed, s.OtherCacheMB, false, oLabels, oChosen, func(i int) {
+			k.shelf("shelf-other-cache", "图片缓存", "专辑封面、头像等图片保存在本机，翻页和下次启动时不用重新下载", a.otherUsed, shelfRoom(s.OtherCacheMB, otherCacheMost), false, oLabels, oChosen, func(i int) {
 				s.OtherCacheMB = otherCacheLimits[i].mb
 				a.changed()
 				a.applyOtherCacheLimit()

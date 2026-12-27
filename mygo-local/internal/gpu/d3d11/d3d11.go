@@ -30,8 +30,8 @@ import (
 )
 
 var (
-	procDwmFlush       = syscall.NewLazyDLL(device.SystemDir() + `\dwmapi.dll`).NewProc("DwmFlush")
-	user32             = syscall.NewLazyDLL(device.SystemDir() + `\user32.dll`)
+	procDwmFlush            = syscall.NewLazyDLL(device.SystemDir() + `\dwmapi.dll`).NewProc("DwmFlush")
+	user32                  = syscall.NewLazyDLL(device.SystemDir() + `\user32.dll`)
 	procSetTimer            = user32.NewProc("SetTimer")
 	procKillTimer           = user32.NewProc("KillTimer")
 	procInvalidateRect      = user32.NewProc("InvalidateRect")
@@ -389,8 +389,11 @@ type Renderer struct {
 	frame       uint64
 	// canvases are the textures canvases are drawn into, and drawing the
 	// render target drawn into now: the back buffer's, or a canvas's.
-	canvases map[uint64]*canvasTexture
-	drawing  uintptr
+	canvases     map[uint64]*canvasTexture
+	drawing      uintptr
+	canvasSource uintptr // borrowed SRV of the current render target, if readable
+	backSource   uintptr // optional shader view of the flip chain back buffer
+	sampleChain  bool
 
 	// The passes computing the backdrops of effects: their shaders and
 	// constants, grab, which holds the area of the frame read, and
@@ -413,6 +416,7 @@ type Renderer struct {
 	stops    texture
 	stopsSRV uintptr
 	blurred  []texture
+	blurKeys []blurKey
 	used     int
 	blurTmp  [2]texture
 	// trimAt and trimFrame are when trimScratch last looked, and the frame
@@ -442,6 +446,9 @@ type Renderer struct {
 	// Reusable value storage for COM pointer parameters in drawBuilt/bindState
 	// so //go:uintptrescapes does not heap-allocate per batch or per frame.
 	scratch struct {
+		pass    gpu.Pass
+		passSrc uintptr
+		unbound [5]uintptr
 		bound   uintptr
 		mask    uintptr
 		rtv     uintptr
@@ -655,6 +662,7 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 		// requires releasing the context's reference as well as ours.
 		call(r.ctx, ctxOMSetRenderTargets, 0, 0, 0)
 	}
+	free(&r.backSource)
 	free(&r.rtv)
 	r.held = false
 	desc := r.swapChainDesc(bw, bh, n)
@@ -664,7 +672,7 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 				return err
 			}
 		} else {
-			if hr := call(r.factory, factoryCreateSwapChainHwnd, r.device, r.hwnd, uintptr(unsafe.Pointer(&desc)), 0, 0, uintptr(unsafe.Pointer(&r.swapChain))); failed(hr) {
+			if hr := r.createChain(desc); failed(hr) {
 				return fmt.Errorf("d3d11: cannot create the swap chain: %#x", uint32(hr))
 			}
 			const noAltEnter = 2
@@ -694,8 +702,34 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
 	if hr := call(r.device, devCreateRenderTargetView, back, 0, uintptr(unsafe.Pointer(&r.rtv))); failed(hr) {
 		return fmt.Errorf("d3d11: cannot create the render target view: %#x", uint32(hr))
 	}
+	if r.sampleChain {
+		// A driver may accept the chain but reject its SRV. Keep the copy path.
+		if failed(call(r.device, devCreateShaderResourceView, back, 0, uintptr(unsafe.Pointer(&r.backSource)))) {
+			r.backSource = 0
+		}
+	}
 	r.w, r.h = w, h
 	return nil
+}
+
+// Request DXGI_USAGE_SHADER_INPUT only for flip chains. Retry the original
+// descriptor on drivers that only support render-target usage.
+func (r *Renderer) createChain(desc swapChainDesc1) uintptr {
+	create := func() uintptr {
+		if r.composed {
+			return call(r.factory, factoryCreateSwapChainComp, r.device, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&r.swapChain)))
+		}
+		return call(r.factory, factoryCreateSwapChainHwnd, r.device, r.hwnd, uintptr(unsafe.Pointer(&desc)), 0, 0, uintptr(unsafe.Pointer(&r.swapChain)))
+	}
+	if !r.bitblt {
+		desc.BufferUsage |= 0x10
+		if hr := create(); !failed(hr) {
+			r.sampleChain = true
+			return hr
+		}
+		desc.BufferUsage &^= 0x10
+	}
+	return create()
 }
 
 // setSourceSize makes the swap chain show the w×h pixels at the top left
@@ -728,7 +762,7 @@ func (r *Renderer) composeSwapChain(desc swapChainDesc1) error {
 	if failed(hr) {
 		return fmt.Errorf("d3d11: cannot create the DirectComposition device: %#x", uint32(hr))
 	}
-	if hr := call(r.factory, factoryCreateSwapChainComp, r.device, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&r.swapChain))); failed(hr) {
+	if hr := r.createChain(desc); failed(hr) {
 		return fmt.Errorf("d3d11: cannot create the swap chain for composition: %#x", uint32(hr))
 	}
 	if hr := call(r.dcomp, dcompCreateTarget, r.hwnd, 1, uintptr(unsafe.Pointer(&r.target))); failed(hr) {
@@ -789,6 +823,7 @@ func (r *Renderer) Release() {
 	}
 	r.pending, r.refreshing, r.wake = false, false, nil
 	r.lat.release()
+	free(&r.backSource)
 	r.b.Release()
 	if settling[r.hwnd] {
 		delete(settling, r.hwnd)
@@ -823,6 +858,7 @@ func (r *Renderer) Release() {
 		free(&t.tex)
 	}
 	r.blurred = nil
+	r.blurKeys = nil
 	for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1], &r.stops} {
 		free(&t.rtv)
 		free(&t.srv)
@@ -1081,6 +1117,8 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 		return false, err
 	}
 	r.drawing = r.rtv
+	r.canvasSource = r.backSource
+	defer func() { r.canvasSource = 0 }()
 	built, err := r.buildScene(s, &r.b)
 	if err != nil {
 		return false, err
@@ -1159,7 +1197,7 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 	}
 	cs := c.Scene
 	cs.Width, cs.Height = c.W, c.H
-	if err := r.drawScene(cs, &t.b, t.rtv); err != nil {
+	if err := r.drawScene(cs, &t.b, t.rtv, t.srv); err != nil {
 		return err
 	}
 	t.ver = c.Version()
@@ -1174,8 +1212,10 @@ func freeCanvas(t *canvasTexture) {
 }
 
 // drawScene draws s into the render target rtv with b.
-func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder, rtv uintptr) error {
+func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder, rtv, srv uintptr) error {
 	r.drawing = rtv
+	r.canvasSource = srv
+	defer func() { r.canvasSource = 0 }()
 	built, err := r.buildScene(s, b)
 	if err != nil {
 		return err
@@ -1246,6 +1286,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 	r.bindState(s, 0)
 	r.scratch.bound = 0
 	boundMask := ^uintptr(0)
+	var lastClip gpu.Scissor
 	ps, blend, shaders := r.ps, r.blend, false
 	for _, bt := range b.Batches {
 		if bt.Count == 0 || !meets(bt.Scissor, areas) {
@@ -1260,6 +1301,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 		if bt.Backdrop != 0 {
 			// The effect shows what is drawn so far.
 			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
+			lastClip = gpu.Scissor{} // pass changed the rasterizer's scissor
 			r.bindState(s, r.backdrop[0].srv)
 			r.scratch.bound = 0
 			boundMask = ^uintptr(0)
@@ -1299,7 +1341,10 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 			if r.scratch.scissor.Empty() {
 				continue
 			}
-			call2(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&r.scratch.scissor)))
+			if lastClip != r.scratch.scissor {
+				call2(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&r.scratch.scissor)))
+				lastClip = r.scratch.scissor
+			}
 			call4(ctx, ctxDrawInstanced, 4, uintptr(bt.Count), 0, uintptr(bt.Start))
 		}
 	}
@@ -1428,45 +1473,70 @@ func (r *Renderer) syncStops(b *gpu.Builder) error {
 	return nil
 }
 
+type blurKey struct {
+	id, version uint64
+	params      scene.Backdrop
+}
+
 // blurImage computes the area of img that bk says blurred
 // (gpu.Builder.BlurredImage) into a texture of the frame's own, as
 // internal/raster computes it, and returns its view, or 0. drawScene sets
 // again the state its passes change.
 func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
-	src := r.imageView(img)
 	w, h := bk.Size()
-	if src == 0 || w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 {
 		return 0
 	}
-	for i := range r.blurTmp {
-		if t := &r.blurTmp[i]; t.w < w || t.h < h {
-			if r.newTarget(t, max(w, t.w), max(h, t.h), true) != nil {
-				return 0
-			}
+	// Reuse the result in the same draw slot without retaining the image.
+	// Live GPU sources must still be acquired and sampled on every draw.
+	var key blurKey
+	if img.Scene == nil && img.SharedHandle == 0 && img.ID() != 0 {
+		key = blurKey{img.ID(), img.Version(), bk}
+		if r.used < len(r.blurKeys) && r.blurKeys[r.used] == key {
+			out := &r.blurred[r.used]
+			out.lastFrame = r.frame
+			r.used++
+			return out.srv
 		}
+	}
+	src := r.imageView(img)
+	if src == 0 {
+		return 0
+	}
+	if bk.Radius != 0 {
+		for i := range r.blurTmp {
+			if t := &r.blurTmp[i]; t.w < w || t.h < h {
+				if r.newTarget(t, max(w, t.w), max(h, t.h), true) != nil {
+					return 0
+				}
+			}
+			r.blurTmp[i].lastFrame = r.frame
+		}
+		r.blurNeed = image.Pt(max(r.blurNeed.X, w), max(r.blurNeed.Y, h))
 	}
 	if r.used == len(r.blurred) {
 		r.blurred = append(r.blurred, texture{})
+		r.blurKeys = append(r.blurKeys, blurKey{})
 	}
 	out := &r.blurred[r.used]
-	r.used++
-	out.lastFrame, r.blurTmp[0].lastFrame, r.blurTmp[1].lastFrame = r.frame, r.frame, r.frame
-	r.blurNeed = image.Pt(max(r.blurNeed.X, w), max(r.blurNeed.Y, h))
+	r.blurKeys[r.used] = blurKey{}
 	if out.tex == 0 || out.w != w || out.h != h {
 		if r.newTarget(out, w, h, true) != nil {
 			return 0
 		}
 	}
+	out.lastFrame = r.frame
+	r.blurKeys[r.used] = key
+	r.used++
 	ctx := r.ctx
 	// No texture drawn into may be bound for reading.
-	var none [5]uintptr
-	call(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&none[0])))
-	call(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
-	call(ctx, ctxRSSetState, r.raster)
-	call(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
-	call(ctx, ctxIASetInputLayout, 0)
-	call(ctx, ctxVSSetShader, r.passVS, 0, 0)
-	call(ctx, ctxPSSetConstantBuffers, 1, 1, uintptr(unsafe.Pointer(&r.passCB)))
+	call3(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&r.scratch.unbound[0])))
+	call3(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
+	call1(ctx, ctxRSSetState, r.raster)
+	call1(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
+	call1(ctx, ctxIASetInputLayout, 0)
+	call3(ctx, ctxVSSetShader, r.passVS, 0, 0)
+	call3(ctx, ctxPSSetConstantBuffers, 1, 1, uintptr(unsafe.Pointer(&r.passCB)))
 	if bk.Radius == 0 {
 		r.pass(r.downPS, src, out, w, h, gpu.ImageDownPass(bk))
 		return out.srv
@@ -1478,24 +1548,32 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 }
 
 // readBackdrop computes the backdrop bk of what the target drawn holds,
-// into r.backdrop[0]: it copies the area into grab, averages its squares
-// and blurs them.
+// into r.backdrop[0]. Sample directly where possible, otherwise copy
+// the area into grab before downsampling and blurring.
 func (r *Renderer) readBackdrop(bk scene.Backdrop) {
 	ctx := r.ctx
 	// No texture drawn into may be bound for reading.
-	var none [5]uintptr
-	call(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&none[0])))
-	var back uintptr
-	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
-	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
-	call(ctx, ctxCopySubresourceRegion, r.grab.tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
-	free(&back)
-	call(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
-	call(ctx, ctxIASetInputLayout, 0)
-	call(ctx, ctxVSSetShader, r.passVS, 0, 0)
-	call(ctx, ctxPSSetConstantBuffers, 1, 1, uintptr(unsafe.Pointer(&r.passCB)))
+	call3(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&r.scratch.unbound[0])))
+	// pass binds the downsample target before binding its input. Canvas
+	// textures can therefore be sampled directly in original coordinates.
+	src := r.canvasSource
+	var shift [2]int32
+	if src == 0 {
+		// Compatibility mode or a driver without a readable back buffer.
+		var back uintptr
+		call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
+		from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
+		call(ctx, ctxCopySubresourceRegion, r.grab.tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
+		free(&back)
+		src = r.grab.srv
+		shift = [2]int32{int32(bk.Area.Min.X), int32(bk.Area.Min.Y)}
+	}
+	call3(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
+	call1(ctx, ctxIASetInputLayout, 0)
+	call3(ctx, ctxVSSetShader, r.passVS, 0, 0)
+	call3(ctx, ctxPSSetConstantBuffers, 1, 1, uintptr(unsafe.Pointer(&r.passCB)))
 	w, h := bk.Size()
-	r.pass(r.downPS, r.grab.srv, &r.backdrop[0], w, h, gpu.DownPass(bk, [2]int32{int32(bk.Area.Min.X), int32(bk.Area.Min.Y)}))
+	r.pass(r.downPS, src, &r.backdrop[0], w, h, gpu.DownPass(bk, shift))
 	if bk.Radius > 0 {
 		r.pass(r.blurPS, r.backdrop[0].srv, &r.backdrop[1], w, h, gpu.BlurPass(bk, [2]int32{1, 0}))
 		r.pass(r.blurPS, r.backdrop[1].srv, &r.backdrop[0], w, h, gpu.BlurPass(bk, [2]int32{0, 1}))
@@ -1505,17 +1583,17 @@ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
 // pass draws ps into the w×h texels at the start of dst, reading src.
 func (r *Renderer) pass(ps, src uintptr, dst *texture, w, h int, p gpu.Pass) {
 	ctx := r.ctx
-	call(ctx, ctxUpdateSubresource, r.passCB, 0, 0, uintptr(unsafe.Pointer(&p)), 0, 0)
-	call(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&dst.rtv)), 0)
-	vp := viewport{W: float32(dst.w), H: float32(dst.h), MaxDepth: 1}
-	call(ctx, ctxRSSetViewports, 1, uintptr(unsafe.Pointer(&vp)))
-	sc := gpu.Scissor{Right: int32(w), Bottom: int32(h)}
-	call(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
-	call(ctx, ctxPSSetShader, ps, 0, 0)
-	call(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&src)))
-	call(ctx, ctxDrawInstanced, 4, 1, 0, 0)
-	var none uintptr
-	call(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&none)))
+	r.scratch.pass, r.scratch.passSrc = p, src
+	call6(ctx, ctxUpdateSubresource, r.passCB, 0, 0, uintptr(unsafe.Pointer(&r.scratch.pass)), 0, 0)
+	call3(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&dst.rtv)), 0)
+	r.scratch.vp = viewport{W: float32(dst.w), H: float32(dst.h), MaxDepth: 1}
+	call2(ctx, ctxRSSetViewports, 1, uintptr(unsafe.Pointer(&r.scratch.vp)))
+	r.scratch.scissor = gpu.Scissor{Right: int32(w), Bottom: int32(h)}
+	call2(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&r.scratch.scissor)))
+	call3(ctx, ctxPSSetShader, ps, 0, 0)
+	call3(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&r.scratch.passSrc)))
+	call4(ctx, ctxDrawInstanced, 4, 1, 0, 0)
+	call3(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&r.scratch.unbound[0])))
 }
 
 // fitBackdrop makes the textures of backdrops as large as the scene built
@@ -1523,11 +1601,16 @@ func (r *Renderer) pass(ps, src uintptr, dst *texture, w, h int, p gpu.Pass) {
 func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	w, h := b.BackdropSize()
 	aw, ah := 0, 0
-	for _, bk := range b.Backdrops {
-		aw, ah = max(aw, bk.Area.Dx()), max(ah, bk.Area.Dy())
+	if r.canvasSource == 0 {
+		for _, bk := range b.Backdrops {
+			aw, ah = max(aw, bk.Area.Dx()), max(ah, bk.Area.Dy())
+		}
+		if len(b.Backdrops) > 0 {
+			r.grab.lastFrame = r.frame
+		}
 	}
 	if len(b.Backdrops) > 0 {
-		r.grab.lastFrame, r.backdrop[0].lastFrame, r.backdrop[1].lastFrame = r.frame, r.frame, r.frame
+		r.backdrop[0].lastFrame, r.backdrop[1].lastFrame = r.frame, r.frame
 		r.backNeed = image.Pt(max(r.backNeed.X, w, aw), max(r.backNeed.Y, h, ah))
 	}
 	// Somewhat larger, so that a pane growing does not make them again
@@ -1810,6 +1893,7 @@ func (r *Renderer) Idle() {
 		free(&t.tex)
 	}
 	r.blurred = nil
+	r.blurKeys = nil
 }
 
 // scratchIdle is how long the scratch targets of backdrops and blurs go
@@ -1856,6 +1940,7 @@ func (r *Renderer) trimScratch() {
 	}
 	clear(r.blurred[n:])
 	r.blurred = r.blurred[:n]
+	r.blurKeys = r.blurKeys[:min(n, len(r.blurKeys))]
 	// And the canvases the app let go of since, which wait for a sweep.
 	r.sweep()
 }

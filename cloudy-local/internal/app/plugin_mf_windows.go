@@ -16,7 +16,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
 )
 
@@ -228,9 +227,14 @@ func mfSetCurrentMediaType(reader *mfComObj, idx uint32, mt *mfComObj) uintptr {
 }
 
 func mfSetCurrentPositionZero(reader *mfComObj) uintptr {
-	// PROPVARIANT (24 bytes on amd64): vt = VT_I8 (20), hVal = 0.
+	return mfSetPosition(reader, 0)
+}
+
+func mfSetPosition(reader *mfComObj, ts int64) uintptr {
+	// PROPVARIANT (24 bytes on amd64): VT_I8, time in 100 ns units.
 	var pv [24]byte
 	binary.LittleEndian.PutUint16(pv[0:2], vtI8)
+	binary.LittleEndian.PutUint64(pv[8:16], uint64(ts))
 	r, _, _ := syscall.SyscallN(reader.vtbl[8], uintptr(unsafe.Pointer(reader)), uintptr(unsafe.Pointer(&guidNull)), uintptr(unsafe.Pointer(&pv[0])))
 	runtime.KeepAlive(pv)
 	return r
@@ -405,7 +409,7 @@ func (m *mfVideoReader) refreshFormat(maxW, maxH int) error {
 		den := float64(rate & 0xFFFFFFFF)
 		if num > 0 && den > 0 {
 			fps := num / den
-			if fps >= 1 && fps <= 120 {
+			if fps >= 1 && fps <= 1000 {
 				m.fps = fps
 			}
 		}
@@ -421,7 +425,11 @@ func (m *mfVideoReader) nextFrame(maxW, maxH int) (*image.RGBA, bool, error) {
 }
 
 func (m *mfVideoReader) nextCappedFrame(maxW, maxH int, clock *mfFrameClock) (*image.RGBA, bool, error) {
-	for tries, skipped := 0, 0; tries < 8 && skipped < 120; tries++ {
+	return m.readFrame(maxW, maxH, clock, nil)
+}
+
+func (m *mfVideoReader) readFrame(maxW, maxH int, clock *mfFrameClock, ent *pluginBackdropEntry) (*image.RGBA, bool, error) {
+	for tries, skipped := 0, 0; tries < 8 && skipped < 1000; tries++ {
 		var actualIdx, flags uint32
 		var ts int64
 		var sample *mfComObj
@@ -464,7 +472,7 @@ func (m *mfVideoReader) nextCappedFrame(maxW, maxH int, clock *mfFrameClock) (*i
 			continue
 		}
 		src := unsafe.Slice(dataPtr, int(curLen))
-		img := convertRGB32Scaled(src, m.srcW, m.srcH, m.stride, m.outW, m.outH)
+		img := convertRGB32Scaled(src, m.srcW, m.srcH, m.stride, m.outW, m.outH, ent)
 		mfBufferUnlock(buf)
 		mfComRelease(buf)
 		if img != nil {
@@ -477,7 +485,7 @@ func (m *mfVideoReader) nextCappedFrame(maxW, maxH int, clock *mfFrameClock) (*i
 	return nil, false, nil
 }
 
-func convertRGB32Scaled(src []byte, srcW, srcH, stride, dstW, dstH int) *image.RGBA {
+func convertRGB32Scaled(src []byte, srcW, srcH, stride, dstW, dstH int, ent *pluginBackdropEntry) *image.RGBA {
 	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
 		return nil
 	}
@@ -492,7 +500,12 @@ func convertRGB32Scaled(src []byte, srcW, srcH, stride, dstW, dstH int) *image.R
 	if len(src) < absStride*srcH {
 		return nil
 	}
-	out := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	var out *image.RGBA
+	if ent == nil {
+		out = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	} else {
+		out = ent.takeRGBA(dstW, dstH)
+	}
 	dstPix := out.Pix
 	for y := 0; y < dstH; y++ {
 		sy := y * srcH / dstH
@@ -501,6 +514,13 @@ func convertRGB32Scaled(src []byte, srcW, srcH, stride, dstW, dstH int) *image.R
 		}
 		sRow := sy * absStride
 		dRow := y * dstW * 4
+		if srcW == dstW {
+			s, d := src[sRow:sRow+4*srcW], dstPix[dRow:dRow+4*dstW]
+			for i := 0; i+3 < len(s); i += 4 {
+				d[i], d[i+1], d[i+2], d[i+3] = s[i+2], s[i+1], s[i], 255
+			}
+			continue
+		}
 		for x := 0; x < dstW; x++ {
 			sx := (x * srcW / dstW) * 4
 			si := sRow + sx
@@ -541,6 +561,11 @@ func (m *mfVideoReader) close() {
 func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry, mediaPath string) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	ent.mu.Lock()
+	if ent.stopped {
+		ent.mu.Unlock()
+		cancel()
+		return false
+	}
 	ent.cancelVideo = cancel
 	ent.videoStarted = true
 	ent.videoEngine = "mf"
@@ -559,9 +584,11 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 			log.Printf("backdrop mf open %q: %v", mediaPath, err)
 			ent.mu.Lock()
 			ent.videoFallback = true
+			ent.videoStarted = false
 			ent.videoEngine = ""
 			ent.mu.Unlock()
 			ready <- false
+			ent.wakeVideo()
 			return
 		}
 		defer reader.close()
@@ -575,21 +602,15 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 			}
 			ent.mu.Lock()
 			ent.videoFallback = true
+			ent.videoStarted = false
 			ent.videoEngine = ""
 			ent.mu.Unlock()
 			ready <- false
+			ent.wakeVideo()
 			return
 		}
-		ent.mu.Lock()
-		ent.videoFrame = ui.NewBitmap(firstFrame)
-		ent.videoW = firstFrame.Bounds().Dx()
-		ent.videoH = firstFrame.Bounds().Dy()
-		ent.videoFallback = false
-		ent.mu.Unlock()
+		ent.postRGBA(firstFrame)
 		ready <- true
-		if m.onFrame != nil {
-			m.onFrame()
-		}
 
 		fps := float64(targetFPS)
 		if reader.fps > 0 && reader.fps < fps {
@@ -605,9 +626,13 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 				return
 			case <-ticker.C:
 				if ent.isIdle(time.Now()) {
-					continue
+					ticker.Stop()
+					if !ent.waitVideoActive(ctx) {
+						return
+					}
+					ticker.Reset(interval)
 				}
-				img, eof, err := reader.nextCappedFrame(dispW, dispH, &clock)
+				img, eof, err := reader.readFrame(dispW, dispH, &clock, ent)
 				if err != nil {
 					log.Printf("backdrop mf read %q: %v", mediaPath, err)
 					ent.mu.Lock()
@@ -630,15 +655,7 @@ func (m *pluginBackdropManager) startNativeVideoDecoder(ent *pluginBackdropEntry
 				if img == nil {
 					continue
 				}
-				bmp := ui.NewBitmap(img)
-				ent.mu.Lock()
-				ent.videoFrame = bmp
-				ent.videoW = img.Bounds().Dx()
-				ent.videoH = img.Bounds().Dy()
-				ent.mu.Unlock()
-				if m.onFrame != nil {
-					m.onFrame()
-				}
+				ent.postRGBA(img)
 			}
 		}
 	}()

@@ -1,7 +1,7 @@
 package app
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"fmt"
 	"image"
@@ -14,8 +14,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,19 +122,31 @@ type pluginBackdropEntry struct {
 	rawLuma     float64
 	hasLuma     bool
 
-	mu            sync.RWMutex
-	videoFrame    *ui.Bitmap
-	videoW        int
-	videoH        int
-	videoStarted  bool
-	videoFallback bool
-	cancelVideo   context.CancelFunc
-	videoCmd      *exec.Cmd
-	weSess        *nativeWESession
-	weStarting    bool
-	weCancel      context.CancelFunc
+	mu         sync.RWMutex
+	videoFrame *ui.Bitmap
+	videoWake  func()
+	stopped    bool
+	// Only the UI updates the bitmap. A producer may reuse a buffer only
+	// after it has been superseded, never while the bitmap still owns it.
+	pendingRGBA, shownRGBA, spareRGBA *image.RGBA
+	audioPaused                       atomic.Bool
+	manualPaused                      atomic.Bool
+	// GIF timing belongs to the UI. Keep the last displayed instant
+	// while manually paused, even if the window also loses focus.
+	gifLast, gifHold time.Time
+	gifDelay         time.Duration
+	videoW           int
+	videoH           int
+	videoStarted     bool
+	videoFallback    bool
+	cancelVideo      context.CancelFunc
+	videoCmd         *exec.Cmd
+	weSess           *nativeWESession
+	weStarting       bool
+	weCancel         context.CancelFunc
 
 	sharedDirty     atomic.Bool
+	videoFrameSeq   atomic.Uint64
 	lastPaintedNano atomic.Int64
 	uiStatStartNano atomic.Int64
 	uiStatLastNano  atomic.Int64
@@ -145,13 +159,13 @@ type pluginBackdropEntry struct {
 
 func (e *pluginBackdropEntry) markPainted(now time.Time) {
 	e.lastPaintedNano.Store(now.UnixNano())
-	if e.mgr != nil && e.mgr.hidden.Load() {
-		e.mgr.hidden.Store(false)
-	}
 }
 
 func (e *pluginBackdropEntry) isIdle(now time.Time) bool {
-	if e.mgr != nil && (e.mgr.powerPaused.Load() || e.mgr.hidden.Load()) {
+	if e.manualPaused.Load() || e.audioPaused.Load() {
+		return true
+	}
+	if e.mgr != nil && (e.mgr.powerPaused.Load() || e.mgr.hidden.Load() || e.mgr.blurPaused.Load()) {
 		return true
 	}
 	last := e.lastPaintedNano.Load()
@@ -162,12 +176,22 @@ func (e *pluginBackdropEntry) isIdle(now time.Time) bool {
 	return now.Sub(time.Unix(0, last)) > 5*time.Second
 }
 
+func (e *pluginBackdropEntry) cacheableBitmap() bool {
+	e.mu.RLock()
+	kind := e.effectiveKind
+	e.mu.RUnlock()
+	return kind == "image" || kind == "video"
+}
+
 func (e *pluginBackdropEntry) targets(target string) bool {
 	return slices.Contains(e.spec.Targets, target)
 }
 
 func (e *pluginBackdropEntry) stopVideo() {
 	e.mu.Lock()
+	e.stopped = true
+	e.videoWake = nil
+	e.pendingRGBA, e.shownRGBA, e.spareRGBA = nil, nil, nil
 	cancel := e.cancelVideo
 	weCancel := e.weCancel
 	weSess := e.weSess
@@ -194,18 +218,71 @@ func (e *pluginBackdropEntry) stopVideo() {
 	}
 }
 
+func (e *pluginBackdropEntry) wakeVideo() {
+	e.mu.RLock()
+	wake, stopped := e.videoWake, e.stopped
+	e.mu.RUnlock()
+	if stopped {
+		return
+	}
+	if wake != nil {
+		wake()
+	} else if e.mgr != nil && e.mgr.onFrame != nil {
+		e.mgr.onFrame()
+	}
+}
+
+func (e *pluginBackdropEntry) takeRGBA(w, h int) *image.RGBA {
+	e.mu.Lock()
+	img := e.spareRGBA
+	e.spareRGBA = nil
+	e.mu.Unlock()
+	if img == nil || img.Rect.Dx() != w || img.Rect.Dy() != h {
+		return image.NewRGBA(image.Rect(0, 0, w, h))
+	}
+	return img
+}
+
+func (e *pluginBackdropEntry) postRGBA(img *image.RGBA) {
+	e.mu.Lock()
+	if e.stopped {
+		e.mu.Unlock()
+		return
+	}
+	if e.pendingRGBA != nil {
+		e.spareRGBA = e.pendingRGBA
+	}
+	e.pendingRGBA = img
+	e.videoFallback = false
+	e.mu.Unlock()
+	e.wakeVideo()
+}
+
 func (e *pluginBackdropEntry) currentBitmap(now time.Time, paused bool) (*ui.Bitmap, int, int, bool) {
+	e.mu.Lock()
 	if e.effectiveKind == "video" || e.spec.Kind == "video" {
-		e.mu.RLock()
+		if img := e.pendingRGBA; img != nil {
+			if e.shownRGBA == nil {
+				e.videoFrame = ui.NewBitmap(img)
+			} else {
+				e.videoFrame.Update(img)
+				e.spareRGBA = e.shownRGBA
+			}
+			e.pendingRGBA, e.shownRGBA = nil, img
+			e.videoW, e.videoH = img.Rect.Dx(), img.Rect.Dy()
+			e.videoFrameSeq.Add(1)
+		}
 		vf, vw, vh, fallback := e.videoFrame, e.videoW, e.videoH, e.videoFallback
 		dirty := e.sharedDirty.Swap(false)
-		e.mu.RUnlock()
+		e.mu.Unlock()
 		if !fallback && vf != nil && vw > 0 && vh > 0 {
 			if dirty {
 				vf.SharedUpdated()
 			}
 			return vf, vw, vh, !paused
 		}
+	} else {
+		e.mu.Unlock()
 	}
 	if len(e.frames) == 0 {
 		return nil, 0, 0, false
@@ -220,10 +297,25 @@ func (e *pluginBackdropEntry) currentBitmap(now time.Time, paused bool) (*ui.Bit
 	if total <= 0 {
 		return e.frames[0], e.frameW, e.frameH, false
 	}
-	if paused {
+	if e.manualPaused.Load() {
+		paused = true
+		if e.gifHold.IsZero() {
+			e.gifHold = now
+			if !e.gifLast.IsZero() {
+				e.gifHold = e.gifLast
+			}
+		}
+		now = e.gifHold
+	} else if paused {
 		return e.frames[0], e.frameW, e.frameH, false
+	} else {
+		if !e.gifHold.IsZero() {
+			e.gifDelay += max(0, now.Sub(e.gifHold))
+			e.gifHold = time.Time{}
+		}
+		e.gifLast = now
 	}
-	elapsed := now.Sub(e.startedAt)
+	elapsed := now.Sub(e.startedAt) - e.gifDelay
 	if elapsed < 0 {
 		elapsed = 0
 	}
@@ -232,10 +324,10 @@ func (e *pluginBackdropEntry) currentBitmap(now time.Time, paused bool) (*ui.Bit
 	for i, d := range e.frameDelays {
 		acc += d
 		if pos < acc {
-			return e.frames[i], e.frameW, e.frameH, true
+			return e.frames[i], e.frameW, e.frameH, !paused
 		}
 	}
-	return e.frames[len(e.frames)-1], e.frameW, e.frameH, true
+	return e.frames[len(e.frames)-1], e.frameW, e.frameH, !paused
 }
 
 func decodeMediaFileFrames(path string) ([]*ui.Bitmap, []time.Duration, int, int, error) {
@@ -393,43 +485,56 @@ func decodePreviewPosterImage(path string) (image.Image, int, int, error) {
 	return img, max(1, bounds.Dx()), max(1, bounds.Dy()), nil
 }
 
+// The bundled FFmpeg has only the rawvideo muxer and encoder. Use the
+// negotiated output size, not the input stream or its cover art.
+var rawFrameSize = regexp.MustCompile(`Video: rawvideo.*, rgba(\([^)]*\))?, ([0-9]+)x([0-9]+)\b`)
+
+func readRawFrameSize(stderr io.Reader, maxW, maxH int) (int, int, error) {
+	s := bufio.NewScanner(stderr)
+	output := false
+	for s.Scan() {
+		line := s.Text()
+		if strings.HasPrefix(line, "Output #0, rawvideo,") {
+			output = true
+			continue
+		}
+		if !output || !strings.HasPrefix(strings.TrimSpace(line), "Stream #0:") {
+			continue
+		}
+		if fields := rawFrameSize.FindStringSubmatch(line); fields != nil {
+			w, _ := strconv.Atoi(fields[2])
+			h, _ := strconv.Atoi(fields[3])
+			if w > 0 && h > 0 && w <= maxW && h <= maxH {
+				return w, h, nil
+			}
+		}
+		break
+	}
+	return 0, 0, fmt.Errorf("ffmpeg did not report a valid RGBA output size")
+}
+
 func decodeVideoFirstFrameFFmpeg(ffmpegPath, path string, maxW, maxH int) (image.Image, int, int, error) {
 	if strings.TrimSpace(ffmpegPath) == "" {
 		return nil, 0, 0, fmt.Errorf("ffmpeg not available")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-
 	vf := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease", max(2, maxW), max(2, maxH))
 	cmd := exec.CommandContext(ctx, ffmpegPath,
-		"-hide_banner", "-loglevel", "error",
-		"-i", path,
-		"-frames:v", "1",
-		"-vf", vf,
-		"-f", "image2pipe",
-		"-vcodec", "png",
-		"pipe:1",
-	)
+		"-hide_banner", "-loglevel", "info", "-nostats", "-i", path,
+		"-an", "-frames:v", "1", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1")
 	configureHiddenExec(cmd)
-	var out, errBuf bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errBuf.String())
-		if msg != "" {
-			return nil, 0, 0, fmt.Errorf("ffmpeg first frame: %w (%s)", err, msg)
-		}
+	var info strings.Builder
+	cmd.Stderr = &info
+	data, err := cmd.Output()
+	if err != nil {
 		return nil, 0, 0, fmt.Errorf("ffmpeg first frame: %w", err)
 	}
-	if out.Len() == 0 {
-		return nil, 0, 0, fmt.Errorf("ffmpeg returned empty preview for %q", path)
+	w, h, err := readRawFrameSize(strings.NewReader(info.String()), maxW, maxH)
+	if err != nil || len(data) != 4*w*h {
+		return nil, 0, 0, fmt.Errorf("invalid ffmpeg preview frame (%d bytes)", len(data))
 	}
-	img, _, err := image.Decode(bytes.NewReader(out.Bytes()))
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	b := img.Bounds()
-	return img, max(1, b.Dx()), max(1, b.Dy()), nil
+	return &image.RGBA{Pix: data, Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}, w, h, nil
 }
 
 func decodeVideoFirstFrame(path, ffmpegPath string, maxW, maxH int) (image.Image, int, int, error) {
@@ -457,6 +562,7 @@ type pluginBackdropManager struct {
 	materialHidden bool
 	powerPaused    atomic.Bool
 	hidden         atomic.Bool
+	blurPaused     atomic.Bool
 	ffmpegResolver func() string
 	onFrame        func()
 }
@@ -473,6 +579,15 @@ func (m *pluginBackdropManager) setHidden(hidden bool) {
 		return
 	}
 	m.hidden.Store(hidden)
+}
+
+func (m *pluginBackdropManager) setBlurPaused(paused bool) {
+	if m == nil {
+		return
+	}
+	if m.blurPaused.Swap(paused) != paused {
+		traceNote("wallpaper blurPause=%t", paused)
+	}
 }
 
 func (m *pluginBackdropManager) syncMainWindowMaterialLocked() {
@@ -533,17 +648,23 @@ func (m *pluginBackdropManager) startVideoPlayback(ent *pluginBackdropEntry, med
 	if m.startD3D11ZeroCopyDecoder(ent, mediaPath) {
 		return true
 	}
+	return m.startSoftwareVideo(ent, mediaPath)
+}
+
+func (m *pluginBackdropManager) startSoftwareVideo(ent *pluginBackdropEntry, mediaPath string) bool {
 	// 2. Next, use FFmpeg if available (companion plugin, exe dir, or system PATH).
 	if ffmpegPath := m.resolveFFmpeg(); ffmpegPath != "" {
-		ent.videoEngine = "ffmpeg"
-		m.startVideoDecoder(ent, ffmpegPath, mediaPath)
-		return true
+		if m.startVideoDecoder(ent, ffmpegPath, mediaPath) {
+			return true
+		}
 	}
 	// 3. Fallback to CPU Media Foundation reader.
 	if m.startNativeVideoDecoder(ent, mediaPath) {
 		return true
 	}
+	ent.mu.Lock()
 	ent.videoFallback = true
+	ent.mu.Unlock()
 	return false
 }
 
@@ -714,7 +835,7 @@ func (m *pluginBackdropManager) Set(pluginID string, spec v12plugin.HostBackdrop
 	return nil
 }
 
-func (m *pluginBackdropManager) startVideoDecoder(ent *pluginBackdropEntry, ffmpegPath, mediaPath string) {
+func (m *pluginBackdropManager) startVideoDecoder(ent *pluginBackdropEntry, ffmpegPath, mediaPath string) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	fps := ent.spec.VideoFPS()
 	dispW, dispH := m.targetDisplaySize()
@@ -729,11 +850,15 @@ func (m *pluginBackdropManager) startVideoDecoder(ent *pluginBackdropEntry, ffmp
 	// Apply the cap before scaling. Avoid duplicating low-rate source frames.
 	rate := fmt.Sprintf("fps='if(gt(source_fps,0),min(source_fps,%d),%d)'", fps, fps)
 	vf := fmt.Sprintf("%s,scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", rate, w, h, w, h)
-	if ent.spec.Fit == "contain" {
-		vf = fmt.Sprintf("%s,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2", rate, w, h, w, h)
+	contain := ent.spec.Fit == "contain"
+	level := "error"
+	if contain {
+		// The UI centers the frame. The mini build has no pad filter.
+		level = "info"
+		vf = fmt.Sprintf("%s,scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease", rate, w, h)
 	}
 	cmd := exec.CommandContext(ctx, ffmpegPath,
-		"-hide_banner", "-loglevel", "error",
+		"-hide_banner", "-loglevel", level, "-nostats",
 		"-stream_loop", "-1",
 		// Pace decoding at the source rate. Draining the whole file as fast
 		// as possible makes the latest-frame buffer jump when the loop
@@ -748,58 +873,109 @@ func (m *pluginBackdropManager) startVideoDecoder(ent *pluginBackdropEntry, ffmp
 		"pipe:1",
 	)
 	configureHiddenExec(cmd)
+	var stderr io.ReadCloser
+	if contain {
+		var err error
+		stderr, err = cmd.StderrPipe()
+		if err != nil {
+			cancel()
+			return false
+		}
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
-		ent.videoFallback = true
-		return
+		return false
 	}
 	if err := cmd.Start(); err != nil {
 		cancel()
-		ent.videoFallback = true
-		return
+		return false
 	}
 	ent.mu.Lock()
+	if ent.stopped {
+		ent.mu.Unlock()
+		cancel()
+		_ = cmd.Wait()
+		return false
+	}
+	ent.videoEngine = "ffmpeg"
 	ent.cancelVideo = cancel
 	ent.videoCmd = cmd
 	ent.videoStarted = true
 	ent.mu.Unlock()
 
-	frameBytes := w * h * 4
 	go func() {
+		var drained chan struct{}
 		defer func() {
+			cancel()
 			_ = stdout.Close()
+			if drained != nil {
+				<-drained
+			}
 			_ = cmd.Wait()
+			ent.mu.Lock()
+			stopped := ent.stopped
+			ent.videoStarted = false
+			ent.videoEngine = ""
+			ent.mu.Unlock()
+			// A process can start successfully yet reject a codec or filter.
+			// Give the system decoder a chance before showing the poster.
+			if !stopped && !m.startNativeVideoDecoder(ent, mediaPath) {
+				ent.mu.Lock()
+				ent.videoFallback = true
+				ent.mu.Unlock()
+				ent.wakeVideo()
+			}
 		}()
+		if contain {
+			deadline := time.AfterFunc(10*time.Second, cancel)
+			width, height, err := readRawFrameSize(stderr, w, h)
+			deadline.Stop()
+			if err != nil {
+				return
+			}
+			w, h = width, height
+			drained = make(chan struct{})
+			go func() {
+				defer close(drained)
+				_, _ = io.Copy(io.Discard, stderr)
+			}()
+		}
 		for {
 			if ctx.Err() != nil {
 				return
 			}
-			// Read straight into a fresh frame: one allocation per frame, not two
-			// (display-sized frames are ~15 MB; the old read+copy doubled GC pressure).
-			pix := make([]byte, frameBytes)
-			if _, err := io.ReadFull(stdout, pix); err != nil {
-				ent.mu.Lock()
-				ent.videoFallback = true
-				ent.mu.Unlock()
+			// Let the pipe fill and block FFmpeg instead of decoding and
+			// allocating display-sized frames throughout a background session.
+			if !ent.waitVideoActive(ctx) {
 				return
 			}
-			if ent.isIdle(time.Now()) {
-				// Hidden / other tab: keep draining the pipe but do not upload.
-				continue
+			img := ent.takeRGBA(w, h)
+			if _, err := io.ReadFull(stdout, img.Pix); err != nil {
+				return
 			}
-			img := &image.RGBA{Pix: pix, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-			bmp := ui.NewBitmap(img)
-			ent.mu.Lock()
-			ent.videoFrame = bmp
-			ent.videoW = w
-			ent.videoH = h
-			ent.mu.Unlock()
-			if m.onFrame != nil {
-				m.onFrame()
+			if !ent.isIdle(time.Now()) {
+				ent.postRGBA(img)
 			}
 		}
 	}()
+	return true
+}
+
+func (e *pluginBackdropEntry) waitVideoActive(ctx context.Context) bool {
+	if !e.isIdle(time.Now()) {
+		return ctx.Err() == nil
+	}
+	t := time.NewTicker(100 * time.Millisecond)
+	defer t.Stop()
+	for e.isIdle(time.Now()) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+		}
+	}
+	return ctx.Err() == nil
 }
 
 func (m *pluginBackdropManager) Clear(pluginID, id string) {
@@ -998,6 +1174,21 @@ func (a *app) sharedPluginBackdrop() *pluginBackdropEntry {
 	return nil
 }
 
+func (a *app) nowPlayingPluginBackdrop() *pluginBackdropEntry {
+	if ent := a.sharedPluginBackdrop(); ent != nil {
+		return ent
+	}
+	if a.pluginBackdrops == nil {
+		return nil
+	}
+	return a.pluginBackdrops.activeFor("nowplaying")
+}
+
+func (a *app) pluginBackdropPaused(ent *pluginBackdropEntry) bool {
+	playing := a.pl != nil && a.pl.Playing()
+	return ent.manualPaused.Load() || a.backdropPausedByPowerSaver() || (ent.mgr != nil && ent.mgr.blurPaused.Load()) || (ent.spec.PauseWhenAudioPaused && !playing)
+}
+
 func (a *app) paintSharedRootBackdrop(root ui.Element, ent *pluginBackdropEntry) {
 	if ent == nil {
 		return
@@ -1034,9 +1225,13 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 	}
 	now := p.Now()
 	wallNow := time.Now()
-	ent.markPainted(wallNow)
+	suspended := a.mainWindowSuspended()
+	if !suspended {
+		ent.markPainted(wallNow)
+	}
 	playing := a.pl != nil && a.pl.Playing()
-	paused := a.backdropPausedByPowerSaver() || (ent.spec.PauseWhenAudioPaused && !playing)
+	ent.audioPaused.Store(ent.spec.PauseWhenAudioPaused && !playing)
+	paused := suspended || a.pluginBackdropPaused(ent)
 	alpha := float32(ent.spec.Opacity) * opacity
 	if alpha <= 0 {
 		return
@@ -1048,7 +1243,7 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 	vidW, vidH := ent.videoW, ent.videoH
 	ent.mu.RUnlock()
 
-	if vidEng == "d3d11-mf" {
+	if vidEng == "d3d11-mf" && !paused {
 		ns := wallNow.UnixNano()
 		if prev := ent.uiStatLastNano.Swap(ns); prev > 0 {
 			gapMs := (ns - prev) / 1e6
@@ -1067,6 +1262,9 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 			if ent.uiStatStartNano.CompareAndSwap(startNs, ns) {
 				frames := ent.uiStatFrames.Swap(0)
 				maxGap := ent.uiStatMaxGapMs.Swap(0)
+				if gpuTraceBuild != "" {
+					traceNote("wallpaper paints=%d spanMs=%d maxGapMs=%d seq=%d size=%dx%d", frames, elapsed.Milliseconds(), maxGap, ent.videoFrameSeq.Load(), vidW, vidH)
+				}
 				diag.Note("backdrop-ui: fps=%.1f frames=%d maxGapMs=%d out=%dx%d",
 					float64(frames)/elapsed.Seconds(), frames, maxGap, vidW, vidH)
 			}
@@ -1081,7 +1279,7 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 			p.Fill(r, ui.RGBA(0, 0, 0, float32(ent.spec.Dim)*alpha), 0)
 		}
 	case "shader":
-		if ent.compiledShader == nil {
+		if ent.compiledShader == nil || suspended {
 			return
 		}
 		if !paused && p.Accelerated() {
@@ -1116,6 +1314,15 @@ func (a *app) paintPluginBackdropEntry(p *ui.Painter, r ui.Rect, ent *pluginBack
 			p.After(backdropFrame)
 		}
 	case "image", "video":
+		if effKind == "video" && !paused && ent.mgr != nil && ent.mgr.onFrame != nil {
+			// Keep the decoder's own PTS cadence. Extra UI animation frames
+			// need not composite the same video at the monitor's full rate.
+			p.LimitAnimationRate(60)
+			wake := p.RepaintOnDemand()
+			ent.mu.Lock()
+			ent.videoWake = wake
+			ent.mu.Unlock()
+		}
 		bmp, bw, bh, animate := ent.currentBitmap(now, paused)
 		if bmp == nil {
 			return

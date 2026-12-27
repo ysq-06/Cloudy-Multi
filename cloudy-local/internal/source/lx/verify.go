@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -120,11 +119,10 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 	req.Header.Set("Range", "bytes=0-63")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 
-	resp, err := verifyHTTPClient.Do(req)
-	if err != nil {
-		return "", "", -1, fmt.Errorf("lx: 音频流不可播 (%w)", err)
+	resp := batchRead(verifyHTTPClient, req, 64)
+	if resp.err != nil {
+		return "", "", -1, fmt.Errorf("lx: 音频流不可播 (%w)", resp.err)
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return "", "", -1, fmt.Errorf("lx: 音频流不可播 (HTTP %d)", resp.StatusCode)
@@ -142,10 +140,7 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 		totalSize = resp.ContentLength
 	}
 
-	head, err := io.ReadAll(io.LimitReader(resp.Body, 64))
-	if err != nil {
-		return "", "", -1, fmt.Errorf("lx: 读取音频流失败 (%w)", err)
-	}
+	head := resp.data
 	if len(head) < 4 {
 		return "", "", -1, errors.New("lx: 返回内容过短，非有效音频流")
 	}
@@ -159,10 +154,8 @@ func defaultVerifyStreamURL(ctx context.Context, rawURL string) (finalURL, detec
 	}
 
 	finalURL = rawURL
-	if resp.Request != nil && resp.Request.URL != nil {
-		if u := strings.TrimSpace(resp.Request.URL.String()); u != "" {
-			finalURL = u
-		}
+	if u := strings.TrimSpace(resp.finalURL); u != "" {
+		finalURL = u
 	}
 
 	facts := audioFacts(head)

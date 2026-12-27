@@ -215,6 +215,7 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 	start := time.Now()
 	ctx, stop := context.WithTimeout(ctx, 13*time.Second)
 	defer stop()
+	ctx = lx.WithRequestBatch(ctx)
 	meta, hasMeta := m.trackMeta(ref)
 	ctx = withLXTrack(ctx, meta)
 	wantTier := normalizeQualityTier(quality)
@@ -225,6 +226,10 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 	}
 	logRoute := func(winner, got, route string, errs []string) {
 		if preload {
+			return
+		}
+		if len(errs) > 0 {
+			diag.Note("stream-route: primary=%s auto=%t want=%s winner=%s got=%s route=%s elapsed=%dms failures=%d timeout=%t reasons=[%s]", ref.Source, auto, wantTier, winner, got, route, time.Since(start).Milliseconds(), len(errs), ctx.Err() == context.DeadlineExceeded, safeRouteReasons(errs))
 			return
 		}
 		diag.Note("stream-route: primary=%s auto=%t want=%s winner=%s got=%s route=%s elapsed=%dms failures=%d timeout=%t", ref.Source, auto, wantTier, winner, got, route, time.Since(start).Milliseconds(), len(errs), ctx.Err() == context.DeadlineExceeded)
@@ -507,30 +512,55 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 						return
 					}
 					stCtx, stCancel := context.WithTimeout(raceCtx, fallbackStreamTimeout)
+					levels := src.Info().Qualities
 					if bridge, ok := src.(*lx.RefSource); ok {
-						reqQ = pickSourceQuality(bridge.Levels(stCtx, targetID), quality, sq)
+						levels = bridge.Levels(stCtx, targetID)
+						reqQ = pickSourceQuality(levels, quality, sq)
 					}
-					st2, err2 := src.Stream(stCtx, targetID, reqQ)
-					stCancel()
-					if err2 != nil || st2 == nil || st2.URL == "" {
-						msg := ""
-						if err2 != nil {
-							msg = fmt.Sprintf("%s=%v", sid, err2)
+					var firstErr string
+					var sawPreview bool
+					for _, qTry := range lxFallbackQualities(levels, reqQ) {
+						if stCtx.Err() != nil {
+							break
 						}
-						results <- raceOutcome{sourceID: sid, errText: msg}
-						return
+						st2, err2 := streamBeforeDeadline(stCtx, src, targetID, qTry)
+						if err2 == nil && st2 != nil && st2.URL != "" {
+							if isLikelyPreviewStream(st2, meta) {
+								sawPreview = true
+								continue
+							}
+							stCancel()
+							t2 := actualTierFromStream(st2, qTry)
+							r2 := tierRank(t2)
+							results <- raceOutcome{
+								sourceID: sid, trackID: targetID, rawLevel: qTry,
+								tier: t2, rank: r2, stream: st2,
+							}
+							return
+						}
+						if err2 != nil {
+							if firstErr == "" {
+								firstErr = fmt.Sprintf("%s=%v", sid, err2)
+							}
+							if errors.Is(err2, context.Canceled) ||
+								errors.Is(err2, context.DeadlineExceeded) ||
+								errors.Is(err2, music.ErrSetup) ||
+								errors.Is(err2, music.ErrNoSource) ||
+								isSetupErrorText(err2.Error()) {
+								break
+							}
+						}
 					}
-					if isLikelyPreviewStream(st2, meta) {
-						results <- raceOutcome{sourceID: sid}
-						return
+					stErr := stCtx.Err()
+					stCancel()
+					if firstErr == "" {
+						if sawPreview {
+							firstErr = sid + "=preview"
+						} else if stErr == context.DeadlineExceeded {
+							firstErr = fmt.Sprintf("%s=%v", sid, stErr)
+						}
 					}
-					t2 := actualTierFromStream(st2, reqQ)
-					r2 := tierRank(t2)
-
-					results <- raceOutcome{
-						sourceID: sid, trackID: targetID, rawLevel: reqQ,
-						tier: t2, rank: r2, stream: st2,
-					}
+					results <- raceOutcome{sourceID: sid, errText: firstErr}
 					return
 				}
 
@@ -662,6 +692,12 @@ func (m *fallbackMedia) resolveStream(ctx context.Context, ref music.Ref, qualit
 	}
 	if primaryErr != nil {
 		logRoute("none", "", "fail", routeErrs)
+		if errors.Is(primaryErr, music.ErrSignIn) && len(candidates) > 0 {
+			if ref.Source == "qq" {
+				return nil, music.Fail(music.ErrSignIn, "QQ 音乐未登录，且备用音源均不可用")
+			}
+			return nil, music.Fail(music.ErrSignIn, "主音源未登录，且备用音源均不可用")
+		}
 		return nil, primaryErr
 	}
 	logRoute("none", "", "fail", routeErrs)
@@ -943,6 +979,109 @@ func fallbackCandidateSourcesOrdered(excludeID string, sourceOrder []string) []m
 		return cmp.Compare(aid, bid)
 	})
 	return out
+}
+
+func lxFallbackQualities(qs []music.Quality, first string) []string {
+	var out []string
+	seen := make(map[string]bool, 3)
+	if first != "" {
+		out = append(out, first)
+		seen[normalizeQualityTier(first)] = true
+	}
+	firstRank := tierRank(first)
+	type cand struct {
+		rank int
+		tier string
+		raw  string
+	}
+	var lower []cand
+	for _, q := range qs {
+		tier, ok := knownQualityTier(q.ID)
+		if !ok {
+			continue
+		}
+		r := tierRank(tier)
+		if r < firstRank && !seen[tier] {
+			lower = append(lower, cand{rank: r, tier: tier, raw: q.ID})
+		}
+	}
+	if len(lower) > 0 {
+		slices.SortStableFunc(lower, func(a, b cand) int { return cmp.Compare(b.rank, a.rank) })
+		for _, c := range lower {
+			if len(out) >= 3 {
+				break
+			}
+			if seen[c.tier] {
+				continue
+			}
+			seen[c.tier] = true
+			out = append(out, c.raw)
+		}
+		return out
+	}
+	if len(qs) == 0 {
+		for _, tier := range []string{"exhigh", "higher", "standard"} {
+			if len(out) >= 3 {
+				break
+			}
+			if tierRank(tier) < firstRank && !seen[tier] {
+				seen[tier] = true
+				out = append(out, tier)
+			}
+		}
+	}
+	return out
+}
+
+func safeRouteReasons(errs []string) string {
+	if len(errs) == 0 {
+		return ""
+	}
+	out := make([]string, 0, len(errs))
+	for _, entry := range errs {
+		src, msg, hasSep := strings.Cut(entry, "=")
+		if !hasSep {
+			src, msg = "", entry
+		}
+		cat := safeRouteCategory(msg)
+		if src != "" {
+			out = append(out, src+"="+cat)
+		} else {
+			out = append(out, cat)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+func safeRouteCategory(msg string) string {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case low == "preview":
+		return "preview"
+	case strings.Contains(low, "试听"), strings.Contains(low, "trial"), strings.Contains(low, "audition"):
+		return "trial"
+	case strings.Contains(low, "sign in"), strings.Contains(low, "登录"):
+		return "signIn"
+	case isSetupErrorText(msg):
+		return "setup"
+	case strings.Contains(low, "context canceled"):
+		return "canceled"
+	case strings.Contains(low, "deadline exceeded"), strings.Contains(low, "timeout"), strings.Contains(low, "超时"):
+		return "timeout"
+	case strings.Contains(low, "未声明该档音质"), strings.Contains(low, "不支持该平台"):
+		return "tierUnsupported"
+	case strings.Contains(low, "no copyright"), strings.Contains(low, "版权"):
+		return "noCopyright"
+	case strings.Contains(low, "no stream"), strings.Contains(low, "无可用"):
+		return "noStream"
+	}
+	if idx := strings.Index(low, "http "); idx >= 0 && idx+8 <= len(low) {
+		code := low[idx+5 : idx+8]
+		if code[0] >= '1' && code[0] <= '5' && code[1] >= '0' && code[1] <= '9' && code[2] >= '0' && code[2] <= '9' {
+			return "http" + code
+		}
+	}
+	return "error"
 }
 
 func mapQualityForSource(src music.Source, requestedTier, sourceDefault string) string {
@@ -2047,6 +2186,7 @@ func (a *app) ensureTrackQualityProbe(tr *music.Track) {
 	go func() {
 		ctx, cancel := context.WithTimeout(music.WithTracks(context.Background(), song), 10*time.Second)
 		defer cancel()
+		ctx = lx.WithRequestBatch(ctx)
 
 		type optKey struct {
 			sourceID string

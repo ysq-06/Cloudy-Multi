@@ -781,6 +781,8 @@ func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rt
 	if failed(hr) {
 		return nil
 	}
+	var objects inlineObjects
+	defer objects.pinner.Unpin()
 	defer release(layout)
 	wrapping := uintptr(wordWrappingWrap)
 	switch {
@@ -790,7 +792,7 @@ func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rt
 		wrapping = wordWrappingWholeWord
 	}
 	call(layout, formatSetWordWrapping, wrapping)
-	e.typeset(layout, style, spans, text)
+	e.typeset(layout, style, spans, text, &objects)
 	if rtl {
 		// Trailing alignment keeps the lines at the left, as left-to-right
 		// lines are.
@@ -832,7 +834,7 @@ func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rt
 		call(layout, layoutHitTestTextPosition, uintptr(r.pos), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
 		lines[li].runs = append(lines[li].runs, e.run(r, x, index))
 	}
-	if len(layoutObjects.objects) > 0 {
+	if len(objects.objects) > 0 {
 		units := make([]uint32, len(text)+1)
 		for i, r := range text {
 			units[i+1] = units[i] + 1
@@ -847,7 +849,7 @@ func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rt
 
 // typeset applies a style's letter spacing and OpenType features to a text
 // layout of text, and the styles of its spans to their ranges.
-func (e *dwrite) typeset(layout uintptr, style Style, spans []Span, text []rune) {
+func (e *dwrite) typeset(layout uintptr, style Style, spans []Span, text []rune, objects *inlineObjects) {
 	// The code unit of each rune, and a DWRITE_TEXT_RANGE of runes, passed
 	// in a register.
 	units := make([]uint32, len(text)+1)
@@ -898,7 +900,7 @@ func (e *dwrite) typeset(layout uintptr, style Style, spans []Span, text []rune)
 		call(layout, layoutSetLocaleName, uintptr(unsafe.Pointer(&name[0])), textRange(run.start, run.end))
 		runtime.KeepAlive(name)
 	}
-	setObjects(layout, spans, units)
+	objects.setObjects(layout, spans, units)
 }
 
 // spacing adds letter spacing to a range of a text layout.
@@ -1019,6 +1021,7 @@ func (e *dwrite) textParams() (scene.TextParams, bool) {
 // Windows 10, with natural symmetric rendering downsampled at high
 // resolutions (IDWriteFontFace3).
 func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
+	defer runtime.KeepAlive(f)
 	if e.aliased {
 		return renderingModeAliased, gridFitModeDefault
 	}
@@ -1100,6 +1103,7 @@ func eighths(v float32) float32 { return float32(math.Ceil(float64(v)*8-0.5)) / 
 func (e *dwrite) baseline(y float32) float32 { return float32(math.Round(float64(y))) }
 
 func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
+	defer runtime.KeepAlive(f)
 	e.settings()
 	index := uint16(id)
 	var advance float32
@@ -1551,11 +1555,11 @@ func englishName(strs uintptr) string {
 
 func (e *dwrite) fontCount() int { return len(e.fonts) }
 
-// forgetFonts lets go of the faces of the Fonts made so far; the faces of
-// the families stay.
+// Shape callers can retain glyphs across generations. Transfer each AddRef
+// to the Font's lifetime rather than invalidating retained native handles.
 func (e *dwrite) forgetFonts() {
 	for _, f := range e.fonts {
-		release(f.native)
+		runtime.AddCleanup(f, release, f.native)
 	}
 	clear(e.fonts)
 }

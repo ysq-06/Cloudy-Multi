@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"netease-music-mygo/internal/music"
@@ -89,7 +90,7 @@ func TestAggregateSearchTracksDedupAndPlayabilityUpgrade(t *testing.T) {
 	})
 
 	r := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "周杰伦", kind: music.SearchTracks}
-	res, _, err := aggregateSearchWithSources(r, searchLimit, 0, []string{music.NetEase, "qq"})
+	res, _, err := firstAggregatePage(r, searchLimit, []string{music.NetEase, "qq"})
 	if err != nil {
 		t.Fatalf("aggregateSearchWithSources failed: %v", err)
 	}
@@ -183,7 +184,7 @@ func TestAggregateSearchArtistsAlbumsPlaylistsAndSourceRefs(t *testing.T) {
 
 	// 1. Artists: dedup "周杰伦" and fill missing image from QQ, keep林俊杰 & 陈奕迅 with exact origin source
 	artRoute := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "周杰伦", kind: music.SearchArtists}
-	artRes, artSrcs, err := aggregateSearchWithSources(artRoute, searchLimit, 0, []string{music.NetEase, "qq"})
+	artRes, artSrcs, err := firstAggregatePage(artRoute, searchLimit, []string{music.NetEase, "qq"})
 	if err != nil {
 		t.Fatalf("artists aggregateSearchWithSources failed: %v", err)
 	}
@@ -203,7 +204,7 @@ func TestAggregateSearchArtistsAlbumsPlaylistsAndSourceRefs(t *testing.T) {
 
 	// 2. Albums: dedup 叶惠美, keep 范特西 from qq
 	albRoute := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "周杰伦", kind: music.SearchAlbums}
-	albRes, albSrcs, err := aggregateSearchWithSources(albRoute, searchLimit, 0, []string{music.NetEase, "qq"})
+	albRes, albSrcs, err := firstAggregatePage(albRoute, searchLimit, []string{music.NetEase, "qq"})
 	if err != nil || len(albRes.Albums) != 2 {
 		t.Fatalf("expected 2 deduplicated albums, got %d (err=%v)", len(albRes.Albums), err)
 	}
@@ -214,7 +215,7 @@ func TestAggregateSearchArtistsAlbumsPlaylistsAndSourceRefs(t *testing.T) {
 
 	// 3. Playlists: round-robin preserve both playlists & origin sources
 	plRoute := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "华语", kind: music.SearchPlaylists}
-	plRes, plSrcs, err := aggregateSearchWithSources(plRoute, searchLimit, 0, []string{music.NetEase, "qq"})
+	plRes, plSrcs, err := firstAggregatePage(plRoute, searchLimit, []string{music.NetEase, "qq"})
 	if err != nil || len(plRes.Playlists) != 2 {
 		t.Fatalf("expected 2 playlists, got %d (err=%v)", len(plRes.Playlists), err)
 	}
@@ -248,7 +249,7 @@ func TestAggregateSearchPartialFailureResilience(t *testing.T) {
 	})
 
 	r := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "晴天", kind: music.SearchTracks}
-	res, _, err := aggregateSearchWithSources(r, searchLimit, 0, []string{music.NetEase, "broken"})
+	res, _, err := firstAggregatePage(r, searchLimit, []string{music.NetEase, "broken"})
 	if err != nil {
 		t.Fatalf("expected partial failure to still succeed with surviving source, got err: %v", err)
 	}
@@ -359,20 +360,21 @@ func TestAggregateSearchV11CommentSwapArtistFilterAndQQFallback(t *testing.T) {
 
 	// 1. Comment-count swap puts qq-1 before ne-1.
 	trRoute := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "test", kind: music.SearchTracks}
-	res0, _, err := aggregateSearchWithSources(trRoute, searchLimit, 0, []string{music.NetEase, "qq"})
+	var cursor aggCursor
+	res0, _, err := cursor.search(trRoute, searchLimit, []string{music.NetEase, "qq"}, nil, nil)
 	if err != nil || len(res0.Tracks) != 2 || res0.Tracks[0].ID != "qq-1" {
 		t.Fatalf("expected QQ track swapped ahead on higher comment count, got err=%v tracks=%+v", err, res0.Tracks)
 	}
 
 	// 2. Cross-page seen suppression drops already-seen ne-1 & qq-1 on offset > 0, leaving only ne-2.
-	res1, _, err := aggregateSearchWithSources(trRoute, searchLimit, 60, []string{music.NetEase, "qq"})
+	res1, _, err := cursor.search(trRoute, searchLimit, []string{music.NetEase, "qq"}, nil, nil)
 	if err != nil || len(res1.Tracks) != 1 || res1.Tracks[0].ID != "ne-2" {
 		t.Fatalf("expected cross-page dedup to emit only unseen ne-2, got err=%v tracks=%+v", err, res1.Tracks)
 	}
 
 	// 3. filterNeteaseArtists drops zero-work user account AND nativeQQRef supplies QQ artist fallback.
 	artRoute := route{page: pageSearch, ref: music.Ref{Source: searchSourceAll}, query: "歌手", kind: music.SearchArtists}
-	artRes, _, err := aggregateSearchWithSources(artRoute, searchLimit, 0, []string{music.NetEase, "qq"})
+	artRes, _, err := firstAggregatePage(artRoute, searchLimit, []string{music.NetEase, "qq"})
 	if err != nil || len(artRes.Artists) != 2 {
 		t.Fatalf("expected 2 filtered+merged artists, got err=%v artists=%+v", err, artRes.Artists)
 	}
@@ -570,5 +572,48 @@ func TestOriginalFirstRejectsMisattributedCoverOverRealOriginal(t *testing.T) {
 	songs, orig = originalFirstForQuery([]music.Track{jc1, jay, jc2}, "晴天")
 	if orig != jay.Ref() || songs[0].Ref() != jay.Ref() {
 		t.Fatalf("valid original should promote to index 0: orig=%v first=%+v", orig, songs[0])
+	}
+}
+
+func firstAggregatePage(r route, limit int, order []string) (music.SearchResult, searchItemSources, error) {
+	return new(aggCursor).search(r, limit, order, nil, nil)
+}
+
+func TestAggregateSearchRepeatAndOverlappingPages(t *testing.T) {
+	old := sources
+	sources = &music.Sources{}
+	defer func() { sources = old; clearAggSearchCache() }()
+	order := []string{"stub-a", "stub-b"}
+	for i, id := range order {
+		sources.Set(&aggSearchStub{id: id, name: id, searchFn: func(_ context.Context, _ string, _ music.SearchKind, _, offset int) (*music.SearchResult, error) {
+			// A duplicate-only page on both sources, then different page sizes.
+			n := min(500-offset, 20+i*5)
+			res := &music.SearchResult{More: offset+n < 500, Total: 500}
+			for j := 0; j < n; j++ {
+				k := offset + j
+				if offset == 20+i*5 {
+					k = j
+				}
+				res.Tracks = append(res.Tracks, music.Track{ID: fmt.Sprint(k), Name: fmt.Sprintf("song%d", k), Artists: []music.Artist{{Name: "artist"}}})
+			}
+			return res, nil
+		}})
+	}
+	for range 2 {
+		var c aggCursor
+		var all music.SearchResult
+		for page := 0; page < 30; page++ {
+			res, _, err := c.search(route{kind: music.SearchTracks, query: "overlap"}, 40, order, nil, nil)
+			if err != nil || res.Len() == 0 {
+				t.Fatalf("page %d: %v, %d", page, err, res.Len())
+			}
+			all, _ = mergeAggregatedPage(all, searchItemSources{}, res, searchItemSources{})
+			if !res.More {
+				break
+			}
+		}
+		if all.Len() != 485 {
+			t.Fatalf("got %d unique tracks, want 485", all.Len())
+		}
 	}
 }

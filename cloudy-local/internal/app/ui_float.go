@@ -570,7 +570,8 @@ func (a *app) deskView(c *ui.Context) {
 	// Drawn again when what it shows changes, not on a clock: a window
 	// over a game that draws all the time takes frames from it.
 	if pl.Playing() && len(lines) > 0 {
-		c.After(a.deskNextChange(lines, pos))
+		paintOnly := !a.desk.vertical && !main.scroll && len(main.words) > 0 && a.settings.DeskWords
+		c.After(a.deskViewNextChange(lines, pos, paintOnly))
 	}
 }
 
@@ -830,9 +831,12 @@ func (a *app) deskColumn(c *ui.Context, key int, pieces []deskPiece, color func(
 // else: the next line, the next word to light, or a frame while one lights.
 func (a *app) deskNextChange(lines []lyrics.Line, pos time.Duration) time.Duration {
 	const frame = 40 * time.Millisecond
-	// While a word lights, more often: the line lights across it, as far as
-	// it is sung (deskSwept), and moved 40 ms at a time it was seen to step.
-	const lighting = 25 * time.Millisecond
+	// 33ms (~30 FPS; 60ms in power saver) keeps word sweep smooth without
+	// saturating the GPU compositor on high-refresh displays.
+	lighting := 33 * time.Millisecond
+	if a.powerSaving() {
+		lighting = 60 * time.Millisecond
+	}
 	wait := time.Second
 	cur := lyrics.Index(lines, pos)
 	if cur+1 < len(lines) {
@@ -853,6 +857,25 @@ func (a *app) deskNextChange(lines []lyrics.Line, pos time.Duration) time.Durati
 		wait = time.Duration(float64(wait) / sp)
 	}
 	// Just after the change, not just before it.
+	return max(wait+10*time.Millisecond, frame)
+}
+
+// deskViewNextChange schedules the next full deskView rebuild. When lying
+// karaoke lines advance purely inside Draw via p.AnimationFrameRate, the UI
+// tree only needs rebuilding when the next line starts.
+func (a *app) deskViewNextChange(lines []lyrics.Line, pos time.Duration, paintOnlyKaraoke bool) time.Duration {
+	if !paintOnlyKaraoke {
+		return a.deskNextChange(lines, pos)
+	}
+	const frame = 40 * time.Millisecond
+	wait := time.Second
+	cur := lyrics.Index(lines, pos)
+	if cur+1 < len(lines) {
+		wait = min(wait, lines[cur+1].At-pos)
+	}
+	if sp := a.pl.Speed(); sp > 0 {
+		wait = time.Duration(float64(wait) / sp)
+	}
 	return max(wait+10*time.Millisecond, frame)
 }
 
@@ -916,34 +939,182 @@ func (a *app) deskLine(c *ui.Context, key, text string, words []lyrics.Word, pos
 	flat := func(color ui.Color) func(lyrics.Word) ui.Color {
 		return func(lyrics.Word) ui.Color { return color }
 	}
+	// Cache the 8-copy outline (and unsung base for non-karaoke lines) in an
+	// offscreen canvas so singing frames avoid rebuilding 14 RichText layers.
+	cacheIdx := 0
+	if main {
+		cacheIdx = 1
+	}
+	weight := 700
+	if main {
+		weight = 800
+	}
+	edgeWidth := float32(0)
+	if look.edge.A > 0 {
+		edgeWidth = max(1.1, size*0.055)
+	}
+	pad := float32(math.Ceil(float64(edgeWidth))) + 2
+	karaoke := byWord && a.settings.DeskWords
+	if karaoke {
+		fam := a.deskFamily()
+		font := ui.Font{Family: fam, Size: size, Weight: weight}
+		l := a.sweepFor(words, font, 0, 0, false)
+		wi, wf := lyrics.SungAt(words, pos)
+		rowIdx, at := l.sweepTo(wi, wf)
+		feather := float32(0)
+		if rowIdx >= 0 {
+			feather = sweepEdge(font.Size, l.edgeRoom(wi, rowIdx, at))
+		}
+		return ui.Box(c.Key(key)).Shrink(0).PassThrough().Children(func() {
+			// Keep invisible room text for exact layout size and tests/a11y.
+			lay("room", flat(ui.Transparent)).Opacity(0)
+			ui.Box(c.Key("kcache")).Absolute().Left(0).Top(0).Right(0).Bottom(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+				if l == nil || l.layout == nil || r.W <= 0 || r.H <= 0 {
+					return
+				}
+				sc := p.Scale()
+				fx := float32(math.Floor(float64(r.X*sc))) / sc
+				fy := float32(math.Floor(float64(r.Y*sc))) / sc
+				subX, subY := r.X-fx, r.Y-fy
+				ck := deskLineCacheKey{
+					text: text, nWords: len(words), fam: fam, size: size, weight: weight,
+					edge: look.edge, pad: pad, w: r.W, h: r.H, scale: sc, karaoke: true,
+				}
+				// Quantize subpixel offset at 1/16 px so static windows hit cache
+				// while matching paintDeskGlyphs subpixel-for-subpixel.
+				ck.pad += float32(math.Round(float64(subX*16)))/1024 + float32(math.Round(float64(subY*16)))/65536
+				cache := &a.desk.lineCache[cacheIdx]
+				if look.edge.A > 0 {
+					if cache.canvas == nil || cache.key != ck {
+						cw := int(math.Ceil(float64((r.W + 2*pad + 1) * sc)))
+						ch := int(math.Ceil(float64((r.H + 2*pad + 1) * sc)))
+						cache.canvas = ui.NewCanvas(max(1, cw), max(1, ch))
+						cache.key = ck
+						cache.canvas.DrawScaled(p, sc, func(cp *ui.Painter) {
+							for i := range 8 {
+								turn := float64(i) * math.Pi / 4
+								cp.TextLayout(l.layout, pad+subX+edgeWidth*float32(math.Cos(turn)), pad+subY+edgeWidth*float32(math.Sin(turn)), look.edge)
+							}
+						})
+					}
+					dw := float32(math.Ceil(float64((r.W + 2*pad + 1) * sc))) / sc
+					dh := float32(math.Ceil(float64((r.H + 2*pad + 1) * sc))) / sc
+					dst := ui.Rect{X: fx - pad, Y: fy - pad, W: dw, H: dh}
+					p.ImageRegion(cache.canvas.Bitmap(), ui.Rect{W: dw * sc, H: dh * sc}, dst, ui.ImageOptions{})
+				} else {
+					cache.canvas = nil
+				}
+				if p.Accelerated() || sweepShaderAlways {
+					livePos := pos
+					if a.pl != nil && a.pl.Playing() {
+						livePos = a.lyricNowOn(&a.desk.clock, p.Now(), a.pl)
+						deskFPS := float32(60)
+						if a.powerSaving() {
+							deskFPS = 30
+						}
+						p.AnimationFrameRate(deskFPS)
+					}
+					lwi, lwf := lyrics.SungAt(words, livePos)
+					lrow, lat := l.sweepTo(lwi, lwf)
+					lfeather := float32(0)
+					if lrow >= 0 {
+						lfeather = sweepEdge(font.Size, l.edgeRoom(lwi, lrow, lat))
+					}
+					paintSweep(p, l, ui.Point{X: r.X, Y: r.Y}, lrow, lat, sweepPaint{
+						dim:     look.unsung,
+						bright:  look.sung,
+						feather: lfeather,
+					})
+					return
+				}
+				// Software fallback matches paintDeskGlyphs band-for-band.
+				p.TextLayout(l.layout, r.X, r.Y, look.unsung)
+				if at < 0 {
+					return
+				}
+				_, lh := l.layout.Size()
+				cut := func(x0, x1, lit float32) {
+					if x1 <= x0 {
+						return
+					}
+					p.Clip(ui.Rect{X: r.X + x0, Y: r.Y - size, W: x1 - x0, H: lh + 2*size}, 0, func() {
+						p.TextLayout(l.layout, r.X, r.Y, look.unsung.Mix(look.sung, lit))
+					})
+				}
+				from := at - feather/2
+				cut(-size, from, 1)
+				step := feather / deskSweepBands
+				for k := range deskSweepBands {
+					x0 := from + step*float32(k)
+					cut(x0, x0+step, 1-(float32(k)+0.5)/deskSweepBands)
+				}
+			})
+		})
+	}
 	return ui.Box(c.Key(key)).Shrink(0).PassThrough().Children(func() {
 		// Positioned elements paint over those in the flow, in order: the
 		// line itself is positioned too, last, and this holds its place.
 		lay("room", flat(ui.Transparent)).Opacity(0)
-		if look.edge.A > 0 {
-			width := max(1.1, size*0.055)
-			for i := range 8 {
-				turn := float64(i) * math.Pi / 4
-				lay(i, flat(look.edge)).Absolute().
-					Left(width * float32(math.Cos(turn))).Top(width * float32(math.Sin(turn)))
+		baseCol := look.second
+		if main {
+			baseCol = look.sung
+		}
+		fam := a.deskFamily()
+		font := ui.Font{Family: fam, Size: size, Weight: weight}
+		maxW := float32(0)
+		if wrap {
+			maxW = deskRoom
+		}
+		shape := ui.TextShape{Width: maxW}
+		if wrap {
+			shape.Align = ui.Center
+		}
+		ui.Box(c.Key("scache")).Absolute().Left(0).Top(0).Right(0).Bottom(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+			if r.W <= 0 || r.H <= 0 {
+				return
 			}
-		}
-		var line ui.Element
-		switch {
-		case byWord && a.settings.DeskWords:
-			// Lit as far as it is sung (deskSwept), on its one row.
-			at, edge := a.deskSweepX(words, ui.Font{Family: a.deskFamily(), Size: size, Weight: 800}, pos)
-			line = ui.Box(c.Key("words")).Top(0).Bottom(0).Right(0).PassThrough().Children(func() {
-				deskSwept(c, at, edge, size, func(key any, lit float32) ui.Element {
-					return lay(key, flat(look.unsung.Mix(look.sung, lit)))
+			sc := p.Scale()
+			fx := float32(math.Floor(float64(r.X*sc))) / sc
+			fy := float32(math.Floor(float64(r.Y*sc))) / sc
+			subX, subY := r.X-fx, r.Y-fy
+			ck := deskLineCacheKey{
+				text: text, nWords: len(words), fam: fam, size: size, weight: weight,
+				edge: look.edge, base: baseCol, wrap: wrap, pad: pad, w: r.W, h: r.H, scale: sc,
+			}
+			ck.pad += float32(math.Round(float64(subX*16)))/1024 + float32(math.Round(float64(subY*16)))/65536
+			cache := &a.desk.lineCache[cacheIdx]
+			if cache.canvas == nil || cache.key != ck {
+				var laid *ui.TextLayout
+				if byWord {
+					spans := make([]ui.Span, len(words))
+					for i, wd := range words {
+						spans[i] = ui.Span{Text: wd.Text}
+					}
+					laid = ui.ShapeRichTextWith(spans, font, shape)
+				} else if !wrap {
+					laid = ui.ShapeText(text, font, maxW)
+				} else {
+					laid = ui.ShapeRichTextWith([]ui.Span{{Text: text}}, font, shape)
+				}
+				cw := int(math.Ceil(float64((r.W + 2*pad + 1) * sc)))
+				ch := int(math.Ceil(float64((r.H + 2*pad + 1) * sc)))
+				cache.canvas = ui.NewCanvas(max(1, cw), max(1, ch))
+				cache.key = ck
+				cache.canvas.DrawScaled(p, sc, func(cp *ui.Painter) {
+					if look.edge.A > 0 {
+						for i := range 8 {
+							turn := float64(i) * math.Pi / 4
+							cp.TextLayout(laid, pad+subX+edgeWidth*float32(math.Cos(turn)), pad+subY+edgeWidth*float32(math.Sin(turn)), look.edge)
+						}
+					}
+					cp.TextLayout(laid, pad+subX, pad+subY, baseCol)
 				})
-			})
-		case main:
-			line = lay("words", flat(look.sung))
-		default:
-			line = lay("line", flat(look.second))
-		}
-		line.Absolute().Left(0).Top(0)
+			}
+			dw := float32(math.Ceil(float64((r.W + 2*pad + 1) * sc))) / sc
+			dh := float32(math.Ceil(float64((r.H + 2*pad + 1) * sc))) / sc
+			dst := ui.Rect{X: fx - pad, Y: fy - pad, W: dw, H: dh}
+			p.ImageRegion(cache.canvas.Bitmap(), ui.Rect{W: dw * sc, H: dh * sc}, dst, ui.ImageOptions{})
+		})
 	})
 }
 

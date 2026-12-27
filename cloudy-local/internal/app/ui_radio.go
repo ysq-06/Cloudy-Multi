@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -156,6 +157,9 @@ func (a *app) radioFeed(name string) func(got func([]music.Track)) {
 						}
 					}
 					tracks = kept
+				}
+				if name == heartRadio {
+					tracks = a.filterHeartPicks(tracks)
 				}
 				got(tracks)
 			})
@@ -344,13 +348,31 @@ func (a *app) dislikeQQGuess() {
 	a.pl.Next()
 }
 
+// Filter on the UI thread so a dislike made during a refill also counts.
+func (a *app) filterHeartPicks(tracks []music.Track) []music.Track {
+	if len(a.heartDisliked) == 0 {
+		return tracks
+	}
+	return slices.DeleteFunc(slices.Clone(tracks), func(t music.Track) bool { return a.heartDisliked[t.Ref()] })
+}
+
 // dislikeFM handles the unified left-side trash ("不感兴趣") control on the FM hero card.
 func (a *app) dislikeFM() {
 	switch a.pl.Radio() {
 	case qqGuessRadio:
 		a.dislikeQQGuess()
 	case heartRadio:
-		a.toast = "已跳过这首歌"
+		tr := a.pl.Current()
+		if tr == nil {
+			return
+		}
+		if tr.ID != "" {
+			if a.heartDisliked == nil {
+				a.heartDisliked = make(map[music.Ref]bool)
+			}
+			a.heartDisliked[tr.Ref()] = true
+		}
+		a.toast = "已标记不感兴趣，本次会话不再推荐"
 		a.pl.Next()
 	default:
 		a.trashFM()
@@ -433,7 +455,7 @@ func (a *app) startHeartMode() {
 				a.toast = "心动模式暂时无法开启，请稍后再试"
 				return
 			}
-			songs := playable(more)
+			songs := a.filterHeartPicks(playable(more))
 			if fromPlaying && a.pl.Current() != nil && a.pl.Current().Key() == seed.Key() {
 				a.pl.RadioFrom(heartRadio, songs, a.radioFeed(heartRadio))
 				return
@@ -572,6 +594,24 @@ func (a *app) qqGuessCard(c *ui.Context, p palette) {
 	})
 }
 
+const (
+	fmCoverMost   = 232 // the FM card's cover, where the page has room
+	fmCoverLeast  = 160
+	fmCoverBeside = 36  // how far the next cover shows beside it
+	fmWordsLeast  = 220 // the four buttons, and a title of a few words
+)
+
+// fmFit is how large the FM card's cover is in a card w wide, the padding at
+// the card's sides and the gap after the covers: in a narrow window they give
+// way, so that the buttons stay on the card.
+func fmFit(w float32) (cover, side, gap float32) {
+	side, gap = 40, 40
+	if w < 2*side+fmCoverMost+fmCoverBeside+gap+fmWordsLeast {
+		side, gap = 28, 28
+	}
+	return min(max(w-2*side-fmCoverBeside-gap-fmWordsLeast, fmCoverLeast), fmCoverMost), side, gap
+}
+
 // fmCard shows the song the FM plays, or how to start it.
 func (a *app) fmCard(c *ui.Context) {
 	pl := a.pl
@@ -584,7 +624,8 @@ func (a *app) fmCard(c *ui.Context) {
 	if tr != nil {
 		art = a.art.get(sizedImage(tr.Album.ImageURL, 600), true)
 	}
-	card := ui.Box(c.Key("fm-card")).Height(320).Radius(26).Background(ui.Hex("#232328")).TextColor(white).
+	cover, side, gap := fmFit(a.pageWidth(c) - 2*pagePad)
+	card := ui.Box(c.Key("fm-card")).Height(cover+88).Radius(26).Background(ui.Hex("#232328")).TextColor(white).
 		Shadow(0, 18, 44, -16, a.pal.cardShade)
 	in := artIn(card, backdrop(art))
 	card.Children(func() {
@@ -599,8 +640,8 @@ func (a *app) fmCard(c *ui.Context) {
 				{Color: ui.RGBA(0, 0, 0, 0.1), At: 1},
 			}})
 		// Artwork layers appear and disappear as they load; the player must keep its identity.
-		ui.Row(c.Key("fm-content")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(36, 40).Gap(40).AlignItems(ui.Center).Children(func() {
-			a.fmCovers(c, tr)
+		ui.Row(c.Key("fm-content")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(36, side).Gap(gap).AlignItems(ui.Center).Children(func() {
+			a.fmCovers(c, tr, cover)
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
 				label := "私人 FM · " + fmModes[a.fmMode].label
 				if onFM {
@@ -688,9 +729,8 @@ var fmCoverLeave = ui.Animation{Duration: fmCoverExit, Ease: ui.CubicBezier(0.3,
 var fmCoverEnter = ui.Animation{Duration: 420 * time.Millisecond, Delay: 80 * time.Millisecond, Ease: ui.CubicBezier(0.22, 1, 0.36, 1)}
 
 // fmCovers lets the next queued cover come forward as the current one leaves.
-func (a *app) fmCovers(c *ui.Context, tr *music.Track) {
-	const size = 232
-	ui.Box(c.Key("fm-cover-stack")).Size(size+36, size).Shrink(0).Children(func() {
+func (a *app) fmCovers(c *ui.Context, tr *music.Track, size float32) {
+	ui.Box(c.Key("fm-cover-stack")).Size(size+fmCoverBeside, size).Shrink(0).Children(func() {
 		if tr == nil {
 			a.fmCoversState = fmCoverStack{}
 			ui.Box(c.Key("empty")).Absolute().Top(0).Left(0).Size(size, size).Radius(14).
@@ -739,7 +779,7 @@ func (a *app) fmCovers(c *ui.Context, tr *music.Track) {
 		}
 		if next >= 0 && next != current {
 			draw(fmCoverItem{key: fmCoverKey{queue[next].Key(), next}, track: queue[next]},
-				ui.Pose{X: 34, Scale: float32(size-32) / size, Rotate: 4}, fmCoverMove, "下一首封面："+queue[next].Name)
+				ui.Pose{X: 34, Scale: (size - 32) / size, Rotate: 4}, fmCoverMove, "下一首封面："+queue[next].Name)
 		}
 		pose := ui.Pose{}
 		if !a.pl.Playing() {

@@ -595,6 +595,12 @@ func (p *Player) Queue() []music.Track { return p.queue }
 // Playing reports what the listener wants: false while paused.
 func (p *Player) Playing() bool { return p.playing }
 
+// PositionAdvancing also covers the pause fade. Playing changes immediately
+// for the controls, but the audio clock keeps running until out.Pause.
+func (p *Player) PositionAdvancing() bool {
+	return p.playing || (p.out != nil && !p.seeking && p.out.Playing())
+}
+
 // SkippedUnplayable reports whether the current load selected a fallback
 // track after an unplayable one, including after the fallback opens.
 func (p *Player) SkippedUnplayable() bool { return p.track != nil && p.skippedUnplayable }
@@ -1275,9 +1281,12 @@ func (p *Player) opened(gen int, t music.Track, info *Stream, s stream, err erro
 		case errors.Is(err, context.DeadlineExceeded):
 			p.err = "加载超时，请检查网络或切换音源后重试"
 		case errors.Is(err, music.ErrSignIn):
-			p.err = "请先登录歌曲所属的音源"
-			if t.Source == "qq" {
+			if reason := music.Reason(err); reason != "" {
+				p.err = reason
+			} else if t.Source == "qq" {
 				p.err = "请先登录 QQ 音乐"
+			} else {
+				p.err = "请先登录歌曲所属的音源"
 			}
 		case errors.Is(err, music.ErrNoSource):
 			p.err = music.MissingSongSource(t.Source)

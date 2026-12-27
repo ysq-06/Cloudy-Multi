@@ -23,9 +23,12 @@ type mineSidebar struct {
 	// moved is how far the pointer moved the dragged one down since it
 	// took hold of it, scroll0 where the sidebar was scrolled then; to is
 	// the place it would go to, as of the last frame.
-	moved   float32
-	scroll0 float32
-	to      int
+	moved      float32
+	pressY     float32
+	landing    string
+	releaseTop float32
+	scroll0    float32
+	to         int
 }
 
 // sideRowPlace is where a row of the listener's playlists was laid out
@@ -40,9 +43,17 @@ type sideRowPlace struct {
 // off its place: part of a row's step, to make room for one dragged past
 // it, gliding there; after the order changed, from where it showed to its
 // new place. One in the hand (follow) is where the pointer has it.
-func (a *app) sideRowShift(row ui.Element, top, part float32, order uint64, follow bool) float32 {
+func (a *app) sideRowShift(row ui.Element, id string, top, part float32, order uint64, follow bool) float32 {
 	place := ui.Local(row, "side-place", func() sideRowPlace { return sideRowPlace{top, order} })
 	defer func() { *place = sideRowPlace{top, order} }()
+	d := &a.mineSidebar
+	if d.landing != "" && d.landing == id {
+		d.landing = ""
+		if !follow && a.motion == motionFull {
+			row.Jump("side-shift", d.releaseTop-top)
+			return row.AnimateTo("side-shift", part, songDropMotion)
+		}
+	}
 	if follow || a.motion != motionFull {
 		row.Jump("side-shift", part)
 		return part
@@ -187,7 +198,7 @@ func (a *app) minePlaylistRow(c *ui.Context, pl *music.Playlist, sortable bool, 
 	if lifted {
 		row.Absolute().Left(0).Right(0).Top(top)
 	}
-	shift := a.sideRowShift(row, top, part, order, lifted)
+	shift := a.sideRowShift(row, pl.ID, top, part, order, lifted)
 	lift := b2f(lifted)
 	if a.motion != motionOff {
 		lift = clamp01(row.AnimateTo("lift", lift, motionFast))
@@ -301,16 +312,21 @@ func (a *app) finishMinePlaylistDrag(c *ui.Context, rows ui.Element, lists []mus
 	x, y, _ := rows.PointerPosition()
 	box, view := rows.Bounds(), a.navScroll.Bounds(c)
 	step := a.side().row + sidePlaylistGap
+	pointerY := box.Y + y
 	if drag.to < 0 {
 		// Taken hold of in this frame: where it would go, at once.
+		drag.pressY = pointerY - drag.moved
 		a.mineDragAt(from, first, shown, step)
 	}
-	to := drag.to
-	pointerY := box.Y + y
 	inside := box.X+x >= view.X && box.X+x < view.X+view.W && pointerY >= view.Y && pointerY < view.Y+view.H
 	// Being dragged, it is drawn again as the pointer moves.
 	c.AnimationFrame()
 	if drag.released {
+		// The last release may arrive without a matching move event.
+		drag.moved = pointerY - drag.pressY
+		drag.landing = drag.drag
+		drag.releaseTop = float32(from)*step + a.mineDragAt(from, first, shown, step)
+		to := drag.to
 		drag.drag, drag.released = "", false
 		if inside && from != to {
 			a.keepMinePlaylistOrder(lists, from, to)

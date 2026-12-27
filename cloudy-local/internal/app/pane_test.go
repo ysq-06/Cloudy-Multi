@@ -101,6 +101,44 @@ func TestMenuClosesOnPressOutside(t *testing.T) {
 	}
 }
 
+// Custom transitions can reverse while opening and respect reduced motion.
+func TestNowPlayingTransitions(t *testing.T) {
+	for _, style := range []string{"fade", "drawer", "side", "off"} {
+		t.Run(style, func(t *testing.T) {
+			a := newTestApp()
+			a.settings = defaultSettings()
+			a.settings.NPTransition = style
+			a.pl.Cue([]music.Track{fixtureTrack(1, music.Track{Name: "宝船", Duration: 200000})})
+			tt := ui.NewTester(a.view, 1200, 800)
+			tt.Frame()
+			a.nowPlaying = true
+			tt.Frame()
+			tt.Advance(96 * time.Millisecond)
+			tt.Frame()
+			before := a.npK
+			if a.npFlying() || before <= 0 || (before == 1) != (style == "off") {
+				t.Fatalf("opening %v", before)
+			}
+			a.nowPlaying = false
+			tt.Frame()
+			if style != "off" && abs32(before-a.npK) > 0.01 {
+				t.Fatalf("reversal %v -> %v", before, a.npK)
+			}
+			tt.Advance(time.Second)
+			tt.Frame()
+			if a.npK != 0 {
+				t.Fatal("not closed")
+			}
+			a.settings.Motion = "off"
+			a.nowPlaying = true
+			tt.Frame()
+			if a.npK != 1 {
+				t.Fatal("motion off ignored")
+			}
+		})
+	}
+}
+
 // Now Playing grows out of the bar over a moment, and folds back into it, and
 // at rest it covers the window; with motion off it is there at once.
 func TestNowPlayingGrowsFromTheBar(t *testing.T) {

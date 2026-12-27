@@ -152,7 +152,7 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		if len(choruses) > 0 {
 			in := a.chorusAlpha(chorusSince, p.Now())
 			if in < 1 {
-				p.AnimationFrame()
+				p.AnimationFrameRate(60)
 			}
 			for _, ch := range choruses {
 				if x0, x1, ok := chorusSpan(ch, r.X, r.W, dur); ok {
@@ -555,15 +555,14 @@ func (a *app) transport(c *ui.Context, color, dim, on ui.Color, size float32) {
 func (a *app) transportRow(c *ui.Context, color, dim, on ui.Color, size float32, noMode bool) {
 	pl := a.pl
 	ui.Row(c).Gap(size * 0.5).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		// One button goes through the modes, lit but in order.
-		mode := pl.Mode()
-		tint := on
-		if mode == player.ModeOrder {
-			tint = dim
-		}
 		if !noMode {
-			if iconButton(c.Key("mode"), modeIcon(mode), size*0.62, tint, mode.Name()).Clicked() {
-				a.say("mode", pl.CycleMode().Name())
+			action := a.transportMode()
+			tint := on
+			if action.icon == iconOrder {
+				tint = dim
+			}
+			if iconButton(c.Key("mode"), action.icon, size*0.62, tint, action.label).Clicked() {
+				action.do()
 			}
 		}
 		if iconButton(c.Key("prev"), iconPrev, size*0.85, color, "上一首").Clicked() {
@@ -585,6 +584,18 @@ func (a *app) transportRow(c *ui.Context, color, dim, on ui.Color, size float32,
 			ui.Box(c).Width(size*0.62 + 16).Height(1)
 		}
 	})
+}
+
+// Recommendation queues keep the previous play mode for when the listener leaves.
+func (a *app) transportMode() menuAction {
+	switch a.pl.Radio() {
+	case heartRadio:
+		return menuAction{icon: iconHeart, label: "心动模式", do: a.exitRadio}
+	case qqGuessRadio:
+		return menuAction{icon: iconHeart, label: "猜你喜欢", do: a.exitRadio}
+	}
+	mode := a.pl.Mode()
+	return menuAction{icon: modeIcon(mode), label: mode.Name(), do: func() { a.say("mode", a.pl.CycleMode().Name()) }}
 }
 
 // modeIcon is the icon of play mode m.

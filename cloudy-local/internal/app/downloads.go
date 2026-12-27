@@ -663,15 +663,15 @@ func (a *app) startDownloadWithOption(tr music.Track, opt sourceQualityOption) {
 		return
 	}
 	opt.TrackID = cleanPeerTrackID(opt.SourceID, opt.TrackID)
-	if a.dl.pinned == nil {
-		a.dl.pinned = make(map[music.Ref]sourceQualityOption)
-	}
-	a.dl.pinned[tr.Ref()] = opt
-	a.startDownload(tr)
+	a.enqueueDownload(tr, &opt)
 }
 
 // startDownload adds a song to what is downloaded, or says why it cannot.
 func (a *app) startDownload(tr music.Track) {
+	a.enqueueDownload(tr, nil)
+}
+
+func (a *app) enqueueDownload(tr music.Track, opt *sourceQualityOption) {
 	if tr.LocalPath != "" || tr.IsEpisode() || tr.Source == music.Local {
 		return
 	}
@@ -704,6 +704,14 @@ func (a *app) startDownload(tr music.Track) {
 		a.redraw()
 		return
 	}
+	if opt != nil {
+		if a.dl.pinned == nil {
+			a.dl.pinned = make(map[music.Ref]sourceQualityOption)
+		}
+		a.dl.pinned[tr.Ref()] = *opt
+	} else {
+		delete(a.dl.pinned, tr.Ref())
+	}
 	a.toast = "已加入下载：" + tr.Name
 	a.pumpDownload()
 	a.saveDownloadQueue()
@@ -728,12 +736,7 @@ func (a *app) pumpDownload() {
 		return
 	}
 	tr, _ := q.next()
-	var pinOpt sourceQualityOption
-	var hasPin bool
-	if a.dl.pinned != nil {
-		pinOpt, hasPin = a.dl.pinned[tr.Ref()]
-		delete(a.dl.pinned, tr.Ref())
-	}
+	pinOpt, hasPin := a.dl.pinned[tr.Ref()]
 	level, layout := a.downloadLevelFor(tr), a.downloadLayout()
 	if hasPin && pinOpt.Level != "" {
 		level = pinOpt.Level

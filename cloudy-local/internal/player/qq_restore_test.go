@@ -38,3 +38,36 @@ func TestQQRestoreWaitsForPlay(t *testing.T) {
 		}
 	})
 }
+
+type reasonQQMedia struct{ err error }
+
+func (m *reasonQQMedia) Stream(context.Context, music.Ref, string) (*music.Stream, error) {
+	return nil, m.err
+}
+func (m *reasonQQMedia) Lyrics(context.Context, music.Ref) (*music.Lyrics, error) {
+	return nil, music.ErrUnsupported
+}
+
+func TestQQSignInErrorUsesReasonWhenPresent(t *testing.T) {
+	const custom = "QQ 音乐未登录，且备用音源均不可用"
+	synctest.Test(t, func(t *testing.T) {
+		quietNavigation(t)
+		p, ch := navigationPlayer(t, []music.Track{{Source: "qq", ID: "2"}})
+		p.Media = &reasonQQMedia{err: music.Fail(music.ErrSignIn, custom)}
+		p.TogglePlay()
+		settleRetries(ch)
+		if p.Err() != custom {
+			t.Fatalf("with reason: got %q, want %q", p.Err(), custom)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		quietNavigation(t)
+		p, ch := navigationPlayer(t, []music.Track{{Source: "qq", ID: "2"}})
+		p.Media = &reasonQQMedia{err: music.ErrSignIn}
+		p.TogglePlay()
+		settleRetries(ch)
+		if p.Err() != "请先登录 QQ 音乐" {
+			t.Fatalf("bare ErrSignIn: got %q, want %q", p.Err(), "请先登录 QQ 音乐")
+		}
+	})
+}

@@ -506,3 +506,36 @@ func TestSongMenuClosesOnRightClickAndScroll(t *testing.T) {
 		t.Error("the menu stayed open as the list scrolled")
 	}
 }
+
+func TestPlaylistActionsOnlyLockKnownDuplicates(t *testing.T) {
+	a := editTestApp()
+	song := namedSong(2, "宝船")
+	groups := a.playlistActions(&song, music.Ref{})[0].sub
+	found := 0
+	for _, group := range groups {
+		for _, m := range group {
+			switch m.label {
+			case "通勤":
+				found++
+				if m.locked == "" || m.note != "已添加" {
+					t.Error("duplicate not marked")
+				}
+			case "睡前":
+				found++
+				if m.locked != "" {
+					t.Error("unknown list locked")
+				}
+			}
+		}
+	}
+	if found != 2 {
+		t.Fatalf("found %d lists", found)
+	}
+	if a.playlistContainsAll(neteaseRef(10), []music.Track{song, namedSong(3, "new")}) {
+		t.Fatal("partial duplicate")
+	}
+	a.addTo(neteaseRef(10), &song)
+	if a.toast != "歌曲已在歌单中" {
+		t.Fatal(a.toast)
+	}
+}

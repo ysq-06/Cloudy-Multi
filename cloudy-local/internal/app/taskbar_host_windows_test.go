@@ -26,17 +26,27 @@ func TestTaskbarPartIgnoredSelfExclusion(t *testing.T) {
 	}
 }
 
-func TestTaskbarRelativeRectAndLayoutChange(t *testing.T) {
+// A standalone lyrics popup uses screen pixels, even on a secondary monitor.
+func TestTaskbarLyricsScreenPlacement(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.TaskbarAutoHide = false
+	l := taskbarLayout{OK: true, DPI: 120, TaskbarHWND: 1234,
+		Bar:        taskbarRect{Left: -1920, Top: 1380, Right: 0, Bottom: 1440},
+		ChosenArea: taskbarRect{Left: -1900, Top: 1380, Right: -1220, Bottom: 1440}}
+	x, y, w, h, show := a.taskbarTargetRectPx(l)
+	if !show || x < l.ChosenArea.Left || x+w > l.ChosenArea.Right || w <= 0 || y != l.Bar.Top || h != l.Bar.Height() {
+		t.Fatalf("lyrics popup: %d,%d %dx%d visible=%t", x, y, w, h, show)
+	}
+}
+
+func TestTaskbarLayoutChange(t *testing.T) {
 	layout := taskbarLayout{
 		OK:          true,
 		TaskbarHWND: 0x1001,
 		DPI:         120,
 		Bar:         taskbarRect{Left: 1920, Top: 1380, Right: 3840, Bottom: 1440},
 		ChosenArea:  taskbarRect{Left: 1940, Top: 1380, Right: 2600, Bottom: 1440},
-	}
-	rel := tbRelativeRect(layout, 1950, 1384, 300, 60)
-	if rel != (taskbarRect{Left: 30, Top: 4, Right: 330, Bottom: 64}) {
-		t.Fatalf("unexpected relative rect: %+v", rel)
 	}
 	restarted := layout
 	restarted.TaskbarHWND = 0x2002
@@ -49,7 +59,7 @@ func TestTaskbarControlsIncludeHeartButton(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	btnSz, _, totalW := a.settings.taskbarControlSizes()
-	if want := btnSz*4 + 2*3 + 8; totalW != want {
+	if want := btnSz*4 + 8; totalW != want {
 		t.Fatalf("expected 4-button strip width %v, got %v", want, totalW)
 	}
 	a.taskbar.hovered = true

@@ -836,7 +836,8 @@ type RowDrag struct {
 }
 
 // Drag returns the drag of the list's rows, as of the list's last frame, or
-// false with none.
+// false with none. During a lifted Reorder the drag is over (false), but
+// the returned coordinates are those of the release event.
 func (s *ListState) Drag() (RowDrag, bool) { return s.lifted, s.lifting }
 
 // dragged returns the rows a drag from row i moves: those chosen when it
@@ -889,6 +890,9 @@ func (f *listFrame) reorder() {
 	to := f.dropAt(y)
 	if dropped {
 		// Rows already there stay.
+		if s.Lift {
+			s.lifted.X, s.lifted.Y = e.st.dropX, e.st.dropY
+		}
 		if s.Lift || !(len(d.rows) == 1 && (to == d.rows[0] || to == d.rows[0]+1)) {
 			s.Reorder(d.rows, to)
 			rt.consumed = true

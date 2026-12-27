@@ -271,6 +271,24 @@ type batchSelection struct {
 	// anchor is the song last clicked without Shift: a Shift-click chooses
 	// the songs from it to the one clicked, as in Explorer.
 	anchor music.TrackKey
+	// paths and pathAnchor distinguish downloaded files that share a TrackKey
+	// (for example, two local copies of the same online song).
+	paths      map[string]bool
+	pathAnchor string
+}
+
+func downloadRowKey(tr music.Track) string {
+	if tr.LocalPath != "" {
+		return downloadPathKey(tr.LocalPath)
+	}
+	return "track:" + tr.Ref().Key()
+}
+
+func (a *app) batchRowSelected(tr music.Track) bool {
+	if a.batch.downloads {
+		return a.batch.paths[downloadRowKey(tr)]
+	}
+	return a.batch.selected[tr.Key()]
 }
 
 // startBatch enters selection in the playlist itself: no dialog, just the
@@ -281,7 +299,7 @@ func (a *app) startBatch(ref music.Ref) {
 }
 
 func (a *app) startDownloadBatch() {
-	a.batch = batchSelection{on: true, downloads: true, selected: map[music.TrackKey]bool{}}
+	a.batch = batchSelection{on: true, downloads: true, selected: map[music.TrackKey]bool{}, paths: map[string]bool{}}
 	a.redraw()
 }
 
@@ -369,6 +387,43 @@ func (a *app) clickBatch(tracks []music.Track, at int, mods ui.Modifiers) {
 	if !a.batch.on || at < 0 || at >= len(tracks) {
 		return
 	}
+	if a.batch.downloads {
+		if a.batch.paths == nil {
+			a.batch.paths = map[string]bool{}
+		}
+		key := downloadRowKey(tracks[at])
+		from := -1
+		if mods&ui.Shift != 0 && a.batch.pathAnchor != "" {
+			for i := range tracks {
+				if downloadRowKey(tracks[i]) == a.batch.pathAnchor {
+					from = i
+					break
+				}
+			}
+		}
+		if from < 0 {
+			if a.batch.paths[key] {
+				delete(a.batch.paths, key)
+			} else {
+				a.batch.paths[key] = true
+			}
+			a.batch.pathAnchor = key
+			a.redraw()
+			return
+		}
+		lo, hi := min(from, at), max(from, at)
+		choose := a.batch.paths[a.batch.pathAnchor]
+		for i := lo; i <= hi; i++ {
+			k := downloadRowKey(tracks[i])
+			if choose {
+				a.batch.paths[k] = true
+			} else {
+				delete(a.batch.paths, k)
+			}
+		}
+		a.redraw()
+		return
+	}
 	from := -1
 	if mods&ui.Shift != 0 && a.batch.anchor != (music.TrackKey{}) {
 		for i := range tracks {
@@ -429,7 +484,12 @@ func (a *app) batchAll(pl *music.Playlist) bool {
 }
 
 func (a *app) downloadBatchCount() int {
-	n, _ := a.batchStats(a.downloadTracks())
+	n := 0
+	for _, it := range a.dl.items {
+		if a.batch.paths[downloadPathKey(it.Path)] {
+			n++
+		}
+	}
 	return n
 }
 
@@ -439,22 +499,22 @@ func (a *app) downloadBatchAll() bool {
 
 func (a *app) downloadBatchSelectAll() {
 	if a.downloadBatchAll() {
-		a.batch.selected = map[music.TrackKey]bool{}
+		a.batch.paths = map[string]bool{}
 	} else {
-		tracks := a.downloadTracks()
-		a.batch.selected = make(map[music.TrackKey]bool, len(tracks))
-		for _, tr := range tracks {
-			a.batch.selected[tr.Key()] = true
+		a.batch.paths = make(map[string]bool, len(a.dl.items))
+		for _, it := range a.dl.items {
+			a.batch.paths[downloadPathKey(it.Path)] = true
 		}
 	}
+	a.batch.pathAnchor = ""
 	a.redraw()
 }
 
 func (a *app) downloadBatchItems() []download.Item {
 	var out []download.Item
-	for i, tr := range a.downloadTracks() {
-		if a.batch.selected[tr.Key()] {
-			out = append(out, a.dl.items[i])
+	for _, it := range a.dl.items {
+		if a.batch.paths[downloadPathKey(it.Path)] {
+			out = append(out, it)
 		}
 	}
 	return out

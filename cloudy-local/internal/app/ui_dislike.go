@@ -18,9 +18,20 @@ func (a *app) dislikeKind(tr *music.Track) (label string, do func()) {
 	if cur := a.pl.Current(); cur != nil && cur.Ref() == tr.Ref() && strings.HasPrefix(a.pl.Radio(), "fm:") {
 		return "不喜欢", a.trashFM
 	}
-	if slices.ContainsFunc(a.daily, func(d music.Track) bool { return d.Ref() == tr.Ref() }) {
+	match := func(d music.Track) bool { return d.Ref() == tr.Ref() }
+	daily := slices.ContainsFunc(a.daily, match)
+	style := slices.ContainsFunc(a.style.songs.Tracks, match)
+	if daily || style {
 		song := *tr
-		return "不感兴趣", func() { a.dislikeDaily(song) }
+		// Capture the source before a menu action can change the page or queue.
+		fromStyle := style && (!daily || a.route.page == pageStyle ||
+			(a.route.page != pageDaily && (a.queueIs(a.style.songs.Tracks) || a.listen.src == "style")))
+		gen := a.accountGen
+		return "不感兴趣", func() {
+			if a.profile != nil && gen == a.accountGen {
+				a.dislikeRecommendation(song, fromStyle)
+			}
+		}
 	}
 	return "", nil
 }
@@ -42,33 +53,46 @@ func (a *app) npAddButton(c *ui.Context, tr *music.Track, size float32, color ui
 	})
 }
 
-// dislikeDaily takes song out of the day's songs, and puts in its place
-// the one NetEase gives for it. Playing, it goes on to the next.
-func (a *app) dislikeDaily(song music.Track) {
-	at := slices.IndexFunc(a.daily, func(d music.Track) bool { return d.Ref() == song.Ref() })
+// Only change the recommendation list the listener acted on.
+func (a *app) dislikeRecommendation(song music.Track, style bool) {
+	list := &a.daily
+	if style {
+		list = &a.style.songs.Tracks
+	}
+	at := slices.IndexFunc(*list, func(d music.Track) bool { return d.Ref() == song.Ref() })
 	if at < 0 {
 		return
 	}
 	if cur := a.pl.Current(); cur != nil && cur.Ref() == song.Ref() {
 		a.pl.Next()
 	}
-	a.daily = slices.Delete(slices.Clone(a.daily), at, at+1)
+	*list = slices.Delete(slices.Clone(*list), at, at+1)
+	gen, picked := a.accountGen, a.style.songs.Picked.ID
+	a.scheduleStartupSnapshotSave()
 	a.toast = "已减少推荐：" + song.Name
 	a.redraw()
 	go func() {
 		next, err := dailyDislike(song.ID)
-		a.post(func() { a.dailyReplaced(at, next, err) })
+		a.post(func() {
+			if gen != a.accountGen || (style && picked != a.style.songs.Picked.ID) {
+				return
+			}
+			if next != nil && next.Ref() == song.Ref() {
+				next = nil
+			}
+			a.recommendationReplaced(list, at, next, err)
+		})
 	}()
 }
 
-// dailyReplaced puts next where the song not liked was, at, as NetEase
-// answered; nil for none.
-func (a *app) dailyReplaced(at int, next *music.Track, err error) {
+// Insert the replacement only when the source supplied a new song.
+func (a *app) recommendationReplaced(list *[]music.Track, at int, next *music.Track, err error) {
 	switch {
 	case err != nil:
 		a.toast = "没能告诉" + accountSourceName() + "：" + err.Error()
-	case next != nil && !slices.ContainsFunc(a.daily, func(d music.Track) bool { return d.Ref() == next.Ref() }):
-		a.daily = slices.Insert(slices.Clone(a.daily), min(at, len(a.daily)), *next)
+	case next != nil && !slices.ContainsFunc(*list, func(d music.Track) bool { return d.Ref() == next.Ref() }):
+		*list = slices.Insert(slices.Clone(*list), min(at, len(*list)), *next)
+		a.scheduleStartupSnapshotSave()
 	}
 	a.redraw()
 }

@@ -19,6 +19,12 @@ import (
 const sidebarWidth = 232
 
 func (a *app) view(c *ui.Context) {
+	if gpuTraceBuild != "" {
+		a.traceViewState(c)
+	}
+	if a.mainWindowSuspended() {
+		c.PauseAnimations()
+	}
 	a.mk.frame++
 	a.mk.cards = 0
 	// Poll quietly while the real window is open. Testers do not start
@@ -82,7 +88,9 @@ func (a *app) view(c *ui.Context) {
 	}
 	foreground := float32(1)
 	background := float32(1)
-	if a.settings.GlobalGlass {
+	if a.npTransition() != "" {
+		background = 1 - a.npK
+	} else if a.settings.GlobalGlass {
 		// Give the two layers of text separate halves of the transition.
 		foreground = 1 - easeRange(a.npK, 0, npTextStart)
 		background = npPageBackground(a.npK)
@@ -299,7 +307,7 @@ func (a *app) glassPageBackdrop(page ui.Element) {
 			}
 		}
 		if k < 1 {
-			p.AnimationFrame()
+			p.AnimationFrameRate(60)
 		}
 	})
 }
@@ -731,14 +739,18 @@ func (a *app) topShade(el ui.Element) float32 {
 // fading away from it, as the soft one does, with no line across the window:
 // it drags the window, and holds the back button once there is a page to go
 // back to.
+func (a *app) customMainBackdrop() bool {
+	return a.settings.mainGlass() || a.pageImageOn() || a.hasPluginBackdrop("home")
+}
+
 func (a *app) pageTop(c *ui.Context, foreground float32) {
 	top, _ := a.insets(c)
-	if a.settings.mainGlass() && !a.settings.TopVeil {
+	if a.customMainBackdrop() && !a.settings.TopVeil {
 		// The fade lays the page's plain color over what scrolls under the
 		// top, which over the cover's colors shows as a pale band: none,
 		// unless the listener asked for the veil (TopVeil, PR #40).
 		ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
-	} else if a.settings.mainGlass() || a.settings.barFloats() {
+	} else if a.customMainBackdrop() || a.settings.barFloats() {
 		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 24).PassThrough()
 		edge.Material(glass.ScrollEdge{Background: a.pal.bg})
 		edge.Opacity(a.topShade(edge))
@@ -801,7 +813,8 @@ func (a *app) content(c *ui.Context, foreground float32) {
 	a.headGone = 1 << 20
 	// Keyed by its route, the page before leaves as this one comes.
 	w, _ := c.Size()
-	page := ui.Box(c.Key(a.route)).Absolute().Top(0).Left(0).Right(a.pageRoomNow(w - a.sideWidth(w))).Bottom(0).Opacity(foreground)
+	room := a.pageRoomNow(w - a.sideWidth(w))
+	page := ui.Box(c.Key(a.route)).Absolute().Top(0).Left(0).Right(room).Bottom(0).Opacity(foreground)
 	a.pageMotion(page)
 	if foreground == 0 {
 		// Global glass has already faded this page out. Keep its keyed
@@ -810,8 +823,8 @@ func (a *app) content(c *ui.Context, foreground float32) {
 		// and selection, just as when the settled playback view covers it.
 		return
 	}
-	if url := a.pageArt(); url != "" && !a.settings.mainGlass() {
-		a.pageAura(page, url)
+	if url := a.pageArt(); url != "" && !a.customMainBackdrop() {
+		a.pageAura(page, url, room)
 	}
 	page.Children(func() {
 		if msg := a.missingPage(a.route); msg != "" {

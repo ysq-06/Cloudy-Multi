@@ -61,6 +61,9 @@ func upFailed(a *app) map[string]string {
 func queueDownloadApp(t *testing.T) *app {
 	t.Helper()
 	a := testDownloadApp(t)
+	// Queue tests replace fetchDownload. Cross-source resolution would bypass
+	// that stub and start a real transfer against the fixture's fake track ID.
+	a.settings.CrossSourceFallback = false
 	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	old := fetchDownload
 	fetchDownload = func(ctx context.Context, tr music.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {

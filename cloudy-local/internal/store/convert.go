@@ -104,6 +104,7 @@ func localV2(in []legacy.IndexItem) []LocalItem {
 
 func downloadQueueV2(in legacy.DownloadQueue) DownloadQueue {
 	return DownloadQueue{
+		Pins:     in.Pins,
 		Imported: true,
 		Queue:    convertSlice(in.Queue, track),
 		Failed: convertSlice(in.Failed, func(f legacy.FailedDownload) FailedDownload {

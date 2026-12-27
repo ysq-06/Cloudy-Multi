@@ -321,21 +321,69 @@ func (a *app) addToQQPlaylist(playlistID, playlistName string, song music.Track)
 		a.say("playlist-add", "请先登录 QQ 音乐")
 		return
 	}
+	qqRef := music.Ref{Source: "qq", ID: playlistID}
+	if a.playlistContainsAll(qqRef, []music.Track{song}) {
+		a.say("playlist-add", "歌曲已在歌单中")
+		return
+	}
 	src := a.qqRef
 	gen := a.qqGen
+	if song.Source == "qq" {
+		go func() {
+			ctx, cancel := sourceContext()
+			defer cancel()
+			err := src.AddToPlaylist(music.WithTracks(ctx, song), playlistID, []string{song.ID})
+			a.post(func() {
+				if gen != a.qqGen {
+					return
+				}
+				if errors.Is(err, music.ErrInPlaylist) {
+					a.say("playlist-add", "歌曲已在歌单中")
+					return
+				}
+				if err != nil {
+					a.say("playlist-add", likeFailedForSource(song.Ref(), err, "添加到 QQ 歌单失败，请稍后重试"))
+					return
+				}
+				a.say("playlist-add", "已添加到 QQ 歌单「"+playlistName+"」")
+				a.loadQQPlaylists()
+			})
+		}()
+		return
+	}
+	a.say("playlist-add", "正在匹配 QQ 音乐对应歌曲…")
+	post := postPlaylistAdd
 	go func() {
-		ctx, cancel := sourceContext()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := src.AddToPlaylist(music.WithTracks(ctx, song), playlistID, []string{song.ID})
-		a.post(func() {
+		matched, ok := resolveTrackForPlaylist(a, ctx, song, "qq")
+		if !ok {
+			post(a, func() {
+				if gen == a.qqGen {
+					a.say("playlist-add", "在 QQ 音乐未找到对应歌曲，可添加到聚合歌单")
+				}
+			})
+			return
+		}
+		if matched.Source == "" {
+			matched.Source = "qq"
+		}
+		err := src.AddToPlaylist(music.WithTracks(ctx, matched), playlistID, []string{matched.ID})
+		post(a, func() {
 			if gen != a.qqGen {
 				return
 			}
-			if err != nil {
-				a.say("playlist-add", likeFailedForSource(song.Ref(), err, "添加到 QQ 歌单失败，请稍后重试"))
+			if errors.Is(err, music.ErrInPlaylist) {
+				a.rememberPeerTrack(song, "qq", matched)
+				a.say("playlist-add", "歌曲已在歌单中")
 				return
 			}
-			a.say("playlist-add", "已添加到 QQ 歌单「"+playlistName+"」")
+			if err != nil {
+				a.say("playlist-add", likeFailedForSource(matched.Ref(), err, "添加到 QQ 歌单失败，请稍后重试"))
+				return
+			}
+			a.rememberPeerTrack(song, "qq", matched)
+			a.say("playlist-add", "已匹配并添加到 QQ 歌单「"+playlistName+"」")
 			a.loadQQPlaylists()
 		})
 	}()

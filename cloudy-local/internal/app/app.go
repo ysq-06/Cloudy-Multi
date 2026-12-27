@@ -57,23 +57,29 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
-	lastDisplay      displayView
-	displayGuideOpen bool
-	onboardingOpen   bool
-	onboardingStep   int
-	watchdog         *uiStallWatchdog
-	plugins         pluginManager
-	pluginUI        pluginView
-	qqClient        *qq.Client
-	qqRef           *qq.RefSource
-	v12Plugins      *v12plugin.Manager
-	v12UI           v12PluginView
-	pluginBackdrops *pluginBackdropManager
-	hostHWND        uintptr
-	sourcesUI       sourcesUIState
-	multiMedia      *fallbackMedia
-	furiganaState   furiganaDownloadState
-	furiganaCache   map[sweepKey][]furiganaRuby
+	lastDisplay       displayView
+	displayGuideOpen  bool
+	onboardingOpen    bool
+	onboardingStep    int
+	watchdog          *uiStallWatchdog
+	plugins           pluginManager
+	pluginUI          pluginView
+	qqClient          *qq.Client
+	qqRef             *qq.RefSource
+	v12Plugins        *v12plugin.Manager
+	v12UI             v12PluginView
+	pluginBackdrops   *pluginBackdropManager
+	hostHWND          uintptr
+	mainHidden        bool
+	mainOccluded      bool
+	mainDirty         bool
+	occStop           chan struct{}
+	blurBackdropTimer *time.Timer
+	peerTracks        *peerTrackCache
+	sourcesUI         sourcesUIState
+	multiMedia        *fallbackMedia
+	furiganaState     furiganaDownloadState
+	furiganaCache     map[sweepKey][]furiganaRuby
 	// scrobbleStart is the song whose start NetEase was told, for its end
 	// to follow (scrobble.go); zero when none.
 	scrobbleStart music.ScrobblePlay
@@ -244,6 +250,7 @@ type app struct {
 	qqLikesLoading                bool
 	qqGen                         int
 	qqGuessDisliked               map[string]bool
+	heartDisliked                 map[music.Ref]bool
 	qqPlGen                       int
 	qqPlAt                        time.Time
 	qqPlCollapsed                 bool
@@ -297,12 +304,12 @@ type app struct {
 	chisu    *chisuPage
 	chisuCam chisuCam
 	// scene is what 换景 keeps between frames.
-	scene     sceneState
+	scene sceneState
 	// sweepLaid caches laid-out lyric lines (sized past a typical viewport's
 	// visible lines so annotated furigana songs never thrash DirectWrite).
 	sweepLaid  [64]*sweepLayout
 	lyricCache *lyricCache
-	deskClock lyricClock
+	deskClock  lyricClock
 	// deskLit is how many characters of the line sung standing on the
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
 	deskLit float32
@@ -380,6 +387,7 @@ type app struct {
 	desk                  deskState          // the desktop lyrics' unlock button, and what they keep out of the way of
 	taskbar               taskbarLyricsState // independent transparent taskbar lyrics overlay (ui_taskbar_lyrics.go)
 	sleep                 sleepState         // the timer that pauses the music
+	releasePlaybackAwake  func()
 	keys                  shortcutState      // the global keys and the menu keys
 	spin                  discState          // how far the bar's cover has turned
 	npPointer             bool               // the pointer is over Now Playing
@@ -530,11 +538,119 @@ func (a *app) postQuiet(shown func() bool) func(func()) {
 	}
 }
 
+func (a *app) mainWindowSuspended() bool {
+	return a.mainHidden || a.mainOccluded
+}
+
+func (a *app) startOcclusionWatch() {
+	a.stopOcclusionWatch()
+	if a.win == nil || a.mainHidden {
+		return
+	}
+	stop := make(chan struct{})
+	a.occStop = stop
+	go func() {
+		// Check quickly once blurred so background video stops right away, then poll at 500ms.
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-timer.C:
+				mygo.RunOnMain(func() {
+					if a.occStop != stop || a.win == nil || a.mainHidden {
+						return
+					}
+					occ := windowFullyOccluded(a.win.NativeHandle())
+					if occ == a.mainOccluded {
+						return
+					}
+					a.mainOccluded = occ
+					if gpuTraceBuild != "" {
+						traceNote("window occluded=%t", occ)
+					}
+					if a.pluginBackdrops != nil {
+						a.pluginBackdrops.setHidden(occ)
+					}
+					if occ {
+						a.mainDirty = true
+						player.SetAnalyzing(false)
+						// Rebuild once to retire previously armed animations.
+						a.win.Invalidate()
+					} else {
+						a.mainDirty = false
+						a.win.Invalidate()
+					}
+				})
+				timer.Reset(500 * time.Millisecond)
+			}
+		}
+	}()
+}
+
+func (a *app) stopOcclusionWatch() {
+	if a.occStop != nil {
+		close(a.occStop)
+		a.occStop = nil
+	}
+}
+
+func (a *app) scheduleBlurBackdropPause() {
+	a.cancelBlurBackdropPause()
+	if !a.settings.pauseBackdropOnBlur() || a.win == nil || a.mainHidden || a.pluginBackdrops == nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(2*time.Second, func() {
+		mygo.RunOnMain(func() {
+			if a.blurBackdropTimer != timer || !a.settings.pauseBackdropOnBlur() || a.win == nil || a.mainHidden || a.win.IsFocused() {
+				return
+			}
+			a.blurBackdropTimer = nil
+			if a.pluginBackdrops != nil {
+				a.pluginBackdrops.setBlurPaused(true)
+				if !a.mainOccluded {
+					a.win.Invalidate()
+				}
+			}
+		})
+	})
+	a.blurBackdropTimer = timer
+}
+
+func (a *app) setPauseBackdropOnBlur(on bool) {
+	if gpuTraceBuild != "" {
+		traceNote("wallpaper pauseOnBlur=%t", on)
+	}
+	setBoolPtr(&a.settings.PauseBackdropOnBlur, on)
+	if on && a.win != nil && !a.win.IsFocused() {
+		a.scheduleBlurBackdropPause()
+	} else if a.cancelBlurBackdropPause() {
+		a.redraw()
+	}
+}
+
+func (a *app) cancelBlurBackdropPause() bool {
+	if a.blurBackdropTimer != nil {
+		a.blurBackdropTimer.Stop()
+		a.blurBackdropTimer = nil
+	}
+	if a.pluginBackdrops == nil {
+		return false
+	}
+	was := a.pluginBackdrops.blurPaused.Load()
+	a.pluginBackdrops.setBlurPaused(false)
+	return was
+}
+
 func (a *app) redraw() {
 	if a.trayPopup != nil {
 		a.trayPopup.Invalidate()
 	}
-	if a.win != nil {
+	if a.mainWindowSuspended() {
+		a.mainDirty = true
+	} else if a.win != nil {
 		a.win.Invalidate()
 	}
 	if a.notch != nil && a.notch.win != nil {
@@ -626,6 +742,8 @@ func Run() error {
 	a.useUpdater()
 	ready := make(chan struct{})
 	diag.Start(mygo.App.Version())
+	stopTrace := startGPUTrace()
+	defer stopTrace()
 	go func() {
 		migrateRecords()
 		close(ready)
@@ -673,7 +791,7 @@ func Run() error {
 		// made, and the view asks the player what plays.
 		a.art = newArtCache(a.post)
 		if dir := otherCacheDir(a.settings.CacheFolder); dir != "" {
-			a.art.disk = newArtDisk(dir, int64(a.settings.OtherCacheMB)<<20)
+			a.art.disk = newArtDisk(dir, cacheLimitBytes(a.settings.OtherCacheMB))
 		}
 		a.initQQSource()
 		a.loadStartupSnapshot()
@@ -717,6 +835,7 @@ func Run() error {
 		}
 		a.startPresence()
 		a.pl.Changed = func() {
+			a.syncPlaybackAwake()
 			a.keepSession()
 			a.noteQueueSource()
 			a.followResume()
@@ -766,6 +885,10 @@ func Run() error {
 		a.syncAutomation()
 		a.applyGlobalKeys()
 		a.watchAltTab()
+		if gpuTraceBuild != "" {
+			a.win.OnMaximize(func() { a.noteDisplay("maximize") })
+			a.win.OnUnmaximize(func() { a.noteDisplay("unmaximize") })
+		}
 		// The notch player is macOS's, over its menu bar: elsewhere it would
 		// hang at the top of the screen as a black box.
 		if runtime.GOOS == "darwin" {
@@ -773,15 +896,35 @@ func Run() error {
 		}
 		a.win.OnShow(func() {
 			a.noteDisplay("show")
+			a.mainHidden = false
+			a.mainOccluded = false
+			a.stopOcclusionWatch()
+			wasBlurPaused := a.cancelBlurBackdropPause()
 			a.cancelMinimizeDeepRelease()
 			a.mem.setBackgrounded(false)
 			a.art.setHidden(false)
+			if a.pluginBackdrops != nil {
+				a.pluginBackdrops.setHidden(false)
+			}
+			if a.mainDirty || wasBlurPaused {
+				a.mainDirty = false
+				a.win.Invalidate()
+			}
 			a.syncDock()
 		})
 		a.win.OnHide(func() {
 			a.noteDisplay("hide")
+			a.mainDirty = true
+			a.mainHidden = true
+			a.mainOccluded = false
+			a.stopOcclusionWatch()
+			a.cancelBlurBackdropPause()
 			a.cancelMinimizeDeepRelease()
 			a.mem.setBackgrounded(true)
+			player.SetAnalyzing(false)
+			if a.pluginBackdrops != nil {
+				a.pluginBackdrops.setHidden(true)
+			}
 			a.syncDock()
 			a.privateWindowPaused()
 			a.releaseHidden(true)
@@ -789,9 +932,20 @@ func Run() error {
 		// Shown or switched to the morning after, it shows the new day's.
 		a.win.OnFocus(func() {
 			a.noteDisplay("focus")
+			a.mainHidden = false
+			a.mainOccluded = false
+			a.stopOcclusionWatch()
+			wasBlurPaused := a.cancelBlurBackdropPause()
 			a.cancelMinimizeDeepRelease()
 			a.mem.setBackgrounded(false)
 			a.art.setHidden(false)
+			if a.pluginBackdrops != nil {
+				a.pluginBackdrops.setHidden(false)
+			}
+			if a.mainDirty || wasBlurPaused {
+				a.mainDirty = false
+				a.win.Invalidate()
+			}
 			a.freshenPersonal()
 			a.syncListening(false)
 			a.recheckQueue(false)
@@ -800,25 +954,48 @@ func Run() error {
 		a.win.OnBlur(func() {
 			a.noteDisplay("blur")
 			a.privateWindowBlur(time.Now())
+			a.scheduleBlurBackdropPause()
+			a.startOcclusionWatch()
 			a.releaseAfter(blurDelay, eventWorth)
 		})
 		a.win.OnMinimize(func() {
 			a.noteDisplay("minimize")
+			a.mainDirty = true
+			a.mainHidden = true
+			a.mainOccluded = false
+			a.stopOcclusionWatch()
+			a.cancelBlurBackdropPause()
 			a.mem.setBackgrounded(true)
+			player.SetAnalyzing(false)
+			if a.pluginBackdrops != nil {
+				a.pluginBackdrops.setHidden(true)
+			}
 			a.privateWindowPaused()
 			a.releaseHidden(false)
 			a.scheduleMinimizeDeepRelease()
 		})
 		a.win.OnRestore(func() {
 			a.noteDisplay("restore")
+			a.mainHidden = false
+			a.mainOccluded = false
+			a.stopOcclusionWatch()
+			wasBlurPaused := a.cancelBlurBackdropPause()
 			a.cancelMinimizeDeepRelease()
 			a.mem.setBackgrounded(false)
 			a.art.setHidden(false)
+			if a.pluginBackdrops != nil {
+				a.pluginBackdrops.setHidden(false)
+			}
+			if a.mainDirty || wasBlurPaused {
+				a.mainDirty = false
+				a.win.Invalidate()
+			}
 			a.privateWindowRestored(time.Now())
 		})
 		a.listenForDrops()
 		a.watchQuiet()
 		a.startUIWatchdog()
+		a.warmShaders()
 		a.loadLibraryLater()
 		a.scanDownloadsSoon()
 		a.applyTray()
@@ -848,6 +1025,7 @@ func Run() error {
 		// known to be, so that F11 takes it out.
 		a.npFull = a.win.IsFullScreen()
 		go a.autoCheckUpdates()
+		go a.autoUpdateLXSources()
 		if shotHook != nil {
 			shotHook(a)
 		}
@@ -887,6 +1065,7 @@ func Run() error {
 		// next run opens in it.
 		a.setNpFull(false)
 		a.quitting = true
+		a.syncPlaybackAwake()
 		keep()
 	})
 	// Windows ending the session (shutting down, signing out) ends the app
@@ -897,6 +1076,7 @@ func Run() error {
 			a.closeSongRecognition()
 			a.closePrivateMessages()
 			a.quitting = true
+			a.syncPlaybackAwake()
 			keep()
 		}
 	})
@@ -904,6 +1084,8 @@ func Run() error {
 	// the pointer passes over it.
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		a.stopUIWatchdog()
+		a.stopOcclusionWatch()
+		a.cancelBlurBackdropPause()
 		a.plugins.close()
 		a.stopV12Plugins()
 		a.stopTaskbarLyrics()

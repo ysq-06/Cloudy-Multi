@@ -17,9 +17,99 @@ import (
 
 	"netease-music-mygo/internal/music"
 	"netease-music-mygo/internal/picture"
+	"netease-music-mygo/internal/player"
 	"netease-music-mygo/internal/source/qq"
 	plugin "netease-music-mygo/internal/sourceplugin"
 )
+
+// Recommendation playback hides shuffle until the listener leaves the radio.
+func TestTransportShowsHollowHeartInHeartAndQQGuessMode(t *testing.T) {
+	for radio, label := range map[string]string{heartRadio: "心动模式", qqGuessRadio: "猜你喜欢"} {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.pl.Cue([]music.Track{namedSong(1, "晚风")})
+		a.pl.SetMode(player.ModeShuffle)
+		a.pl.AttachRadio(radio, func(func([]music.Track)) {})
+		if m := a.transportMode(); m.icon != iconHeart || m.label != label {
+			t.Fatalf("%s: %s", radio, m.label)
+		}
+		compact := a.compactPlayerActions(a.pl.Current())[0]
+		if compact.icon != iconHeart || compact.label != "退出"+label {
+			t.Fatal(compact.label)
+		}
+		tt := ui.NewTester(func(c *ui.Context) { a.transport(c, ui.Color{}, ui.Color{}, ui.Color{}, 21) }, 500, 90)
+		tt.Frame()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		if a.pl.Radio() != "" || a.transportMode().icon != iconShuffle {
+			t.Fatal("shuffle not restored")
+		}
+		a.pl.AttachRadio(radio, func(func([]music.Track)) {})
+		a.compactPlayerActions(a.pl.Current())[0].do()
+		if a.pl.Radio() != "" {
+			t.Fatal("compact exit failed")
+		}
+	}
+}
+
+// More shows one feedback action immediately after replay, even for a daily pick.
+func TestMoreMenuShowsDislikeBelowPlayAgainInHeartAndQQGuessMode(t *testing.T) {
+	withSources(t)
+	for _, radio := range []string{heartRadio, qqGuessRadio, ""} {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.profile = &music.Account{ID: "1"}
+		first, second := namedSong(1, "晚风"), namedSong(2, "推荐的歌")
+		if radio == qqGuessRadio {
+			first.Source, second.Source = "qq", "qq"
+		}
+		a.pl.Cue([]music.Track{first, second})
+		if radio != "" {
+			a.pl.AttachRadio(radio, func(func([]music.Track)) {})
+			a.daily = []music.Track{first}
+			a.style.songs.Tracks = []music.Track{first}
+		}
+		var act func()
+		for i, g := range a.moreSongActions(&first) {
+			for j, m := range g {
+				if m.label != "不感兴趣" {
+					continue
+				}
+				if act != nil || i != 0 || j == 0 || g[j-1].label != "再听一遍" {
+					t.Fatalf("unexpected feedback at %d/%d", i, j)
+				}
+				act = m.do
+			}
+		}
+		if radio == "" {
+			if act != nil {
+				t.Fatal("feedback outside radio")
+			}
+			continue
+		}
+		if act == nil {
+			t.Fatal("missing " + radio)
+		}
+		act()
+		if a.pl.Current() == nil || a.pl.Current().ID != second.ID {
+			t.Fatal("did not skip")
+		}
+		if radio == qqGuessRadio && !a.qqGuessDisliked[first.ID] {
+			t.Fatal("QQ pick not remembered")
+		}
+		if radio == heartRadio {
+			kept := a.filterHeartPicks([]music.Track{first, second})
+			if len(kept) != 1 || kept[0].ID != second.ID {
+				t.Fatal("heart pick repeated")
+			}
+		}
+		act()
+		if a.pl.Current().ID != second.ID {
+			t.Fatal("stale feedback skipped another song")
+		}
+	}
+}
 
 func TestCommentTime(t *testing.T) {
 	now := time.Date(2026, 10, 25, 22, 0, 0, 0, time.Local)
@@ -285,7 +375,7 @@ func TestFMCoversKeepDepartingUntilFaded(t *testing.T) {
 	a := newTestApp()
 	a.pl.Cue([]music.Track{namedSong(1, "一"), namedSong(2, "二"), namedSong(3, "三"), namedSong(4, "四")})
 	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
-	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current()) }, 360, 300)
+	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current(), fmCoverMost) }, 360, 300)
 	tt.Frame()
 	a.pl.Next()
 	tt.Frame()
@@ -429,7 +519,7 @@ func TestFMCoversUpdatesSameKeyImageURL(t *testing.T) {
 	a.pl.Hold(0)
 	a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
 
-	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current()) }, 360, 300)
+	tt := ui.NewTester(func(c *ui.Context) { a.fmCovers(c, a.pl.Current(), fmCoverMost) }, 360, 300)
 	tt.Frame()
 	if a.fmCoversState.current.track.Album.ImageURL != "" {
 		t.Fatalf("expected empty initial cover, got %q", a.fmCoversState.current.track.Album.ImageURL)
@@ -437,7 +527,7 @@ func TestFMCoversUpdatesSameKeyImageURL(t *testing.T) {
 
 	updated := tr
 	updated.Album.ImageURL = "https://p1.music.126.net/filled.jpg?param={size}y{size}"
-	tt = ui.NewTester(func(c *ui.Context) { a.fmCovers(c, &updated) }, 360, 300)
+	tt = ui.NewTester(func(c *ui.Context) { a.fmCovers(c, &updated, fmCoverMost) }, 360, 300)
 	tt.Frame()
 	if a.fmCoversState.current.track.Album.ImageURL != updated.Album.ImageURL {
 		t.Fatalf("expected updated cover URL %q, got %q", updated.Album.ImageURL, a.fmCoversState.current.track.Album.ImageURL)
@@ -514,6 +604,48 @@ func TestFMCoverFrames(t *testing.T) {
 	defer f.Close()
 	if err := gif.EncodeAll(f, animation); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// In a narrow window the FM card's cover gives way so all four action buttons
+// stay inside the card; with room, the cover stays full size.
+func TestFMCardFitsNarrowWindow(t *testing.T) {
+	for _, w := range []int{880, 960, 1100, 1440} {
+		a := newTestApp()
+		a.settings = defaultSettings()
+		a.settings.SidebarWidth = sidebarMax
+		a.profile = &music.Account{ID: "1", Name: "听众"}
+		a.pl.Cue([]music.Track{namedSong(1, "一首名字很长很长很长很长的歌"), namedSong(2, "二")})
+		a.pl.AttachRadio(fmRadio(music.FMDefault), func(func([]music.Track)) {})
+		a.route = route{page: pageFM}
+		tt := ui.NewTester(a.view, w, 760)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		trash, ok := tt.Find("不感兴趣")
+		if !ok {
+			t.Fatalf("%d wide: no 不感兴趣", w)
+		}
+		next, ok := tt.Find("下一首")
+		if !ok {
+			t.Fatalf("%d wide: no 下一首", w)
+		}
+		cover, ok := tt.Find("当前封面：一首名字很长很长很长很长的歌")
+		if !ok {
+			t.Fatalf("%d wide: no cover", w)
+		}
+		if math.Abs(float64(trash.Y-next.Y)) > 1 {
+			t.Fatalf("%d wide: 下一首 found off the card's row: %+v, 不感兴趣 %+v", w, next, trash)
+		}
+		if right := float32(w) - pagePad; next.X+next.W > right-20 {
+			t.Errorf("%d wide: 下一首 ends at %v, the card at %v", w, next.X+next.W, right)
+		}
+		if trash.X < cover.X+cover.W+fmCoverBeside {
+			t.Errorf("%d wide: 不感兴趣 at %v is over the covers, %+v", w, trash.X, cover)
+		}
+	}
+	if cover, side, gap := fmFit(700); cover != fmCoverMost || side != 40 || gap != 40 {
+		t.Errorf("with room: cover %v, side %v, gap %v", cover, side, gap)
 	}
 }
 

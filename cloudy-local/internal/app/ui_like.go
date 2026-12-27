@@ -236,9 +236,13 @@ func (a *app) likeButton(c *ui.Context, tr *music.Track, size float32, color ui.
 }
 
 func (a *app) heartButton(c *ui.Context, tr *music.Track, size float32, color, likedColor ui.Color, outline, filled *ui.SVG) ui.Element {
+	return a.sizedHeartButton(c, tr, size, size+16, color, likedColor, outline, filled)
+}
+
+func (a *app) sizedHeartButton(c *ui.Context, tr *music.Track, size, buttonSize float32, color, likedColor ui.Color, outline, filled *ui.SVG) ui.Element {
 	// A file NetEase knows nothing of has no heart there.
 	if heartless(tr) {
-		return ui.Box(c).Size(size+16, size+16)
+		return ui.Box(c).Size(buttonSize, buttonSize)
 	}
 	if tr.Source == "qq" {
 		a.loadQQHearts()
@@ -254,7 +258,7 @@ func (a *app) heartButton(c *ui.Context, tr *music.Track, size float32, color, l
 	// The burst goes on a wrapper, which the heart's pop does not scale.
 	wrap := ui.Box(c).Center()
 	var b ui.Element
-	wrap.Children(func() { b = iconButton(c, icon, size, color, label) })
+	wrap.Children(func() { b = iconButton(c, icon, size, color, label).Size(buttonSize, buttonSize) })
 	scale := b.AnimateTo("pop", 1, ui.Animation{Spring: ui.SpringOptions{Duration: 550 * time.Millisecond, Bounce: 0.55}})
 	b.Scale(scale, scale)
 	burst := ui.Local(wrap, "burst", func() time.Time { return time.Time{} })

@@ -70,6 +70,78 @@ func TestFlingCover(t *testing.T) {
 	}
 }
 
+func animatedCover(t *testing.T) (*app, *ui.Tester, ui.Rect) {
+	a, tt, r := coverApp(t)
+	a.settings.NpCalm = false
+	tt.SetPreferences(ui.Preferences{})
+	tt.Frame()
+	return a, tt, r
+}
+
+func TestFlingCoverPastThreshold(t *testing.T) {
+	a, tt, r := animatedCover(t)
+	for i, dx := range []float32{-1.6, 1.6} {
+		drag(tt, r, dx*r.W, 0)
+		for range 20 {
+			tt.Advance(40 * time.Millisecond)
+		}
+		got, ok := tt.Find("专辑封面")
+		if !ok || abs32(got.X-r.X) > 2 || a.pl.Current().ID != []string{"3", "2"}[i] || !a.nowPlaying {
+			t.Fatalf("dx=%v cover=%v rest=%v song=%v", dx, got, r, a.pl.Current().ID)
+		}
+	}
+}
+
+func TestCoverCaughtMidFlight(t *testing.T) {
+	for _, mode := range []string{"return", "cancel", "cancel-moved", "release-in-place"} {
+		t.Run(mode, func(t *testing.T) {
+			a, tt, r := animatedCover(t)
+			x, y := r.X+r.W/2, r.Y+r.H/2
+			tt.Press(x, y)
+			for i := 1; i <= 6; i++ {
+				tt.Advance(16 * time.Millisecond)
+				tt.Move(x-r.W*float32(i)/12, y)
+			}
+			tt.Release(x-r.W/2, y)
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+			mid, ok := tt.Find("专辑封面")
+			if !ok || mid.X >= r.X-5 || a.pl.Current().ID != "2" || a.npCoverState.flung == 0 {
+				t.Fatalf("not flying: %v rest=%v", mid, r)
+			}
+			mx := mid.X + mid.W/2
+			tt.Press(mx, y)
+			tt.Advance(16 * time.Millisecond)
+			switch mode {
+			case "return":
+				tt.Move(x, y)
+				tt.Advance(250 * time.Millisecond)
+				tt.Release(x, y)
+			case "release-in-place":
+				tt.Release(mx, y)
+			default:
+				if mode == "cancel-moved" {
+					tt.Move(mx-12, y)
+				}
+				tt.SetFocused(false)
+				tt.Frame()
+				tt.SetFocused(true)
+			}
+			for range 30 {
+				tt.Advance(40 * time.Millisecond)
+			}
+			tt.Frame()
+			got, ok := tt.Find("专辑封面")
+			if !ok || abs32(got.X-r.X) > 2 || a.pl.Current().ID != "2" || !a.nowPlaying || a.npCoverState.flung != 0 {
+				t.Fatalf("rest=%v got=%v song=%s open=%v flung=%d", r, got, a.pl.Current().ID, a.nowPlaying, a.npCoverState.flung)
+			}
+			if err := tt.Click("专辑封面"); err != nil || a.nowPlaying {
+				t.Fatalf("click after catch: %v open=%v", err, a.nowPlaying)
+			}
+		})
+	}
+}
+
 // A drag too short, let go still, springs back, the song playing on.
 func TestCoverSpringsBack(t *testing.T) {
 	a, tt, r := coverApp(t)

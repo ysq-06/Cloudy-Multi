@@ -53,7 +53,7 @@ func TestIdleReleasesScratchAndRedraws(t *testing.T) {
 	if err := r.draw(s); err != nil {
 		t.Fatal(err)
 	}
-	if r.mask.tex == 0 || r.color.tex == 0 || r.grab.tex == 0 || len(r.blurred) == 0 {
+	if r.mask.tex == 0 || r.color.tex == 0 || r.backdrop[0].tex == 0 || (r.backSource == 0 && r.grab.tex == 0) || len(r.blurred) == 0 {
 		t.Fatal("the scene did not exercise text, backdrops and blurred images")
 	}
 	r.held = true

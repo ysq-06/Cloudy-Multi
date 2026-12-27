@@ -156,6 +156,12 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 		tint = a.settings.tintOf(scene.id, tint)
 	}
 	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+		if a.mainWindowSuspended() {
+			if bd := &a.backdropCache; bd.canvas != nil {
+				p.ImageRegion(bd.canvas.Bitmap(), ui.Rect{}, r, ui.ImageOptions{Tint: white.Alpha(opacity)})
+			}
+			return
+		}
 		// The CPU, drawing the fog for want of a GPU, paints far fewer
 		// pixels, and those once a song: the fog stays still.
 		gpu := p.Accelerated()
@@ -164,13 +170,13 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 			div = 2
 		}
 		cw, ch := int(r.W/div)+1, int(r.H/div)+1
-		if fog && gpu && (scene.silk || scene.latent) {
-			// The silk's highlights are fine lines, which a smaller canvas,
-			// scaled up, shows in steps as they move: it is painted at the
-			// display's own pixels, which it is light enough for (about a
-			// millisecond at 2560×1600 on an integrated GPU). 隐现's grain is
-			// of whole pixels of the display, which a canvas scaled up blurs.
+		if fog && gpu && scene.latent {
+			// 隐现's grain is of whole pixels of the display, which a canvas scaled up blurs.
 			cw, ch = int(r.W*p.Scale())+1, int(r.H*p.Scale())+1
+		} else if fog && gpu && scene.silk {
+			// Silk's highlights are fine lines, so keep 1:1 DIP resolution instead
+			// of half-size stepping, while avoiding HiDPI oversampling fillrate.
+			cw, ch = int(r.W)+1, int(r.H)+1
 		}
 		bd := &a.backdropCache
 		bd.cover = cover
@@ -290,7 +296,7 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 				// Eased out, as it fades.
 				k = 1 - (1-k)*(1-k)*(1-k)
 				p.ImageRegion(bd.before.Bitmap(), ui.Rect{}, r, ui.ImageOptions{Tint: white.Alpha(opacity * (1 - k))})
-				p.AnimationFrame()
+				p.AnimationFrameRate(60)
 			} else {
 				bd.before = nil
 			}
@@ -455,38 +461,4 @@ func hsvColor(h, s, v float64) ui.Color {
 	}
 	m := v - c
 	return ui.RGB(uint8((r+m)*255+0.5), uint8((g+m)*255+0.5), uint8((b+m)*255+0.5))
-}
-
-// backdropOver paints the backdrop again over band, a strip of win, the
-// box the backdrop fills, as opaque at each height in band as alpha says
-// for it, from 0 at its top to 1 at its foot: what moves under the strip
-// fades into the backdrop with no edge, the very pixels around it where
-// it is opaque.
-func (a *app) backdropOver(p *ui.Painter, win, band ui.Rect, alpha func(t float32) float32) {
-	bd := &a.backdropCache
-	if bd.canvas == nil || win.W <= 0 || win.H <= 0 || band.H <= 0 {
-		return
-	}
-	cw, ch := bd.canvas.Size()
-	sx, sy := float32(cw)/win.W, float32(ch)/win.H
-	// Its song's fading in over the song before's, as the backdrop.
-	before := float32(0)
-	if bd.before != nil {
-		if k := float32(p.Now().Sub(bd.fadeAt)) / float32(backdropFade); k < 1 {
-			before = (1 - k) * (1 - k) * (1 - k)
-		}
-	}
-	const strip = 2
-	for y := float32(0); y < band.H; y += strip {
-		o := alpha((y + strip/2) / band.H)
-		if o <= 0.004 {
-			continue
-		}
-		dst := ui.Rect{X: band.X, Y: band.Y + y, W: band.W, H: min(strip, band.H-y)}
-		src := ui.Rect{X: (dst.X - win.X) * sx, Y: (dst.Y - win.Y) * sy, W: dst.W * sx, H: dst.H * sy}
-		p.ImageRegion(bd.canvas.Bitmap(), src, dst, ui.ImageOptions{Tint: white.Alpha(o)})
-		if before > 0 {
-			p.ImageRegion(bd.before.Bitmap(), src, dst, ui.ImageOptions{Tint: white.Alpha(o * before)})
-		}
-	}
 }

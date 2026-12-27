@@ -5,6 +5,10 @@ import "sync/atomic"
 
 var sink atomic.Pointer[func(string, ...any)]
 
+// Only the dedicated GPU trace build opts into coarse pointer events
+// and short reporting intervals. Ordinary display logs stay unchanged.
+var GPUTrace atomic.Bool
+
 func Set(f func(string, ...any)) {
 	if f == nil {
 		sink.Store(nil)
